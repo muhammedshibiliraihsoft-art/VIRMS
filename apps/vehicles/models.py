@@ -285,6 +285,28 @@ class VehicleExpense(TimestampedUUIDModel):
     )
     amount = models.DecimalField(max_digits=38, decimal_places=2)
     description = models.CharField(max_length=500)
+    inventory_product = models.ForeignKey(
+        "inventory.InventoryProduct",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="vehicle_expenses",
+    )
+    inventory_quantity = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    inventory_price_type = models.CharField(
+        max_length=16,
+        choices=[("PURCHASE", "Purchase"), ("RETAIL", "Retail")],
+        null=True,
+        blank=True,
+    )
+    inventory_unit_price = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    fitting_charge = models.DecimalField(
+        max_digits=12, decimal_places=2, default=Decimal("0.00")
+    )
     investor = models.ForeignKey(
         "investment.Investor",
         null=True,
@@ -331,6 +353,27 @@ class VehicleExpense(TimestampedUUIDModel):
             ),
             models.CheckConstraint(
                 condition=Q(description__gt=""), name="vehicle_expense_description_ck"
+            ),
+            models.CheckConstraint(
+                condition=Q(fitting_charge__gte=0),
+                name="vehicle_expense_fitting_charge_ck",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(
+                        inventory_product__isnull=True,
+                        inventory_quantity__isnull=True,
+                        inventory_price_type__isnull=True,
+                        inventory_unit_price__isnull=True,
+                    )
+                    | Q(
+                        inventory_product__isnull=False,
+                        inventory_quantity__gt=0,
+                        inventory_price_type__in=("PURCHASE", "RETAIL"),
+                        inventory_unit_price__gte=0,
+                    )
+                ),
+                name="vehicle_expense_inventory_fields_ck",
             ),
         ]
         indexes = [

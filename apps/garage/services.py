@@ -255,7 +255,7 @@ def job_print_data(job):
     """
     data = job_detail(job)
     charges = list(job.customer_charges.order_by("version"))
-    costs = list(job.customer_costs.prefetch_related("corrections").order_by("created_at", "id"))
+    costs = list(job.customer_costs.select_related("inventory_product").prefetch_related("corrections").order_by("created_at", "id"))
     receipts = list(job.customer_receipts.select_related("event").prefetch_related(
         Prefetch("corrections", queryset=GarageReceiptCorrection.objects.select_related("replacement_event", "previous_event").order_by("-version"), to_attr="ordered_corrections"),
     ).order_by("created_at", "id"))
@@ -360,20 +360,39 @@ def customer_cost_data(cost):
     with localcontext() as context:
         context.prec = 80
         payable = Decimal(amount) - Decimal(paid) + Decimal(refunded)
+    product = cost.inventory_product
     return {"id": str(cost.pk), "description": cost.description, "reference": cost.reference, "amount": format(amount, ".2f"),
+            "inventory_product_id": str(cost.inventory_product_id) if cost.inventory_product_id else None,
+            "inventory_product_name": product.name if product else None,
+            "inventory_product_unit": product.unit if product else None,
+            "inventory_quantity": format(cost.inventory_quantity, ".2f") if cost.inventory_quantity is not None else None,
+            "inventory_price_type": cost.inventory_price_type,
+            "inventory_unit_price": format(cost.inventory_unit_price, ".2f") if cost.inventory_unit_price is not None else None,
+            "fitting_charge": format(cost.fitting_charge, ".2f"),
             "paid": format(paid, ".2f"), "refunded": format(refunded, ".2f"),
             "payable": format(payable, ".2f"),
             "version": correction.version if correction else 0, "actor_id": str(cost.actor_id), "created_at": cost.created_at.isoformat()}
 
 
-def write_customer_cost(*, actor, company_id, job_id, amount, key, path, description=None, cost_id=None, expected_version=None, reason="", reference=""):
+def write_customer_cost(*, actor, company_id, job_id, amount=None, key, path, description=None, cost_id=None, expected_version=None, reason="", reference="", inventory_product_id=None, inventory_quantity=None, inventory_price_type=None, fitting_charge=Decimal("0.00")):
+    from apps.inventory.models import StockMovement
+    from apps.inventory.services import consume_stock_for_expense, lock_and_quote_stock
+
     preview = GarageJob.objects.filter(tenant_id=company_id, pk=job_id).first()
     if preview is None:
         raise NotFound("Job not found.")
     action = "garage.customer_cost.correct" if cost_id else "garage.customer_cost.create"
     reference = reference.strip()
-    body = {"amount": str(amount), "description": description, "cost_id": str(cost_id) if cost_id else None,
-            "expected_version": expected_version, "reason": reason, "reference": reference}
+    has_inventory = (not cost_id) and (inventory_product_id is not None)
+    inv_fitting_input = Decimal(fitting_charge) if fitting_charge is not None else Decimal("0.00")
+    inv_qty_input = Decimal(inventory_quantity) if inventory_quantity is not None else None
+    inv_price_type_input = (inventory_price_type or "PURCHASE") if has_inventory else None
+    body = {"amount": str(amount) if amount is not None else None, "description": description, "cost_id": str(cost_id) if cost_id else None,
+            "expected_version": expected_version, "reason": reason, "reference": reference,
+            "inventory_product_id": str(inventory_product_id) if inventory_product_id else None,
+            "inventory_quantity": str(inv_qty_input) if inv_qty_input is not None else None,
+            "inventory_price_type": inv_price_type_input,
+            "fitting_charge": str(inv_fitting_input)}
 
     def operation(company, branch, revisions, current):
         job = GarageJob.objects.select_for_update().filter(tenant=company, pk=job_id, branch=branch).first()
@@ -397,13 +416,63 @@ def write_customer_cost(*, actor, company_id, job_id, amount, key, path, descrip
             metadata = {"job_id": str(job.pk), "expense_id": str(cost.pk), "amount": format(amount, ".2f"), "previous_amount": format(previous.amount if previous else cost.amount, ".2f")}
         else:
             if not reference:
-                from rest_framework.exceptions import ValidationError
                 raise ValidationError({"reference": "A cost voucher reference is required."})
+            inv_product = None
+            inv_qty = None
+            inv_price_type = None
+            inv_unit_price = None
+            inv_fitting = Decimal("0.00")
+            if has_inventory:
+                (
+                    inv_product,
+                    inv_qty,
+                    inv_price_type,
+                    inv_unit_price,
+                    inv_fitting,
+                    effective_amount,
+                ) = lock_and_quote_stock(
+                    inventory_product_id,
+                    company,
+                    branch,
+                    quantity=inv_qty_input,
+                    price_type=inv_price_type_input,
+                    fitting_charge=inv_fitting_input,
+                )
+            else:
+                effective_amount = amount
+            if effective_amount is None or Decimal(effective_amount) <= 0:
+                raise ValidationError({"amount": "Customer cost amount must be positive."})
             _lock_voucher_scope(company)
             if GarageCustomerCost.objects.filter(job__tenant=company, reference=reference).exists():
                 raise DomainConflict("This cost voucher reference already exists in this Company.", code="GARAGE_VOUCHER_REFERENCE_DUPLICATE")
-            cost = GarageCustomerCost.objects.create(job=job, description=description, reference=reference, amount=amount, actor=current, module_revision=revisions[CompanyModuleCode.GARAGE])
-            metadata = {"job_id": str(job.pk), "expense_id": str(cost.pk), "amount": format(amount, ".2f"), "reference": reference}
+            cost = GarageCustomerCost.objects.create(
+                job=job,
+                description=description,
+                reference=reference,
+                amount=effective_amount,
+                inventory_product=inv_product,
+                inventory_quantity=inv_qty,
+                inventory_price_type=inv_price_type,
+                inventory_unit_price=inv_unit_price,
+                fitting_charge=inv_fitting,
+                actor=current,
+                module_revision=revisions[CompanyModuleCode.GARAGE],
+            )
+            if has_inventory:
+                consume_stock_for_expense(
+                    current,
+                    inv_product.pk,
+                    company,
+                    branch,
+                    quantity=inv_qty,
+                    price_type=inv_price_type,
+                    fitting_charge=inv_fitting,
+                    movement_type=StockMovement.MovementType.GARAGE_OUT,
+                    reference=reference,
+                    note=description or "",
+                    garage_cost=cost,
+                )
+            metadata = {"job_id": str(job.pk), "expense_id": str(cost.pk), "amount": format(effective_amount, ".2f"), "reference": reference, "inventory_product_id": str(inv_product.pk) if inv_product else None}
         record_event(action=action, actor=current, subject=current, company=company, branch=branch, resource=job, reason=reason, metadata=metadata)
         return DomainMutationResult(201, customer_cost_data(cost))
 
@@ -611,6 +680,22 @@ def create_customer_cost_refund(*, actor, company_id, job_id, cost_id, account_i
                 tenant=company, source_event=event, target_event=income_event,
                 amount=excess, actor=current, module_revision=revisions[CompanyModuleCode.ACCOUNTING],
             )
+        if cost.inventory_product_id and applied > 0:
+            latest_correction = cost.corrections.order_by("-version", "-id").first()
+            effective_cost_amount = (
+                latest_correction.amount if latest_correction else cost.amount
+            )
+            if (Decimal(refunded) + Decimal(applied)) >= Decimal(effective_cost_amount):
+                from apps.inventory.services import restore_stock_for_reversal
+
+                restore_stock_for_reversal(
+                    current,
+                    product_id=cost.inventory_product_id,
+                    quantity=cost.inventory_quantity,
+                    reference=f"GARAGE-COST-REFUND-{refund.pk}",
+                    note=f"Full refund of garage customer cost {cost.pk}",
+                    garage_cost=cost,
+                )
         record_event(action="garage.customer_cost.refund", actor=current, subject=current,
             company=company, branch=branch, resource=cost,
             metadata={"job_id": str(job.pk), "cost_id": str(cost.pk), "refund_id": str(refund.pk),

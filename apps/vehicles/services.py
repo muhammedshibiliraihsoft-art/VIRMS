@@ -227,6 +227,7 @@ def _expense_data(expense):
     refunds = list(cache["refunds"]) if "refunds" in cache else list(expense.refunds.all())
     payments.sort(key=lambda row: (row.effective_at, row.pk))
     refunds.sort(key=lambda row: (row.effective_at, row.pk))
+    product = expense.inventory_product
     return {
         "id": str(expense.pk),
         "vehicle_id": str(expense.vehicle_id),
@@ -234,6 +235,13 @@ def _expense_data(expense):
         "branch_id": str(expense.branch_id),
         "amount": format(amount, ".2f"),
         "description": expense.description,
+        "inventory_product_id": str(expense.inventory_product_id) if expense.inventory_product_id else None,
+        "inventory_product_name": product.name if product else None,
+        "inventory_product_unit": product.unit if product else None,
+        "inventory_quantity": format(expense.inventory_quantity, ".2f") if expense.inventory_quantity is not None else None,
+        "inventory_price_type": expense.inventory_price_type,
+        "inventory_unit_price": format(expense.inventory_unit_price, ".2f") if expense.inventory_unit_price is not None else None,
+        "fitting_charge": format(expense.fitting_charge, ".2f"),
         "investor_id": str(expense.investor_id) if expense.investor_id else None,
         "investor_fund_amount": format(fund_amount, ".2f"),
         "running_capital_amount": format(running_amount, ".2f"),
@@ -2035,7 +2043,7 @@ def list_expenses(*, actor, company_id, vehicle_id, branch_id=None):
         actor, "vehicle.read", company=company, branch=vehicle.current_branch, resource=vehicle
     )
     queryset = VehicleExpense.objects.filter(tenant=company, vehicle=vehicle).select_related(
-        "branch", "investor"
+        "branch", "investor", "inventory_product"
     ).prefetch_related("payments", "refunds")
     if branch is not None:
         if not scope.is_company_reader and branch.pk not in scope.allowed_branch_ids:
@@ -2051,7 +2059,7 @@ def get_expense(*, actor, company_id, expense_id):
     if company is None:
         raise NotFound("Company not found.")
     expense = VehicleExpense.objects.filter(tenant=company, pk=expense_id).select_related(
-        "branch", "vehicle", "investor"
+        "branch", "vehicle", "investor", "inventory_product"
     ).prefetch_related("payments", "refunds").first()
     if expense is None:
         raise NotFound("Vehicle Expense not found.")
@@ -2062,11 +2070,25 @@ def get_expense(*, actor, company_id, expense_id):
 
 
 def create_vehicle_expense(
-    *, actor, company_id, vehicle_id, key, path, amount, description,
+    *, actor, company_id, vehicle_id, key, path, amount=None, description,
     investor_id=None, investor_fund_amount=None,
     running_capital_amount=None, effective_at=None,
+    inventory_product_id=None, inventory_quantity=None,
+    inventory_price_type=None, fitting_charge=Decimal("0.00"),
 ):
-    amount = _money(amount)
+    from apps.inventory.models import StockMovement
+    from apps.inventory.services import consume_stock_for_expense, lock_and_quote_stock
+
+    has_inventory = inventory_product_id is not None
+    if not has_inventory:
+        if amount is None:
+            raise ValidationError({"amount": "Vehicle Expense must be positive."})
+        amount = _money(amount)
+    else:
+        amount = _money(amount) if amount is not None else None
+    inv_fitting_input = _money(fitting_charge) if fitting_charge is not None else Decimal("0.00")
+    inv_qty_input = _money(inventory_quantity) if inventory_quantity is not None else None
+    inv_price_type_input = (inventory_price_type or "PURCHASE") if has_inventory else None
     requested_fund = _money(investor_fund_amount) if investor_fund_amount is not None else None
     requested_running = _money(running_capital_amount) if running_capital_amount is not None else None
     preview = Vehicle.objects.filter(
@@ -2076,8 +2098,12 @@ def create_vehicle_expense(
         raise NotFound("Vehicle not found.")
     body = {
         "vehicle_id": str(vehicle_id),
-        "amount": format(amount, ".2f"),
+        "amount": format(amount, ".2f") if amount is not None else None,
         "description": description.strip(),
+        "inventory_product_id": str(inventory_product_id) if inventory_product_id else None,
+        "inventory_quantity": format(inv_qty_input, ".2f") if inv_qty_input is not None else None,
+        "inventory_price_type": inv_price_type_input,
+        "fitting_charge": format(inv_fitting_input, ".2f"),
         "investor_id": str(investor_id) if investor_id else None,
         "investor_fund_amount": format(requested_fund, ".2f") if requested_fund is not None else None,
         "running_capital_amount": format(requested_running, ".2f") if requested_running is not None else None,
@@ -2098,7 +2124,31 @@ def create_vehicle_expense(
             locked_actor, "vehicle.expense.create", company=company,
             branch=branch, resource=vehicle,
         )
-        if amount <= 0:
+        inv_product = None
+        inv_qty = None
+        inv_price_type = None
+        inv_unit_price = None
+        inv_fitting = Decimal("0.00")
+        if has_inventory:
+            (
+                inv_product,
+                inv_qty,
+                inv_price_type,
+                inv_unit_price,
+                inv_fitting,
+                computed_amount,
+            ) = lock_and_quote_stock(
+                inventory_product_id,
+                company,
+                branch,
+                quantity=inv_qty_input,
+                price_type=inv_price_type_input,
+                fitting_charge=inv_fitting_input,
+            )
+            effective_amount = computed_amount
+        else:
+            effective_amount = amount
+        if effective_amount is None or effective_amount <= 0:
             raise ValidationError({"amount": "Vehicle Expense must be positive."})
         if not body["description"]:
             raise ValidationError({"description": "A description is required."})
@@ -2132,12 +2182,12 @@ def create_vehicle_expense(
                     InvestorFundCredit.objects.select_for_update(of=("self",)).filter(tenant=company)
                 )).filter(current_investor_id=investor.pk).order_by("effective_at", "id"))
                 available = sum((max(Decimal("0.00"), Decimal(_available_credit(row))) for row in credits), Decimal("0.00"))
-                fund_amount = min(Decimal(amount), available)
+                fund_amount = min(Decimal(effective_amount), available)
         else:
             fund_amount = Decimal("0.00")
         with localcontext() as context:
             context.prec = 80
-            running_amount = Decimal(amount) - fund_amount
+            running_amount = Decimal(effective_amount) - fund_amount
         if (requested_fund is not None and requested_fund != fund_amount) or (requested_running is not None and requested_running != running_amount):
             raise DomainConflict("The available Investor Fund changed. Reload and review the source allocation.", code="VEHICLE_EXPENSE_FUND_SPLIT_CHANGED")
 
@@ -2145,8 +2195,13 @@ def create_vehicle_expense(
             tenant=company,
             vehicle=vehicle,
             branch=branch,
-            amount=amount,
+            amount=effective_amount,
             description=body["description"],
+            inventory_product=inv_product,
+            inventory_quantity=inv_qty,
+            inventory_price_type=inv_price_type,
+            inventory_unit_price=inv_unit_price,
+            fitting_charge=inv_fitting,
             investor=investor,
             investor_fund_amount=fund_amount,
             running_capital_amount=running_amount,
@@ -2155,6 +2210,20 @@ def create_vehicle_expense(
             vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
             investment_module_revision=investment_revision,
         )
+        if has_inventory:
+            consume_stock_for_expense(
+                locked_actor,
+                inv_product.pk,
+                company,
+                branch,
+                quantity=inv_qty,
+                price_type=inv_price_type,
+                fitting_charge=inv_fitting,
+                movement_type=StockMovement.MovementType.VEHICLE_OUT,
+                reference=f"VEHICLE-EXPENSE:{expense.pk}",
+                note=body["description"],
+                vehicle_expense=expense,
+            )
         record_event(
             action="vehicle.expense.create",
             actor=locked_actor,
@@ -2165,9 +2234,10 @@ def create_vehicle_expense(
             metadata={
                 "expense_id": str(expense.pk),
                 "vehicle_id": str(vehicle.pk),
-                "amount": format(amount, ".2f"),
+                "amount": format(effective_amount, ".2f"),
                 "investor_fund_amount": format(fund_amount, ".2f"),
                 "running_capital_amount": format(running_amount, ".2f"),
+                "inventory_product_id": str(inv_product.pk) if inv_product else None,
             },
         )
         if fund_amount > 0:
@@ -2460,6 +2530,22 @@ def create_expense_refund(
                 actor=locked_actor,
                 module_revision=revisions[CompanyModuleCode.ACCOUNTING],
             )
+        if expense.inventory_product_id and applied > 0:
+            latest_correction = expense.corrections.order_by("-version", "-id").first()
+            effective_expense_amount = (
+                latest_correction.amount if latest_correction else expense.amount
+            )
+            if (Decimal(prior_applied) + Decimal(applied)) >= Decimal(effective_expense_amount):
+                from apps.inventory.services import restore_stock_for_reversal
+
+                restore_stock_for_reversal(
+                    locked_actor,
+                    product_id=expense.inventory_product_id,
+                    quantity=expense.inventory_quantity,
+                    reference=f"VEHICLE-EXPENSE-REFUND-{refund.pk}",
+                    note=f"Full refund of vehicle expense {expense.pk}",
+                    vehicle_expense=expense,
+                )
         record_event(
             action="vehicle.expense.refund",
             actor=locked_actor,

@@ -131,8 +131,27 @@ class VehiclePurchasePaymentSerializer(serializers.Serializer):
 
 
 class VehicleExpenseWriteSerializer(serializers.Serializer):
-    amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
+    amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True, default=None
+    )
     description = serializers.CharField(max_length=500, trim_whitespace=True)
+    inventory_product_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    inventory_quantity = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True, default=None
+    )
+    inventory_price_type = serializers.ChoiceField(
+        choices=[("PURCHASE", "Purchase"), ("RETAIL", "Retail")],
+        required=False,
+        allow_null=True,
+        default=None,
+    )
+    fitting_charge = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.00"),
+        required=False,
+        default=Decimal("0.00"),
+    )
     investor_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     investor_fund_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False
@@ -145,15 +164,25 @@ class VehicleExpenseWriteSerializer(serializers.Serializer):
     def validate(self, attrs):
         if not attrs.get("description", "").strip():
             raise serializers.ValidationError({"description": "A description is required."})
-        fund = attrs.get("investor_fund_amount")
-        running = attrs.get("running_capital_amount")
-        if fund is not None and running is not None:
-            with localcontext() as context:
-                context.prec = 80
-                if Decimal(attrs["amount"]) != Decimal(fund) + Decimal(running):
-                    raise serializers.ValidationError({
-                        "running_capital_amount": "Fund and Company amounts must equal the full Vehicle Expense."
-                    })
+        if attrs.get("inventory_product_id") is not None:
+            if attrs.get("inventory_quantity") is None:
+                raise serializers.ValidationError(
+                    {"inventory_quantity": "Quantity is required when attaching an inventory product."}
+                )
+            if not attrs.get("inventory_price_type"):
+                attrs["inventory_price_type"] = "PURCHASE"
+        else:
+            if attrs.get("amount") is None:
+                raise serializers.ValidationError({"amount": "Amount is required."})
+            fund = attrs.get("investor_fund_amount")
+            running = attrs.get("running_capital_amount")
+            if fund is not None and running is not None:
+                with localcontext() as context:
+                    context.prec = 80
+                    if Decimal(attrs["amount"]) != Decimal(fund) + Decimal(running):
+                        raise serializers.ValidationError({
+                            "running_capital_amount": "Fund and Company amounts must equal the full Vehicle Expense."
+                        })
         return attrs
 
 

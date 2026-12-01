@@ -1013,3 +1013,152 @@ class GarageApiTests(GarageIntegrityTests):
 
         other = self.client.get(f"{summary_url}?branch_id={branch_b.pk}")
         self.assertEqual(other.status_code, 404, other.content)
+
+    def test_customer_cost_inventory_auto_price_and_full_refund_restoration(self):
+        from decimal import Decimal
+        from apps.inventory.models import InventoryProduct, StockMovement
+        from apps.inventory.services import restore_stock_for_reversal
+        from apps.garage.models import GarageCustomerCost
+
+        CompanyModuleState.objects.create(
+            tenant=self.company,
+            module_code="accounting",
+            state="enabled",
+            version=1,
+            effective_from=timezone.now(),
+            changed_by=self.actor,
+        )
+        cash = AccountingAccount.objects.create(
+            tenant=self.company,
+            account_type=AccountingAccount.AccountType.CASH,
+            label="Garage Till",
+            created_by=self.actor,
+        )
+        job = self.job()
+        product = InventoryProduct.objects.create(
+            company=self.company,
+            branch=self.branch,
+            name="Alternator",
+            sku="ALT-1",
+            purchase_price=Decimal("3000.00"),
+            retail_price=Decimal("4200.00"),
+            default_fitting_charge=Decimal("500.00"),
+            stock_qty=Decimal("4.00"),
+        )
+        costs_url = f"{self.url}{job.pk}/customer-costs/"
+
+        # Missing voucher reference still rejected
+        no_ref = self.client.post(
+            costs_url,
+            {
+                "description": "Alternator",
+                "inventory_product_id": str(product.pk),
+                "inventory_quantity": "1.00",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="g-inv-no-ref",
+        )
+        self.assertEqual(no_ref.status_code, 400)
+
+        # RETAIL + fitting_charge > 0 + tampered amount ignored
+        created = self.client.post(
+            costs_url,
+            {
+                "description": "Alternator replacement",
+                "reference": "GC-INV-001",
+                "amount": "10.00",
+                "inventory_product_id": str(product.pk),
+                "inventory_quantity": "1.00",
+                "inventory_price_type": "RETAIL",
+                "fitting_charge": "500.00",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="g-inv-create-1",
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.data["amount"], "4700.00")
+        self.assertEqual(created.data["inventory_product_id"], str(product.pk))
+        self.assertEqual(created.data["inventory_unit_price"], "4200.00")
+        self.assertEqual(created.data["fitting_charge"], "500.00")
+        product.refresh_from_db()
+        self.assertEqual(product.stock_qty, Decimal("3.00"))
+        self.assertTrue(
+            StockMovement.objects.filter(
+                garage_cost_id=created.data["id"],
+                movement_type=StockMovement.MovementType.GARAGE_OUT,
+            ).exists()
+        )
+
+        # Insufficient stock rejected
+        too_much = self.client.post(
+            costs_url,
+            {
+                "description": "Too many",
+                "reference": "GC-INV-002",
+                "inventory_product_id": str(product.pk),
+                "inventory_quantity": "99.00",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="g-inv-too-much",
+        )
+        self.assertEqual(too_much.status_code, 400)
+
+        # Cross-branch product rejected
+        other_branch = Branch.objects.create(tenant=self.company, name="East")
+        east_prod = InventoryProduct.objects.create(
+            company=self.company,
+            branch=other_branch,
+            name="East Part",
+            purchase_price=Decimal("100.00"),
+            retail_price=Decimal("150.00"),
+            stock_qty=Decimal("2.00"),
+        )
+        cross = self.client.post(
+            costs_url,
+            {
+                "description": "Cross branch",
+                "reference": "GC-INV-003",
+                "inventory_product_id": str(east_prod.pk),
+                "inventory_quantity": "1.00",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="g-inv-cross",
+        )
+        self.assertEqual(cross.status_code, 400)
+
+        # Full payment + full refund restores stock once without violating garage_history_retained
+        cost_id = created.data["id"]
+        pay = self.client.post(
+            f"{costs_url}{cost_id}/payments/",
+            {"account_id": str(cash.pk), "amount": "4700.00"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="g-inv-pay-1",
+        )
+        self.assertEqual(pay.status_code, 201, pay.content)
+        ref = self.client.post(
+            f"{costs_url}{cost_id}/refunds/",
+            {"account_id": str(cash.pk), "amount": "4700.00"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="g-inv-ref-1",
+        )
+        self.assertEqual(ref.status_code, 201, ref.content)
+        product.refresh_from_db()
+        self.assertEqual(product.stock_qty, Decimal("4.00"))
+        self.assertEqual(
+            StockMovement.objects.filter(
+                garage_cost_id=cost_id,
+                movement_type=StockMovement.MovementType.RETURN_IN,
+            ).count(),
+            1,
+        )
+        cost_obj = GarageCustomerCost.objects.get(pk=cost_id)
+        self.assertIsNone(
+            restore_stock_for_reversal(
+                self.actor,
+                product_id=product.pk,
+                quantity=cost_obj.inventory_quantity,
+                garage_cost=cost_obj,
+            )
+        )
+        product.refresh_from_db()
+        self.assertEqual(product.stock_qty, Decimal("4.00"))

@@ -88,6 +88,7 @@ INSTALLED_APPS = [
     "apps.investment",
     "apps.vehicles",
     "apps.garage",
+    "apps.inventory",
     "apps.common",
 ]
 

@@ -401,3 +401,147 @@ class VehicleExpenseApiTests(TransactionTestCase):
         self.assertEqual(result.status_code, 403, result.content)
         self.assertFalse(VehicleExpenseRefund.objects.exists())
         self.assertFalse(AccountMovement.objects.exists())
+
+    def test_inventory_purchase_and_retail_auto_price_and_refund_restoration(self):
+        from apps.inventory.models import InventoryProduct, StockMovement
+
+        product = InventoryProduct.objects.create(
+            company=self.company,
+            branch=self.branch,
+            name="Power Steering Rack",
+            sku="PSR-1",
+            purchase_price=Decimal("1000.00"),
+            retail_price=Decimal("1500.00"),
+            default_fitting_charge=Decimal("250.00"),
+            stock_qty=Decimal("5.00"),
+        )
+        # 1) PURCHASE price with fitting_charge=0
+        r1 = self.post(
+            f"vehicles/{self.vehicle.pk}/expenses/",
+            {
+                "description": "Steering rack purchase",
+                "inventory_product_id": str(product.pk),
+                "inventory_quantity": "2.00",
+                "inventory_price_type": "PURCHASE",
+                "fitting_charge": "0.00",
+            },
+            "inv-exp-purchase",
+        )
+        self.assertEqual(r1.status_code, 201, r1.content)
+        self.assertEqual(r1.data["amount"], "2000.00")
+        self.assertEqual(r1.data["inventory_product_id"], str(product.pk))
+        self.assertEqual(r1.data["inventory_unit_price"], "1000.00")
+        self.assertEqual(r1.data["fitting_charge"], "0.00")
+        product.refresh_from_db()
+        self.assertEqual(product.stock_qty, Decimal("3.00"))
+        self.assertTrue(
+            StockMovement.objects.filter(
+                vehicle_expense_id=r1.data["id"],
+                movement_type=StockMovement.MovementType.VEHICLE_OUT,
+            ).exists()
+        )
+
+        # 2) RETAIL price + fitting_charge > 0 + tampered client amount ignored
+        r2 = self.post(
+            f"vehicles/{self.vehicle.pk}/expenses/",
+            {
+                "description": "Steering rack retail + fitting",
+                "amount": "1.00",
+                "inventory_product_id": str(product.pk),
+                "inventory_quantity": "1.00",
+                "inventory_price_type": "RETAIL",
+                "fitting_charge": "250.00",
+            },
+            "inv-exp-retail",
+        )
+        self.assertEqual(r2.status_code, 201, r2.content)
+        self.assertEqual(r2.data["amount"], "1750.00")
+        self.assertEqual(r2.data["inventory_unit_price"], "1500.00")
+        self.assertEqual(r2.data["fitting_charge"], "250.00")
+        product.refresh_from_db()
+        self.assertEqual(product.stock_qty, Decimal("2.00"))
+
+        # 3) Reject insufficient stock, inactive product, negative fitting_charge, cross-branch
+        bad_qty = self.post(
+            f"vehicles/{self.vehicle.pk}/expenses/",
+            {
+                "description": "Too many",
+                "inventory_product_id": str(product.pk),
+                "inventory_quantity": "10.00",
+            },
+            "inv-exp-too-many",
+        )
+        self.assertEqual(bad_qty.status_code, 400)
+
+        bad_fit = self.post(
+            f"vehicles/{self.vehicle.pk}/expenses/",
+            {
+                "description": "Neg fit",
+                "inventory_product_id": str(product.pk),
+                "inventory_quantity": "1.00",
+                "fitting_charge": "-5.00",
+            },
+            "inv-exp-neg-fit",
+        )
+        self.assertEqual(bad_fit.status_code, 400)
+
+        west_prod = InventoryProduct.objects.create(
+            company=self.company,
+            branch=self.other_branch,
+            name="West Only",
+            purchase_price=Decimal("100.00"),
+            retail_price=Decimal("200.00"),
+            stock_qty=Decimal("5.00"),
+        )
+        bad_branch = self.post(
+            f"vehicles/{self.vehicle.pk}/expenses/",
+            {
+                "description": "Cross branch",
+                "inventory_product_id": str(west_prod.pk),
+                "inventory_quantity": "1.00",
+            },
+            "inv-exp-cross-branch",
+        )
+        self.assertEqual(bad_branch.status_code, 400)
+
+        # 4) Full payment + full refund restores stock once (idempotent against double-restore)
+        pay = self.post(
+            f"expenses/{r1.data['id']}/installments/",
+            {
+                "account_id": str(self.cash.pk),
+                "amount": "2000.00",
+                "reference": "VEXP-PAY-INV-1",
+            },
+            "inv-exp-pay-1",
+        )
+        self.assertEqual(pay.status_code, 201, pay.content)
+        ref = self.post(
+            f"expenses/{r1.data['id']}/refunds/",
+            {"account_id": str(self.cash.pk), "amount": "2000.00"},
+            "inv-exp-ref-1",
+        )
+        self.assertEqual(ref.status_code, 201, ref.content)
+        product.refresh_from_db()
+        self.assertEqual(product.stock_qty, Decimal("4.00"))
+        self.assertEqual(
+            StockMovement.objects.filter(
+                vehicle_expense_id=r1.data["id"],
+                movement_type=StockMovement.MovementType.RETURN_IN,
+            ).count(),
+            1,
+        )
+        # Calling restore_stock_for_reversal again is a no-op
+        from apps.inventory.services import restore_stock_for_reversal
+        from apps.vehicles.models import VehicleExpense
+
+        exp_obj = VehicleExpense.objects.get(pk=r1.data["id"])
+        self.assertIsNone(
+            restore_stock_for_reversal(
+                self.company_accountant,
+                product_id=product.pk,
+                quantity=exp_obj.inventory_quantity,
+                vehicle_expense=exp_obj,
+            )
+        )
+        product.refresh_from_db()
+        self.assertEqual(product.stock_qty, Decimal("4.00"))
