@@ -62,7 +62,7 @@ class GarageApiTests(GarageIntegrityTests):
         category = AccountingCategory.objects.create(tenant=self.company, kind="INCOME", label="Workshop adjustment", created_by=self.actor)
         job = self.job()
         costs = f"{self.url}{job.pk}/customer-costs/"
-        cost = self.client.post(costs, {"description": "Parts", "amount": "100.00"}, format="json", HTTP_IDEMPOTENCY_KEY="refund-cost")
+        cost = self.client.post(costs, {"description": "Parts", "amount": "100.00", "reference": "VCH-refund-cost"}, format="json", HTTP_IDEMPOTENCY_KEY="refund-cost")
         self.assertEqual(cost.status_code, 201, cost.content)
         payment = self.client.post(f"{costs}{cost.data['id']}/payments/", {"amount": "50.00", "account_id": str(account.pk)}, format="json", HTTP_IDEMPOTENCY_KEY="refund-payment")
         self.assertEqual(payment.status_code, 201, payment.content)
@@ -93,7 +93,7 @@ class GarageApiTests(GarageIntegrityTests):
         account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Refund till", created_by=self.actor)
         job = self.job()
         costs = f"{self.url}{job.pk}/customer-costs/"
-        cost = self.client.post(costs, {"description": "Parts", "amount": "100.00"}, format="json", HTTP_IDEMPOTENCY_KEY="refund-excess-cost")
+        cost = self.client.post(costs, {"description": "Parts", "amount": "100.00", "reference": "VCH-refund-excess-cost"}, format="json", HTTP_IDEMPOTENCY_KEY="refund-excess-cost")
         self.client.post(f"{costs}{cost.data['id']}/payments/", {"amount": "10.00", "account_id": str(account.pk)}, format="json", HTTP_IDEMPOTENCY_KEY="refund-excess-payment")
         response = self.client.post(f"{costs}{cost.data['id']}/refunds/", {"account_id": str(account.pk), "amount": "20.00"}, format="json", HTTP_IDEMPOTENCY_KEY="refund-excess-unclassified")
         self.assertEqual(response.status_code, 400, response.content)
@@ -105,7 +105,7 @@ class GarageApiTests(GarageIntegrityTests):
         account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Refund rollback till", created_by=self.actor)
         job = self.job()
         costs = f"{self.url}{job.pk}/customer-costs/"
-        cost = self.client.post(costs, {"description": "Parts", "amount": "10.00"}, format="json", HTTP_IDEMPOTENCY_KEY="refund-rollback-cost")
+        cost = self.client.post(costs, {"description": "Parts", "amount": "10.00", "reference": "VCH-refund-rollback-cost"}, format="json", HTTP_IDEMPOTENCY_KEY="refund-rollback-cost")
         self.client.post(f"{costs}{cost.data['id']}/payments/", {"amount": "10.00", "account_id": str(account.pk)}, format="json", HTTP_IDEMPOTENCY_KEY="refund-rollback-payment")
         body = {"account_id": str(account.pk), "amount": "10.00"}
         refund_url = f"{costs}{cost.data['id']}/refunds/"
@@ -128,7 +128,7 @@ class GarageApiTests(GarageIntegrityTests):
         account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Preview till", created_by=self.actor)
         job = self.job()
         url = f"{self.url}{job.pk}/customer-costs/"
-        cost = self.client.post(url, {"description": "Parts", "amount": "100.00"}, format="json", HTTP_IDEMPOTENCY_KEY="preview-cost")
+        cost = self.client.post(url, {"description": "Parts", "amount": "100.00", "reference": "VCH-preview-cost"}, format="json", HTTP_IDEMPOTENCY_KEY="preview-cost")
         paid = self.client.post(f"{url}{cost.data['id']}/payments/", {"amount": "50.00", "account_id": str(account.pk)}, format="json", HTTP_IDEMPOTENCY_KEY="preview-payment")
         self.assertEqual(paid.status_code, 201, paid.content)
         preview = preview_customer_cost_refund(actor=self.actor, company_id=self.company.pk, job_id=job.pk, cost_id=cost.data["id"], amount=Decimal("70.00"))
@@ -173,7 +173,7 @@ class GarageApiTests(GarageIntegrityTests):
         account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Cost till", created_by=self.actor)
         job = self.job()
         costs_url = f"{self.url}{job.pk}/customer-costs/"
-        created = self.client.post(costs_url, {"description": "Parts", "amount": "5000.00"}, format="json", HTTP_IDEMPOTENCY_KEY="cost-payment-cost")
+        created = self.client.post(costs_url, {"description": "Parts", "amount": "5000.00", "reference": "VCH-cost-payment-cost"}, format="json", HTTP_IDEMPOTENCY_KEY="cost-payment-cost")
         self.assertEqual(created.status_code, 201, created.content)
         cost_id = created.data["id"]
         pay_url = f"{costs_url}{cost_id}/payments/"
@@ -199,7 +199,7 @@ class GarageApiTests(GarageIntegrityTests):
         account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Rollback till", created_by=self.actor)
         job = self.job()
         cost_url = f"{self.url}{job.pk}/customer-costs/"
-        cost = self.client.post(cost_url, {"description": "Repair", "amount": "100.00"}, format="json", HTTP_IDEMPOTENCY_KEY="cost-rollback-create")
+        cost = self.client.post(cost_url, {"description": "Repair", "amount": "100.00", "reference": "VCH-cost-rollback-create"}, format="json", HTTP_IDEMPOTENCY_KEY="cost-rollback-create")
         url = f"{cost_url}{cost.data['id']}/payments/"
         body = {"amount": "50.00", "account_id": str(account.pk)}
         with patch("apps.garage.services.GarageCustomerCostPayment.objects.create", side_effect=RuntimeError("link failed")):
@@ -217,7 +217,7 @@ class GarageApiTests(GarageIntegrityTests):
         account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Correction till", created_by=self.actor)
         job = self.job()
         costs = f"{self.url}{job.pk}/customer-costs/"
-        cost = self.client.post(costs, {"description": "Parts", "amount": "5000.00"}, format="json", HTTP_IDEMPOTENCY_KEY="cost-correct-create")
+        cost = self.client.post(costs, {"description": "Parts", "amount": "5000.00", "reference": "VCH-cost-correct-create"}, format="json", HTTP_IDEMPOTENCY_KEY="cost-correct-create")
         self.assertEqual(cost.status_code, 201, cost.content)
         costs += f"{cost.data['id']}/"
         payment = self.client.post(costs + "payments/", {"amount": "2000.00", "account_id": str(account.pk)}, format="json", HTTP_IDEMPOTENCY_KEY="cost-correct-payment")
@@ -247,7 +247,7 @@ class GarageApiTests(GarageIntegrityTests):
         account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Scope till", created_by=self.actor)
         job = self.job()
         costs = f"{self.url}{job.pk}/customer-costs/"
-        cost = self.client.post(costs, {"description": "Parts", "amount": "100.00"}, format="json", HTTP_IDEMPOTENCY_KEY="cost-scope-create")
+        cost = self.client.post(costs, {"description": "Parts", "amount": "100.00", "reference": "VCH-cost-scope-create"}, format="json", HTTP_IDEMPOTENCY_KEY="cost-scope-create")
         payment_url = costs + f"{cost.data['id']}/payments/"
         paid = self.client.post(payment_url, {"amount": "50.00", "account_id": str(account.pk)}, format="json", HTTP_IDEMPOTENCY_KEY="cost-scope-pay")
         url = payment_url + f"{paid.data['id']}/corrections/"
@@ -273,7 +273,7 @@ class GarageApiTests(GarageIntegrityTests):
         account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Branch till", created_by=self.actor)
         job = self.job()
         costs = f"{self.url}{job.pk}/customer-costs/"
-        cost = self.client.post(costs, {"description": "Parts", "amount": "100.00"}, format="json", HTTP_IDEMPOTENCY_KEY="cost-permission-create")
+        cost = self.client.post(costs, {"description": "Parts", "amount": "100.00", "reference": "VCH-cost-permission-create"}, format="json", HTTP_IDEMPOTENCY_KEY="cost-permission-create")
         url = costs + f"{cost.data['id']}/payments/"
         body = {"amount": "10.00", "account_id": str(account.pk)}
         other_branch = Branch.objects.create(tenant=self.company, name="Other branch")
@@ -293,11 +293,11 @@ class GarageApiTests(GarageIntegrityTests):
 
         job = self.job()
         url = f"{self.url}{job.pk}/customer-costs/"
-        first = self.client.post(url, {"description": "Parts", "amount": "100.00"}, format="json", HTTP_IDEMPOTENCY_KEY="cost-queries-one")
+        first = self.client.post(url, {"description": "Parts", "amount": "100.00", "reference": "VCH-cost-queries-one"}, format="json", HTTP_IDEMPOTENCY_KEY="cost-queries-one")
         self.assertEqual(first.status_code, 201, first.content)
         with CaptureQueriesContext(connection) as one:
             self.assertEqual(self.client.get(url).status_code, 200)
-        second = self.client.post(url, {"description": "Service", "amount": "50.00"}, format="json", HTTP_IDEMPOTENCY_KEY="cost-queries-two")
+        second = self.client.post(url, {"description": "Service", "amount": "50.00", "reference": "VCH-cost-queries-two"}, format="json", HTTP_IDEMPOTENCY_KEY="cost-queries-two")
         self.assertEqual(second.status_code, 201, second.content)
         with CaptureQueriesContext(connection) as two:
             response = self.client.get(url)
@@ -434,9 +434,9 @@ class GarageApiTests(GarageIntegrityTests):
     def test_customer_charge_history_and_completed_guard(self):
         job = self.job()
         url = f"{self.url}{job.pk}/charges/"
-        first = self.client.post(url, {"amount": "5000.00", "expected_version": 0}, format="json", HTTP_IDEMPOTENCY_KEY="charge-1")
+        first = self.client.post(url, {"amount": "5000.00", "expected_version": 0, "reference": "CHG-charge-1"}, format="json", HTTP_IDEMPOTENCY_KEY="charge-1")
         self.assertEqual(first.status_code, 201, first.content)
-        retry = self.client.post(url, {"amount": "5000.00", "expected_version": 0}, format="json", HTTP_IDEMPOTENCY_KEY="charge-1")
+        retry = self.client.post(url, {"amount": "5000.00", "expected_version": 0, "reference": "CHG-charge-1"}, format="json", HTTP_IDEMPOTENCY_KEY="charge-1")
         self.assertEqual(retry.data["id"], first.data["id"])
         no_reason = self.client.post(url, {"amount": "4500.00", "expected_version": 1}, format="json", HTTP_IDEMPOTENCY_KEY="charge-no-reason")
         self.assertEqual(no_reason.status_code, 400, no_reason.content)
@@ -454,7 +454,7 @@ class GarageApiTests(GarageIntegrityTests):
         job = self.job()
         charges = f"{self.url}{job.pk}/charges/"
         receipts = f"{self.url}{job.pk}/receipts/"
-        charge = self.client.post(charges, {"amount": "5000.00", "expected_version": 0}, format="json", HTTP_IDEMPOTENCY_KEY="receipt-charge")
+        charge = self.client.post(charges, {"amount": "5000.00", "expected_version": 0, "reference": "CHG-receipt-charge"}, format="json", HTTP_IDEMPOTENCY_KEY="receipt-charge")
         self.assertEqual(charge.status_code, 201, charge.content)
         body = {"account_id": str(account.pk), "amount": "2000.00", "reference": "voucher-1"}
         first = self.client.post(receipts, body, format="json", HTTP_IDEMPOTENCY_KEY="receipt-1")
@@ -486,7 +486,7 @@ class GarageApiTests(GarageIntegrityTests):
         CompanyModuleState.objects.create(tenant=self.company, module_code="accounting", state="enabled", version=1, effective_from=timezone.now(), changed_by=self.actor)
         account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Receipt correction", created_by=self.actor)
         job = self.job()
-        self.assertEqual(self.client.post(f"{self.url}{job.pk}/charges/", {"amount": "100.00", "expected_version": 0}, format="json", HTTP_IDEMPOTENCY_KEY="receipt-corr-charge").status_code, 201)
+        self.assertEqual(self.client.post(f"{self.url}{job.pk}/charges/", {"amount": "100.00", "expected_version": 0, "reference": "CHG-receipt-corr-charge"}, format="json", HTTP_IDEMPOTENCY_KEY="receipt-corr-charge").status_code, 201)
         receipts = f"{self.url}{job.pk}/receipts/"
         at = timezone.now().isoformat()
         original = self.client.post(receipts, {"account_id": str(account.pk), "amount": "40.00", "reference": "receipt-corr-ref", "effective_at": at}, format="json", HTTP_IDEMPOTENCY_KEY="receipt-corr-original")
@@ -526,7 +526,7 @@ class GarageApiTests(GarageIntegrityTests):
         CompanyModuleState.objects.create(tenant=self.company, module_code="accounting", state="enabled", version=1, effective_from=timezone.now(), changed_by=self.actor)
         account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Receipt correction rollback", created_by=self.actor)
         job = self.job()
-        self.assertEqual(self.client.post(f"{self.url}{job.pk}/charges/", {"amount": "100.00", "expected_version": 0}, format="json", HTTP_IDEMPOTENCY_KEY="corr-safe-charge").status_code, 201)
+        self.assertEqual(self.client.post(f"{self.url}{job.pk}/charges/", {"amount": "100.00", "expected_version": 0, "reference": "CHG-corr-safe-charge"}, format="json", HTTP_IDEMPOTENCY_KEY="corr-safe-charge").status_code, 201)
         receipts = f"{self.url}{job.pk}/receipts/"
         at = timezone.now().isoformat()
         original = self.client.post(receipts, {"account_id": str(account.pk), "amount": "40.00", "reference": "corr-safe-ref", "effective_at": at}, format="json", HTTP_IDEMPOTENCY_KEY="corr-safe-receipt")
@@ -560,7 +560,7 @@ class GarageApiTests(GarageIntegrityTests):
         CompanyModuleState.objects.create(tenant=self.company, module_code="accounting", state="enabled", version=1, effective_from=timezone.now(), changed_by=self.actor)
         account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Orphan receipt reversal", created_by=self.actor)
         job = self.job()
-        self.client.post(f"{self.url}{job.pk}/charges/", {"amount": "100.00", "expected_version": 0}, format="json", HTTP_IDEMPOTENCY_KEY="orphan-receipt-charge")
+        self.client.post(f"{self.url}{job.pk}/charges/", {"amount": "100.00", "expected_version": 0, "reference": "CHG-orphan-receipt-charge"}, format="json", HTTP_IDEMPOTENCY_KEY="orphan-receipt-charge")
         original = self.client.post(f"{self.url}{job.pk}/receipts/", {"account_id": str(account.pk), "amount": "40.00", "reference": "orphan-receipt-ref"}, format="json", HTTP_IDEMPOTENCY_KEY="orphan-receipt")
         event = AccountingEvent.objects.get(pk=original.data["event_id"])
         revision = CompanyModuleState.objects.get(tenant=self.company, module_code="accounting")
@@ -575,7 +575,7 @@ class GarageApiTests(GarageIntegrityTests):
         CompanyModuleState.objects.create(tenant=self.company, module_code="accounting", state="enabled", version=1, effective_from=timezone.now(), changed_by=self.actor)
         account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Rollback receipt till", created_by=self.actor)
         job = self.job()
-        self.assertEqual(self.client.post(f"{self.url}{job.pk}/charges/", {"amount": "100.00", "expected_version": 0}, format="json", HTTP_IDEMPOTENCY_KEY="rollback-charge").status_code, 201)
+        self.assertEqual(self.client.post(f"{self.url}{job.pk}/charges/", {"amount": "100.00", "expected_version": 0, "reference": "CHG-rollback-charge"}, format="json", HTTP_IDEMPOTENCY_KEY="rollback-charge").status_code, 201)
         url = f"{self.url}{job.pk}/receipts/"
         payload = {"account_id": str(account.pk), "amount": "40.00", "reference": "rollback-reference"}
         with patch("apps.garage.services.GarageCustomerReceipt.objects.create", side_effect=RuntimeError("link failed")):
@@ -595,7 +595,7 @@ class GarageApiTests(GarageIntegrityTests):
         CompanyModuleState.objects.create(tenant=self.company, module_code="accounting", state="enabled", version=1, effective_from=timezone.now(), changed_by=self.actor)
         account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Dated receipt till", created_by=self.actor)
         job = self.job()
-        self.assertEqual(self.client.post(f"{self.url}{job.pk}/charges/", {"amount": "100.00", "expected_version": 0}, format="json", HTTP_IDEMPOTENCY_KEY="date-charge").status_code, 201)
+        self.assertEqual(self.client.post(f"{self.url}{job.pk}/charges/", {"amount": "100.00", "expected_version": 0, "reference": "CHG-date-charge"}, format="json", HTTP_IDEMPOTENCY_KEY="date-charge").status_code, 201)
         url = f"{self.url}{job.pk}/receipts/"
         past = timezone.now() - timedelta(days=7)
         body = {"account_id": str(account.pk), "amount": "40.00", "reference": "date-reference", "effective_at": past.isoformat()}
@@ -610,7 +610,7 @@ class GarageApiTests(GarageIntegrityTests):
         CompanyModuleState.objects.create(tenant=self.company, module_code="accounting", state="enabled", version=1, effective_from=timezone.now(), changed_by=self.actor)
         account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Receipt guard till", created_by=self.actor)
         job = self.job()
-        self.assertEqual(self.client.post(f"{self.url}{job.pk}/charges/", {"amount": "100.00", "expected_version": 0}, format="json", HTTP_IDEMPOTENCY_KEY="guard-charge").status_code, 201)
+        self.assertEqual(self.client.post(f"{self.url}{job.pk}/charges/", {"amount": "100.00", "expected_version": 0, "reference": "CHG-guard-charge"}, format="json", HTTP_IDEMPOTENCY_KEY="guard-charge").status_code, 201)
         receipt = self.client.post(f"{self.url}{job.pk}/receipts/", {"account_id": str(account.pk), "amount": "40.00", "reference": "guard-reference"}, format="json", HTTP_IDEMPOTENCY_KEY="guard-receipt")
         self.assertEqual(receipt.status_code, 201, receipt.content)
         payload = {"outcome": "REVERSE_ONLY", "event_occurred": False, "reason": "Duplicate entry"}
@@ -624,9 +624,9 @@ class GarageApiTests(GarageIntegrityTests):
     def test_external_job_cost_and_audited_correction(self):
         job = self.job()
         url = f"{self.url}{job.pk}/customer-costs/"
-        first = self.client.post(url, {"description": "Brake parts", "amount": "1500.00"}, format="json", HTTP_IDEMPOTENCY_KEY="customer-cost")
+        first = self.client.post(url, {"description": "Brake parts", "amount": "1500.00", "reference": "VCH-customer-cost"}, format="json", HTTP_IDEMPOTENCY_KEY="customer-cost")
         self.assertEqual(first.status_code, 201, first.content)
-        retry = self.client.post(url, {"description": "Brake parts", "amount": "1500.00"}, format="json", HTTP_IDEMPOTENCY_KEY="customer-cost")
+        retry = self.client.post(url, {"description": "Brake parts", "amount": "1500.00", "reference": "VCH-customer-cost"}, format="json", HTTP_IDEMPOTENCY_KEY="customer-cost")
         self.assertEqual(first.data["id"], retry.data["id"])
         correction_url = f"{url}{first.data['id']}/corrections/"
         correction = self.client.post(correction_url, {"amount": "1200.00", "reason": "Invoice correction", "expected_version": 0}, format="json", HTTP_IDEMPOTENCY_KEY="customer-cost-correction")
@@ -638,6 +638,74 @@ class GarageApiTests(GarageIntegrityTests):
         self.assertEqual(stale.status_code, 409)
         self.assertEqual(AccountingEvent.objects.filter(tenant=self.company).count(), 0)
         self.assertEqual(job.customer_charges.count(), 0)
+
+    def test_customer_cost_voucher_is_required_trimmed_and_company_unique(self):
+        job = self.job()
+        url = f"{self.url}{job.pk}/customer-costs/"
+        missing = self.client.post(url, {"description": "Parts", "amount": "100.00"}, format="json", HTTP_IDEMPOTENCY_KEY="voucher-cost-missing")
+        self.assertEqual(missing.status_code, 400, missing.content)
+        self.assertIn("reference", missing.json())
+        created = self.client.post(url, {"description": "Parts", "amount": "100.00", "reference": "  VCH-COST-1  "}, format="json", HTTP_IDEMPOTENCY_KEY="voucher-cost-one")
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.data["reference"], "VCH-COST-1")
+        duplicate = self.client.post(url, {"description": "Service", "amount": "50.00", "reference": "VCH-COST-1"}, format="json", HTTP_IDEMPOTENCY_KEY="voucher-cost-duplicate")
+        self.assertEqual(duplicate.status_code, 409, duplicate.content)
+        self.assertEqual(duplicate.json()["code"], "GARAGE_VOUCHER_REFERENCE_DUPLICATE")
+        self.assertEqual(self.client.get(url).data["results"][0]["reference"], "VCH-COST-1")
+        self.assertEqual(self.client.get(url).data["count"], 1)
+
+    def test_customer_charge_voucher_is_required_unique_and_kept_by_corrections(self):
+        job = self.job()
+        url = f"{self.url}{job.pk}/charges/"
+        missing = self.client.post(url, {"amount": "5000.00", "expected_version": 0}, format="json", HTTP_IDEMPOTENCY_KEY="charge-voucher-missing")
+        self.assertEqual(missing.status_code, 400, missing.content)
+        self.assertIn("reference", missing.json())
+        created = self.client.post(url, {"amount": "5000.00", "expected_version": 0, "reference": "  BILL-1  "}, format="json", HTTP_IDEMPOTENCY_KEY="charge-voucher-one")
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.data["reference"], "BILL-1")
+        duplicate = self.client.post(f"{self.url}{self.job().pk}/charges/", {"amount": "4000.00", "expected_version": 0, "reference": "BILL-1"}, format="json", HTTP_IDEMPOTENCY_KEY="charge-voucher-duplicate")
+        self.assertEqual(duplicate.status_code, 409, duplicate.content)
+        self.assertEqual(duplicate.json()["code"], "GARAGE_VOUCHER_REFERENCE_DUPLICATE")
+        corrected = self.client.post(url, {"amount": "4500.00", "expected_version": 1, "reason": "Correct bill"}, format="json", HTTP_IDEMPOTENCY_KEY="charge-voucher-correction")
+        self.assertEqual(corrected.status_code, 201, corrected.content)
+        self.assertEqual(corrected.data["reference"], "BILL-1")
+
+    def test_job_print_projection_is_read_only_and_scoped(self):
+        CompanyModuleState.objects.create(tenant=self.company, module_code="accounting", state="enabled", version=1, effective_from=timezone.now(), changed_by=self.actor)
+        account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Print till", created_by=self.actor)
+        job = self.job()
+        charge = self.client.post(f"{self.url}{job.pk}/charges/", {"amount": "5000.00", "expected_version": 0, "reference": "BILL-PRINT"}, format="json", HTTP_IDEMPOTENCY_KEY="print-charge")
+        self.assertEqual(charge.status_code, 201, charge.content)
+        cost = self.client.post(f"{self.url}{job.pk}/customer-costs/", {"description": "Parts", "amount": "1200.00", "reference": "VCH-PRINT"}, format="json", HTTP_IDEMPOTENCY_KEY="print-cost")
+        self.assertEqual(cost.status_code, 201, cost.content)
+        receipt = self.client.post(f"{self.url}{job.pk}/receipts/", {"account_id": str(account.pk), "amount": "2000.00", "reference": "RCPT-PRINT"}, format="json", HTTP_IDEMPOTENCY_KEY="print-receipt")
+        self.assertEqual(receipt.status_code, 201, receipt.content)
+
+        print_url = f"{self.url}{job.pk}/print/"
+        events_before = AccountingEvent.objects.count()
+        response = self.client.get(print_url)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(AccountingEvent.objects.count(), events_before)
+        self.assertEqual(response.data["company_name"], self.company.name)
+        self.assertEqual(response.data["branch_name"], self.branch.name)
+        self.assertEqual(response.data["vehicle_registration"], self.vehicle.registration)
+        self.assertEqual(response.data["contact_name"], "Customer")
+        self.assertEqual(response.data["customer_charge"], "5000.00")
+        self.assertEqual(response.data["customer_cost_total"], "1200.00")
+        self.assertEqual(response.data["received"], "2000.00")
+        self.assertEqual(response.data["outstanding"], "3000.00")
+        self.assertEqual([(row["version"], row["reference"]) for row in response.data["charges"]], [(1, "BILL-PRINT")])
+        self.assertEqual([row["reference"] for row in response.data["costs"]], ["VCH-PRINT"])
+        self.assertEqual([(row["reference"], row["account_label"], row["is_void"]) for row in response.data["receipts"]], [("RCPT-PRINT", "Print till", False)])
+        self.assertEqual(self.client.get(print_url, {"x": "1"}).status_code, 400)
+
+        stock_job = self.job(vehicle=self.vehicle, context="STOCK", contact_name="")
+        self.assertEqual(self.client.get(f"{self.url}{stock_job.pk}/print/").status_code, 400)
+
+        outsider = make_user("print-other-company", role="accountant", tenant=self.other)
+        self.client.force_authenticate(user=outsider)
+        self.assertEqual(self.client.get(print_url).status_code, 403)
+        self.client.force_authenticate(user=self.actor)
 
     def test_labour_person_create_status_and_module_gate(self):
         CompanyModuleState.objects.create(tenant=self.company, module_code="labour", state="enabled", version=1, effective_from=timezone.now(), changed_by=self.actor)

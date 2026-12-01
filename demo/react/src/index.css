@@ -190,3 +190,21 @@ body.dark,
   border-color: var(--theme-primary);
   box-shadow: 0 0 0 2px var(--theme-primary-soft);
 }
+
+/*
+ * Garage documents print through a hidden iframe that carries its own @page
+ * size (A5 / 80mm / 58mm). The app shell must never reach the printer, so the
+ * frame is hidden while printing and page backgrounds are forced to white.
+ * ReportShell still prints the page itself, so no global @page size is set.
+ */
+@media print {
+  html,
+  body {
+    background: #fff;
+  }
+
+  [data-garage-print-frame] {
+    display: none !important;
+  }
+}
+

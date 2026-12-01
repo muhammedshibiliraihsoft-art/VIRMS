@@ -98,6 +98,7 @@ class GarageCustomerCharge(TimestampedUUIDModel):
     version = models.PositiveIntegerField()
     amount = models.DecimalField(max_digits=38, decimal_places=2)
     reason = models.CharField(max_length=500, blank=True, default="")
+    reference = models.CharField(max_length=200, blank=True, default="")
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="garage_customer_charges")
     module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="garage_customer_charges")
 
@@ -106,12 +107,14 @@ class GarageCustomerCharge(TimestampedUUIDModel):
             models.UniqueConstraint(fields=("job", "version"), name="garage_charge_version_uq"),
             models.CheckConstraint(condition=Q(version__gt=0) & Q(amount__gte=0), name="garage_charge_values_ck"),
             models.CheckConstraint(condition=Q(version=1) | Q(reason__regex=r"\S"), name="garage_charge_reason_ck"),
+            models.CheckConstraint(condition=Q(reference="") | Q(reference__regex=r"\S"), name="garage_charge_reference_ck"),
         ]
 
     def save(self, *args, **kwargs):
         if not self._state.adding:
             raise ValidationError("Garage customer charges are append-only.")
         self.reason = self.reason.strip()
+        self.reference = self.reference.strip()
         return super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
@@ -166,17 +169,22 @@ class GarageCustomerCost(TimestampedUUIDModel):
     job = models.ForeignKey(GarageJob, on_delete=models.PROTECT, related_name="customer_costs")
     description = models.CharField(max_length=500)
     amount = models.DecimalField(max_digits=38, decimal_places=2)
+    reference = models.CharField(max_length=200, blank=True, default="")
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="garage_customer_costs")
     module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="garage_customer_costs")
 
     class Meta:
-        constraints = [models.CheckConstraint(condition=Q(amount__gt=0) & Q(description__regex=r"\S"), name="garage_customer_cost_values_ck")]
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0) & Q(description__regex=r"\S"), name="garage_customer_cost_values_ck"),
+            models.CheckConstraint(condition=Q(reference="") | Q(reference__regex=r"\S"), name="garage_customer_cost_reference_ck"),
+        ]
         indexes = [models.Index(fields=("job", "created_at", "id"), name="garage_customer_cost_job_idx")]
 
     def save(self, *args, **kwargs):
         if not self._state.adding:
             raise ValidationError("Garage customer costs are append-only.")
         self.description = self.description.strip()
+        self.reference = self.reference.strip()
         return super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):

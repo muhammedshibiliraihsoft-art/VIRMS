@@ -8,7 +8,7 @@ import { accountingAccounts, accountingCategories } from '../../../api/accountin
 
 vi.mock('../../../api/garageApi', () => ({ garageApi: { customerCostPayments: vi.fn(), customerCostRefunds: vi.fn(), payCustomerCost: vi.fn(), refundCustomerCost: vi.fn(), customerCostRefundPreview: vi.fn() } }));
 vi.mock('../../../api/accountingApi', () => ({ accountingAccounts: vi.fn(), accountingCategories: vi.fn() }));
-const cost = { id: 'cost', actor_id: 'actor', description: 'Parts', version: 0, amount: '100.00', paid: '20.00', refunded: '0.00', payable: '80.00', created_at: '2026-11-17T00:00:00Z' };
+const cost = { id: 'cost', actor_id: 'actor', description: 'Parts', version: 0, amount: '100.00', paid: '20.00', refunded: '0.00', payable: '80.00', reference: 'VCH-1', created_at: '2026-11-17T00:00:00Z' };
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(garageApi.customerCostPayments).mockResolvedValue({ count: 0, previous: null, next: null, results: [] });

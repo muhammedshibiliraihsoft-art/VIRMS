@@ -187,6 +187,7 @@ METADATA_KEYS = {
     "account_id",
     "expense_id",
     "cost_id",
+    "reference",
     "refund_id",
     "applied_amount",
     "excess_income_event_id",

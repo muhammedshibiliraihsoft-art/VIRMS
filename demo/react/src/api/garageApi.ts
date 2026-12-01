@@ -24,12 +24,23 @@ export interface LabourPerson { id: string; branch_id: string; branch_name: stri
 export interface LabourPayment { id: string; event_id: string; actor_id: string; amount: string; effective_at: string; note: string; is_void?: boolean }
 export interface LabourPaymentCorrection { id: string; version: number; previous_amount: string; replacement_amount: string | null; reason: string; actor_id: string; created_at: string }
 export interface LabourCorrectionResult { id: string; reversal_event_id: string; replacement_event_id: string | null }
-export interface GarageCharge { id: string; version: number; amount: string; reason: string; actor_id: string; created_at: string }
-export interface GarageCustomerCost { id: string; version: number; description: string; amount: string; paid: string; refunded: string; payable: string; actor_id: string; created_at: string }
+export interface GarageCharge { id: string; version: number; amount: string; reason: string; reference: string; actor_id: string; created_at: string }
+export interface GarageCustomerCost { id: string; version: number; description: string; amount: string; paid: string; refunded: string; payable: string; reference: string; actor_id: string; created_at: string }
 export interface GarageCostPayment { id: string; event_id: string; actor_id: string; amount: string; effective_at: string; is_void: boolean }
 export interface GarageRefundPreview { paid: string; previous_refunds: string; applied_amount: string; excess_amount: string }
 export interface GarageCustomerCostRefund { id: string; event_id: string; amount: string; applied_amount: string; excess_amount: string; income_event_id: string | null; effective_at: string; actor_id: string }
-export interface GarageReceipt { id: string; event_id: string; amount: string; reference: string; effective_at: string; actor_id: string; is_void?: boolean }
+export interface GarageReceipt { id: string; event_id: string; amount: string; reference: string; effective_at: string; actor_id: string; is_void?: boolean; account_label?: string; account_type?: string }
+export interface GaragePrintData extends Omit<GarageJob, 'customer_charge' | 'received' | 'outstanding' | 'customer_cost_total' | 'charge_version'> {
+  company_name: string;
+  customer_charge: string | null;
+  charge_version: number;
+  received: string;
+  outstanding: string | null;
+  customer_cost_total: string;
+  charges: GarageCharge[];
+  costs: GarageCustomerCost[];
+  receipts: GarageReceipt[];
+}
 export interface GarageCostCorrection { id: string; version: number; amount: string; reason: string; actor_id: string; created_at: string }
 export interface GarageStockCost { id: string; expense_id: string; amount: string; description: string; created_at: string }
 
@@ -105,13 +116,13 @@ function parseCashCorrectionResult(value: unknown): LabourCorrectionResult {
 function parseCharge(value: unknown): GarageCharge {
   if (!isObject(value)) throw new Error('Invalid Garage charge response.');
   requireId(value.id); requireId(value.actor_id);
-  if (!Number.isSafeInteger(value.version) || Number(value.version) < 1 || typeof value.amount !== 'string' || !money.test(value.amount) || typeof value.reason !== 'string' || typeof value.created_at !== 'string') throw new Error('Invalid Garage charge response.');
+  if (!Number.isSafeInteger(value.version) || Number(value.version) < 1 || typeof value.amount !== 'string' || !money.test(value.amount) || typeof value.reason !== 'string' || typeof value.reference !== 'string' || typeof value.created_at !== 'string') throw new Error('Invalid Garage charge response.');
   return value as unknown as GarageCharge;
 }
 function parseCost(value: unknown): GarageCustomerCost {
   if (!isObject(value)) throw new Error('Invalid Garage cost response.');
   requireId(value.id); requireId(value.actor_id);
-  if (!Number.isSafeInteger(value.version) || Number(value.version) < 0 || typeof value.amount !== 'string' || !money.test(value.amount) || typeof value.paid !== 'string' || !money.test(value.paid) || typeof value.refunded !== 'string' || !money.test(value.refunded) || typeof value.payable !== 'string' || !money.test(value.payable) || typeof value.description !== 'string' || typeof value.created_at !== 'string') throw new Error('Invalid Garage cost response.');
+  if (!Number.isSafeInteger(value.version) || Number(value.version) < 0 || typeof value.amount !== 'string' || !money.test(value.amount) || typeof value.paid !== 'string' || !money.test(value.paid) || typeof value.refunded !== 'string' || !money.test(value.refunded) || typeof value.payable !== 'string' || !money.test(value.payable) || typeof value.description !== 'string' || typeof value.reference !== 'string' || typeof value.created_at !== 'string') throw new Error('Invalid Garage cost response.');
   return value as unknown as GarageCustomerCost;
 }
 function parseCostRefund(value: unknown): GarageCustomerCostRefund {
@@ -133,7 +144,17 @@ function parseReceipt(value: unknown): GarageReceipt {
   requireId(value.id); requireId(value.event_id); requireId(value.actor_id);
   if (typeof value.amount !== 'string' || !money.test(value.amount) || typeof value.reference !== 'string' || typeof value.effective_at !== 'string') throw new Error('Invalid Garage receipt response.');
   if (value.is_void !== undefined && typeof value.is_void !== 'boolean') throw new Error('Invalid Garage receipt response.');
+  for (const field of ['account_label', 'account_type']) {
+    if (value[field] !== undefined && typeof value[field] !== 'string') throw new Error('Invalid Garage receipt response.');
+  }
   return value as unknown as GarageReceipt;
+}
+function parsePrintData(value: unknown): GaragePrintData {
+  if (!isObject(value)) throw new Error('Invalid Garage print response.');
+  const job = parseJob(value);
+  if (typeof value.company_name !== 'string' || !Array.isArray(value.charges) || !Array.isArray(value.costs) || !Array.isArray(value.receipts)) throw new Error('Invalid Garage print response.');
+  if (job.context !== 'EXTERNAL_CUSTOMER') throw new Error('Invalid Garage print response.');
+  return { ...job, company_name: value.company_name, customer_charge: job.customer_charge ?? null, charge_version: job.charge_version ?? 0, received: job.received ?? '0.00', outstanding: job.outstanding ?? null, customer_cost_total: job.customer_cost_total ?? '0.00', charges: value.charges.map(parseCharge), costs: value.costs.map(parseCost), receipts: value.receipts.map(parseReceipt) };
 }
 function parseStockCost(value: unknown): GarageStockCost {
   if (!isObject(value)) throw new Error('Invalid Garage stock cost response.');
@@ -239,13 +260,17 @@ export const garageApi = {
     requireId(personId); requireId(paymentId); requireId(body.expected_event_id);
     return phase5Mutation(companyId, userId, 'labour', `people/${encodeURIComponent(personId)}/payments/${encodeURIComponent(paymentId)}/corrections/`, body, 'POST', parseCashCorrectionResult);
   },
-  async charge(companyId: string, userId: string, jobId: string, body: { amount: string; expected_version: number; reason: string }): Promise<GarageCharge> {
+  async charge(companyId: string, userId: string, jobId: string, body: { amount: string; expected_version: number; reason: string; reference?: string }): Promise<GarageCharge> {
     requireId(jobId);
     return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/charges/`, body, 'POST', parseCharge);
   },
-  async customerCost(companyId: string, userId: string, jobId: string, body: { description: string; amount: string }): Promise<GarageCustomerCost> {
+  async customerCost(companyId: string, userId: string, jobId: string, body: { description: string; amount: string; reference?: string }): Promise<GarageCustomerCost> {
     requireId(jobId);
     return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/customer-costs/`, body, 'POST', parseCost);
+  },
+  async printJob(companyId: string, jobId: string, signal?: AbortSignal): Promise<GaragePrintData> {
+    requireId(jobId);
+    return parsePrintData(await requestApi(path(companyId, 'garage', `jobs/${encodeURIComponent(jobId)}/print/`), { signal }));
   },
   async customerCosts(companyId: string, jobId: string, page = 1, signal?: AbortSignal): Promise<ApiPage<GarageCustomerCost>> {
     requireId(jobId);

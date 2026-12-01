@@ -18,7 +18,7 @@ describe('Garage API', () => {
     await expect(garageApi.jobSummary(id)).rejects.toThrow();
   });
   it('validates customer cost balances and retains a payment retry key after an invalid response', async () => {
-    const cost = { id, actor_id: id, version: 0, description: 'Parts', amount: '50.00', paid: '10.00', refunded: '0.00', payable: '40.00', created_at: '2026-11-17T00:00:00Z' };
+    const cost = { id, actor_id: id, version: 0, description: 'Parts', amount: '50.00', paid: '10.00', refunded: '0.00', payable: '40.00', reference: 'VCH-1', created_at: '2026-11-17T00:00:00Z' };
     request.mockResolvedValueOnce({ count: 1, next: null, previous: null, results: [cost] });
     expect((await garageApi.customerCosts(id, id)).results[0].payable).toBe('40.00');
     const payment = { id, event_id: id, actor_id: id, amount: '20.00', effective_at: '2026-11-17T00:00:00Z', is_void: false };
@@ -80,8 +80,22 @@ describe('Garage API', () => {
     expect(nextIntent['Idempotency-Key']).not.toBe(first['Idempotency-Key']);
   });
 
-  it('validates Labour payment identity and amount before displaying it', async () => {
-    request.mockResolvedValueOnce({ count: 1, next: null, previous: null, results: [{ id, event_id: id, actor_id: id, amount: '20.00', effective_at: '2026-11-17T00:00:00Z', note: '' }] });
+  it('reads the read-only print projection and refuses a non-customer Job', async () => {
+    const charge = { id, version: 1, amount: '100.00', reason: '', reference: 'BILL-1', actor_id: id, created_at: '2026-11-17T00:00:00Z' };
+    const cost = { id, version: 0, description: 'Parts', amount: '10.00', paid: '0.00', refunded: '0.00', payable: '10.00', reference: 'VCH-1', actor_id: id, created_at: '2026-11-17T00:00:00Z' };
+    const receipt = { id, event_id: id, actor_id: id, amount: '40.00', reference: 'RCPT-1', effective_at: '2026-11-17T00:00:00Z', is_void: false, account_label: 'Cash' };
+    const projection = { ...job, company_name: 'Garage North', customer_charge: '100.00', charge_version: 1, received: '40.00', outstanding: '60.00', customer_cost_total: '10.00', charges: [charge], costs: [cost], receipts: [receipt] };
+    request.mockResolvedValueOnce(projection);
+    const data = await garageApi.printJob(id, id);
+    expect(data.company_name).toBe('Garage North');
+    expect(data.charges[0].reference).toBe('BILL-1');
+    expect(data.receipts[0].account_label).toBe('Cash');
+    expect(request).toHaveBeenCalledWith(`tenants/${id}/garage/jobs/${id}/print/`, { signal: undefined });
+    request.mockResolvedValueOnce({ ...projection, context: 'STOCK' });
+    await expect(garageApi.printJob(id, id)).rejects.toThrow('Invalid Garage print response');
+  });
+
+  it('validates Labour payment identity and amount before displaying it', async () => {    request.mockResolvedValueOnce({ count: 1, next: null, previous: null, results: [{ id, event_id: id, actor_id: id, amount: '20.00', effective_at: '2026-11-17T00:00:00Z', note: '' }] });
     expect((await garageApi.payments(id, id)).results[0].amount).toBe('20.00');
     request.mockResolvedValueOnce({ count: 1, next: null, previous: null, results: [{ id, event_id: id, actor_id: id, amount: '20.001', effective_at: '', note: '' }] });
     await expect(garageApi.payments(id, id)).rejects.toThrow('Invalid Labour payment response.');

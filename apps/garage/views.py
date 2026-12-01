@@ -43,6 +43,7 @@ class CustomerChargeSerializer(serializers.Serializer):
     amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.00"))
     expected_version = serializers.IntegerField(min_value=0)
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
+    reference = serializers.CharField(max_length=200, required=False, allow_blank=True, default="", trim_whitespace=True)
 
 
 class CustomerReceiptSerializer(serializers.Serializer):
@@ -55,6 +56,7 @@ class CustomerReceiptSerializer(serializers.Serializer):
 class CustomerCostSerializer(serializers.Serializer):
     description = serializers.CharField(max_length=500, trim_whitespace=True)
     amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
+    reference = serializers.CharField(max_length=200, required=False, allow_blank=True, default="", trim_whitespace=True)
 
 
 class CustomerCostCorrectionSerializer(serializers.Serializer):
@@ -274,6 +276,22 @@ class JobDetailView(GarageView):
             raise serializers.ValidationError({"query": "No filters are supported."})
         job = services.get_job(actor=request.user, company_id=company_id, job_id=job_id)
         return Response(services.job_detail(job))
+
+
+class JobPrintView(GarageView):
+    """Read-only payload for printed Garage documents.
+
+    Printing is presentation only: this endpoint never creates a charge, cost or
+    Accounting receipt, and it reuses the existing Job read scope.
+    """
+
+    def get(self, request, company_id, job_id):
+        if request.query_params:
+            raise serializers.ValidationError({"query": "No filters are supported."})
+        job = services.get_job(actor=request.user, company_id=company_id, job_id=job_id)
+        if job.context != GarageJob.Context.EXTERNAL_CUSTOMER:
+            raise serializers.ValidationError({"context": "Only external customer Jobs can be printed."})
+        return Response(services.job_print_data(job))
 
 
 class JobWorkView(GarageView):

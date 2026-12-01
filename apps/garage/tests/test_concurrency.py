@@ -34,7 +34,7 @@ class GarageReceiptConcurrencyTests(TransactionTestCase):
         self.vehicle_id = response.data["id"]
         job = create_job(actor=self.actors[0], company_id=self.company.pk, branch_id=self.branch.pk, vehicle_id=response.data["id"], context="EXTERNAL_CUSTOMER", contact_name="Customer", contact_phone="", key="race-job", path="/race/jobs/")
         self.job_id = job.body["id"]
-        record_charge(actor=self.actors[0], company_id=self.company.pk, job_id=self.job_id, amount=Decimal("100.00"), expected_version=0, reason="", key="race-charge", path="/race/charge/")
+        record_charge(actor=self.actors[0], company_id=self.company.pk, job_id=self.job_id, amount=Decimal("100.00"), expected_version=0, reason="", reference="CHG-race-charge", key="race-charge", path="/race/charge/")
         with connection.cursor() as cursor:
             cursor.execute("SELECT current_database()")
             self.database_name = cursor.fetchone()[0]
@@ -135,7 +135,7 @@ class GarageReceiptConcurrencyTests(TransactionTestCase):
         from apps.garage.models import GarageCustomerCostPayment
 
         cost = write_customer_cost(actor=self.actors[0], company_id=self.company.pk, job_id=self.job_id,
-                                   description="Parts", amount=Decimal("100.00"), key="cost-race-create", path="/race/cost/")
+                                   description="Parts", amount=Decimal("100.00"), reference="VCH-cost-race-create", key="cost-race-create", path="/race/cost/")
 
         def pay(actor, key):
             return pay_customer_cost(actor=actor, company_id=self.company.pk, job_id=self.job_id, cost_id=cost.body["id"],
@@ -152,7 +152,7 @@ class GarageReceiptConcurrencyTests(TransactionTestCase):
         from apps.garage.services import _customer_cost_paid
 
         cost = write_customer_cost(actor=self.actors[0], company_id=self.company.pk, job_id=self.job_id,
-            description="Repair", amount=Decimal("100.00"), key="floor-race-cost", path="/race/cost/")
+            description="Repair", amount=Decimal("100.00"), reference="VCH-floor-race-cost", key="floor-race-cost", path="/race/cost/")
         def reduce():
             return write_customer_cost(actor=self.actors[0], company_id=self.company.pk, job_id=self.job_id,
                 cost_id=cost.body["id"], amount=Decimal("50.00"), expected_version=0, reason="Correct bill",
@@ -174,7 +174,7 @@ class GarageReceiptConcurrencyTests(TransactionTestCase):
         from apps.garage import services
 
         cost = write_customer_cost(actor=self.actors[0], company_id=self.company.pk, job_id=self.job_id,
-            description="Repair", amount=Decimal("100.00"), key="preview-lock-cost", path="/race/cost/")
+            description="Repair", amount=Decimal("100.00"), reference="VCH-preview-lock-cost", key="preview-lock-cost", path="/race/cost/")
         entered, release, payment_done = Event(), Event(), Event()
         outcomes = Queue()
         original = services._customer_cost_paid
@@ -224,7 +224,7 @@ class GarageReceiptConcurrencyTests(TransactionTestCase):
         from apps.garage.services import _customer_cost_paid
 
         cost = write_customer_cost(actor=self.actors[0], company_id=self.company.pk, job_id=self.job_id,
-                                   description="Parts", amount=Decimal("100.00"), key="cost-corr-race-create", path="/race/cost/")
+                                   description="Parts", amount=Decimal("100.00"), reference="VCH-cost-corr-race-create", key="cost-corr-race-create", path="/race/cost/")
         payment = pay_customer_cost(actor=self.actors[0], company_id=self.company.pk, job_id=self.job_id, cost_id=cost.body["id"],
                                     account_id=self.account.pk, amount=Decimal("40.00"), effective_at=None, key="cost-corr-race-pay", path="/race/cost-pay/")
         def correct():

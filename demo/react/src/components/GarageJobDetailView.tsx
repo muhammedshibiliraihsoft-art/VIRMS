@@ -12,11 +12,15 @@ import {
   Receipt,
   DollarSign,
   FileText,
+  Printer,
 } from 'lucide-react';
 import { Job, Vehicle, Garage, Data } from '../types';
 import { useCanPresentBusinessWriteActions } from '../auth/RolePresentationContext';
 import { getFormDataSourceStatus } from '../data/navigationRegistry';
 import { DemoBadge } from './shared/DemoBadge';
+import { GaragePrintModal } from './shared/GaragePrintModal';
+import type { GaragePrintData } from '../api/garageApi';
+import type { GaragePrintDocument } from '../utils/garagePrint';
 import { capitalContribution } from '../utils/selectors';
 
 interface GarageJobDetailViewProps {
@@ -50,6 +54,8 @@ export const GarageJobDetailView: React.FC<GarageJobDetailViewProps> = ({
 }) => {
   const canPresentWriteActions = useCanPresentBusinessWriteActions();
   const [isGarageDropdownOpen, setIsGarageDropdownOpen] = useState(false);
+  const [printMenuOpen, setPrintMenuOpen] = useState(false);
+  const [printDocument, setPrintDocument] = useState<GaragePrintDocument | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
 
   // Close dropdown on outside click
@@ -80,6 +86,37 @@ export const GarageJobDetailView: React.FC<GarageJobDetailViewProps> = ({
   // Active garage calculation: either from global selection, or from job.garageId
   const activeGarageId = selectedGarage !== 'all' ? selectedGarage : job.garageId;
   const currentGarage = garages.find((g) => g.id === activeGarageId) || garages[0];
+
+  /** Prototype dataset only: print documents are built from the loaded record, never from the API. */
+  const printData: GaragePrintData = {
+    id: job.id,
+    vehicle_id: job.vehicleId,
+    branch_id: job.garageId,
+    vehicle_registration: vehicle.number,
+    vehicle_model: vehicle.model,
+    branch_name: currentGarage?.location || currentGarage?.name || '',
+    context: 'EXTERNAL_CUSTOMER',
+    contact_name: vehicle.person,
+    contact_phone: '',
+    status: job.status === 'Open' ? 'OPEN' : 'COMPLETED',
+    status_version: 0,
+    created_at: job.date,
+    company_name: currentGarage?.name ?? 'Garage',
+    customer_charge: isCustomer ? job.charge.toFixed(2) : null,
+    charge_version: job.charges?.length || (isCustomer && job.charge > 0 ? 1 : 0),
+    received: job.received.toFixed(2),
+    outstanding: isCustomer ? Math.max(0, job.charge - job.received).toFixed(2) : null,
+    customer_cost_total: totalCosts.toFixed(2),
+    charges: isCustomer
+      ? (job.charges && job.charges.length > 0
+        ? job.charges.map((row, index) => ({ id: row.id, version: index + 1, amount: row.amount.toFixed(2), reason: row.description, reference: '', actor_id: '', created_at: job.date }))
+        : job.charge > 0
+          ? [{ id: `${job.id}-charge`, version: 1, amount: job.charge.toFixed(2), reason: job.description, reference: '', actor_id: '', created_at: job.date }]
+          : [])
+      : [],
+    costs: (job.costs ?? []).map(row => ({ id: row.id, version: 0, description: row.description, amount: row.amount.toFixed(2), paid: '0.00', refunded: '0.00', payable: row.amount.toFixed(2), reference: '', actor_id: '', created_at: row.date })),
+    receipts: [],
+  };
 
   return (
     <div className="space-y-4 sm:space-y-5">
@@ -160,6 +197,25 @@ export const GarageJobDetailView: React.FC<GarageJobDetailViewProps> = ({
 
           {isCustomer ? (
             <>
+              <div className="relative">
+                <button
+                  type="button"
+                  aria-haspopup="menu"
+                  aria-expanded={printMenuOpen}
+                  onClick={() => setPrintMenuOpen(open => !open)}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-xl bg-gray-100 hover:bg-gray-200 dark:bg-gray-800 dark:hover:bg-gray-750 text-gray-800 dark:text-gray-200 transition-colors shadow-xs cursor-pointer"
+                >
+                  <Printer className="w-3.5 h-3.5 text-gray-600 dark:text-gray-400" />
+                  <span>Print ▾</span>
+                </button>
+                {printMenuOpen && (
+                  <div role="menu" aria-label="Print" className="absolute right-0 z-20 mt-1 w-64 space-y-1 rounded-xl border border-gray-200 bg-white p-2 text-xs shadow-lg dark:border-gray-700 dark:bg-gray-800">
+                    {([['charge', 'Customer bill / charge'], ['receipt', 'Payment receipt'], ['cost', 'Job cost sheet (internal)']] as [GaragePrintDocument, string][]).map(([value, label]) => (
+                      <button key={value} type="button" role="menuitem" onClick={() => { setPrintMenuOpen(false); setPrintDocument(value); }} className="block w-full rounded px-2 py-1.5 text-left hover:bg-gray-100 dark:hover:bg-gray-700">{label}</button>
+                    ))}
+                  </div>
+                )}
+              </div>
               {canPresentWriteActions && onAddCostOrCharge && (
                 <button
                   onClick={() => onAddCostOrCharge(job)}
@@ -540,6 +596,7 @@ export const GarageJobDetailView: React.FC<GarageJobDetailViewProps> = ({
           </div>
         )}
       </div>
+      {printDocument && <GaragePrintModal data={printData} document={printDocument} onClose={() => setPrintDocument(null)} />}
     </div>
   );
 };

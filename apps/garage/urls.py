@@ -1,11 +1,12 @@
 from django.urls import path
-from apps.garage.views import GarageReceiptCorrectionView, JobCustomerChargeView, JobCustomerCostCorrectionView, JobCustomerCostPaymentCorrectionView, JobCustomerCostPaymentView, JobCustomerCostRefundPreviewView, JobCustomerCostRefundView, JobCustomerCostView, JobCustomerReceiptView, JobDashboardSummaryView, JobDetailView, JobListCreateView, JobStatusHistoryView, JobStatusView, JobStockCostCreateView, JobStockCostView, JobWorkView
+from apps.garage.views import GarageReceiptCorrectionView, JobCustomerChargeView, JobCustomerCostCorrectionView, JobCustomerCostPaymentCorrectionView, JobCustomerCostPaymentView, JobCustomerCostRefundPreviewView, JobCustomerCostRefundView, JobCustomerCostView, JobCustomerReceiptView, JobDashboardSummaryView, JobDetailView, JobListCreateView, JobPrintView, JobStatusHistoryView, JobStatusView, JobStockCostCreateView, JobStockCostView, JobWorkView
 
 urlpatterns = [
     path("jobs/dashboard-summary/", JobDashboardSummaryView.as_view(), name="job-dashboard-summary"),
     path("jobs/", JobListCreateView.as_view(), name="job-list-create"),
     path("jobs/<uuid:job_id>/", JobDetailView.as_view(), name="job-detail"),
     path("jobs/<uuid:job_id>/work/", JobWorkView.as_view(), name="job-work"),
+    path("jobs/<uuid:job_id>/print/", JobPrintView.as_view(), name="job-print"),
     path("jobs/<uuid:job_id>/charges/", JobCustomerChargeView.as_view(), name="job-customer-charge"),
     path("jobs/<uuid:job_id>/customer-costs/", JobCustomerCostView.as_view(), name="job-customer-costs"),
     path("jobs/<uuid:job_id>/customer-costs/<uuid:cost_id>/corrections/", JobCustomerCostCorrectionView.as_view(), name="job-customer-cost-correction"),
