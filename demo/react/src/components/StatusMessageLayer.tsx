@@ -55,22 +55,22 @@ export const StatusMessageLayer: React.FC<StatusMessageLayerProps> = ({
   return (
     <div
       aria-live="polite"
-      className="fixed bottom-5 right-5 sm:bottom-6 sm:right-6 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none"
+      className="fixed top-4 right-4 z-50 flex flex-col gap-1.5 max-w-xs w-auto pointer-events-none"
     >
       {messages.map((msg) => (
         <div
           key={msg.id}
           role={msg.type === 'error' ? 'alert' : 'status'}
-          className={`pointer-events-auto flex items-start justify-between gap-3 p-3 rounded-2xl border shadow-xl backdrop-blur-md transition-all animate-in fade-in slide-in-from-bottom-2 duration-200 ${getContainerStyles(
+          className={`pointer-events-auto flex items-start justify-between gap-2.5 px-3 py-2 rounded-lg border shadow-lg backdrop-blur-md transition-all animate-in fade-in slide-in-from-top-2 duration-200 ${getContainerStyles(
             msg.type
           )}`}
         >
-          <div className="flex items-start gap-2.5 min-w-0">
+          <div className="flex items-start gap-2 min-w-0">
             <div className="pt-0.5">{getIcon(msg.type)}</div>
-            <div className="min-w-0 text-xs">
-              <div className="font-bold leading-tight truncate">{msg.message}</div>
+            <div className="min-w-0 text-[11px]">
+              <div className="font-bold leading-tight">{msg.message}</div>
               {msg.description && (
-                <div className="text-[11px] opacity-80 mt-0.5 leading-normal">
+                <div className="text-[10px] opacity-80 mt-0.5 leading-snug">
                   {msg.description}
                 </div>
               )}

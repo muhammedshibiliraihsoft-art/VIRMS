@@ -23,8 +23,9 @@ import { DemoBadge } from './DemoBadge';
 import { useAuth } from '../../auth/AuthContext';
 import { authApi } from '../../api/authApi';
 import { queryKeys } from '../../api/queryKeys';
+import { useCompanyModuleStates } from '../../api/queries';
 
-export type SettingsTabType = 'garages-branches' | 'theme-appearance' | 'demo-data';
+export type SettingsTabType = 'garages-branches' | 'modules' | 'theme-appearance' | 'demo-data';
 
 interface SettingsAdminViewProps {
   initialTab?: SettingsTabType;
@@ -55,6 +56,8 @@ export const SettingsAdminView: React.FC<SettingsAdminViewProps> = ({
   const visibleTab =
     activeTab === 'garages-branches' && canShowBranchesTab
       ? 'garages-branches'
+      : activeTab === 'modules' && canShowBranchesTab
+      ? 'modules'
       : showNonThemeTabs
       ? activeTab
       : 'theme-appearance';
@@ -108,6 +111,8 @@ export const SettingsAdminView: React.FC<SettingsAdminViewProps> = ({
           <div className="text-[10px] font-extrabold uppercase tracking-widest text-[var(--theme-primary)]">
             {visibleTab === 'garages-branches'
               ? 'BRANCH ADMINISTRATION'
+              : visibleTab === 'modules'
+              ? 'MODULE STATUS'
               : showNonThemeTabs
               ? 'SYSTEM ADMINISTRATION'
               : 'PREFERENCES'}
@@ -115,6 +120,8 @@ export const SettingsAdminView: React.FC<SettingsAdminViewProps> = ({
           <h1 className="text-xl sm:text-2xl font-extrabold text-gray-950 dark:text-white tracking-tight mt-0.5">
             {visibleTab === 'garages-branches'
               ? 'Branches'
+              : visibleTab === 'modules'
+              ? 'Company Modules'
               : showNonThemeTabs
               ? 'Settings & Workspace Governance'
               : 'Appearance & Theme'}
@@ -122,6 +129,8 @@ export const SettingsAdminView: React.FC<SettingsAdminViewProps> = ({
           <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 font-medium">
             {visibleTab === 'garages-branches'
               ? 'Manage active PostgreSQL branches for your company.'
+              : visibleTab === 'modules'
+              ? 'View active, disabled, and unconfigured module states for your company.'
               : showNonThemeTabs
               ? 'Manage physical workshop locations, brand themes, and session demo snapshots.'
               : 'Customize the appearance of this prototype workspace.'}
@@ -139,6 +148,16 @@ export const SettingsAdminView: React.FC<SettingsAdminViewProps> = ({
             }`}
           >
             Garages / Branches
+          </button>}
+          {canShowBranchesTab && <button
+            onClick={() => setActiveTab('modules')}
+            className={`px-3.5 py-1.5 rounded-full text-xs font-bold transition cursor-pointer ${
+              visibleTab === 'modules'
+                ? 'bg-[#18181b] text-white shadow-2xs'
+                : 'bg-white dark:bg-zinc-800 text-gray-600 dark:text-gray-300 border border-[#e2d8ce] dark:border-zinc-700 hover:bg-gray-50'
+            }`}
+          >
+            Modules
           </button>}
           <button
             onClick={() => setActiveTab('theme-appearance')}
@@ -163,6 +182,9 @@ export const SettingsAdminView: React.FC<SettingsAdminViewProps> = ({
           </button>}
         </div>
       </div>
+
+      {/* Tab: Company Modules (Module ON/OFF Status) */}
+      {visibleTab === 'modules' && <SettingsModulesPanel />}
 
       {/* Tab 1: Appearance & Theme (CONTROLLED INSIDE SETTINGS ONLY) */}
       {visibleTab === 'theme-appearance' && (
@@ -361,6 +383,77 @@ export const SettingsAdminView: React.FC<SettingsAdminViewProps> = ({
               </div>
             )}
           </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const MODULE_LABELS: Record<string, string> = {
+  vehicle_management: 'Vehicles',
+  garage: 'Garage',
+  investment: 'Investment',
+  accounting: 'Accounting',
+  inventory: 'Inventory',
+  labour: 'Labour',
+};
+
+function formatModuleLabel(code: string): string {
+  return MODULE_LABELS[code] ?? code.replace(/_/g, ' ').replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+const SettingsModulesPanel: React.FC = () => {
+  const { currentCompany } = useAuth();
+  const moduleQuery = useCompanyModuleStates();
+  const modules = moduleQuery.data?.modules ?? [];
+
+  return (
+    <div className="space-y-3">
+      <div>
+        <h3 className="text-base font-extrabold text-gray-950 dark:text-white">Company Module States</h3>
+        <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+          {currentCompany?.name ? `Active module configuration for ${currentCompany.name}.` : 'Module states for the active company.'}
+        </p>
+      </div>
+      {moduleQuery.isLoading ? (
+        <div role="status" className="rounded-2xl border border-[#eee6de] bg-white p-6 text-center text-xs text-gray-500 dark:border-zinc-800 dark:bg-zinc-900">
+          Loading module states…
+        </div>
+      ) : moduleQuery.isError ? (
+        <div role="alert" className="rounded-2xl border border-red-200 bg-red-50 p-4 text-xs font-medium text-red-700 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300">
+          Module states could not be loaded right now.
+        </div>
+      ) : modules.length === 0 ? (
+        <div className="rounded-2xl border border-[#eee6de] bg-white p-6 text-center text-xs text-gray-500 dark:border-zinc-800 dark:bg-zinc-900">
+          No module states returned for this company.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {modules.map((mod) => {
+            const isOn = mod.state === 'enabled';
+            return (
+              <div
+                key={mod.code}
+                className="flex items-center justify-between gap-2 rounded-xl border border-[#eee6de] bg-white px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-900"
+              >
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-extrabold text-gray-950 dark:text-white">
+                    {formatModuleLabel(mod.code)}
+                  </div>
+                  <div className="truncate text-[10px] text-gray-400">{mod.code}</div>
+                </div>
+                <span
+                  className={`shrink-0 rounded-full border px-2.5 py-0.5 text-[10px] font-bold uppercase ${
+                    isOn
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300'
+                      : 'border-gray-200 bg-gray-50 text-gray-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-400'
+                  }`}
+                >
+                  {isOn ? 'ON' : mod.state === 'disabled' ? 'OFF' : mod.state}
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

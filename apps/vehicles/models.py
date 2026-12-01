@@ -284,7 +284,7 @@ class VehicleExpense(TimestampedUUIDModel):
         "tenants.Branch", on_delete=models.PROTECT, related_name="vehicle_expenses"
     )
     amount = models.DecimalField(max_digits=38, decimal_places=2)
-    description = models.CharField(max_length=500)
+    description = models.CharField(max_length=500, blank=True, default="")
     inventory_product = models.ForeignKey(
         "inventory.InventoryProduct",
         null=True,
@@ -350,9 +350,6 @@ class VehicleExpense(TimestampedUUIDModel):
                     | Q(investor_fund_amount__gte=0, investor__isnull=False, investment_module_revision__isnull=False)
                 ),
                 name="vehicle_expense_investor_ck",
-            ),
-            models.CheckConstraint(
-                condition=Q(description__gt=""), name="vehicle_expense_description_ck"
             ),
             models.CheckConstraint(
                 condition=Q(fitting_charge__gte=0),

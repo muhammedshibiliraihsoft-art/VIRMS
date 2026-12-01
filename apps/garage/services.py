@@ -54,7 +54,7 @@ def list_labour_people(*, actor, company_id):
     rows = LabourPerson.objects.filter(tenant=company).select_related("branch")
     if not scope.is_company_reader:
         rows = rows.filter(branch_id__in=scope.allowed_branch_ids)
-    return rows.order_by("name", "id")
+    return rows.order_by("-created_at", "-id")
 
 
 def create_labour_person(*, actor, company_id, branch_id, name, phone, key, path):
@@ -298,7 +298,7 @@ def list_jobs(*, actor, company_id, branch_id=None, context=None):
         rows = rows.filter(branch_id=branch_uuid)
     if context is not None:
         rows = rows.filter(context=context)
-    return rows.order_by("-created_at", "id")
+    return rows.order_by("-created_at", "-id")
 
 
 def job_summary(*, actor, company_id, branch_id=None):
@@ -445,9 +445,10 @@ def write_customer_cost(*, actor, company_id, job_id, amount=None, key, path, de
             _lock_voucher_scope(company)
             if GarageCustomerCost.objects.filter(job__tenant=company, reference=reference).exists():
                 raise DomainConflict("This cost voucher reference already exists in this Company.", code="GARAGE_VOUCHER_REFERENCE_DUPLICATE")
+            cost_description = (description or "").strip() or (inv_product.name if inv_product else "")
             cost = GarageCustomerCost.objects.create(
                 job=job,
-                description=description,
+                description=cost_description,
                 reference=reference,
                 amount=effective_amount,
                 inventory_product=inv_product,

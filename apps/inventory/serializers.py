@@ -2,6 +2,8 @@ from decimal import Decimal
 
 from rest_framework import serializers
 
+from apps.inventory.models import INVENTORY_UNIT_CHOICES
+
 
 class InventoryProductCreateSerializer(serializers.Serializer):
     company_id = serializers.UUIDField(required=False)
@@ -10,8 +12,8 @@ class InventoryProductCreateSerializer(serializers.Serializer):
     sku = serializers.CharField(
         max_length=64, required=False, allow_blank=True, default="", trim_whitespace=True
     )
-    unit = serializers.CharField(
-        max_length=24, required=False, default="pcs", trim_whitespace=True
+    unit = serializers.ChoiceField(
+        choices=INVENTORY_UNIT_CHOICES, required=False, default="pcs"
     )
     purchase_price = serializers.DecimalField(
         max_digits=12, decimal_places=2, min_value=Decimal("0.00")
@@ -47,7 +49,7 @@ class InventoryProductUpdateSerializer(serializers.Serializer):
     sku = serializers.CharField(
         max_length=64, required=False, allow_blank=True, trim_whitespace=True
     )
-    unit = serializers.CharField(max_length=24, required=False, trim_whitespace=True)
+    unit = serializers.ChoiceField(choices=INVENTORY_UNIT_CHOICES, required=False)
     purchase_price = serializers.DecimalField(
         max_digits=12, decimal_places=2, min_value=Decimal("0.00"), required=False
     )

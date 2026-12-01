@@ -126,15 +126,11 @@ export const AppShell: React.FC<AppShellProps> = ({
               navigationGroups={navigationGroups}
               branchContexts={branchContexts}
               branchesTruncated={branchesTruncated}
+              dataSourceBadge={showPageDataSourceBadge ? (activeDataSource === 'backend' ? <BackendBadge /> : <DemoBadge />) : undefined}
             />
 
             {/* Main Content Area: flex-1 expands to fill available vertical space */}
-            <main className="flex-1 min-w-0 flex flex-col gap-3.5 sm:gap-4.5 pt-3 sm:pt-3.5">
-              {showPageDataSourceBadge && (
-                <div className="flex justify-end">
-                  {activeDataSource === 'backend' ? <BackendBadge /> : <DemoBadge />}
-                </div>
-              )}
+            <main className="flex-1 min-w-0 flex flex-col gap-2.5 sm:gap-3 pt-2 sm:pt-2.5">
               {children}
             </main>
 

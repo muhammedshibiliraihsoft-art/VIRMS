@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
+import re
 
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
@@ -7,7 +8,11 @@ from rest_framework.exceptions import NotFound, ValidationError
 
 from apps.accounts.models import User
 from apps.common.business_scope import business_scope
-from apps.inventory.models import InventoryProduct, StockMovement
+from apps.inventory.models import (
+    INVENTORY_UNIT_CODES,
+    InventoryProduct,
+    StockMovement,
+)
 from apps.tenants.models import Branch, Tenant
 
 
@@ -102,8 +107,14 @@ def _validate_product_fields(
     clean_unit = (unit or "").strip()
     if not clean_name:
         raise ValidationError({"name": "Product name is required."})
-    if not clean_unit:
-        raise ValidationError({"unit": "Unit is required."})
+    if not clean_unit or clean_unit not in INVENTORY_UNIT_CODES:
+        raise ValidationError(
+            {
+                "unit": (
+                    f"Unit must be one of: {', '.join(sorted(INVENTORY_UNIT_CODES))}."
+                )
+            }
+        )
     q_purchase = _q2(purchase_price)
     q_retail = _q2(retail_price)
     q_fitting = _q2(default_fitting_charge)
@@ -116,6 +127,28 @@ def _validate_product_fields(
             {"default_fitting_charge": "Default fitting charge cannot be negative."}
         )
     return clean_name, clean_sku, clean_unit, q_purchase, q_retail, q_fitting
+
+
+_AUTO_SKU_RE = re.compile(r"^INV-(\d+)$")
+
+
+def _generate_next_sku(company, branch) -> str:
+    existing_skus = InventoryProduct.objects.filter(
+        company=company, branch=branch, sku__startswith="INV-"
+    ).values_list("sku", flat=True)
+    max_seq = 0
+    for sku in existing_skus:
+        match = _AUTO_SKU_RE.match(sku)
+        if match:
+            max_seq = max(max_seq, int(match.group(1)))
+    seq = max_seq + 1
+    while True:
+        candidate = f"INV-{seq:04d}"
+        if not InventoryProduct.objects.filter(
+            company=company, branch=branch, sku=candidate
+        ).exists():
+            return candidate
+        seq += 1
 
 
 def create_product(
@@ -148,12 +181,12 @@ def create_product(
         raise ValidationError({"opening_stock": "Opening stock cannot be negative."})
 
     with transaction.atomic():
-        if (
-            clean_sku
-            and InventoryProduct.objects.filter(
-                company=company, branch=branch, sku=clean_sku
-            ).exists()
-        ):
+        Branch.objects.select_for_update().filter(pk=branch.pk).first()
+        if not clean_sku:
+            clean_sku = _generate_next_sku(company, branch)
+        elif InventoryProduct.objects.filter(
+            company=company, branch=branch, sku=clean_sku
+        ).exists():
             raise ValidationError(
                 {"sku": "A product with this SKU already exists in this branch."}
             )

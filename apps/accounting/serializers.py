@@ -36,7 +36,7 @@ class IncomeExpenseCreateSerializer(serializers.Serializer):
     amount = MoneySerializerField(min_value=Decimal("0.01"))
     branch_id = serializers.UUIDField(required=False, allow_null=True)
     category_id = serializers.UUIDField()
-    description = serializers.CharField(max_length=500, trim_whitespace=True)
+    description = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
     source_reference = serializers.CharField(max_length=200, trim_whitespace=True)
     effective_at = serializers.DateTimeField(required=False)
 
@@ -47,7 +47,7 @@ class ReceiptPaymentCreateSerializer(serializers.Serializer):
     account_id = serializers.UUIDField()
     target_event_id = serializers.UUIDField()
     effective_at = serializers.DateTimeField()
-    description = serializers.CharField(max_length=500, trim_whitespace=True)
+    description = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
     source_reference = serializers.CharField(max_length=200, trim_whitespace=True)
 
 

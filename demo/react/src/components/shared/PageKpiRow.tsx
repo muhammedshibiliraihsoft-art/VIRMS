@@ -23,13 +23,13 @@ export const PageKpiRow: React.FC<PageKpiRowProps> = ({ items, status }) => {
       : value;
 
   return (
-    <section aria-label="Page key metrics" className={`grid grid-cols-1 gap-2.5 sm:grid-cols-2 ${gridColumns}`}>
+    <section aria-label="Page key metrics" className={`grid grid-cols-1 gap-2 sm:grid-cols-2 ${gridColumns}`}>
       {items.map((item, index) => (
         <article
           key={item.label}
           className={index === 0
-            ? 'dashboard-card-orange flex min-h-[76px] min-w-0 flex-col justify-between rounded-2xl p-3.5 text-white sm:p-4'
-            : 'dashboard-card-solid flex min-h-[76px] min-w-0 flex-col justify-between rounded-2xl p-3.5 sm:p-4'}
+            ? 'dashboard-card-orange flex min-h-[54px] min-w-0 flex-col justify-between rounded-2xl px-3 py-2 text-white sm:px-3.5 sm:py-2.5'
+            : 'dashboard-card-solid flex min-h-[54px] min-w-0 flex-col justify-between rounded-2xl px-3 py-2 sm:px-3.5 sm:py-2.5'}
           aria-label={`${item.label}: ${valueFor(item.value)}`}
         >
           <span className={index === 0
@@ -38,8 +38,8 @@ export const PageKpiRow: React.FC<PageKpiRowProps> = ({ items, status }) => {
             {item.label}
           </span>
           <span className={index === 0
-            ? 'mt-1 truncate text-xl font-extrabold tabular-nums text-white sm:text-2xl'
-            : 'mt-1 truncate text-xl font-extrabold tabular-nums text-gray-950 dark:text-white sm:text-2xl'}
+            ? 'mt-0.5 truncate text-lg font-extrabold tabular-nums text-white sm:text-xl'
+            : 'mt-0.5 truncate text-lg font-extrabold tabular-nums text-gray-950 dark:text-white sm:text-xl'}
             role={status === 'loading' ? 'status' : undefined}
           >
             {valueFor(item.value)}

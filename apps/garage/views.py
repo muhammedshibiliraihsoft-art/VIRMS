@@ -32,7 +32,7 @@ class StatusSerializer(serializers.Serializer):
 
 
 class WorkSerializer(serializers.Serializer):
-    description = serializers.CharField(max_length=500, trim_whitespace=True)
+    description = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
 
 
 class StockCostSerializer(serializers.Serializer):
@@ -54,7 +54,7 @@ class CustomerReceiptSerializer(serializers.Serializer):
 
 
 class CustomerCostSerializer(serializers.Serializer):
-    description = serializers.CharField(max_length=500, trim_whitespace=True)
+    description = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
     amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True, default=None
     )

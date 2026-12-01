@@ -46,7 +46,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
       (g) =>
         g.primaryRouteKey === activeRoute ||
         (g.id === 'vehicles' && (activeRoute === 'Vehicles' || activeRoute === 'All Vehicles' || activeRoute === 'Vehicle Detail')) ||
-        (g.id === 'garage-operations' && (activeRoute === 'Garage Jobs' || activeRoute === 'Garage Job Detail')) ||
+        (g.id === 'garage-operations' && (activeRoute === 'Garage Jobs' || activeRoute === 'Garage Job Detail' || activeRoute === 'Labour')) ||
         g.children.some((c) => c.routeKey === activeRoute)
     );
 

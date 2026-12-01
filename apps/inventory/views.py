@@ -101,7 +101,7 @@ class InventoryProductListCreateView(InventoryAPIView):
                 raise ValidationError({"low_stock_lte": "Must be a valid number."}) from exc
             queryset = queryset.filter(stock_qty__lte=threshold)
 
-        return self.paginate(queryset.order_by("name", "id"), services.product_data)
+        return self.paginate(queryset.order_by("-created_at", "-id"), services.product_data)
 
     def post(self, request):
         serializer = InventoryProductCreateSerializer(data=request.data)

@@ -65,11 +65,12 @@ const GarageRevenueView = React.lazy(() =>
 import { AllVehiclesView } from './components/AllVehiclesView';
 import { VehicleDetailView } from './components/VehicleDetailView';
 import { GarageWorkspaceView } from './components/shared/GarageWorkspaceView';
+import { LabourWorkspace } from './components/shared/LabourWorkspace';
 import { GarageJobDetailView } from './components/GarageJobDetailView';
 import { PendingViewPlaceholder } from './components/PendingViewPlaceholder';
 import { ReportShell } from './components/shared/ReportShell';
 import { FinancialLedgerView } from './components/shared/FinancialLedgerView';
-import { InventoryWorkspaceView } from './components/shared/InventoryWorkspaceView';
+import { InventoryPage } from './components/shared/InventoryPage';
 import { CompanyResultView } from './components/shared/CompanyResultView';
 import { InvestorProfitReviewView } from './components/shared/InvestorProfitReviewView';
 import { SettingsAdminView } from './components/shared/SettingsAdminView';
@@ -686,6 +687,8 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         />
       ) : isGarageJobsView ? (
         <GarageWorkspaceView />
+      ) : activeRoute === 'Labour' ? (
+        <LabourWorkspace />
       ) : (activeRoute === 'Stock / Investor' || activeRoute === 'Sold Vehicles') && !investorOnly ? (
         <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Vehicle workspace…</div>}>
           <Phase5WorkspaceView
@@ -727,23 +730,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         activeRoute === 'Stock Issues' ||
         activeRoute === 'Stock Reports' ||
         activeRoute === 'Inventory' ? (
-        /* Inventory Workspace */
-        <InventoryWorkspaceView
-          initialTab={
-            activeRoute === 'Stock Issues'
-              ? 'stock-issues'
-              : activeRoute === 'Stock Reports'
-              ? 'stock-reports'
-              : 'items-purchases'
-          }
-          data={data}
-          garages={garages}
-          selectedGarage={selectedGarage}
-          onSelectGarage={handleSelectGarage}
-          onOpenFormModal={(type, ctx) =>
-            setFormModalState({ isOpen: true, type, context: ctx })
-          }
-        />
+        <InventoryPage />
       ) : activeRoute === 'Investor Fund' && investorOnly ? (
         <PendingViewPlaceholder
           routeKey="Investor Fund"

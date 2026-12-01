@@ -93,4 +93,54 @@ export const queryKeys = {
     paymentPreference: (userId: string, companyId: string) =>
       ['companies', userId, companyId, 'phase5', 'payment-account-preference'] as const,
   },
+  inventory: {
+    base: (userId: string, companyId: string) =>
+      ['companies', userId, companyId, 'inventory'] as const,
+    products: (
+      userId: string,
+      companyId: string,
+      filters: {
+        branchId?: string;
+        search?: string;
+        isActive?: boolean;
+        lowStockLte?: string;
+        page?: number;
+      } = {},
+    ) =>
+      [
+        'companies',
+        userId,
+        companyId,
+        'inventory',
+        'products',
+        filters.page ?? 1,
+        filters.branchId ?? 'all',
+        filters.search ?? '',
+        filters.isActive === undefined ? 'all' : filters.isActive ? 'active' : 'inactive',
+        filters.lowStockLte ?? 'all',
+      ] as const,
+    product: (userId: string, companyId: string, productId: string) =>
+      ['companies', userId, companyId, 'inventory', 'product', productId] as const,
+    movements: (
+      userId: string,
+      companyId: string,
+      filters: {
+        branchId?: string;
+        productId?: string;
+        movementType?: string;
+        page?: number;
+      } = {},
+    ) =>
+      [
+        'companies',
+        userId,
+        companyId,
+        'inventory',
+        'movements',
+        filters.page ?? 1,
+        filters.branchId ?? 'all',
+        filters.productId ?? 'all',
+        filters.movementType ?? 'all',
+      ] as const,
+  },
 };

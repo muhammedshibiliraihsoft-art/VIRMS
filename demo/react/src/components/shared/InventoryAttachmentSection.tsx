@@ -1,0 +1,375 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, Package, Search, X } from 'lucide-react';
+import { InventoryPriceType, InventoryProduct } from '../../api/inventoryApi';
+import { useInventoryProducts } from '../../api/inventoryQueries';
+
+export interface InventoryAttachmentState {
+  productId: string;
+  quantity: string;
+  priceType: InventoryPriceType;
+  fittingCharge: string;
+}
+
+export const EMPTY_INVENTORY_ATTACHMENT: InventoryAttachmentState = {
+  productId: '',
+  quantity: '1',
+  priceType: 'PURCHASE',
+  fittingCharge: '0.00',
+};
+
+export function computeInventoryTotal(
+  product: InventoryProduct | undefined,
+  quantity: string,
+  priceType: InventoryPriceType,
+  fittingCharge: string,
+): {
+  unitPrice: number;
+  qtyNum: number;
+  fittingNum: number;
+  totalStr: string | null;
+  stockError: string | null;
+} {
+  if (!product) {
+    return { unitPrice: 0, qtyNum: 0, fittingNum: 0, totalStr: null, stockError: null };
+  }
+  const unitPrice =
+    priceType === 'RETAIL' ? Number(product.retail_price) : Number(product.purchase_price);
+  const qtyNum = Number(quantity);
+  const fittingNum = fittingCharge === '' ? 0 : Number(fittingCharge);
+  const available = Number(product.stock_qty);
+
+  let stockError: string | null = null;
+  if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+    stockError = 'Quantity must be greater than 0.';
+  } else if (qtyNum > available) {
+    stockError = `Insufficient stock (available ${product.stock_qty} ${product.unit}).`;
+  } else if (!Number.isFinite(fittingNum) || fittingNum < 0) {
+    stockError = 'Fitting charge cannot be negative.';
+  }
+
+  if (stockError) {
+    return { unitPrice, qtyNum, fittingNum, totalStr: null, stockError };
+  }
+  const total = Math.round((qtyNum * unitPrice + fittingNum) * 100) / 100;
+  if (total <= 0) {
+    return {
+      unitPrice,
+      qtyNum,
+      fittingNum,
+      totalStr: null,
+      stockError: 'Computed total must be greater than ₹0.00.',
+    };
+  }
+  return {
+    unitPrice,
+    qtyNum,
+    fittingNum,
+    totalStr: total.toFixed(2),
+    stockError: null,
+  };
+}
+
+interface Props {
+  companyId: string;
+  userId: string;
+  branchId: string;
+  value: InventoryAttachmentState;
+  onChange: (next: InventoryAttachmentState) => void;
+  disabled?: boolean;
+  idPrefix?: string;
+}
+
+export const InventoryAttachmentSection: React.FC<Props> = ({
+  companyId,
+  userId,
+  branchId,
+  value,
+  onChange,
+  disabled = false,
+  idPrefix = 'inv-attach',
+}) => {
+  const [search, setSearch] = useState('');
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  const productsQuery = useInventoryProducts(
+    userId,
+    {
+      companyId,
+      branchId,
+      search: search.trim() || undefined,
+      isActive: true,
+      page: 1,
+    },
+    { enabled: Boolean(companyId && userId && branchId) },
+  );
+
+  const products = useMemo(
+    () => productsQuery.data?.results ?? [],
+    [productsQuery.data?.results],
+  );
+
+  const selectedProduct = useMemo(
+    () => products.find((item) => item.id === value.productId),
+    [products, value.productId],
+  );
+
+  const calc = useMemo(
+    () =>
+      computeInventoryTotal(
+        selectedProduct,
+        value.quantity,
+        value.priceType,
+        value.fittingCharge,
+      ),
+    [selectedProduct, value.quantity, value.priceType, value.fittingCharge],
+  );
+
+  useEffect(() => {
+    const onPointerDown = (event: MouseEvent) => {
+      if (
+        containerRef.current &&
+        !containerRef.current.contains(event.target as Node)
+      ) {
+        setDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, []);
+
+  const handleSelectProduct = (product: InventoryProduct) => {
+    setDropdownOpen(false);
+    setSearch('');
+    onChange({
+      productId: product.id,
+      quantity: '1',
+      priceType: 'PURCHASE',
+      fittingCharge: product.default_fitting_charge ?? '0.00',
+    });
+  };
+
+  return (
+    <div
+      ref={containerRef}
+      className="rounded-xl border border-[#e2d8ce] bg-[var(--theme-card-nested-bg,#ffffff)] p-3 dark:border-zinc-800 dark:bg-zinc-950"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-gray-700 dark:text-gray-200">
+          <Package className="h-3.5 w-3.5 text-[var(--theme-primary)]" />
+          Attach Inventory Product (Optional)
+        </span>
+        {selectedProduct && (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => {
+              setSearch('');
+              onChange(EMPTY_INVENTORY_ATTACHMENT);
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-[#e2d8ce] px-2 py-1 text-[11px] font-bold text-gray-700 hover:bg-gray-50 disabled:opacity-40 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-900"
+          >
+            <X className="h-3 w-3" />
+            Detach / Manual
+          </button>
+        )}
+      </div>
+
+      {!selectedProduct ? (
+        <div className="relative mt-2">
+          <div className="relative flex items-center">
+            <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-gray-400" />
+            <input
+              id={`${idPrefix}-product`}
+              type="text"
+              role="combobox"
+              aria-label="Inventory product"
+              aria-expanded={dropdownOpen}
+              aria-autocomplete="list"
+              disabled={disabled}
+              value={search}
+              onFocus={() => setDropdownOpen(true)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setDropdownOpen(true);
+              }}
+              placeholder={
+                productsQuery.isPending
+                  ? 'Loading branch products…'
+                  : 'Search & select branch product (leave empty for manual)…'
+              }
+              className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white pl-8 pr-8 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+            />
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Toggle product list"
+              disabled={disabled}
+              onClick={() => setDropdownOpen((open) => !open)}
+              className="absolute right-2 text-gray-400 hover:text-gray-600"
+            >
+              <ChevronDown className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {dropdownOpen && (
+            <div
+              role="listbox"
+              aria-label="Branch inventory products"
+              className="absolute left-0 right-0 z-30 mt-1 max-h-56 overflow-y-auto rounded-xl border border-[#e2d8ce] bg-white p-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+            >
+              {productsQuery.isPending && (
+                <div className="px-3 py-2 text-xs text-gray-500">
+                  Searching branch products…
+                </div>
+              )}
+              {!productsQuery.isPending && products.length === 0 && (
+                <div className="px-3 py-2 text-xs text-gray-500">
+                  No matching active products in this branch.
+                </div>
+              )}
+              {products.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={value.productId === item.id}
+                  onClick={() => handleSelectProduct(item)}
+                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs hover:bg-[var(--theme-primary-subtle)]"
+                >
+                  <span className="min-w-0 truncate font-semibold text-gray-900 dark:text-white">
+                    {item.name}
+                    {item.sku ? ` (${item.sku})` : ''}
+                  </span>
+                  <span className="shrink-0 text-[11px] text-gray-500 dark:text-gray-400">
+                    Stock: {item.stock_qty} {item.unit} · ₹{item.purchase_price}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="mt-2.5 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--theme-primary-subtle)] px-2.5 py-2 text-xs">
+            <span className="font-bold text-gray-950 dark:text-white">
+              {selectedProduct.name}
+              {selectedProduct.sku ? ` (${selectedProduct.sku})` : ''}
+            </span>
+            <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
+              Available: {selectedProduct.stock_qty} {selectedProduct.unit}
+            </span>
+          </div>
+
+          {/* Price Tier Segmented Toggle */}
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={disabled}
+              aria-pressed={value.priceType === 'PURCHASE'}
+              onClick={() => onChange({ ...value, priceType: 'PURCHASE' })}
+              className={`rounded-lg border px-2.5 py-2 text-left text-xs transition ${
+                value.priceType === 'PURCHASE'
+                  ? 'border-[var(--theme-primary)] bg-[var(--theme-primary-soft)] font-bold text-gray-950 dark:text-white'
+                  : 'border-[#e2d8ce] bg-white text-gray-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-300'
+              }`}
+            >
+              <div className="text-[10px] uppercase tracking-wider">Purchase Price</div>
+              <div className="mt-0.5 font-extrabold tabular-nums">
+                ₹{selectedProduct.purchase_price}
+              </div>
+            </button>
+            <button
+              type="button"
+              disabled={disabled}
+              aria-pressed={value.priceType === 'RETAIL'}
+              onClick={() => onChange({ ...value, priceType: 'RETAIL' })}
+              className={`rounded-lg border px-2.5 py-2 text-left text-xs transition ${
+                value.priceType === 'RETAIL'
+                  ? 'border-[var(--theme-primary)] bg-[var(--theme-primary-soft)] font-bold text-gray-950 dark:text-white'
+                  : 'border-[#e2d8ce] bg-white text-gray-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-300'
+              }`}
+            >
+              <div className="text-[10px] uppercase tracking-wider">Retail Price</div>
+              <div className="mt-0.5 font-extrabold tabular-nums">
+                ₹{selectedProduct.retail_price}
+              </div>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <label className="flex flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+              <span>Quantity ({selectedProduct.unit}) *</span>
+              <input
+                id={`${idPrefix}-qty`}
+                type="number"
+                min="0.01"
+                step="0.01"
+                required
+                disabled={disabled}
+                value={value.quantity}
+                onChange={(e) => onChange({ ...value, quantity: e.target.value })}
+                className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+              <span>Fitting Charge (Optional, ₹)</span>
+              <input
+                id={`${idPrefix}-fitting`}
+                type="number"
+                min="0"
+                step="0.01"
+                disabled={disabled}
+                value={value.fittingCharge}
+                onChange={(e) => onChange({ ...value, fittingCharge: e.target.value })}
+                className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+              />
+            </label>
+          </div>
+
+          {calc.stockError && (
+            <p role="alert" className="text-[11px] font-bold text-red-600">
+              {calc.stockError}
+            </p>
+          )}
+
+          {/* Live Auto-Total Preview Card */}
+          <div className="rounded-lg border border-[#ede7e1] bg-white px-3 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="text-[10px] font-extrabold uppercase tracking-wider text-gray-500">
+              Auto-Calculated Total
+            </div>
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-gray-600 dark:text-gray-300">
+                {selectedProduct.name} &times; {value.quantity || '0'} @ ₹
+                {calc.unitPrice.toFixed(2)} + ₹{calc.fittingNum.toFixed(2)} fitting
+              </span>
+              <span className="text-sm font-extrabold tabular-nums text-[var(--theme-primary)]">
+                ₹{calc.totalStr ?? '0.00'}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export function formatInventoryRowSummary(row: {
+  inventory_product_id?: string | null;
+  inventory_product_name?: string | null;
+  inventory_product_unit?: string | null;
+  inventory_quantity?: string | null;
+  inventory_price_type?: 'PURCHASE' | 'RETAIL' | null;
+  fitting_charge?: string;
+}): string | null {
+  if (!row.inventory_product_id) return null;
+  const name = row.inventory_product_name || 'Inventory product';
+  const qty = row.inventory_quantity || '0.00';
+  const unit = row.inventory_product_unit ? ` ${row.inventory_product_unit}` : '';
+  const tier = row.inventory_price_type === 'RETAIL' ? 'Retail' : 'Purchase';
+  const fitting =
+    row.fitting_charge && Number(row.fitting_charge) > 0
+      ? ` · +₹${row.fitting_charge} fitting`
+      : '';
+  return `${name} × ${qty}${unit} · ${tier}${fitting}`;
+}

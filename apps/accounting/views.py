@@ -357,7 +357,7 @@ class EventListView(AccountingAPIView):
                 reversal_rows__isnull=True,
                 replacement_rows__isnull=True,
             )
-        queryset = queryset.order_by("-effective_at", "id")
+        queryset = queryset.order_by("-effective_at", "-id")
         return self.paginate(queryset, _event_list_data)
 
 

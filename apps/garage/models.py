@@ -62,12 +62,12 @@ class GarageJobStatusChange(TimestampedUUIDModel):
 
 class GarageWorkEntry(TimestampedUUIDModel):
     job = models.ForeignKey(GarageJob, on_delete=models.PROTECT, related_name="work_entries")
-    description = models.CharField(max_length=500)
+    description = models.CharField(max_length=500, blank=True, default="")
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="garage_work_entries")
     module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="garage_work_entries")
 
     class Meta:
-        constraints = [models.CheckConstraint(condition=Q(description__regex=r"\S"), name="garage_work_description_ck")]
+        constraints = []
         indexes = [models.Index(fields=("job", "created_at", "id"), name="garage_work_job_idx")]
 
     def save(self, *args, **kwargs):
@@ -169,7 +169,7 @@ class GarageReceiptCorrection(TimestampedUUIDModel):
 
 class GarageCustomerCost(TimestampedUUIDModel):
     job = models.ForeignKey(GarageJob, on_delete=models.PROTECT, related_name="customer_costs")
-    description = models.CharField(max_length=500)
+    description = models.CharField(max_length=500, blank=True, default="")
     amount = models.DecimalField(max_digits=38, decimal_places=2)
     reference = models.CharField(max_length=200, blank=True, default="")
     inventory_product = models.ForeignKey(
@@ -199,7 +199,7 @@ class GarageCustomerCost(TimestampedUUIDModel):
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=Q(amount__gt=0) & Q(description__regex=r"\S"), name="garage_customer_cost_values_ck"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="garage_customer_cost_values_ck"),
             models.CheckConstraint(condition=Q(reference="") | Q(reference__regex=r"\S"), name="garage_customer_cost_reference_ck"),
             models.CheckConstraint(condition=Q(fitting_charge__gte=0), name="garage_customer_cost_fitting_charge_ck"),
             models.CheckConstraint(

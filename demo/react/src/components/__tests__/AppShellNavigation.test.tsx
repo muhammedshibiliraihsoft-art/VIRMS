@@ -83,12 +83,12 @@ describe('AppShell role-filtered navigation', () => {
     expect(rail).toHaveAccessibleName('Main Navigation Rail');
     expect(within(rail).getByRole('button', { name: 'Vehicles' })).toBeInTheDocument();
     expect(within(rail).getByRole('button', { name: 'Reports' })).toBeInTheDocument();
-    expect(within(rail).queryByRole('button', { name: 'Inventory' })).not.toBeInTheDocument();
+    expect(within(rail).getByRole('button', { name: 'Inventory' })).toBeInTheDocument();
 
     const quickNavigation = screen.getByRole('navigation', { name: 'Quick section navigation' });
     expect(quickNavigation).toHaveTextContent('Overview');
     expect(quickNavigation).toHaveTextContent('Vehicles');
-    expect(quickNavigation).not.toHaveTextContent('Inventory');
+    expect(quickNavigation).toHaveTextContent('Inventory');
   });
 
   it('keeps long sidebar flyouts inside the viewport and scrollable', () => {
@@ -103,16 +103,16 @@ describe('AppShell role-filtered navigation', () => {
     expect(flyout).toHaveClass('hide-scrollbar');
   });
 
-  it('keeps unsupported Inventory hidden from Accountant navigation', () => {
+  it('shows built-in Inventory in Accountant navigation', () => {
     renderShell(['accountant']);
 
     const rail = screen.getByRole('navigation', { name: 'Main Navigation Rail' });
     expect(within(rail).getByRole('button', { name: 'Vehicles' })).toBeInTheDocument();
     expect(within(rail).getByRole('button', { name: 'Reports' })).toBeInTheDocument();
-    expect(within(rail).queryByRole('button', { name: 'Inventory' })).not.toBeInTheDocument();
+    expect(within(rail).getByRole('button', { name: 'Inventory' })).toBeInTheDocument();
 
     const quickNavigation = screen.getByRole('navigation', { name: 'Quick section navigation' });
-    expect(quickNavigation).not.toHaveTextContent('Inventory');
+    expect(quickNavigation).toHaveTextContent('Inventory');
   });
 
   it('keeps Investor navigation within own-portfolio areas and hides Company reports', () => {

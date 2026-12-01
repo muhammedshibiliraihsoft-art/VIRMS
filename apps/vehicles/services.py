@@ -399,6 +399,23 @@ def _allocate_fund_use(
         )
 
 
+def _sale_payment_status(sale):
+    if sale is None:
+        return None
+    corrections = list(sale.corrections.all())
+    latest_correction = max(corrections, key=lambda row: (row.version, str(row.pk)), default=None)
+    current_price = Decimal(latest_correction.sale_price if latest_correction else sale.sale_price)
+    received = sum((Decimal(row.amount) for row in sale.receipts.all()), Decimal("0.00"))
+    refunded = sum((Decimal(row.amount) for row in sale.refunds.all()), Decimal("0.00"))
+    net_received = received - refunded
+    receivable = current_price - net_received
+    if receivable <= 0:
+        return "PAID"
+    if net_received > 0:
+        return "PARTIAL"
+    return "UNPAID"
+
+
 def _vehicle_data(vehicle):
     sale = getattr(vehicle, "confirmed_sale", None)
     return {
@@ -411,6 +428,7 @@ def _vehicle_data(vehicle):
         "is_active": vehicle.is_active,
         "is_sold": sale is not None,
         "sale_id": str(sale.pk) if sale else None,
+        "sale_payment_status": _sale_payment_status(sale),
         "created_at": vehicle.created_at.isoformat(),
         "updated_at": vehicle.updated_at.isoformat(),
     }
@@ -518,6 +536,8 @@ def list_vehicles(*, actor, company_id, branch_id=None, search="", is_sold=None)
     )
     queryset = Vehicle.objects.filter(tenant=company, is_active=True).select_related(
         "current_branch", "confirmed_sale"
+    ).prefetch_related(
+        "confirmed_sale__receipts", "confirmed_sale__refunds", "confirmed_sale__corrections"
     )
     queryset = _queryset_for_scope(queryset, scope=scope, branch_id=branch_id)
     if is_sold is True:
@@ -529,7 +549,7 @@ def list_vehicles(*, actor, company_id, branch_id=None, search="", is_sold=None)
             Q(normalized_registration__icontains=normalize_registration(search))
             | Q(model__icontains=search.strip())
         )
-    return queryset.order_by("normalized_registration", "id")
+    return queryset.order_by("-created_at", "-id")
 
 
 def vehicle_register_projection(
@@ -555,6 +575,8 @@ def vehicle_register_projection(
     )
     vehicles = Vehicle.objects.filter(tenant=company, is_active=True).select_related(
         "current_branch", "confirmed_sale",
+    ).prefetch_related(
+        "confirmed_sale__receipts", "confirmed_sale__refunds", "confirmed_sale__corrections",
     )
     vehicles = _queryset_for_scope(vehicles, scope=scope, branch_id=branch_id)
 
@@ -677,7 +699,7 @@ def vehicle_register_projection(
         "stock_total_cost": format(stock_total_cost or Decimal("0.00"), ".2f") if stock_total_cost is not None else None,
     })
 
-    paginator = Paginator(vehicles.order_by("normalized_registration", "id"), 20)
+    paginator = Paginator(vehicles.order_by("-created_at", "-id"), 20)
     try:
         page_obj = paginator.page(page)
     except EmptyPage as exc:
@@ -2051,7 +2073,7 @@ def list_expenses(*, actor, company_id, vehicle_id, branch_id=None):
         queryset = queryset.filter(branch=branch)
     elif not scope.is_company_reader:
         queryset = queryset.filter(branch_id__in=scope.allowed_branch_ids)
-    return queryset.order_by("effective_at", "id")
+    return queryset.order_by("-effective_at", "-id")
 
 
 def get_expense(*, actor, company_id, expense_id):
@@ -2070,7 +2092,7 @@ def get_expense(*, actor, company_id, expense_id):
 
 
 def create_vehicle_expense(
-    *, actor, company_id, vehicle_id, key, path, amount=None, description,
+    *, actor, company_id, vehicle_id, key, path, amount=None, description="",
     investor_id=None, investor_fund_amount=None,
     running_capital_amount=None, effective_at=None,
     inventory_product_id=None, inventory_quantity=None,
@@ -2150,8 +2172,7 @@ def create_vehicle_expense(
             effective_amount = amount
         if effective_amount is None or effective_amount <= 0:
             raise ValidationError({"amount": "Vehicle Expense must be positive."})
-        if not body["description"]:
-            raise ValidationError({"description": "A description is required."})
+        expense_description = body["description"] or (inv_product.name if inv_product else "")
         when = effective_at or timezone.now()
         if when > timezone.now():
             raise ValidationError({"effective_at": "An actual Vehicle Expense cannot be future-dated."})
@@ -2196,7 +2217,7 @@ def create_vehicle_expense(
             vehicle=vehicle,
             branch=branch,
             amount=effective_amount,
-            description=body["description"],
+            description=expense_description,
             inventory_product=inv_product,
             inventory_quantity=inv_qty,
             inventory_price_type=inv_price_type,
@@ -2995,7 +3016,7 @@ def list_sales(*, actor, company_id, branch_id=None):
         queryset = queryset.filter(branch=branch)
     elif not scope.is_company_reader:
         queryset = queryset.filter(branch_id__in=scope.allowed_branch_ids)
-    return queryset.order_by("-sold_at", "id")
+    return queryset.order_by("-sold_at", "-id")
 
 
 def operational_summary(*, actor, company_id, branch_id=None):
@@ -3005,6 +3026,8 @@ def operational_summary(*, actor, company_id, branch_id=None):
     )
     vehicles = Vehicle.objects.filter(tenant=company, is_active=True).select_related(
         "current_branch", "confirmed_sale",
+    ).prefetch_related(
+        "confirmed_sale__receipts", "confirmed_sale__refunds", "confirmed_sale__corrections",
     )
     vehicles = _queryset_for_scope(vehicles, scope=scope, branch_id=branch_id)
     vehicle_counts = vehicles.aggregate(
@@ -3239,8 +3262,12 @@ def get_sale(*, actor, company_id, sale_id):
 
 
 def create_sale(*, actor, company_id, key, path, vehicle_id, branch_id, sale_price,
-                buyer_name, buyer_phone, sold_at=None):
+                buyer_name, buyer_phone, sold_at=None,
+                initial_receipt_amount=Decimal("0.00"), initial_receipt_account_id=None,
+                initial_receipt_reference=""):
     sale_price = _money(sale_price)
+    initial_receipt_amount = _money(initial_receipt_amount or Decimal("0.00"))
+    initial_receipt_reference = (initial_receipt_reference or "").strip()
     buyer_name = (buyer_name or "").strip()
     buyer_phone = (buyer_phone or "").strip()
     sold_at_was_supplied = sold_at is not None
@@ -3250,7 +3277,18 @@ def create_sale(*, actor, company_id, key, path, vehicle_id, branch_id, sale_pri
         "sale_price": format(sale_price, ".2f"), "buyer_name": buyer_name,
         "buyer_phone": buyer_phone,
         "sold_at": sold_at.isoformat() if sold_at_was_supplied else None,
+        "initial_receipt_amount": format(initial_receipt_amount, ".2f"),
+        "initial_receipt_account_id": str(initial_receipt_account_id) if initial_receipt_account_id else None,
+        "initial_receipt_reference": initial_receipt_reference,
     }
+    modules = [CompanyModuleCode.VEHICLE_MANAGEMENT]
+    preview_investor_funded = False
+    if initial_receipt_amount > 0:
+        modules.append(CompanyModuleCode.ACCOUNTING)
+        preview_vehicle = Vehicle.objects.filter(tenant_id=company_id, pk=vehicle_id).select_related("purchase").first()
+        if preview_vehicle is not None and _vehicle_uses_investor_fund(preview_vehicle):
+            preview_investor_funded = True
+            modules.append(CompanyModuleCode.INVESTMENT)
 
     def operation(company, branch, revisions, locked_actor):
         vehicle = Vehicle.objects.select_for_update().filter(
@@ -3267,6 +3305,18 @@ def create_sale(*, actor, company_id, key, path, vehicle_id, branch_id, sale_pri
             raise ValidationError({"sale": "A positive Sale price, Buyer name and Buyer phone are required."})
         if sold_at > timezone.now():
             raise ValidationError({"sold_at": "Sale date cannot be in the future."})
+        if initial_receipt_amount < 0:
+            raise ValidationError({"initial_receipt_amount": "Initial receipt amount cannot be negative."})
+        if initial_receipt_amount > 0:
+            if initial_receipt_amount > sale_price:
+                raise DomainConflict("Buyer Receipt must not exceed the current Sale receivable.", code="SALE_RECEIVABLE_EXCEEDED")
+            if not initial_receipt_account_id or not initial_receipt_reference:
+                raise ValidationError({"initial_receipt_reference": "Cash/Bank account and external reference are required for an initial receipt."})
+            require_action(locked_actor, "vehicle.sale.receipt", company=company, branch=branch, resource=vehicle)
+            require_action(locked_actor, "accounting.receipt.create", company=company, branch=branch, resource=vehicle)
+            current_investor_funded = _vehicle_uses_investor_fund(vehicle)
+            if current_investor_funded != preview_investor_funded:
+                raise DomainConflict("Sale funding changed; reload before recording the Buyer Receipt.", code="SALE_SOURCE_CHANGED")
         sale = VehicleSale.objects.create(
             tenant=company, vehicle=vehicle, branch=branch, sale_price=sale_price,
             buyer_name=buyer_name, buyer_phone=buyer_phone, sold_at=sold_at,
@@ -3279,15 +3329,56 @@ def create_sale(*, actor, company_id, key, path, vehicle_id, branch_id, sale_pri
             metadata={"sale_id": str(sale.pk), "vehicle_id": str(vehicle.pk),
                       "sale_price": format(sale_price, ".2f")},
         )
+        if initial_receipt_amount > 0:
+            account = AccountingAccount.objects.select_for_update().filter(
+                tenant=company, pk=initial_receipt_account_id, is_active=True
+            ).first()
+            if account is None:
+                raise NotFound("Cash/Bank account not found.")
+            receipt = VehicleSaleReceipt.objects.create(
+                tenant=company, sale=sale, branch=branch, amount=initial_receipt_amount, account=account,
+                reference=initial_receipt_reference, effective_at=sold_at, actor=locked_actor,
+                vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+                investment_module_revision=(
+                    revisions[CompanyModuleCode.INVESTMENT] if preview_investor_funded else None
+                ),
+            )
+            event = _save_sale_cash_event(
+                company=company, branch=branch, actor=locked_actor, account=account,
+                amount=initial_receipt_amount, effective_at=sold_at,
+                accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
+                event_type=AccountingEvent.EventType.VEHICLE_SALE_RECEIPT,
+                description=f"Vehicle Sale receipt: {sale.buyer_name}",
+                source_reference=initial_receipt_reference,
+                source_field="vehicle_sale_receipt", source=receipt,
+            )
+            record_event(
+                action="vehicle.sale.receipt", actor=locked_actor, subject=locked_actor,
+                company=company, branch=branch, resource=sale,
+                metadata={
+                    "sale_id": str(sale.pk), "receipt_id": str(receipt.pk),
+                    "accounting_event_id": str(event.pk), "amount": format(initial_receipt_amount, ".2f"),
+                },
+            )
         return DomainMutationResult(201, _sale_data(sale))
 
-    return execute_domain_mutation(
-        actor=actor, company_id=company_id, method="POST", path=path, key=key,
-        body=body, action="vehicle.sale.create",
-        module_codes=(CompanyModuleCode.VEHICLE_MANAGEMENT,),
-        idempotency_model=VehicleIdempotencyRecord, operation=operation,
-        branch_id=branch_id,
-    )
+    try:
+        return execute_domain_mutation(
+            actor=actor, company_id=company_id, method="POST", path=path, key=key,
+            body=body, action="vehicle.sale.create",
+            module_codes=tuple(modules),
+            idempotency_model=VehicleIdempotencyRecord, operation=operation,
+            branch_id=branch_id,
+        )
+    except IntegrityError as exc:
+        constraint = getattr(getattr(getattr(exc, "__cause__", None), "diag", None), "constraint_name", None)
+        if constraint == "vehicle_sale_receipt_ref_uq":
+            raise DomainConflict(
+                "This Buyer Receipt reference already exists for this Company account.",
+                code="VEHICLE_SALE_RECEIPT_REFERENCE_DUPLICATE",
+            ) from exc
+        raise
 
 
 def _save_sale_cash_event(*, company, branch, actor, account, amount, effective_at,

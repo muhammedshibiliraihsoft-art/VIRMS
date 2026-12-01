@@ -1213,7 +1213,7 @@ def list_investors(*, actor, company_id):
     company, _, _ = read_scope(
         actor=actor, company_id=company_id, action="investment.profile.read"
     )
-    return Investor.objects.filter(tenant=company, is_active=True).order_by("name", "id")
+    return Investor.objects.filter(tenant=company, is_active=True).order_by("-created_at", "-id")
 
 
 def get_investor(*, actor, company_id, investor_id):
@@ -1414,7 +1414,7 @@ def list_interim_payments(
         tenant=company, investor=investor, period_month=period_month,
     ).select_related("branch", "account")
     queryset = _filter_branch_records(queryset, scope=scope, branch_id=branch_id)
-    return queryset.order_by("effective_at", "id")
+    return queryset.order_by("-effective_at", "-id")
 
 
 def create_interim_payment(
@@ -2161,7 +2161,7 @@ def list_fund_credits(*, actor, company_id, investor_id=None, branch_id=None):
     if investor_id is not None:
         queryset = queryset.filter(current_investor_id=investor_id)
     queryset = _filter_branch_records(queryset, scope=scope, branch_id=branch_id)
-    return queryset.order_by("effective_at", "id")
+    return queryset.order_by("-effective_at", "-id")
 
 
 def correct_fund_credit_investor(
@@ -2397,7 +2397,7 @@ def list_principal_returns(*, actor, company_id, investor_id=None, branch_id=Non
     if investor_id is not None:
         queryset = queryset.filter(investor_id=investor_id)
     queryset = _filter_branch_records(queryset, scope=scope, branch_id=branch_id)
-    return queryset.order_by("effective_at", "id").prefetch_related("allocations")
+    return queryset.order_by("-effective_at", "-id").prefetch_related("allocations")
 
 
 def create_principal_return(

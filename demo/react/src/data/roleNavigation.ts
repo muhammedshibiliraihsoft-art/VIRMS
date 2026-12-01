@@ -20,7 +20,8 @@ const ROLE_NAVIGATION: Record<BusinessRole, RoleNavigationPolicy> = {
   accountant: {
     dashboard: ['Dashboard'],
     vehicles: ['Stock / Investor', 'Sold Vehicles', 'Customer Vehicles'],
-    'garage-operations': ['Garage Jobs'],
+    'garage-operations': ['Garage Jobs', 'Labour'],
+    inventory: ['Inventory'],
     'investment-management': [
       'Investor Fund',
       'Vehicle Sales',
@@ -52,7 +53,8 @@ const ROLE_NAVIGATION: Record<BusinessRole, RoleNavigationPolicy> = {
   owner: {
     dashboard: ['Dashboard'],
     vehicles: ['Stock / Investor', 'Sold Vehicles', 'Customer Vehicles'],
-    'garage-operations': ['Garage Jobs'],
+    'garage-operations': ['Garage Jobs', 'Labour'],
+    inventory: ['Inventory'],
     'investment-management': [
       'Investor Fund',
       'Vehicle Sales',
@@ -114,20 +116,27 @@ export function getRoleNavigation(
   );
   if (!roles.length) {
     if (!(branchScopedRoles ?? []).includes('accountant')) return [];
+    const groups: NavGroup[] = [];
+    const inventoryGroup = navigationRegistry.find((group) => group.id === 'inventory');
+    if (inventoryGroup) {
+      groups.push({ ...inventoryGroup, children: inventoryGroup.children.map((child) => ({ ...child })) });
+    }
     const accountingGroup = navigationRegistry.find((group) => group.id === 'company-accounting');
-    if (!accountingGroup) return [];
-    const accountingRoutes = new Set([
-      'Company Income',
-      'Company Expenses',
-      'Transactions',
-      'Audit & Corrections',
-    ]);
-    const children = accountingGroup.children
-      .filter((child) => accountingRoutes.has(child.routeKey))
-      .map((child) => ({ ...child }));
-    return children.length
-      ? [{ ...accountingGroup, primaryRouteKey: children[0].routeKey, children }]
-      : [];
+    if (accountingGroup) {
+      const accountingRoutes = new Set([
+        'Company Income',
+        'Company Expenses',
+        'Transactions',
+        'Audit & Corrections',
+      ]);
+      const children = accountingGroup.children
+        .filter((child) => accountingRoutes.has(child.routeKey))
+        .map((child) => ({ ...child }));
+      if (children.length) {
+        groups.push({ ...accountingGroup, primaryRouteKey: children[0].routeKey, children });
+      }
+    }
+    return groups;
   }
 
   const allowedRoutesByGroup = new Map<string, Set<string>>();

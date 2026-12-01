@@ -20,6 +20,7 @@ describe('role-based navigation presentation', () => {
   it('marks wired Accounting, Phase 5 and Garage workspace routes as backend', () => {
     const backendRoutes = new Set([
       'Garage Jobs',
+      'Labour',
       'Garage Revenue',
       'Customer Vehicles',
       'Stock / Investor',
@@ -38,10 +39,13 @@ describe('role-based navigation presentation', () => {
       'Transactions',
       'Audit & Corrections',
       'Garages / Branches',
+      'Inventory',
     ]);
 
     for (const group of navigationRegistry) {
-      expect(group.dataSourceStatus).toBe(group.id === 'vehicles' ? 'backend' : 'demo');
+      expect(group.dataSourceStatus).toBe(
+        group.id === 'vehicles' || group.id === 'inventory' ? 'backend' : 'demo'
+      );
       for (const child of group.children) {
         expect(getRouteDataSourceStatus(child.routeKey)).toBe(
           backendRoutes.has(child.routeKey) ? 'backend' : 'demo'
@@ -102,16 +106,18 @@ describe('role-based navigation presentation', () => {
     expect(canPresentBusinessWriteActions(undefined)).toBe(false);
   });
 
-  it('shows V2 Accountant operations while keeping unsupported inventory and platform/demo settings out', () => {
+  it('shows V2 Accountant operations including built-in Inventory while keeping platform/demo settings out', () => {
     expect(groupIds(['accountant'])).toEqual([
       'dashboard',
       'vehicles',
       'garage-operations',
+      'inventory',
       'investment-management',
       'company-accounting',
       'reports',
       'settings',
     ]);
+    expect(routeKeys(['accountant'])).toContain('Inventory');
     expect(routeKeys(['accountant'])).toContain('Sale Corrections & Refunds');
     expect(routeKeys(['accountant'])).toContain('Owner Distribution');
     expect(routeKeys(['accountant'])).toContain('Appearance & Theme');
@@ -123,16 +129,18 @@ describe('role-based navigation presentation', () => {
     expect(routeKeys(['accountant'])).not.toContain('Demo Data');
   });
 
-  it('limits Owner navigation to V2 Company-wide read and audit areas', () => {
+  it('limits Owner navigation to V2 Company-wide read, audit, and built-in Inventory areas', () => {
     expect(groupIds(['owner'])).toEqual([
       'dashboard',
       'vehicles',
       'garage-operations',
+      'inventory',
       'investment-management',
       'company-accounting',
       'reports',
       'settings',
     ]);
+    expect(routeKeys(['owner'])).toContain('Inventory');
     expect(routeKeys(['owner'])).toContain('Company Result');
     expect(routeKeys(['owner'])).toContain('Owner Distribution');
     expect(routeKeys(['owner'])).toContain('Audit & Corrections');
@@ -164,7 +172,9 @@ describe('role-based navigation presentation', () => {
   });
 
   it('unions Company-wide roles and ignores unknown/global roles', () => {
-    expect(groupIds(['owner', 'accountant'])).not.toContain('inventory');
+    expect(groupIds(['owner', 'accountant'])).toContain('inventory');
+    expect(groupIds(['investor'])).not.toContain('inventory');
+    expect(groupIds(['media'])).not.toContain('inventory');
     expect(groupIds(['back_office'])).toEqual([]);
     expect(groupIds(['future_role'])).toEqual([]);
     expect(groupIds(undefined)).toEqual([]);
@@ -176,6 +186,7 @@ describe('role-based navigation presentation', () => {
       'Overview',
       'Vehicles',
       'Garage Jobs',
+      'Inventory',
       'Investor Fund',
       'Accounting',
       'Reports',
@@ -215,13 +226,16 @@ describe('role-based navigation presentation', () => {
     expect(isInvestorOnlyRole(['owner', 'investor'])).toBe(false);
   });
 
-  it('blocks direct UI route selection for unsupported Inventory routes', () => {
+  it('exposes Inventory to Owner/Accountant and hides legacy demo Inventory sub-routes', () => {
     for (const role of ['accountant', 'owner']) {
       const navigation = getRoleNavigation([role]);
-      for (const route of ['Inventory', 'Items & Purchases', 'Stock Issues', 'Stock Reports', 'Product Margin']) {
+      expect(isRoleRouteVisible(navigation, 'Inventory'), `${role} should see Inventory`).toBe(true);
+      for (const route of ['Items & Purchases', 'Stock Issues', 'Stock Reports', 'Product Margin']) {
         expect(isRoleRouteVisible(navigation, route), `${role} should not see ${route}`).toBe(false);
       }
     }
+    expect(isRoleRouteVisible(getRoleNavigation(['investor']), 'Inventory')).toBe(false);
+    expect(isRoleRouteVisible(getRoleNavigation(['media']), 'Inventory')).toBe(false);
   });
 
   it('returns filtered copies and leaves the shared navigation registry unchanged', () => {

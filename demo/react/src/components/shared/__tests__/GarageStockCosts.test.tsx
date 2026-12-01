@@ -28,9 +28,9 @@ describe('Stock job costs', () => {
     renderView();
     fireEvent.click(screen.getByRole('button', { name: 'Add vehicle cost' }));
     fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '100' } });
-    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Repair' } });
+    fireEvent.change(screen.getByLabelText('Description (optional)'), { target: { value: 'Repair' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Investor required');
-    expect(screen.getByLabelText('Description')).toHaveValue('Repair');
+    expect(screen.getByLabelText('Description (optional)')).toHaveValue('Repair');
   });
 });

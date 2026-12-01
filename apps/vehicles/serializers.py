@@ -134,7 +134,9 @@ class VehicleExpenseWriteSerializer(serializers.Serializer):
     amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True, default=None
     )
-    description = serializers.CharField(max_length=500, trim_whitespace=True)
+    description = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True
+    )
     inventory_product_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     inventory_quantity = serializers.DecimalField(
         max_digits=12, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True, default=None
@@ -162,8 +164,6 @@ class VehicleExpenseWriteSerializer(serializers.Serializer):
     effective_at = serializers.DateTimeField(required=False)
 
     def validate(self, attrs):
-        if not attrs.get("description", "").strip():
-            raise serializers.ValidationError({"description": "A description is required."})
         if attrs.get("inventory_product_id") is not None:
             if attrs.get("inventory_quantity") is None:
                 raise serializers.ValidationError(
@@ -229,12 +229,27 @@ class VehicleSaleWriteSerializer(serializers.Serializer):
     buyer_name = serializers.CharField(max_length=160, trim_whitespace=True)
     buyer_phone = serializers.CharField(max_length=40, trim_whitespace=True)
     sold_at = serializers.DateTimeField(required=False)
+    initial_receipt_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00")
+    )
+    initial_receipt_account_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    initial_receipt_reference = serializers.CharField(
+        max_length=200, required=False, allow_blank=True, default="", trim_whitespace=True
+    )
 
     def validate(self, attrs):
         if not attrs.get("buyer_name", "").strip():
             raise serializers.ValidationError({"buyer_name": "Buyer name is required."})
         if not attrs.get("buyer_phone", "").strip():
             raise serializers.ValidationError({"buyer_phone": "Buyer phone is required."})
+        initial_amount = attrs.get("initial_receipt_amount") or Decimal("0.00")
+        if initial_amount > 0:
+            if initial_amount > attrs["sale_price"]:
+                raise serializers.ValidationError({"initial_receipt_amount": "Initial receipt cannot exceed the Sale price."})
+            if not attrs.get("initial_receipt_account_id"):
+                raise serializers.ValidationError({"initial_receipt_account_id": "Cash/Bank account is required when recording a payment at sale."})
+            if not (attrs.get("initial_receipt_reference") or "").strip():
+                raise serializers.ValidationError({"initial_receipt_reference": "A bank transaction ID or cash voucher number is required."})
         return attrs
 
 

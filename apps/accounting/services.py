@@ -235,7 +235,7 @@ def _event_row(
         actor=actor,
         module_revision=revision,
         category=category,
-        description=description.strip(),
+        description=(description or "").strip() or (category.label if category else event_type.replace("_", " ").title()),
         source_reference=source_reference.strip(),
     )
 
@@ -820,8 +820,8 @@ def create_income_or_expense(
         branch = _get_branch(scope.company, branch_id, allow_company_wide=True)
         scope.validate_write_branch(branch.pk if branch else None, allow_company_wide=True)
         category = _get_category(scope.company, category_id, kind)
-        if not description.strip() or not source_reference.strip():
-            raise ValidationError("Description and source reference are required.")
+        if not source_reference.strip():
+            raise ValidationError("Source reference is required.")
         event = _event_row(
             tenant=scope.company,
             branch=branch,

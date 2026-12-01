@@ -16,11 +16,13 @@ import { VehicleStatus } from '../types';
 import { useCanPresentBusinessWriteActions } from '../auth/RolePresentationContext';
 import { useAuth } from '../auth/AuthContext';
 import { queryKeys } from '../api/queryKeys';
-import { phase5Api, VehicleRegisterRow } from '../api/phase5Api';
+import { phase5Api, SalePaymentStatus, VehicleRegisterRow } from '../api/phase5Api';
 import { authApi } from '../api/authApi';
 import { garageApi } from '../api/garageApi';
 import { hasCompanyBranchReadRole, useCompanyModuleStates } from '../api/queries';
 import { PageKpiItem, PageKpiRow } from './shared/PageKpiRow';
+import { EntityViewToggle, EntityViewMode } from './shared/EntityViewToggle';
+import { LockedTableShell, LOCKED_TABLE_THEAD_CLASS, LOCKED_TABLE_TBODY_CLASS, ENTITY_CARD_GRID_CLASS } from './shared/LockedTableShell';
 
 export type VehiclePageMode = 'all' | 'stock-investor' | 'customer';
 
@@ -65,6 +67,17 @@ function mapRegisterRow(row: VehicleRegisterRow): VehicleRegisterCard {
   };
 }
 
+function salePaymentBadge(status?: SalePaymentStatus | null) {
+  if (!status) return null;
+  const styles: Record<SalePaymentStatus, { label: string; cls: string }> = {
+    PAID: { label: 'Fully Paid', cls: 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' },
+    PARTIAL: { label: 'Partially Paid', cls: 'border border-orange-200 bg-orange-50 text-orange-700 dark:border-orange-900 dark:bg-orange-950/40 dark:text-orange-300' },
+    UNPAID: { label: 'Unpaid', cls: 'border border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300' },
+  };
+  const cfg = styles[status];
+  return <span className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${cfg.cls}`}>{cfg.label}</span>;
+}
+
 function formatApiMoney(value: string | null): string {
   if (value === null) return 'Unavailable';
   const match = /^(-?)(\d+)\.(\d{2})$/.exec(value);
@@ -92,6 +105,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
     return 'All';
   });
   const [statusFilter, setStatusFilter] = useState<string>('All');
+  const [viewMode, setViewMode] = useState<EntityViewMode>('cards');
 
   // Sync type filter when incoming mode changes
   useEffect(() => {
@@ -323,39 +337,29 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   }, [mode]);
 
   return (
-    <div className="flex flex-col gap-3.5 sm:gap-4 animate-in fade-in duration-150">
+    <div className="flex flex-col gap-2.5 sm:gap-3 animate-in fade-in duration-150">
       {/* 1. Header & Top Control Bar */}
       {mode === 'customer' ? (
-        <div className="flex flex-col gap-3 border-b border-[#f2ebe5] pb-3 dark:border-zinc-800 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <h1 className="text-xl font-extrabold tracking-tight text-gray-950 dark:text-white sm:text-2xl">
-              {pageMeta.title}
-            </h1>
-            <p className="mt-1 text-xs font-medium text-gray-500 dark:text-gray-400">
-              {pageMeta.subtitle}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className={`rounded-full border px-2 py-1 text-[10px] font-bold ${vehicleModuleOn ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300' : 'border-gray-200 bg-gray-50 text-gray-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400'}`}>
-              Vehicles: {moduleQuery.isSuccess ? (vehicleModuleOn ? 'ON' : 'OFF') : '…'}
-            </span>
-            <span className={`rounded-full border px-2 py-1 text-[10px] font-bold ${garageModuleOn ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300' : 'border-gray-200 bg-gray-50 text-gray-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400'}`}>
-              Garage: {moduleQuery.isSuccess ? (garageModuleOn ? 'ON' : 'OFF') : '…'}
-            </span>
-          </div>
+        <div className="border-b border-[#f2ebe5] pb-2 dark:border-zinc-800">
+          <h1 className="text-lg font-extrabold tracking-tight text-gray-950 dark:text-white sm:text-xl">
+            {pageMeta.title}
+          </h1>
+          <p className="mt-0.5 text-[11px] font-medium text-gray-500 dark:text-gray-400">
+            {pageMeta.subtitle}
+          </p>
         </div>
       ) : (
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pt-0.5 pb-0.5">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pb-2 border-b border-[#f2ebe5] dark:border-zinc-800">
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="text-xl sm:text-2xl font-extrabold text-gray-950 dark:text-white tracking-tight">
+              <h1 className="text-lg sm:text-xl font-extrabold text-gray-950 dark:text-white tracking-tight">
                 {pageMeta.title}
               </h1>
               <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full bg-[var(--theme-primary-soft)] text-[var(--theme-primary)] text-[10px] font-bold border border-[var(--theme-primary-border)]">
                 {pageMeta.badge}
               </span>
             </div>
-            <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5 font-medium">
+            <p className="text-[11px] text-gray-500 dark:text-gray-400 mt-0.5 font-medium">
               {pageMeta.subtitle}
             </p>
           </div>
@@ -404,6 +408,9 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
               />
             </div>
 
+            {/* View Mode Toggle */}
+            <EntityViewToggle value={viewMode} onChange={setViewMode} />
+
             {/* + Register Vehicle */}
             {canPresentWriteActions && <button
               onClick={handleOpenRegister}
@@ -420,14 +427,17 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
       <PageKpiRow items={pageKpis} status={kpiStatus} />
 
       {registerSuccess && (
-        <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/40 dark:text-emerald-200 flex items-center justify-between gap-2">
-          <span>{registerSuccess}</span>
-          <button type="button" onClick={() => setRegisterSuccess(null)} className="text-emerald-700 hover:text-emerald-900 cursor-pointer"><X className="w-3.5 h-3.5" /></button>
+        <div
+          role="status"
+          className="fixed right-4 top-4 z-50 flex max-w-xs items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50/95 px-3 py-2 text-[11px] font-semibold text-emerald-800 shadow-lg backdrop-blur-sm dark:border-emerald-800 dark:bg-emerald-950/90 dark:text-emerald-200"
+        >
+          <span className="min-w-0 flex-1 leading-snug">{registerSuccess}</span>
+          <button type="button" onClick={() => setRegisterSuccess(null)} aria-label="Dismiss notification" className="shrink-0 text-emerald-700 hover:text-emerald-950 dark:text-emerald-300 cursor-pointer"><X className="w-3.5 h-3.5" /></button>
         </div>
       )}
 
       {mode === 'customer' && (
-        <div className="flex flex-col gap-2 rounded-2xl border border-[#eee6de] bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900 sm:flex-row sm:items-center sm:justify-between sm:p-4">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex flex-1 flex-wrap items-center gap-2">
             <label className="relative min-w-[190px] flex-1 sm:max-w-xs">
               <span className="sr-only">Search vehicles</span>
@@ -441,16 +451,19 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
               />
             </label>
           </div>
-          {canPresentWriteActions && (
-            <button
-              type="button"
-              onClick={handleOpenRegister}
-              disabled={!canRead || !vehicleModuleOn || !garageModuleOn}
-              className="inline-flex h-9 items-center justify-center gap-1 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
-            >
-              <Plus className="h-3.5 w-3.5" /> Register Vehicle
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <EntityViewToggle value={viewMode} onChange={setViewMode} />
+            {canPresentWriteActions && (
+              <button
+                type="button"
+                onClick={handleOpenRegister}
+                disabled={!canRead || !vehicleModuleOn || !garageModuleOn}
+                className="inline-flex h-9 items-center justify-center gap-1 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" /> Register Vehicle
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -472,91 +485,173 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
               {registerQuery.isError && <button type="button" onClick={() => void registerQuery.refetch()} className="mt-2 font-bold text-[var(--theme-primary)] hover:underline">Retry</button>}
             </div>
           ) : displayedVehicles.length > 0 ? (
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-2 sm:gap-2.5">
-              {displayedVehicles.map((veh) => {
-                return (
-                  <div
-                    key={veh.id}
-                    className="bg-[var(--theme-card-bg)] dark:bg-zinc-800/70 border border-[var(--theme-card-border)] dark:border-zinc-700/60 rounded-[18px] p-2.5 sm:p-3 flex flex-col justify-between shadow-2xs hover:shadow-sm hover:border-[var(--theme-primary-border)] dark:hover:border-zinc-600 transition-all duration-200 group"
-                  >
-                    {/* Compact Top Visual Area (~50% height: h-16 sm:h-20) */}
-                    <div className="h-16 sm:h-20 rounded-xl bg-gradient-to-br from-[var(--theme-primary-soft)] via-transparent to-[var(--theme-primary-subtle)] dark:from-zinc-800 dark:to-zinc-800/60 border border-[var(--theme-primary-border)] dark:border-zinc-700/50 p-2 flex flex-col justify-between relative overflow-hidden mb-2">
-                      {/* Top Row: Type Pill Badge + Garage Location */}
-                      <div className="flex items-center justify-between z-10 gap-1">
-                        <span className="px-1.5 py-0.5 rounded-full bg-black/85 text-white dark:bg-white dark:text-black text-[8px] sm:text-[9px] font-bold shadow-2xs shrink-0 whitespace-nowrap">
-                          {veh.type === 'Stock / Investor' ? 'Stock' : veh.type}
-                        </span>
-
-                        <div className="flex items-center gap-0.5 text-[8px] sm:text-[9px] font-semibold text-gray-600 dark:text-gray-400 bg-white/80 dark:bg-zinc-900/70 backdrop-blur-xs px-1.5 py-0.5 rounded-full border border-gray-200/50 dark:border-zinc-700/60 truncate max-w-[100px]">
-                          <MapPin className="w-2 h-2 text-gray-400 shrink-0" />
-                          <span className="truncate">{veh.branchName}</span>
-                        </div>
-                      </div>
-
-                      {/* Center Decorative Visual Area (Compact Monogram Symbol) */}
-                      <div className="my-auto flex items-center justify-center z-10">
-                        <div className="w-7 h-7 sm:w-8 sm:h-8 rounded-xl bg-white/85 dark:bg-zinc-800/85 border border-white/60 dark:border-zinc-700 shadow-2xs flex items-center justify-center text-gray-800 dark:text-gray-200 group-hover:scale-105 transition-transform duration-200">
-                          <Car className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[var(--theme-primary)]" />
-                        </div>
-                      </div>
-
-                      {/* Bottom Visual Subtle Shimmer Accent */}
-                      <div className="flex items-center justify-between z-10 text-[8px] font-semibold text-gray-400 dark:text-gray-500">
-                        <span className="uppercase tracking-wider">VIRMS</span>
-                        <span>#{veh.id}</span>
-                      </div>
-
-                      {/* Ambient background glow */}
-                      <div className="absolute -right-3 -bottom-3 w-16 h-16 rounded-full bg-[var(--theme-primary-soft)] blur-lg pointer-events-none" />
-                    </div>
-
-                    {/* Card Body: Identification & Owner */}
-                    <div>
-                      <div className="flex items-baseline justify-between gap-1 mb-0.5">
-                        <h2 className="text-xs sm:text-sm font-extrabold text-gray-950 dark:text-white tracking-tight truncate">
-                          {veh.number}
-                        </h2>
-                        {getStatusBadge(veh.status)}
-                      </div>
-
-                      <p className="text-[11px] font-semibold text-gray-700 dark:text-gray-300 truncate mb-1.5">
-                        {veh.model}
-                      </p>
-
-                      <div className="flex items-center gap-1 text-[10px] text-gray-500 dark:text-gray-400 py-0.5 border-t border-gray-100 dark:border-zinc-750">
-                        <User className="w-2.5 h-2.5 text-gray-400 shrink-0" />
-                        <span className="truncate">{veh.person}</span>
-                        <span className="text-[9px] opacity-60">·</span>
-                        <span className="text-[9px] opacity-75 shrink-0">
-                          {veh.personLabel}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Card Footer: Financial Total Cost & Action Link */}
-                    <div className="pt-1.5 mt-1 border-t border-gray-100 dark:border-zinc-750 flex items-center justify-between">
-                      <div>
-                        <div className="text-[8px] font-semibold text-gray-400 dark:text-gray-500 uppercase tracking-wider">
-                          Total Cost
-                        </div>
-                        <div className="text-xs sm:text-sm font-extrabold text-gray-950 dark:text-white">
-                          {veh.financialAvailable ? formatApiMoney(veh.totalCost) : 'Unavailable'}
-                        </div>
-                      </div>
-
+            viewMode === 'cards' ? (
+              <div className={ENTITY_CARD_GRID_CLASS}>
+                {displayedVehicles.map((veh) => {
+                  return (
+                    <div
+                      key={veh.id}
+                      className="flex flex-col rounded-lg border border-[#e5ddd4] bg-white p-2 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700 group"
+                    >
+                      {/* Top 4:3 Media / Image Placeholder */}
                       <button
+                        type="button"
                         onClick={() => handleOpenDetail(veh.source)}
-                        title="View details"
-                        className="flex items-center gap-0.5 text-[10px] font-bold text-gray-600 hover:text-black dark:text-gray-400 dark:hover:text-white px-1.5 py-0.5 rounded-lg hover:bg-gray-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+                        className="flex flex-1 flex-col text-left cursor-pointer"
                       >
-                        <span>Details</span>
-                        <ExternalLink className="w-2.5 h-2.5" />
+                        <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-md border border-dashed border-[#dfd4c8] bg-[#faf7f4] text-gray-300 transition group-hover:border-[#cbbcae] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-600">
+                          <span className="absolute left-2 top-2 rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-bold text-gray-800 shadow-xs dark:bg-zinc-900/95 dark:text-gray-100">
+                            {veh.type === 'Stock / Investor' ? 'Stock' : veh.type}
+                          </span>
+                          <span className="absolute right-2 top-2 inline-flex max-w-[110px] items-center gap-0.5 rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-semibold text-gray-600 shadow-xs dark:bg-zinc-900/95 dark:text-gray-300">
+                            <MapPin className="h-2.5 w-2.5 shrink-0 text-gray-400" />
+                            <span className="truncate">{veh.branchName}</span>
+                          </span>
+                          <Car className="h-7 w-7 text-gray-300 transition-transform duration-200 group-hover:scale-105 dark:text-zinc-600" />
+                        </div>
+
+                        {/* Primary Title + Status */}
+                        <div className="mt-2 flex items-baseline justify-between gap-1.5 px-0.5">
+                          <h2 className="truncate text-xs font-extrabold tracking-tight text-gray-950 dark:text-white">
+                            {veh.number}
+                          </h2>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {veh.status === 'Sold' && salePaymentBadge(veh.source.sale_payment_status)}
+                            {getStatusBadge(veh.status)}
+                          </div>
+                        </div>
+
+                        {/* Model & Source Subtitle */}
+                        <div className="mt-0.5 truncate px-0.5 text-[11px] font-semibold text-gray-700 dark:text-gray-300">
+                          {veh.model}
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-1 px-0.5 text-[10px] text-gray-500 dark:text-gray-400">
+                          <User className="h-2.5 w-2.5 shrink-0 text-gray-400" />
+                          <span className="truncate">{veh.person}</span>
+                          <span className="opacity-60">·</span>
+                          <span className="shrink-0 opacity-75">{veh.personLabel}</span>
+                        </div>
                       </button>
+
+                      {/* Bottom Action / Total Cost Row */}
+                      <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-[#f0eae4] pt-2 px-0.5 dark:border-zinc-800">
+                        <div>
+                          <div className="text-[8px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">
+                            Total Cost
+                          </div>
+                          <div className="text-xs font-extrabold tabular-nums text-gray-950 dark:text-white">
+                            {veh.financialAvailable ? formatApiMoney(veh.totalCost) : 'Unavailable'}
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleOpenDetail(veh.source)}
+                          title="View details"
+                          className="flex items-center gap-0.5 rounded-lg border border-[#e2d8ce] px-2 py-1 text-[10px] font-bold text-gray-700 transition hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
+                        >
+                          <span>Details</span>
+                          <ExternalLink className="h-2.5 w-2.5" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                );
-              })}
-            </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <LockedTableShell>
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead className={LOCKED_TABLE_THEAD_CLASS}>
+                    <tr>
+                      <th className="px-3.5 py-2">Vehicle</th>
+                      <th className="px-3 py-2">Type / Status</th>
+                      <th className="px-3 py-2">Branch / Source</th>
+                      <th className="px-3 py-2 text-right">Purchase</th>
+                      <th className="px-3 py-2 text-right">Total Cost</th>
+                      <th className="px-3 py-2 text-right">Customer</th>
+                      <th className="px-3.5 py-2 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className={LOCKED_TABLE_TBODY_CLASS}>
+                    {displayedVehicles.map((veh) => (
+                      <tr key={veh.id} className="hover:bg-[var(--theme-primary-subtle)]">
+                        <td className="px-3.5 py-2">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDetail(veh.source)}
+                            className="flex items-center gap-2.5 text-left cursor-pointer"
+                          >
+                            <div
+                              aria-hidden="true"
+                              className="flex h-9 w-12 shrink-0 items-center justify-center rounded-md border border-dashed border-[#dfd4c8] bg-[#faf7f4] text-gray-300 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-600"
+                            >
+                              <Car className="h-3.5 w-3.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <h2 className="truncate text-xs font-extrabold tracking-tight text-gray-950 dark:text-white">
+                                {veh.number}
+                              </h2>
+                              <div className="truncate text-[11px] font-medium text-gray-600 dark:text-gray-300">
+                                {veh.model}
+                              </div>
+                            </div>
+                          </button>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2">
+                          <div className="flex items-center gap-1">
+                            <span className="rounded-full border border-[#e2d8ce] bg-[#faf7f4] px-2 py-0.5 text-[9px] font-bold text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-300">
+                              {veh.type === 'Stock / Investor' ? 'Stock' : veh.type}
+                            </span>
+                            {getStatusBadge(veh.status)}
+                            {veh.status === 'Sold' && salePaymentBadge(veh.source.sale_payment_status)}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 text-[11px] text-gray-600 dark:text-gray-300">
+                          <div className="inline-flex items-center gap-1">
+                            <MapPin className="h-2.5 w-2.5 text-gray-400" />
+                            <span>{veh.branchName}</span>
+                          </div>
+                          <div className="mt-0.5 text-[10px] text-gray-500">
+                            {veh.personLabel}: {veh.person}
+                            {veh.source.customer_phone ? ` · ${veh.source.customer_phone}` : ''}
+                            {veh.source.customer_job_count > 0 ? ` · ${veh.source.customer_job_count} jobs` : ''}
+                          </div>
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right font-semibold tabular-nums text-gray-800 dark:text-gray-200">
+                          {veh.source.purchase_cost !== null ? formatApiMoney(veh.source.purchase_cost) : '—'}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right font-extrabold tabular-nums text-gray-950 dark:text-white">
+                          {veh.financialAvailable ? formatApiMoney(veh.totalCost) : 'Unavailable'}
+                        </td>
+                        <td className="whitespace-nowrap px-3 py-2 text-right text-[11px] tabular-nums">
+                          {veh.source.customer_charge_total !== null || veh.source.customer_outstanding_total !== null ? (
+                            <div>
+                              {veh.source.customer_charge_total !== null && (
+                                <div className="font-semibold text-gray-800 dark:text-gray-200">Charge {formatApiMoney(veh.source.customer_charge_total)}</div>
+                              )}
+                              {veh.source.customer_outstanding_total !== null && (
+                                <div className="text-[10px] font-bold text-[var(--theme-primary)]">Due {formatApiMoney(veh.source.customer_outstanding_total)}</div>
+                              )}
+                            </div>
+                          ) : '—'}
+                        </td>
+                        <td className="whitespace-nowrap px-3.5 py-2 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDetail(veh.source)}
+                            title="View details"
+                            className="inline-flex items-center gap-0.5 rounded-md border border-[#e2d8ce] px-2.5 py-1 text-[10px] font-bold text-gray-700 transition hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
+                          >
+                            <span>Details</span>
+                            <ExternalLink className="h-2.5 w-2.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </LockedTableShell>
+            )
           ) : (
             /* Friendly Empty State */
             <div className="bg-[var(--theme-card-bg)] dark:bg-zinc-800/70 border border-[var(--theme-card-border)] dark:border-zinc-700/60 rounded-[18px] p-8 text-center flex flex-col items-center justify-center gap-2">

@@ -33,6 +33,7 @@ export interface TopBarProps {
   navigationGroups: NavGroup[];
   branchContexts?: BranchSummary[];
   branchesTruncated?: boolean;
+  dataSourceBadge?: React.ReactNode;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -53,6 +54,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   navigationGroups,
   branchContexts = [],
   branchesTruncated = false,
+  dataSourceBadge,
 }) => {
   const [garageMenuOpen, setGarageMenuOpen] = useState(false);
 
@@ -136,6 +138,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 
       {/* 3. Right: Utility Controls, Theme, Refresh & Garage Filter */}
       <div className="flex items-center gap-1.5 shrink-0">
+        {dataSourceBadge}
         {/* Search Action */}
         <button
           onClick={onOpenSearch}

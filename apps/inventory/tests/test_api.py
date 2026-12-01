@@ -112,7 +112,7 @@ class InventoryApiTests(TransactionTestCase):
             res = self.client.post(self.products_url, payload, format="json")
             self.assertEqual(res.status_code, 400, f"Expected 400 for {field}: {res.content}")
 
-    def test_sku_uniqueness_and_blank_sku_allowed(self):
+    def test_sku_auto_generation_and_custom_uniqueness(self):
         base = {
             "company_id": str(self.company.pk),
             "branch_id": str(self.branch.pk),
@@ -123,10 +123,12 @@ class InventoryApiTests(TransactionTestCase):
             self.products_url, {**base, "name": "Blank A", "sku": ""}, format="json"
         )
         r2 = self.client.post(
-            self.products_url, {**base, "name": "Blank B", "sku": ""}, format="json"
+            self.products_url, {**base, "name": "Blank B"}, format="json"
         )
         self.assertEqual(r1.status_code, 201)
         self.assertEqual(r2.status_code, 201)
+        self.assertEqual(r1.data["sku"], "INV-0001")
+        self.assertEqual(r2.data["sku"], "INV-0002")
 
         r3 = self.client.post(
             self.products_url, {**base, "name": "SKU A", "sku": "UNQ-1"}, format="json"
@@ -135,7 +137,42 @@ class InventoryApiTests(TransactionTestCase):
             self.products_url, {**base, "name": "SKU B", "sku": "UNQ-1"}, format="json"
         )
         self.assertEqual(r3.status_code, 201)
+        self.assertEqual(r3.data["sku"], "UNQ-1")
         self.assertEqual(r4.status_code, 400)
+
+        # Skips past higher existing INV-xxxx SKU
+        r5 = self.client.post(
+            self.products_url, {**base, "name": "SKU 5", "sku": "INV-0005"}, format="json"
+        )
+        r6 = self.client.post(
+            self.products_url, {**base, "name": "Blank C"}, format="json"
+        )
+        self.assertEqual(r5.status_code, 201)
+        self.assertEqual(r6.status_code, 201)
+        self.assertEqual(r6.data["sku"], "INV-0006")
+
+    def test_unit_defaults_and_choices_validation(self):
+        base = {
+            "company_id": str(self.company.pk),
+            "branch_id": str(self.branch.pk),
+            "name": "Engine Oil",
+            "purchase_price": "400.00",
+            "retail_price": "550.00",
+        }
+        default_res = self.client.post(self.products_url, base, format="json")
+        self.assertEqual(default_res.status_code, 201)
+        self.assertEqual(default_res.data["unit"], "pcs")
+
+        valid_res = self.client.post(
+            self.products_url, {**base, "name": "Coolant", "unit": "ltr"}, format="json"
+        )
+        self.assertEqual(valid_res.status_code, 201)
+        self.assertEqual(valid_res.data["unit"], "ltr")
+
+        bad_res = self.client.post(
+            self.products_url, {**base, "name": "Bad Unit", "unit": "gallons"}, format="json"
+        )
+        self.assertEqual(bad_res.status_code, 400)
 
     def test_patch_updates_and_rejects_stock_qty(self):
         created = self.client.post(

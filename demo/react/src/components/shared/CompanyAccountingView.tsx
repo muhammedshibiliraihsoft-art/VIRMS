@@ -23,6 +23,7 @@ import { queryKeys } from '../../api/queryKeys';
 type Action = 'INCOME' | 'EXPENSE' | 'RECEIPT' | 'PAYMENT' | 'OPENING_BALANCE' | 'TRANSFER' | 'CORRECTION' | 'REALLOCATION' | 'ACCOUNT' | 'CATEGORY';
 type DialogState = { mode: 'tools' } | { mode: 'form'; action: Action; eventId?: string; applicationId?: string };
 import { PageKpiRow } from './PageKpiRow';
+import { LockedTableShell, LOCKED_TABLE_THEAD_CLASS, LOCKED_TABLE_TBODY_CLASS } from './LockedTableShell';
 
 const registerKpiLabels: Record<string, string[]> = {
   'Company Income': ['Recognized Income', 'Income Events', 'Actual Receipts'],
@@ -553,41 +554,44 @@ export const CompanyAccountingView: React.FC<{
         </section>
       )}
 
-      <div className="dashboard-card-solid overflow-hidden rounded-[24px]">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#f0e7df] px-5 py-4 dark:border-zinc-800">
-          <div className="flex items-center gap-2">
-            <FileText className="h-4 w-4 text-gray-500" />
-            <h2 className="text-xs font-bold text-gray-900 dark:text-white">{eventType ? `${eventType[0]}${eventType.slice(1).toLowerCase()} register` : 'Accounting event register'}</h2>
+      <LockedTableShell
+        header={
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <FileText className="h-4 w-4 text-gray-500" />
+              <h2 className="text-xs font-bold text-gray-900 dark:text-white">{eventType ? `${eventType[0]}${eventType.slice(1).toLowerCase()} register` : 'Accounting event register'}</h2>
+            </div>
+            <div className="text-xs font-semibold text-gray-500 dark:text-gray-400">{pageLabel} · page {eventPage}</div>
           </div>
-          <div className="text-xs font-semibold text-gray-500 dark:text-gray-400">{pageLabel} · page {eventPage}</div>
-        </div>
+        }
+        footer={
+          <div className="flex items-center justify-end gap-2">
+            <button type="button" disabled={!eventQuery.data?.previous || eventPage <= 1} onClick={() => setEventPage((value) => Math.max(1, value - 1))} className="inline-flex items-center gap-1 rounded-md border border-[#e2d8ce] px-2.5 py-1 text-xs font-bold disabled:opacity-40 dark:border-zinc-700 cursor-pointer"><ChevronLeft className="h-3.5 w-3.5" /> Previous</button>
+            <button type="button" disabled={!eventQuery.data?.next} onClick={() => setEventPage((value) => value + 1)} className="inline-flex items-center gap-1 rounded-md border border-[#e2d8ce] px-2.5 py-1 text-xs font-bold disabled:opacity-40 dark:border-zinc-700 cursor-pointer">Next <ChevronRight className="h-3.5 w-3.5" /></button>
+          </div>
+        }
+      >
         {eventQuery.isPending ? <div role="status" className="p-8 text-center text-xs text-gray-500">Loading Company records…</div>
           : eventQuery.isError ? <div role="alert" className="p-8 text-center text-xs text-red-700 dark:text-red-300">{eventQuery.error instanceof Error ? eventQuery.error.message : 'Accounting records could not be loaded.'}</div>
             : (
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-xs">
-                  <thead><tr className="border-b border-[#f0e7df] bg-gray-50/50 dark:border-zinc-800 dark:bg-zinc-800/30">
-                    {['Effective date', 'Branch', 'Record', 'Description / Reference', 'Amount'].map((heading) => <th key={heading} className="px-4 py-3 text-[10px] font-bold uppercase tracking-wider text-gray-600 dark:text-gray-300">{heading}</th>)}
-                  </tr></thead>
-                  <tbody className="divide-y divide-[#f5ede5] dark:divide-zinc-800/60">
-                    {filteredEvents.length === 0 ? <tr><td colSpan={5} className="py-12 text-center text-xs text-gray-500">No Accounting records in this view.</td></tr> : filteredEvents.map((row) => (
-                      <tr key={row.id} className="cursor-pointer hover:bg-gray-50/70 dark:hover:bg-zinc-800/40" onClick={() => handleRowSelect(row)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') handleRowSelect(row); }} tabIndex={0} aria-label={`Open ${row.event_type} record ${row.source_reference}`}>
-                        <td className="whitespace-nowrap px-4 py-3 text-gray-600 dark:text-gray-300">{displayDate(row.effective_at)}</td>
-                        <td className="px-4 py-3 text-gray-700 dark:text-gray-300">{row.branch_name ?? 'Company-wide'}</td>
-                        <td className="px-4 py-3 font-bold text-gray-900 dark:text-gray-100">{row.event_type.replace('_', ' ')}{row.effect_sign === -1 ? ' · reversal' : ''}</td>
-                        <td className="px-4 py-3"><span className="block font-semibold text-gray-900 dark:text-gray-100">{row.description}</span><span className="text-[10px] text-gray-500">{row.source_reference}{row.category_name ? ` · ${row.category_name}` : ''}</span></td>
-                        <td className={`whitespace-nowrap px-4 py-3 text-right font-mono font-bold ${row.effect_sign === -1 ? 'text-red-600 dark:text-red-400' : 'text-gray-900 dark:text-gray-100'}`}>{row.effect_sign === -1 ? '−' : ''}{formatINR(row.amount)}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+              <table className="w-full border-collapse text-left text-xs">
+                <thead className={LOCKED_TABLE_THEAD_CLASS}><tr>
+                  {['Effective date', 'Branch', 'Record', 'Description / Reference', 'Amount'].map((heading) => <th key={heading} className="px-3.5 py-2">{heading}</th>)}
+                </tr></thead>
+                <tbody className={LOCKED_TABLE_TBODY_CLASS}>
+                  {filteredEvents.length === 0 ? <tr><td colSpan={5} className="py-12 text-center text-xs text-gray-500">No Accounting records in this view.</td></tr> : filteredEvents.map((row) => (
+                    <tr key={row.id} className="cursor-pointer hover:bg-[var(--theme-primary-subtle)]" onClick={() => handleRowSelect(row)} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') handleRowSelect(row); }} tabIndex={0} aria-label={`Open ${row.event_type} record ${row.source_reference}`}>
+                      <td className="whitespace-nowrap px-3.5 py-2.5 text-gray-600 dark:text-gray-300">{displayDate(row.effective_at)}</td>
+                      <td className="px-3.5 py-2.5 text-gray-700 dark:text-gray-300">{row.branch_name ?? 'Company-wide'}</td>
+                      <td className="px-3.5 py-2.5 font-bold text-gray-900 dark:text-gray-100">{row.event_type.replace('_', ' ')}{row.effect_sign === -1 ? ' · reversal' : ''}</td>
+                      <td className="px-3.5 py-2.5"><span className="block font-semibold text-gray-900 dark:text-gray-100">{row.description}</span><span className="text-[10px] text-gray-500">{row.source_reference}{row.category_name ? ` · ${row.category_name}` : ''}</span></td>
+                      <td className={`whitespace-nowrap px-3.5 py-2.5 text-right font-mono font-bold ${row.effect_sign === -1 ? 'text-red-600 dark:text-red-400' : 'text-gray-900 dark:text-gray-100'}`}>{row.effect_sign === -1 ? '−' : ''}{formatINR(row.amount)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             )}
-        <div className="flex items-center justify-end gap-2 border-t border-[#f0e7df] px-4 py-3 dark:border-zinc-800">
-          <button type="button" disabled={!eventQuery.data?.previous || eventPage <= 1} onClick={() => setEventPage((value) => Math.max(1, value - 1))} className="inline-flex items-center gap-1 rounded-full border border-[#e2d8ce] px-3 py-1.5 text-xs font-bold disabled:opacity-40 dark:border-zinc-700"><ChevronLeft className="h-3.5 w-3.5" /> Previous</button>
-          <button type="button" disabled={!eventQuery.data?.next} onClick={() => setEventPage((value) => value + 1)} className="inline-flex items-center gap-1 rounded-full border border-[#e2d8ce] px-3 py-1.5 text-xs font-bold disabled:opacity-40 dark:border-zinc-700">Next <ChevronRight className="h-3.5 w-3.5" /></button>
-        </div>
-      </div>
+      </LockedTableShell>
 
       {dialog?.mode === 'tools' && (
         <ModalFrame title="Accounting tools and event history" onClose={() => { setDialog(null); setSelectedEventId(null); }}>

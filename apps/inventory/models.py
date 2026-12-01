@@ -7,6 +7,18 @@ from django.db.models import Q
 
 from apps.common.models import TimestampedUUIDModel
 
+INVENTORY_UNIT_CHOICES = [
+    ("pcs", "pcs"),
+    ("ltr", "ltr"),
+    ("set", "set"),
+    ("box", "box"),
+    ("kg", "kg"),
+    ("mtr", "mtr"),
+    ("pair", "pair"),
+    ("pack", "pack"),
+]
+INVENTORY_UNIT_CODES = frozenset(code for code, _ in INVENTORY_UNIT_CHOICES)
+
 
 class InventoryProduct(TimestampedUUIDModel):
     """Company-and-branch-scoped inventory catalog item with dual pricing."""
@@ -23,7 +35,9 @@ class InventoryProduct(TimestampedUUIDModel):
     )
     name = models.CharField(max_length=160)
     sku = models.CharField(max_length=64, blank=True, default="")
-    unit = models.CharField(max_length=24, default="pcs")
+    unit = models.CharField(
+        max_length=24, choices=INVENTORY_UNIT_CHOICES, default="pcs"
+    )
     purchase_price = models.DecimalField(max_digits=12, decimal_places=2)
     retail_price = models.DecimalField(max_digits=12, decimal_places=2)
     default_fitting_charge = models.DecimalField(

@@ -99,7 +99,7 @@ describe('Garage customer amounts', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add cost' }));
     expect(screen.getByLabelText('Voucher / bill number')).toBeRequired();
     fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '250' } });
-    fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Paint' } });
+    fireEvent.change(screen.getByLabelText('Description (optional)'), { target: { value: 'Paint' } });
     fireEvent.change(screen.getByLabelText('Voucher / bill number'), { target: { value: 'VCH-7' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(garageApi.customerCost).toHaveBeenCalledWith('company', 'user', 'job', { amount: '250', description: 'Paint', reference: 'VCH-7' }));

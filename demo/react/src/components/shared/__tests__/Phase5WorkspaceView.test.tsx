@@ -599,7 +599,7 @@ describe('Phase 5 Vehicle API workspace', () => {
     await user.click(await screen.findByRole('button', { name: 'Open' }));
     await user.click(await screen.findByRole('button', { name: 'Add expense' }));
     await user.type(screen.getByLabelText('Total vehicle expense *'), '5000');
-    await user.type(screen.getByLabelText('Expense description *'), 'Repair');
+    await user.type(screen.getByLabelText('Expense description (optional)'), 'Repair');
     await user.selectOptions(await screen.findByLabelText(/^Investor/), investor.id);
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalled());
@@ -751,6 +751,7 @@ describe('Phase 5 Vehicle API workspace', () => {
     mocks.phase5Mutation.mockResolvedValue({ id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' });
     renderView('Investor Fund');
 
+    await user.click(await screen.findByRole('tab', { name: /Fund Credits/i }));
     await user.click(await screen.findByRole('button', { name: 'Correct Investor' }));
     expect(screen.getByRole('status')).toHaveTextContent('Accountant review is required');
     await user.selectOptions(screen.getByLabelText('Correct Investor *'), correctedInvestor.id);
