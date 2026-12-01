@@ -545,3 +545,202 @@ class ScopeReviewRegressionTests(ScopeFoundationTests):
         )
         with self.assertRaises(ValidationError):
             assign_branch(actor=self.operator, membership=self.member, branch=branch)
+
+    def test_company_wide_owner_and_accountant_can_create_branch_while_branch_scoped_and_investor_denied(self):
+        from rest_framework.test import APIClient
+
+        from apps.accounts.models import CompanyRoleGrant
+        from apps.tenants.models import Branch, BranchAssignment, TenantMembership
+
+        client = APIClient()
+        url = f"/api/v1/tenants/{self.a.pk}/branches/"
+
+        # Company-wide Accountant -> 201 Created
+        CompanyRoleGrant.objects.create(
+            membership=self.member,
+            role=CompanyRoleGrant.Role.ACCOUNTANT,
+            assigned_by=self.operator,
+        )
+        client.force_authenticate(user=self.user)
+        created = client.post(url, {"name": "Ernakulam Branch"}, format="json")
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.data["name"], "Ernakulam Branch")
+        self.assertTrue(Branch.objects.filter(tenant=self.a, name="Ernakulam Branch").exists())
+
+        # Duplicate branch name in same Company -> 400 ValidationError
+        duplicate = client.post(url, {"name": "Ernakulam Branch"}, format="json")
+        self.assertEqual(duplicate.status_code, 400, duplicate.content)
+
+        # Company-wide Owner -> 201 Created
+        owner = User.objects.create_user(
+            login_id="branch-owner",
+            email="branch-owner@example.invalid",
+            must_change_password=False,
+            account_kind=User.AccountKind.COMPANY,
+        )
+        owner_member = TenantMembership.objects.create(
+            user=owner, tenant=self.a, assigned_by=self.operator,
+        )
+        CompanyRoleGrant.objects.create(
+            membership=owner_member, role=CompanyRoleGrant.Role.OWNER, assigned_by=self.operator,
+        )
+        client.force_authenticate(user=owner)
+        owner_created = client.post(url, {"name": "Calicut Branch"}, format="json")
+        self.assertEqual(owner_created.status_code, 201, owner_created.content)
+
+        # Branch-scoped Accountant -> 403 Forbidden
+        existing_branch = Branch.objects.get(pk=created.data["id"])
+        branch_user = User.objects.create_user(
+            login_id="branch-scoped-ac",
+            email="branch-scoped-ac@example.invalid",
+            must_change_password=False,
+            account_kind=User.AccountKind.COMPANY,
+        )
+        branch_member = TenantMembership.objects.create(
+            user=branch_user, tenant=self.a, assigned_by=self.operator,
+        )
+        CompanyRoleGrant.objects.create(
+            membership=branch_member,
+            role=CompanyRoleGrant.Role.ACCOUNTANT,
+            branch=existing_branch,
+            assigned_by=self.operator,
+        )
+        BranchAssignment.objects.create(
+            membership=branch_member, branch=existing_branch, assigned_by=self.operator,
+        )
+        client.force_authenticate(user=branch_user)
+        self.assertEqual(client.post(url, {"name": "Unauthorized Branch"}, format="json").status_code, 403)
+
+        # Investor -> 403 Forbidden
+        investor = User.objects.create_user(
+            login_id="branch-investor",
+            email="branch-investor@example.invalid",
+            must_change_password=False,
+            account_kind=User.AccountKind.COMPANY,
+        )
+        inv_member = TenantMembership.objects.create(
+            user=investor, tenant=self.a, assigned_by=self.operator,
+        )
+        CompanyRoleGrant.objects.create(
+            membership=inv_member, role=CompanyRoleGrant.Role.INVESTOR, assigned_by=self.operator,
+        )
+        client.force_authenticate(user=investor)
+        self.assertEqual(client.post(url, {"name": "Investor Branch"}, format="json").status_code, 403)
+        self.assertEqual(client.delete(f"{url}{owner_created.data['id']}/").status_code, 403)
+
+        # Branch-scoped Accountant cannot delete -> 403 Forbidden
+        client.force_authenticate(user=branch_user)
+        self.assertEqual(client.delete(f"{url}{owner_created.data['id']}/").status_code, 403)
+
+        # Company-wide Owner cannot delete a branch with branch-scoped grants -> 400
+        client.force_authenticate(user=owner)
+        protected_resp = client.delete(f"{url}{existing_branch.pk}/")
+        self.assertEqual(protected_resp.status_code, 400, protected_resp.content)
+        self.assertTrue(Branch.objects.filter(pk=existing_branch.pk).exists())
+
+        # Company-wide Owner can delete (deactivate) an unused branch -> 204 No Content
+        deleted_resp = client.delete(f"{url}{owner_created.data['id']}/")
+        self.assertEqual(deleted_resp.status_code, 204, deleted_resp.content)
+        self.assertFalse(Branch.objects.filter(pk=owner_created.data["id"], is_active=True).exists())
+
+    def test_company_wide_owner_and_accountant_can_configure_investor_share_agreement(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from rest_framework.test import APIClient
+
+        from apps.accounts.models import CompanyRoleGrant
+        from apps.tenants.commands import set_company_module_state
+        from apps.tenants.models import Branch, BranchAssignment, CompanyModuleCode, CompanyModuleState, TenantMembership
+
+        set_company_module_state(
+            actor=self.operator,
+            company=self.a,
+            module_code=CompanyModuleCode.INVESTMENT,
+            state=CompanyModuleState.State.ENABLED,
+            expected_version=0,
+            reason="enable investment for agreement test",
+        )
+        client = APIClient()
+
+        # Company-wide Accountant -> 201 Created and 200 GET
+        CompanyRoleGrant.objects.create(
+            membership=self.member,
+            role=CompanyRoleGrant.Role.ACCOUNTANT,
+            assigned_by=self.operator,
+        )
+        client.force_authenticate(user=self.user)
+        inv_resp = client.post(
+            f"/api/v1/tenants/{self.a.pk}/investment/investors/",
+            {"name": "Agreement Investor"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="acct-inv-1",
+        )
+        self.assertEqual(inv_resp.status_code, 201, inv_resp.content)
+        agreement_url = f"/api/v1/tenants/{self.a.pk}/investment/investors/{inv_resp.data['id']}/profit-share-agreements/"
+        t1 = timezone.now().isoformat()
+        created = client.post(
+            agreement_url,
+            {"share_percentage": "50.0000", "effective_at": t1},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="acct-agreement-1",
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.data["share_percentage"], "50.0000")
+        listed = client.get(agreement_url)
+        self.assertEqual(listed.status_code, 200, listed.content)
+        self.assertEqual(len(listed.data), 1)
+
+        # Company-wide Owner -> 201 Created
+        owner = User.objects.create_user(
+            login_id="agreement-owner",
+            email="agreement-owner@example.invalid",
+            must_change_password=False,
+            account_kind=User.AccountKind.COMPANY,
+        )
+        owner_member = TenantMembership.objects.create(
+            user=owner, tenant=self.a, assigned_by=self.operator,
+        )
+        CompanyRoleGrant.objects.create(
+            membership=owner_member, role=CompanyRoleGrant.Role.OWNER, assigned_by=self.operator,
+        )
+        client.force_authenticate(user=owner)
+        t2 = (timezone.now() + timedelta(minutes=5)).isoformat()
+        owner_created = client.post(
+            agreement_url,
+            {"share_percentage": "60.0000", "effective_at": t2},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="owner-agreement-1",
+        )
+        self.assertEqual(owner_created.status_code, 201, owner_created.content)
+
+        # Branch-scoped Accountant -> 403 Forbidden
+        branch = Branch.objects.create(tenant=self.a, name="Agreement Branch")
+        branch_user = User.objects.create_user(
+            login_id="agreement-branch-acct",
+            email="agreement-branch-acct@example.invalid",
+            must_change_password=False,
+            account_kind=User.AccountKind.COMPANY,
+        )
+        branch_member = TenantMembership.objects.create(
+            user=branch_user, tenant=self.a, assigned_by=self.operator,
+        )
+        CompanyRoleGrant.objects.create(
+            membership=branch_member,
+            role=CompanyRoleGrant.Role.ACCOUNTANT,
+            branch=branch,
+            assigned_by=self.operator,
+        )
+        BranchAssignment.objects.create(
+            membership=branch_member, branch=branch, assigned_by=self.operator,
+        )
+        client.force_authenticate(user=branch_user)
+        self.assertEqual(client.get(agreement_url).status_code, 403)
+        self.assertEqual(
+            client.post(
+                agreement_url,
+                {"share_percentage": "25.0000", "effective_at": (timezone.now() + timedelta(minutes=10)).isoformat()},
+                format="json",
+                HTTP_IDEMPOTENCY_KEY="branch-agreement-1",
+            ).status_code,
+            403,
+        )

@@ -608,7 +608,12 @@ export interface VehicleRegisterRow extends Phase5Vehicle {
   financial_available: boolean;
   customer_job_count: number;
   customer_contact: string | null;
+  customer_phone: string | null;
   customer_status: 'IN_SERVICE' | 'COMPLETED' | null;
+  customer_cost_total: string | null;
+  customer_charge_total: string | null;
+  customer_received_total: string | null;
+  customer_outstanding_total: string | null;
 }
 
 export interface VehicleRegisterPage extends ApiPage<VehicleRegisterRow> {
@@ -849,10 +854,11 @@ function parseVehicleRegisterRow(value: unknown): VehicleRegisterRow {
       typeof row.financial_available !== 'boolean' ||
       !Number.isSafeInteger(row.customer_job_count) || Number(row.customer_job_count) < 0 ||
       !(row.customer_contact === null || typeof row.customer_contact === 'string') ||
+      !(row.customer_phone === null || typeof row.customer_phone === 'string') ||
       !(row.customer_status === null || ['IN_SERVICE', 'COMPLETED'].includes(String(row.customer_status)))) {
     throw new Error('Invalid Vehicle register projection.');
   }
-  for (const field of ['purchase_cost', 'total_cost']) {
+  for (const field of ['purchase_cost', 'total_cost', 'customer_cost_total', 'customer_charge_total', 'customer_received_total', 'customer_outstanding_total']) {
     if (!(row[field] === null || (typeof row[field] === 'string' && money.test(row[field] as string)))) {
       throw new Error('Invalid Vehicle register amount.');
     }
@@ -1454,6 +1460,26 @@ export async function phase5Mutation<T>(
 }
 
 export const phase5Api = {
+  createVehicle(
+    companyId: string,
+    userId: string,
+    input: { branch_id: string; registration: string; model: string },
+  ) {
+    requireUuid(input.branch_id, 'Branch id');
+    return phase5Mutation(
+      companyId,
+      userId,
+      'vehicle-management',
+      'vehicles/',
+      {
+        branch_id: input.branch_id,
+        registration: input.registration.trim().toUpperCase(),
+        model: input.model.trim(),
+      },
+      'POST',
+      parseVehicle,
+    );
+  },
   vehicleRegister(companyId: string, options: {
     page?: number; branchId?: string; search?: string;
     context?: 'all' | 'stock' | 'customer';
@@ -1733,9 +1759,12 @@ export const phase5Api = {
       parseInvestorProfitPeriodReconciliation,
     );
   },
-  vehicles(companyId: string, options: { page?: number; branchId?: string; search?: string }, signal?: AbortSignal) {
+  vehicles(companyId: string, options: { page?: number; branchId?: string; search?: string; isSold?: boolean }, signal?: AbortSignal) {
     const path = queryPath(apiBase(companyId, 'vehicle-management'), 'vehicles/', {
-      page: options.page, branch_id: options.branchId, search: options.search,
+      page: options.page,
+      branch_id: options.branchId,
+      search: options.search,
+      is_sold: options.isSold === undefined ? undefined : String(options.isSold),
     });
     return requestApi<unknown>(path, { signal }).then((value) => parsePage(value, 'Vehicle list', parseVehicle));
   },
@@ -1907,6 +1936,45 @@ export const phase5Api = {
   paymentAccountPreference(companyId: string, signal?: AbortSignal) {
     return requestApi<{ company_id: string; account_id: string | null; account_label: string | null }>(
       `${apiBase(companyId, 'vehicle-management')}payment-account-preference/`, { signal },
+    );
+  },
+  profitShareAgreements(companyId: string, investorId: string, signal?: AbortSignal) {
+    requireUuid(investorId, 'Investor id');
+    return requestApi<Array<{
+      id: string;
+      company_id: string;
+      investor_id: string;
+      share_percentage: string;
+      effective_at: string;
+      recorded_at: string;
+      actor_id: string;
+    }>>(
+      `${apiBase(companyId, 'investment')}investors/${investorId}/profit-share-agreements/`,
+      { signal },
+    );
+  },
+  createProfitShareAgreement(
+    companyId: string,
+    userId: string,
+    investorId: string,
+    input: { share_percentage: string; effective_at: string },
+  ) {
+    requireUuid(investorId, 'Investor id');
+    return phase5Mutation<{
+      id: string;
+      company_id: string;
+      investor_id: string;
+      share_percentage: string;
+      effective_at: string;
+      recorded_at: string;
+      actor_id: string;
+    }>(
+      companyId,
+      userId,
+      'investment',
+      `investors/${investorId}/profit-share-agreements/`,
+      input,
+      'POST',
     );
   },
 };

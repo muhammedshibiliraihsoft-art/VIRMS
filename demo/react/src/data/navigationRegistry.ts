@@ -56,6 +56,14 @@ export const navigationRegistry: NavGroup[] = [
         description: 'Stock vehicle register & purchases',
       },
       {
+        id: 'sold-vehicles',
+        label: 'Sold Vehicles',
+        routeKey: 'Sold Vehicles',
+        status: 'implemented',
+        dataSourceStatus: 'backend',
+        description: 'Sold stock vehicles, sale settlements & results',
+      },
+      {
         id: 'customer-vehicles',
         label: 'Customer Vehicles',
         routeKey: 'Customer Vehicles',
@@ -324,10 +332,11 @@ export const navigationRegistry: NavGroup[] = [
       },
       {
         id: 'garages-branches',
-        label: 'Garages / Branches',
+        label: 'Branches',
         routeKey: 'Garages / Branches',
         status: 'implemented',
-        description: 'Branch registry & active garage status',
+        dataSourceStatus: 'backend',
+        description: 'Branch registry & active branch list',
       },
       {
         id: 'demo-data',

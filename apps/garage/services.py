@@ -3,7 +3,7 @@ from django.db import transaction
 from django.db.models import Count, OuterRef, Q, Subquery, Sum
 from django.db.models.functions import Coalesce
 from django.utils import timezone
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from rest_framework.exceptions import NotFound, ValidationError
 from uuid import uuid4
 
@@ -157,7 +157,7 @@ def correct_labour_payment(*, actor, company_id, person_id, payment_id, expected
                 amount=replacement["amount"], actor=current, revision=revisions[CompanyModuleCode.ACCOUNTING],
                 description=current_event.description, source_reference=current_event.source_reference, effective_at=when,
                 replaces_event=current_event, correction_reason=reason.strip())
-            AccountMovement.objects.create(tenant=company, event=replacement_event, account=account, delta=-replacement["amount"])
+            AccountMovement.objects.create(tenant=company, event=replacement_event, account=account, delta=Decimal(replacement["amount"]).copy_negate())
         correction = LabourPaymentCorrection.objects.create(payment=payment, version=(previous_correction.version + 1 if previous_correction else 1), previous_event=current_event, reversal_event=reversal,
             replacement_event=replacement_event, reason=reason.strip(), actor=current, module_revision=revisions[CompanyModuleCode.LABOUR])
         record_event(action="labour.payment.correct", actor=current, subject=current, company=company, branch=branch, resource=payment,
@@ -197,7 +197,7 @@ def create_labour_payment(*, actor, company_id, person_id, account_id, amount, n
         event = _event_row(tenant=company, branch=branch, event_type=AccountingEvent.EventType.LABOUR_PAYMENT,
             amount=amount, actor=current, revision=revisions[CompanyModuleCode.ACCOUNTING],
             description="Labour payment", source_reference=f"LABOUR-{uuid4()}", effective_at=effective_at)
-        AccountMovement.objects.create(tenant=company, event=event, account=account, delta=-amount)
+        AccountMovement.objects.create(tenant=company, event=event, account=account, delta=Decimal(amount).copy_negate())
         payment = LabourPayment.objects.create(person=person, event=event, note=note, actor=current, module_revision=revisions[CompanyModuleCode.LABOUR])
         record_event(action="labour.payment.create", actor=current, subject=current, company=company, branch=branch, resource=person,
             metadata={"labour_person_id": str(person.pk), "payment_id": str(payment.pk), "accounting_event_id": str(event.pk), "amount": format(amount, ".2f")})
@@ -211,7 +211,9 @@ def create_labour_payment(*, actor, company_id, person_id, account_id, amount, n
 def _garage_received(job):
     original = job.customer_receipts.aggregate(total=Sum("event__amount"))["total"] or Decimal("0.00")
     changes = GarageReceiptCorrection.objects.filter(receipt__job=job).aggregate(previous=Sum("previous_event__amount"), replacement=Sum("replacement_event__amount"))
-    return original - (changes["previous"] or Decimal("0.00")) + (changes["replacement"] or Decimal("0.00"))
+    with localcontext() as context:
+        context.prec = 80
+        return Decimal(original) - Decimal(changes["previous"] or Decimal("0.00")) + Decimal(changes["replacement"] or Decimal("0.00"))
 
 
 def job_detail(job):
@@ -225,7 +227,13 @@ def job_detail(job):
         data["customer_charge"] = format(charge.amount, ".2f") if charge else None
         data["charge_version"] = charge.version if charge else 0
         data["received"] = format(received, ".2f")
-        data["outstanding"] = format(charge.amount - received, ".2f") if charge else None
+        if charge:
+            with localcontext() as context:
+                context.prec = 80
+                outstanding = Decimal(charge.amount) - Decimal(received)
+            data["outstanding"] = format(outstanding, ".2f")
+        else:
+            data["outstanding"] = None
     return data
 
 
@@ -261,12 +269,16 @@ def job_summary(*, actor, company_id, branch_id=None):
     rows = GarageJob.objects.filter(tenant=company)
     if not scope.is_company_reader:
         rows = rows.filter(branch_id__in=scope.allowed_branch_ids)
+    branch_uuid = None
     if branch_id is not None:
-        branch_exists = Branch.objects.filter(pk=branch_id, tenant=company).exists()
-        if not branch_exists or (not scope.is_company_reader and branch_id not in scope.allowed_branch_ids):
+        from uuid import UUID
+
+        branch_uuid = UUID(str(branch_id))
+        branch_exists = Branch.objects.filter(pk=branch_uuid, tenant=company).exists()
+        if not branch_exists or (not scope.is_company_reader and branch_uuid not in scope.allowed_branch_ids):
             # Do not turn an unauthorized or cross-Company Branch into a successful zero.
             raise NotFound("Branch not found.")
-        rows = rows.filter(branch_id=branch_id)
+        rows = rows.filter(branch_id=branch_uuid)
     totals = rows.aggregate(
         total=Count("id"),
         open=Count("id", filter=Q(status=GarageJob.Status.OPEN)),
@@ -275,7 +287,7 @@ def job_summary(*, actor, company_id, branch_id=None):
     )
     return {
         "company_id": str(company.pk),
-        "branch_id": str(branch_id) if branch_id else None,
+        "branch_id": str(branch_uuid) if branch_uuid else None,
         "total_jobs": totals["total"] or 0,
         "open_jobs": totals["open"] or 0,
         "completed_jobs": totals["completed"] or 0,
@@ -303,9 +315,12 @@ def customer_cost_data(cost):
     amount = correction.amount if correction else cost.amount
     paid = _customer_cost_paid(cost)
     refunded = _customer_cost_refunded(cost)
+    with localcontext() as context:
+        context.prec = 80
+        payable = Decimal(amount) - Decimal(paid) + Decimal(refunded)
     return {"id": str(cost.pk), "description": cost.description, "amount": format(amount, ".2f"),
             "paid": format(paid, ".2f"), "refunded": format(refunded, ".2f"),
-            "payable": format(amount - paid + refunded, ".2f"),
+            "payable": format(payable, ".2f"),
             "version": correction.version if correction else 0, "actor_id": str(cost.actor_id), "created_at": cost.created_at.isoformat()}
 
 
@@ -363,7 +378,9 @@ def _customer_cost_paid(cost):
         return cost.calculated_paid
     original = cost.payments.aggregate(total=Sum("event__amount"))["total"] or Decimal("0.00")
     changes = GarageCustomerCostPaymentCorrection.objects.filter(payment__cost=cost).aggregate(previous=Sum("previous_event__amount"), replacement=Sum("replacement_event__amount"))
-    return original - (changes["previous"] or Decimal("0.00")) + (changes["replacement"] or Decimal("0.00"))
+    with localcontext() as context:
+        context.prec = 80
+        return Decimal(original) - Decimal(changes["previous"] or Decimal("0.00")) + Decimal(changes["replacement"] or Decimal("0.00"))
 
 
 def _customer_cost_refunded(cost):
@@ -373,7 +390,9 @@ def _customer_cost_refunded(cost):
 
 
 def _customer_cost_net_paid(cost):
-    return _customer_cost_paid(cost) - _customer_cost_refunded(cost)
+    with localcontext() as context:
+        context.prec = 80
+        return Decimal(_customer_cost_paid(cost)) - Decimal(_customer_cost_refunded(cost))
 
 
 def preview_customer_cost_refund(*, actor, company_id, job_id, cost_id, amount):
@@ -414,7 +433,10 @@ def pay_customer_cost(*, actor, company_id, job_id, cost_id, account_id, amount,
         latest = cost.corrections.order_by("-version").first()
         cost_amount = latest.amount if latest else cost.amount
         net_paid = _customer_cost_net_paid(cost)
-        if amount <= 0 or net_paid + amount > cost_amount:
+        with localcontext() as context:
+            context.prec = 80
+            projected_net_paid = Decimal(net_paid) + Decimal(amount)
+        if amount <= 0 or projected_net_paid > cost_amount:
             raise DomainConflict("Payment exceeds the remaining cost amount.", code="GARAGE_COST_PAYMENT_EXCEEDED")
         when = effective_at or timezone.now()
         if when > timezone.now():
@@ -426,7 +448,7 @@ def pay_customer_cost(*, actor, company_id, job_id, cost_id, account_id, amount,
         event = _event_row(tenant=company, branch=branch, event_type=AccountingEvent.EventType.GARAGE_COST_PAYMENT,
             amount=amount, actor=current, revision=revisions[CompanyModuleCode.ACCOUNTING], description="Garage customer Job cost payment",
             source_reference=f"GARAGE-COST-{uuid4()}", effective_at=when)
-        AccountMovement.objects.create(tenant=company, event=event, account=account, delta=-amount)
+        AccountMovement.objects.create(tenant=company, event=event, account=account, delta=Decimal(amount).copy_negate())
         payment = GarageCustomerCostPayment.objects.create(cost=cost, event=event, actor=current, module_revision=revisions[CompanyModuleCode.GARAGE])
         record_event(action="garage.customer_cost.payment", actor=current, subject=current, company=company, branch=branch, resource=cost,
             metadata={"job_id": str(job.pk), "expense_id": str(cost.pk), "payment_id": str(payment.pk), "accounting_event_id": str(event.pk), "amount": format(amount, ".2f")})
@@ -439,12 +461,15 @@ def pay_customer_cost(*, actor, company_id, job_id, cost_id, account_id, amount,
 
 def customer_cost_refund_data(refund, *, income_event=None):
     amount = refund.event.amount
+    with localcontext() as context:
+        context.prec = 80
+        excess_amount = Decimal(amount) - Decimal(refund.applied_amount)
     return {
         "id": str(refund.pk),
         "event_id": str(refund.event_id),
         "amount": format(amount, ".2f"),
         "applied_amount": format(refund.applied_amount, ".2f"),
-        "excess_amount": format(amount - refund.applied_amount, ".2f"),
+        "excess_amount": format(excess_amount, ".2f"),
         "income_event_id": str(income_event.pk) if income_event else None,
         "effective_at": refund.event.effective_at.isoformat(),
         "actor_id": str(refund.actor_id),
@@ -580,9 +605,11 @@ def correct_customer_cost_payment(*, actor, company_id, job_id, cost_id, payment
             raise DomainConflict("Cost payment changed; reload and retry.", code="GARAGE_COST_PAYMENT_CONFLICT")
         latest_cost = cost.corrections.order_by("-version").first()
         cost_amount = latest_cost.amount if latest_cost else cost.amount
-        new_paid = _customer_cost_paid(cost) - current_event.amount + (replacement["amount"] if replacement else Decimal("0.00"))
-        refunded = _customer_cost_refunded(cost)
-        new_net_paid = new_paid - refunded
+        with localcontext() as context:
+            context.prec = 80
+            new_paid = Decimal(_customer_cost_paid(cost)) - Decimal(current_event.amount) + Decimal(replacement["amount"] if replacement else "0.00")
+            refunded = _customer_cost_refunded(cost)
+            new_net_paid = new_paid - Decimal(refunded)
         if new_net_paid < 0:
             raise DomainConflict("Payment correction cannot reduce net payments below already applied refunds.", code="GARAGE_COST_PAYMENT_BELOW_REFUNDS")
         if new_net_paid > cost_amount:
@@ -602,7 +629,7 @@ def correct_customer_cost_payment(*, actor, company_id, job_id, cost_id, payment
             replacement_event = _event_row(tenant=company, branch=branch, event_type=AccountingEvent.EventType.GARAGE_COST_PAYMENT,
                 amount=replacement["amount"], actor=current, revision=revisions[CompanyModuleCode.ACCOUNTING], description=current_event.description,
                 source_reference=current_event.source_reference, effective_at=when, replaces_event=current_event, correction_reason=reason.strip())
-            AccountMovement.objects.create(tenant=company, event=replacement_event, account=account, delta=-replacement["amount"])
+            AccountMovement.objects.create(tenant=company, event=replacement_event, account=account, delta=Decimal(replacement["amount"]).copy_negate())
         correction = GarageCustomerCostPaymentCorrection.objects.create(payment=payment, version=(previous.version + 1 if previous else 1),
             previous_event=current_event, reversal_event=reversal, replacement_event=replacement_event, reason=reason.strip(), actor=current,
             module_revision=revisions[CompanyModuleCode.GARAGE])
@@ -676,7 +703,10 @@ def record_receipt(*, actor, company_id, job_id, account_id, amount, reference, 
             raise DomainConflict("An external customer Job is required.", code="GARAGE_CUSTOMER_JOB_REQUIRED")
         charge = job.customer_charges.order_by("-version").first()
         collected = _garage_received(job)
-        if charge is None or amount <= 0 or collected + amount > charge.amount:
+        with localcontext() as context:
+            context.prec = 80
+            projected_collected = Decimal(collected) + Decimal(amount)
+        if charge is None or amount <= 0 or projected_collected > charge.amount:
             raise DomainConflict("Receipt exceeds the current outstanding Job charge.", code="GARAGE_RECEIVABLE_EXCEEDED")
         when = effective_at or timezone.now()
         if when > timezone.now():
@@ -724,7 +754,9 @@ def correct_receipt(*, actor, company_id, job_id, receipt_id, expected_event_id,
         if current_event is None or current_event.pk != expected_event_id:
             raise DomainConflict("Garage receipt changed; reload and retry.", code="GARAGE_RECEIPT_CONFLICT")
         charge = job.customer_charges.order_by("-version").first()
-        new_total = _garage_received(job) - current_event.amount + (replacement["amount"] if replacement else Decimal("0.00"))
+        with localcontext() as context:
+            context.prec = 80
+            new_total = Decimal(_garage_received(job)) - Decimal(current_event.amount) + Decimal(replacement["amount"] if replacement else "0.00")
         if charge is None or new_total < 0 or new_total > charge.amount:
             raise DomainConflict("Corrected receipt exceeds the current Job charge.", code="GARAGE_RECEIVABLE_EXCEEDED")
         reversal, old_movements = _reverse_event(current_event, actor=current, revision=revisions[CompanyModuleCode.ACCOUNTING], reason=reason.strip())
@@ -887,6 +919,13 @@ def create_job(*, actor, company_id, branch_id, vehicle_id, context, contact_nam
             raise DomainConflict("Vehicle Branch changed. Reload and try again.", code="GARAGE_VEHICLE_BRANCH_CHANGED")
         if context == GarageJob.Context.EXTERNAL_CUSTOMER and _vehicle_investor_ids(company=company, vehicle=vehicle):
             raise DomainConflict("Investor responsibility must be resolved before an external customer Job can be created.", code="GARAGE_INVESTOR_RESPONSIBILITY_UNKNOWN")
+        if context == GarageJob.Context.EXTERNAL_CUSTOMER and GarageJob.objects.filter(
+            tenant=company,
+            vehicle=vehicle,
+            context=GarageJob.Context.EXTERNAL_CUSTOMER,
+            status=GarageJob.Status.OPEN,
+        ).exists():
+            raise DomainConflict("This Vehicle already has an open customer Job.", code="GARAGE_OPEN_CUSTOMER_JOB_EXISTS")
         job = GarageJob.objects.create(tenant=company, branch=branch, vehicle=vehicle, context=context, contact_name=contact_name, contact_phone=contact_phone, created_by=current, module_revision=revisions[CompanyModuleCode.GARAGE])
         record_event(action="garage.job.create", actor=current, subject=current, company=company, branch=branch, resource=job, metadata={"job_id": str(job.pk), "vehicle_id": str(vehicle.pk)})
         return DomainMutationResult(201, job_data(job))
@@ -903,6 +942,17 @@ def change_status(*, actor, company_id, job_id, status, expected_version, key, p
         if job is None:
             raise NotFound("Job not found.")
         _require_job_action(current, "garage.job.status", company, branch, job)
+        if status == GarageJob.Status.OPEN and job.context == GarageJob.Context.EXTERNAL_CUSTOMER:
+            # Serialize with customer Job creation so a Vehicle can never gain a
+            # second open customer Job through a reopen.
+            Vehicle.objects.select_for_update().filter(pk=job.vehicle_id).exists()
+            if GarageJob.objects.filter(
+                tenant=company,
+                vehicle_id=job.vehicle_id,
+                context=GarageJob.Context.EXTERNAL_CUSTOMER,
+                status=GarageJob.Status.OPEN,
+            ).exclude(pk=job.pk).exists():
+                raise DomainConflict("Another customer Job is already open for this Vehicle.", code="GARAGE_OPEN_CUSTOMER_JOB_EXISTS")
         if job.status_version != expected_version or job.status == status:
             raise DomainConflict("Job status changed; reload and retry.", code="GARAGE_STATUS_CONFLICT")
         previous = job.status

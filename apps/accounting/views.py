@@ -92,7 +92,7 @@ class AccountingBranchListView(AccountingAPIView):
         if set(request.query_params) - {"page"}:
             raise ValidationError({"query": "Only the page filter is supported."})
         scope = self.scope(request, company_id)
-        queryset = Branch.objects.filter(tenant_id=scope.company.pk)
+        queryset = Branch.objects.filter(tenant_id=scope.company.pk, is_active=True)
         if not scope.is_company_wide_reader:
             queryset = queryset.filter(pk__in=scope.allowed_branch_ids)
         queryset = queryset.order_by("name", "id")

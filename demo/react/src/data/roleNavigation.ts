@@ -19,7 +19,7 @@ interface QuickSectionDefinition extends RoleQuickSection {
 const ROLE_NAVIGATION: Record<BusinessRole, RoleNavigationPolicy> = {
   accountant: {
     dashboard: ['Dashboard'],
-    vehicles: ['Stock / Investor', 'Customer Vehicles'],
+    vehicles: ['Stock / Investor', 'Sold Vehicles', 'Customer Vehicles'],
     'garage-operations': ['Garage Jobs'],
     'investment-management': [
       'Investor Fund',
@@ -47,11 +47,11 @@ const ROLE_NAVIGATION: Record<BusinessRole, RoleNavigationPolicy> = {
       'Investor Fund Report',
       'Buyer Receivables',
     ],
-    settings: ['Appearance & Theme'],
+    settings: ['Appearance & Theme', 'Garages / Branches'],
   },
   owner: {
     dashboard: ['Dashboard'],
-    vehicles: ['Stock / Investor', 'Customer Vehicles'],
+    vehicles: ['Stock / Investor', 'Sold Vehicles', 'Customer Vehicles'],
     'garage-operations': ['Garage Jobs'],
     'investment-management': [
       'Investor Fund',
@@ -78,7 +78,7 @@ const ROLE_NAVIGATION: Record<BusinessRole, RoleNavigationPolicy> = {
       'Investor Fund Report',
       'Buyer Receivables',
     ],
-    settings: ['Appearance & Theme'],
+    settings: ['Appearance & Theme', 'Garages / Branches'],
   },
   investor: {
     dashboard: ['Dashboard'],

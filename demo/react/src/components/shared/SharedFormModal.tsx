@@ -741,8 +741,8 @@ export const SharedFormModal: React.FC<SharedFormModalProps> = ({
                   required
                   placeholder="e.g. KL 11 AB 4821"
                   value={formData.number || ''}
-                  onChange={(e) => handleChange('number', e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-xl border border-[#e2d8ce] dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--theme-primary)]"
+                  onChange={(e) => handleChange('number', e.target.value.toUpperCase())}
+                  className="w-full px-3.5 py-2 rounded-xl border border-[#e2d8ce] dark:border-zinc-700 bg-white dark:bg-zinc-800 text-sm font-semibold uppercase focus:outline-none focus:ring-2 focus:ring-[var(--theme-primary)]"
                 />
               </div>
 

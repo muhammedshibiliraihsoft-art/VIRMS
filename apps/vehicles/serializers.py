@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from rest_framework import serializers
 
@@ -20,6 +20,7 @@ class VehicleListQuerySerializer(serializers.Serializer):
     branch_id = serializers.UUIDField(required=False)
     vehicle_id = serializers.UUIDField(required=False)
     search = serializers.CharField(max_length=80, required=False, allow_blank=False)
+    is_sold = serializers.BooleanField(required=False, allow_null=True, default=None)
 
 
 class VehicleRegisterQuerySerializer(serializers.Serializer):
@@ -70,7 +71,50 @@ class VehiclePurchaseWriteSerializer(serializers.Serializer):
         if attrs["purchase_cost"] <= 0:
             raise serializers.ValidationError({"purchase_cost": "Purchase cost must be greater than zero."})
         if attrs.get("running_capital_amount") is None:
-            attrs["running_capital_amount"] = attrs["purchase_cost"] - attrs["investor_fund_amount"]
+            with localcontext() as context:
+                context.prec = 80
+                attrs["running_capital_amount"] = (
+                    Decimal(attrs["purchase_cost"]) - Decimal(attrs["investor_fund_amount"])
+                )
+        return attrs
+
+
+class StockVehiclePurchaseWriteSerializer(serializers.Serializer):
+    registration = serializers.CharField(max_length=40, trim_whitespace=True)
+    model = serializers.CharField(max_length=160, trim_whitespace=True)
+    branch_id = serializers.UUIDField()
+    purchase_cost = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.00"))
+    seller_name = serializers.CharField(max_length=160, trim_whitespace=True)
+    seller_phone = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
+    investor_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    investor_fund_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00")
+    )
+    running_capital_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, allow_null=True
+    )
+    purchased_at = serializers.DateTimeField(required=False)
+    initial_payment_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default="0.00"
+    )
+    initial_payment_account_id = serializers.UUIDField(required=False, allow_null=True)
+    initial_payment_effective_at = serializers.DateTimeField(required=False)
+
+    def validate(self, attrs):
+        if not attrs.get("registration", "").strip():
+            raise serializers.ValidationError({"registration": "A registration number is required."})
+        if not attrs.get("model", "").strip():
+            raise serializers.ValidationError({"model": "A model/description is required."})
+        if not attrs.get("seller_name", "").strip():
+            raise serializers.ValidationError({"seller_name": "Seller name is required."})
+        if attrs["purchase_cost"] <= 0:
+            raise serializers.ValidationError({"purchase_cost": "Purchase cost must be greater than zero."})
+        if attrs.get("running_capital_amount") is None:
+            with localcontext() as context:
+                context.prec = 80
+                attrs["running_capital_amount"] = (
+                    Decimal(attrs["purchase_cost"]) - Decimal(attrs["investor_fund_amount"])
+                )
         return attrs
 
 
@@ -103,8 +147,13 @@ class VehicleExpenseWriteSerializer(serializers.Serializer):
             raise serializers.ValidationError({"description": "A description is required."})
         fund = attrs.get("investor_fund_amount")
         running = attrs.get("running_capital_amount")
-        if fund is not None and running is not None and attrs["amount"] != fund + running:
-            raise serializers.ValidationError({"running_capital_amount": "Fund and Company amounts must equal the full Vehicle Expense."})
+        if fund is not None and running is not None:
+            with localcontext() as context:
+                context.prec = 80
+                if Decimal(attrs["amount"]) != Decimal(fund) + Decimal(running):
+                    raise serializers.ValidationError({
+                        "running_capital_amount": "Fund and Company amounts must equal the full Vehicle Expense."
+                    })
         return attrs
 
 

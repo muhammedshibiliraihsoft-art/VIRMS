@@ -173,8 +173,8 @@ describe('AppShell role-filtered navigation', () => {
   it('shows Branch Accountant only the supported Accounting navigation', () => {
     renderShell([], [{ id: 'd4c80f18-2255-4f68-b835-83b6a08103a1', name: 'North Branch', roles: ['accountant'] }]);
 
-    fireEvent.click(screen.getByRole('button', { name: /All Garages/ }));
-    expect(screen.getByText(/North Branch/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /All Branches/ }));
+    expect(screen.getByRole('menuitem', { name: /North Branch/ })).toBeInTheDocument();
     expect(screen.getByText(/North Branch · Roles: accountant/)).toBeInTheDocument();
 
     const rail = screen.getByRole('navigation', { name: 'Main Navigation Rail' });

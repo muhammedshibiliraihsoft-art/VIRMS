@@ -372,15 +372,37 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
             </>}
           </section>
 
-          {repayment && currentCompany && user && repayment.companyId === currentCompany.id && repayment.investorId === investorId &&
-            <InvestorProfitRepaymentForm companyId={currentCompany.id} userId={user.id} investorId={investorId}
-              position={repayment.position} onClose={() => setRepayment(null)} />}
-          {futureAdjustment && currentCompany && user && futureAdjustment.companyId === currentCompany.id && futureAdjustment.investorId === investorId &&
-            <InvestorProfitFutureAdjustmentForm companyId={currentCompany.id} userId={user.id} investorId={investorId}
-              position={futureAdjustment.position} onClose={() => setFutureAdjustment(null)}
-              targets={(projectionQuery.data?.periods ?? []).filter((period) =>
-                period.period_start > futureAdjustment.periodEnd && period.confirmed_position?.is_current &&
-                period.confirmed_position.kind === 'PAYABLE').flatMap((period) => period.future_profit_targets ?? [])} />}
+          {repayment && currentCompany && user && repayment.companyId === currentCompany.id && repayment.investorId === investorId && (
+            <div
+              className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-3 pt-6 backdrop-blur-[1px] sm:items-center sm:p-6"
+              role="presentation"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) setRepayment(null);
+              }}
+            >
+              <div className="w-full max-w-xl rounded-2xl bg-white p-4 shadow-2xl dark:bg-zinc-900">
+                <InvestorProfitRepaymentForm companyId={currentCompany.id} userId={user.id} investorId={investorId}
+                  position={repayment.position} onClose={() => setRepayment(null)} />
+              </div>
+            </div>
+          )}
+          {futureAdjustment && currentCompany && user && futureAdjustment.companyId === currentCompany.id && futureAdjustment.investorId === investorId && (
+            <div
+              className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-3 pt-6 backdrop-blur-[1px] sm:items-center sm:p-6"
+              role="presentation"
+              onMouseDown={(event) => {
+                if (event.target === event.currentTarget) setFutureAdjustment(null);
+              }}
+            >
+              <div className="w-full max-w-xl rounded-2xl bg-white p-4 shadow-2xl dark:bg-zinc-900">
+                <InvestorProfitFutureAdjustmentForm companyId={currentCompany.id} userId={user.id} investorId={investorId}
+                  position={futureAdjustment.position} onClose={() => setFutureAdjustment(null)}
+                  targets={(projectionQuery.data?.periods ?? []).filter((period) =>
+                    period.period_start > futureAdjustment.periodEnd && period.confirmed_position?.is_current &&
+                    period.confirmed_position.kind === 'PAYABLE').flatMap((period) => period.future_profit_targets ?? [])} />
+              </div>
+            </div>
+          )}
           {projectionQuery.isPending ? (
             <p role="status" className="rounded-xl border border-gray-200 bg-white p-4 text-xs text-gray-500 dark:border-zinc-800 dark:bg-zinc-900">Calculating from confirmed Vehicle results…</p>
           ) : projectionQuery.isError || !projectionQuery.data ? (

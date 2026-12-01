@@ -138,8 +138,8 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                 </label>
                 <select
                   value={vehicleReg}
-                  onChange={(e) => setVehicleReg(e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--theme-primary)]"
+                  onChange={(e) => setVehicleReg(e.target.value.toUpperCase())}
+                  className="w-full px-3.5 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700 text-xs font-semibold uppercase focus:outline-none focus:ring-2 focus:ring-[var(--theme-primary)]"
                 >
                   <option value="KL 11 AB 4821">KL 11 AB 4821 — Jeep Wrangler</option>
                   <option value="KL 10 CK 2098">KL 10 CK 2098 — Jeep Compass</option>
@@ -185,8 +185,8 @@ export const QuickActionModal: React.FC<QuickActionModalProps> = ({
                   required
                   placeholder="e.g. KL 10 AZ 4590"
                   value={vehicleReg}
-                  onChange={(e) => setVehicleReg(e.target.value)}
-                  className="w-full px-3.5 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-[var(--theme-primary)]"
+                  onChange={(e) => setVehicleReg(e.target.value.toUpperCase())}
+                  className="w-full px-3.5 py-2 rounded-xl bg-gray-50 dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700 text-xs font-semibold uppercase focus:outline-none focus:ring-2 focus:ring-[var(--theme-primary)]"
                 />
               </div>
 

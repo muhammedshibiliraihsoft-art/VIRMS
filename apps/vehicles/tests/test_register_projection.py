@@ -4,7 +4,12 @@ from rest_framework.test import APIClient
 
 from apps.accounts.models import CompanyRoleGrant
 from apps.accounts.tests.test_users import make_user
-from apps.garage.models import GarageJob
+from apps.garage.models import (
+    GarageCustomerCharge,
+    GarageCustomerCost,
+    GarageCustomerCostCorrection,
+    GarageJob,
+)
 from apps.tenants.models import Branch, BranchAssignment, CompanyModuleState, Tenant
 from apps.vehicles.models import Vehicle
 
@@ -122,6 +127,47 @@ class VehicleRegisterProjectionApiTests(TestCase):
         stock_in_work = self.client.get(self.path("register-summary/?context=stock&status=in_work"))
         self.assertEqual(stock_in_work.status_code, 200, stock_in_work.content)
         self.assertEqual(stock_in_work.data["count"], 0)
+
+    def test_customer_vehicle_total_cost_uses_approved_job_costs_and_projects_contact(self):
+        vehicle = self.create_vehicle("KL11REG9010")
+        job = GarageJob.objects.create(
+            tenant=self.company,
+            branch=self.branch_a,
+            vehicle=vehicle,
+            context=GarageJob.Context.EXTERNAL_CUSTOMER,
+            contact_name="Ravi",
+            contact_phone="9847012345",
+            created_by=self.company_accountant,
+            module_revision=self.revisions["garage"],
+        )
+        cost = GarageCustomerCost.objects.create(
+            job=job, description="Brake parts", amount="250.00",
+            actor=self.company_accountant, module_revision=self.revisions["garage"],
+        )
+        GarageCustomerCostCorrection.objects.create(
+            cost=cost, version=1, amount="300.00", reason="Supplier bill corrected",
+            actor=self.company_accountant, module_revision=self.revisions["garage"],
+        )
+        GarageCustomerCharge.objects.create(
+            job=job, version=1, amount="500.00", reason="",
+            actor=self.company_accountant, module_revision=self.revisions["garage"],
+        )
+
+        self.client.force_authenticate(user=self.company_accountant)
+        response = self.client.get(self.path("register-summary/?context=customer"))
+
+        self.assertEqual(response.status_code, 200, response.content)
+        row = response.data["results"][0]
+        self.assertEqual(row["total_cost"], "300.00")
+        self.assertIsNone(row["purchase_cost"])
+        self.assertEqual(row["customer_phone"], "9847012345")
+        self.assertEqual(row["customer_cost_total"], "300.00")
+        self.assertEqual(row["customer_charge_total"], "500.00")
+        self.assertEqual(row["customer_received_total"], "0.00")
+        self.assertEqual(row["customer_outstanding_total"], "500.00")
+
+        stock_context = self.client.get(self.path("register-summary/?context=stock"))
+        self.assertEqual(stock_context.data["count"], 0)
 
     def test_branch_and_role_scope_hide_other_branch_finance_and_source_context(self):
         vehicle = self.create_vehicle("KL11REG9002", self.branch_a)

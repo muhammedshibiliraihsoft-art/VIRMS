@@ -90,7 +90,7 @@ def visible_branches(user, company_id, at=None):
     if not platform:
         assignment = assignment.annotate(_granted=Exists(grant)).filter(_granted=True)
     return (
-        Branch.objects.filter(tenant_id=company_id)
+        Branch.objects.filter(tenant_id=company_id, is_active=True)
         .annotate(_visible=Exists(assignment))
         .filter(_visible=True)
         .order_by("name", "id")
@@ -141,7 +141,9 @@ def company_context(user, at=None, *, limit=50, branch_limit=20):
         .filter(current_interval(at))
         .filter(Q(branch__isnull=True) | Q(branch_id=OuterRef("branch_id")))
     )
-    assignments = BranchAssignment.objects.filter(current_interval(at))
+    assignments = BranchAssignment.objects.filter(
+        current_interval(at), branch__is_active=True
+    )
     if not platform:
         assignments = assignments.annotate(_granted=Exists(context_grant)).filter(
             _granted=True

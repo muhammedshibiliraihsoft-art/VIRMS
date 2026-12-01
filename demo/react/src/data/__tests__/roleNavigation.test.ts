@@ -23,6 +23,7 @@ describe('role-based navigation presentation', () => {
       'Garage Revenue',
       'Customer Vehicles',
       'Stock / Investor',
+      'Sold Vehicles',
       'Investor Fund',
       'Vehicle Sales',
       'Collections',
@@ -36,6 +37,7 @@ describe('role-based navigation presentation', () => {
       'Company Expenses',
       'Transactions',
       'Audit & Corrections',
+      'Garages / Branches',
     ]);
 
     for (const group of navigationRegistry) {
@@ -117,7 +119,7 @@ describe('role-based navigation presentation', () => {
     expect(routeKeys(['accountant'])).not.toContain('Stock Issues');
     expect(routeKeys(['accountant'])).not.toContain('Stock Reports');
     expect(routeKeys(['accountant'])).not.toContain('Product Margin');
-    expect(routeKeys(['accountant'])).not.toContain('Garages / Branches');
+    expect(routeKeys(['accountant'])).toContain('Garages / Branches');
     expect(routeKeys(['accountant'])).not.toContain('Demo Data');
   });
 

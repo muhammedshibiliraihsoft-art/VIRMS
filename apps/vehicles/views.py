@@ -27,6 +27,7 @@ from .serializers import (
     VehicleSaleRefundSerializer,
     VehicleSaleWriteSerializer,
     VehicleRegisterQuerySerializer,
+    StockVehiclePurchaseWriteSerializer,
     VehicleWriteSerializer,
 )
 
@@ -56,7 +57,7 @@ class VehicleAPIView(APIView):
 
 class VehicleListCreateView(VehicleAPIView):
     def get(self, request, company_id):
-        if set(request.query_params) - {"page", "branch_id", "search"}:
+        if set(request.query_params) - {"page", "branch_id", "search", "is_sold"}:
             raise ValidationError({"query": "Unsupported query parameter."})
         filters = _query(request.query_params)
         rows = services.list_vehicles(
@@ -78,6 +79,20 @@ class VehicleListCreateView(VehicleAPIView):
             branch_id=data["branch_id"],
             registration=data["registration"],
             model=data["model"],
+        )
+        return Response(result.body, status=result.status)
+
+
+class StockVehiclePurchaseCreateView(VehicleAPIView):
+    def post(self, request, company_id):
+        serializer = StockVehiclePurchaseWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.create_stock_vehicle_with_purchase(
+            actor=request.user,
+            company_id=company_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
         )
         return Response(result.body, status=result.status)
 

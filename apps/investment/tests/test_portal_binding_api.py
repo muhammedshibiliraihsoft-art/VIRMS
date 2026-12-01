@@ -648,3 +648,69 @@ class InvestorPortalBindingTests(TestCase):
                 tenant=self.company, investor=self.foreign_investor,
                 account=self.investor_user, bound_by=self.accountant,
             )
+
+    def test_portal_uses_ist_for_default_calendar_and_interim_payments(self):
+        from datetime import datetime, timezone as dt_timezone
+
+        cash = AccountingAccount.objects.create(
+            tenant=self.company, account_type=AccountingAccount.AccountType.CASH,
+            label="IST Cash", created_by=self.accountant,
+        )
+        first_credit_at = datetime(2026, 1, 31, 19, 0, tzinfo=dt_timezone.utc)  # 2026-02-01 00:30 IST
+        interim_at = datetime(2026, 7, 31, 20, 0, tzinfo=dt_timezone.utc)  # 2026-08-01 01:30 IST
+
+        self.assertEqual(
+            self.post(
+                f"investors/{self.investor.pk}/portal-binding/",
+                {"account_id": str(self.investor_user.pk)},
+            ).status_code,
+            201,
+        )
+        credit_resp = self.post(
+            "fund/credits/",
+            {
+                "investor_id": str(self.investor.pk),
+                "branch_id": str(self.branch.pk),
+                "account_id": str(cash.pk),
+                "amount": "10000.00",
+                "reference": "IST-FIRST-CREDIT",
+                "effective_at": first_credit_at.isoformat(),
+            },
+        )
+        self.assertEqual(credit_resp.status_code, 201, credit_resp.content)
+        config_resp = self.post(
+            f"investors/{self.investor.pk}/interim-configurations/",
+            {"amount": "500.00", "effective_date": "2026-08-01"},
+        )
+        self.assertEqual(config_resp.status_code, 201, config_resp.content)
+        interim_resp = self.post(
+            f"investors/{self.investor.pk}/interim-payments/",
+            {
+                "branch_id": str(self.branch.pk),
+                "account_id": str(cash.pk),
+                "amount": "500.00",
+                "effective_at": interim_at.isoformat(),
+            },
+        )
+        self.assertEqual(interim_resp.status_code, 201, interim_resp.content)
+        self.assertEqual(interim_resp.data["period_month"], "2026-08-01")
+
+        self.client.force_authenticate(user=self.accountant)
+        projection = self.client.get(self.path(f"investors/{self.investor.pk}/profit-periods/"))
+        self.assertEqual(projection.status_code, 200, projection.content)
+        self.client.force_authenticate(user=self.investor_user)
+        portal = self.client.get(self.path("portal/self/"))
+        self.assertEqual(portal.status_code, 200, portal.content)
+
+        self.assertEqual(portal.data["profit_calendar"]["start_date"], "2026-02-01")
+        self.assertEqual(
+            portal.data["profit_calendar"]["start_date"],
+            projection.data["calendar"]["start_date"],
+        )
+        self.assertEqual(len(portal.data["profit_periods"]), len(projection.data["periods"]))
+        self.assertEqual(portal.data["profit_periods"][0]["period_start"], "2026-08-01")
+        self.assertEqual(portal.data["profit_periods"][0]["interim_paid"], "500.00")
+        self.assertEqual(
+            portal.data["profit_periods"][0]["interim_paid"],
+            projection.data["periods"][0]["interim_paid"],
+        )

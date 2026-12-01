@@ -66,31 +66,35 @@ def prepare_principal_refund(*, company, sale, actor, refund_amount, principal_a
     refunded = sale.refunds.aggregate(total=Sum("amount"))["total"] or Decimal("0")
     correction = sale.corrections.order_by("-version", "-id").first()
     price = correction.sale_price if correction else sale.sale_price
-    if due - principal_amount > received - refunded - price - refund_amount:
-        raise DomainConflict("Remaining refund cannot cover its principal component.",
-                             code="REFUND_PRINCIPAL_REMAINDER_INVALID")
+    with localcontext() as context:
+        context.prec = 80
+        if Decimal(due) - Decimal(principal_amount) > Decimal(received) - Decimal(refunded) - Decimal(price) - Decimal(refund_amount):
+            raise DomainConflict("Remaining refund cannot cover its principal component.",
+                                 code="REFUND_PRINCIPAL_REMAINDER_INVALID")
     sources = list(VehicleCapitalRecoveryCreditAllocation.objects.select_for_update().filter(
         tenant=company, recovery__sale=sale, recovery__investor=investor,
     ).order_by("recovery__created_at", "id"))
     spent = _totals(VehiclePrincipalRefundDebit.objects.filter(
         tenant=company, recovery_allocation__in=sources,
     ), "recovery_allocation_id", "amount")
-    held = dict(position.lot_reserved)
+    held = {k: Decimal(v) for k, v in position.lot_reserved.items()}
     parts = []
-    remaining = principal_amount
-    for source in sources:
-        source_left = source.amount - (spent.get(source.pk) or Decimal("0"))
-        for credit_id, balance in held.items():
-            part = min(source_left, balance, remaining)
-            if part > 0:
-                parts.append((source, credit_id, part))
-                held[credit_id] -= part
-                source_left -= part
-                remaining -= part
-            if not source_left or not remaining:
+    with localcontext() as context:
+        context.prec = 80
+        remaining = Decimal(principal_amount)
+        for source in sources:
+            source_left = Decimal(source.amount) - Decimal(spent.get(source.pk) or Decimal("0"))
+            for credit_id, balance in list(held.items()):
+                part = min(source_left, balance, remaining)
+                if part > 0:
+                    parts.append((source, credit_id, part))
+                    held[credit_id] -= part
+                    source_left -= part
+                    remaining -= part
+                if not source_left or not remaining:
+                    break
+            if not remaining:
                 break
-        if not remaining:
-            break
     if remaining:
         raise DomainConflict("Refund Fund lots require review.", code="RECOVERY_FUND_LOT_REVIEW_REQUIRED")
     return principal_amount, parts

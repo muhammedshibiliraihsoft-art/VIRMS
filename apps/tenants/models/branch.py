@@ -9,6 +9,10 @@ class Branch(TimestampedUUIDModel):
         "tenants.Tenant", on_delete=models.PROTECT, related_name="branches"
     )
     name = models.CharField(max_length=100)
+    is_active = models.BooleanField(default=True)
+
+    def __str__(self):
+        return self.name
 
 
 class BranchAssignment(TimestampedUUIDModel):

@@ -187,11 +187,13 @@ def record_exit_principal_payment(*, actor, company_id, investor_id, exit_reques
             InvestorFundCredit.objects.select_for_update().filter(tenant=company, branch=branch)
         )).filter(current_investor_id=investor.pk).order_by("effective_at", "id"))
         remaining_by_credit = {}
-        available_total = Decimal("0.00")
-        for credit in credits:
-            available = _available_credit(credit)
-            remaining_by_credit[credit.pk] = available
-            available_total += available
+        with localcontext() as context:
+            context.prec = 80
+            available_total = Decimal("0.00")
+            for credit in credits:
+                available = Decimal(_available_credit(credit))
+                remaining_by_credit[credit.pk] = available
+                available_total += available
         if amount > available_total:
             raise DomainConflict("Exit principal payment exceeds this Branch's unreserved Available Fund.",
                                  code="EXIT_PRINCIPAL_AVAILABLE_INSUFFICIENT")
@@ -200,18 +202,20 @@ def record_exit_principal_payment(*, actor, company_id, investor_id, exit_reques
             amount=amount, effective_at=effective_at, reference=reference,
             actor=locked_actor, module_revision=exit_request.investment_module_revision,
         )
-        unallocated = amount
-        for credit in credits:
-            lot_available = remaining_by_credit[credit.pk]
-            allocation_amount = min(lot_available, unallocated)
-            if allocation_amount > 0:
-                InvestorPrincipalReturnAllocation.objects.create(
-                    tenant=company, principal_return=principal_return, credit=credit,
-                    amount=allocation_amount, actor=locked_actor,
-                )
-                unallocated -= allocation_amount
-            if unallocated == 0:
-                break
+        with localcontext() as context:
+            context.prec = 80
+            unallocated = Decimal(amount)
+            for credit in credits:
+                lot_available = remaining_by_credit[credit.pk]
+                allocation_amount = min(lot_available, unallocated)
+                if allocation_amount > 0:
+                    InvestorPrincipalReturnAllocation.objects.create(
+                        tenant=company, principal_return=principal_return, credit=credit,
+                        amount=allocation_amount, actor=locked_actor,
+                    )
+                    unallocated -= allocation_amount
+                if unallocated == 0:
+                    break
         event, movement, _data = record_capital_movement(
             tenant=company, branch=branch, account_id=account.pk, amount=amount,
             actor=locked_actor, accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],

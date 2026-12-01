@@ -624,9 +624,12 @@ describe('Phase 5 Vehicle API workspace', () => {
     renderView();
 
     await user.click(await screen.findByRole('button', { name: 'Register Vehicle' }));
-    await user.type(screen.getByLabelText('Registration *'), 'KL 11 P 7070');
+    await user.type(screen.getByLabelText('Registration *'), 'kl 11 p 7070');
+    expect(screen.getByLabelText('Registration *')).toHaveValue('KL 11 P 7070');
     await user.type(screen.getByLabelText('Model / description *'), 'Sedan');
     await user.selectOptions(screen.getByLabelText('Branch *'), ids.branch);
+    await user.type(screen.getByLabelText('Purchase cost *'), '10000.00');
+    await user.type(screen.getByLabelText('Seller name *'), 'North Motors');
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent('Vehicle Management is OFF.');
@@ -639,7 +642,9 @@ describe('Phase 5 Vehicle API workspace', () => {
     let rows = baseVehicles.results;
     mocks.phase5Api.vehicles.mockImplementation(async () => ({ ...baseVehicles, count: rows.length, results: rows }));
     mocks.phase5Mutation.mockImplementation(async (_companyId: string, _userId: string, _module: string, suffix: string, body: Record<string, unknown>) => {
-      expect(suffix).toBe('vehicles/');
+      expect(suffix).toBe('stock-vehicles/');
+      expect(body.purchase_cost).toBe('10000.00');
+      expect(body.seller_name).toBe('North Motors');
       rows = [...rows, {
         id: '66666666-6666-4666-8666-666666666666',
         company_id: ids.company,
@@ -651,14 +656,17 @@ describe('Phase 5 Vehicle API workspace', () => {
         is_sold: false,
         sale_id: null,
       }];
-      return { id: '66666666-6666-4666-8666-666666666666' };
+      return { vehicle: { id: '66666666-6666-4666-8666-666666666666' }, purchase: { id: '77777777-7777-4777-8777-777777777777' } };
     });
     renderView();
 
     await user.click(await screen.findByRole('button', { name: 'Register Vehicle' }));
-    await user.type(screen.getByLabelText('Registration *'), 'KL 11 P 7070');
+    await user.type(screen.getByLabelText('Registration *'), 'kl 11 p 7070');
+    expect(screen.getByLabelText('Registration *')).toHaveValue('KL 11 P 7070');
     await user.type(screen.getByLabelText('Model / description *'), 'Sedan');
     await user.selectOptions(screen.getByLabelText('Branch *'), ids.branch);
+    await user.type(screen.getByLabelText('Purchase cost *'), '10000.00');
+    await user.type(screen.getByLabelText('Seller name *'), 'North Motors');
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     expect(await screen.findByText('KL 11 P 7070')).toBeInTheDocument();

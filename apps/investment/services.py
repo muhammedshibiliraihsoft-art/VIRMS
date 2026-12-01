@@ -4,7 +4,7 @@ from decimal import Decimal, localcontext
 from datetime import date
 from zoneinfo import ZoneInfo
 
-from apps.investment.finance import exact_money_difference
+from apps.investment.finance import exact_money_difference, exact_money_sum
 
 from django.db import transaction
 from django.db.models import Count, DecimalField, Exists, F, Func, Max, OuterRef, Prefetch, Q, Sum
@@ -596,9 +596,9 @@ def create_vehicle_profit_payment(
             "branch_id": str(branch.pk),
             "account_id": str(account.pk),
             "amount": format(requested_amount, ".2f"),
-            "paid_total": format(paid_total + requested_amount, ".2f"),
+            "paid_total": format(exact_money_sum(paid_total, requested_amount), ".2f"),
             "loss_offset_total": format(offset_total, ".2f"),
-            "remaining_share": format(remaining - requested_amount, ".2f"),
+            "remaining_share": format(exact_money_difference(remaining, requested_amount), ".2f"),
             "effective_at": payment.effective_at.isoformat(),
             "accounting_event_id": str(event.pk),
             "movement_id": str(movement.pk),
@@ -974,8 +974,8 @@ def create_profit_loss_offset(
             "profit_result_id": str(profit.pk),
             "branch_id": str(profit.sale.branch_id),
             "amount": format(requested_amount, ".2f"),
-            "loss_remaining": format(loss_remaining - requested_amount, ".2f"),
-            "profit_remaining": format(profit_remaining - requested_amount, ".2f"),
+            "loss_remaining": format(exact_money_difference(loss_remaining, requested_amount), ".2f"),
+            "profit_remaining": format(exact_money_difference(profit_remaining, requested_amount), ".2f"),
             "cash_movement_created": False,
         })
 
@@ -1423,7 +1423,7 @@ def create_interim_payment(
 ):
     when = _date_value(effective_at)
     requested_amount = Decimal(amount)
-    period_month = timezone.localtime(when).date().replace(day=1)
+    period_month = timezone.localdate(when, INVESTOR_PROFIT_TIME_ZONE).replace(day=1)
     body = {
         "investor_id": str(investor_id),
         "branch_id": str(branch_id),
@@ -1452,7 +1452,7 @@ def create_interim_payment(
         already_paid = InvestorInterimPayment.objects.filter(
             tenant=company, investor=investor, period_month=period_month,
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-        remaining = Decimal(configuration.amount) - already_paid
+        remaining = exact_money_difference(configuration.amount, already_paid)
         if requested_amount <= 0:
             raise ValidationError({"amount": "Payment amount must be greater than zero."})
         if requested_amount > remaining:
@@ -1561,7 +1561,7 @@ def list_profit_calendar_configurations(*, actor, company_id, investor_id):
 
 def list_investor_profit_period_projection(*, actor, company_id, investor_id):
     """Return a Company Accountant-only calculation projection, never a payable."""
-    from apps.investment.finance import exact_money_difference, summarize_investor_profit_periods
+    from apps.investment.finance import exact_money_difference, exact_money_sum, summarize_investor_profit_periods
     from apps.vehicles.models import VehiclePurchase
     from apps.vehicles.services import get_vehicle_financial_position
 
@@ -1810,22 +1810,23 @@ def list_investor_profit_period_projection(*, actor, company_id, investor_id):
         ).values("position__reconciliation__period_start", "position__reconciliation__period_end").annotate(total=Sum("amount"))
     }
     profit_paid_by_period = {}
-    for row in InvestorExitProfitPayment.objects.filter(
-        tenant=company, exit_request__investor=investor,
-    ).values("position__reconciliation__period_start", "position__reconciliation__period_end").annotate(total=Sum("amount")):
-        key = (row["position__reconciliation__period_start"].isoformat(), row["position__reconciliation__period_end"].isoformat())
-        profit_paid_by_period[key] = profit_paid_by_period.get(key, Decimal("0")) + row["total"]
-    future_recovered, future_applied = {}, {}
-    from apps.investment.finance import exact_money_difference
-    for adjustment in InvestorProfitFutureAdjustment.objects.filter(
-        tenant=company, recoverable_position__reconciliation__investor=investor,
-    ).select_related("recoverable_position__reconciliation", "profit_position__reconciliation"):
-        source = adjustment.recoverable_position.reconciliation
-        target = adjustment.profit_position.reconciliation
-        source_key = (source.period_start.isoformat(), source.period_end.isoformat())
-        target_key = (target.period_start.isoformat(), target.period_end.isoformat())
-        future_recovered[source_key] = future_recovered.get(source_key, Decimal("0")) + adjustment.amount
-        future_applied[target_key] = future_applied.get(target_key, Decimal("0")) + adjustment.amount
+    with localcontext() as context:
+        context.prec = 80
+        for row in InvestorExitProfitPayment.objects.filter(
+            tenant=company, exit_request__investor=investor,
+        ).values("position__reconciliation__period_start", "position__reconciliation__period_end").annotate(total=Sum("amount")):
+            key = (row["position__reconciliation__period_start"].isoformat(), row["position__reconciliation__period_end"].isoformat())
+            profit_paid_by_period[key] = profit_paid_by_period.get(key, Decimal("0.00")) + Decimal(row["total"])
+        future_recovered, future_applied = {}, {}
+        for adjustment in InvestorProfitFutureAdjustment.objects.filter(
+            tenant=company, recoverable_position__reconciliation__investor=investor,
+        ).select_related("recoverable_position__reconciliation", "profit_position__reconciliation"):
+            source = adjustment.recoverable_position.reconciliation
+            target = adjustment.profit_position.reconciliation
+            source_key = (source.period_start.isoformat(), source.period_end.isoformat())
+            target_key = (target.period_start.isoformat(), target.period_end.isoformat())
+            future_recovered[source_key] = future_recovered.get(source_key, Decimal("0.00")) + Decimal(adjustment.amount)
+            future_applied[target_key] = future_applied.get(target_key, Decimal("0.00")) + Decimal(adjustment.amount)
     confirmed_positions = {}
     for confirmed_position in InvestorProfitPeriodPosition.objects.filter(
         tenant=company, reconciliation__investor=investor,
@@ -1908,7 +1909,7 @@ def reconcile_investor_profit_period(
     *, actor, company_id, investor_id, period_start, expected_source_version,
     reason, key, path,
 ):
-    from apps.investment.finance import exact_money_difference
+    from apps.investment.finance import exact_money_difference, exact_money_sum
     reason = (reason or "").strip()
     body = {
         "investor_id": str(investor_id),
@@ -2435,11 +2436,13 @@ def create_principal_return(
                 code="FUND_AVAILABLE_INSUFFICIENT",
             )
         remaining_by_credit = {}
-        available_total = Decimal("0.00")
-        for credit in credits:
-            remaining = _available_credit(credit)
-            remaining_by_credit[credit.pk] = remaining
-            available_total += remaining
+        with localcontext() as context:
+            context.prec = 80
+            available_total = Decimal("0.00")
+            for credit in credits:
+                remaining = Decimal(_available_credit(credit))
+                remaining_by_credit[credit.pk] = remaining
+                available_total += remaining
         if amount <= 0 or amount > available_total:
             raise DomainConflict(
                 "Return exceeds the Investor's available Fund in this source Branch.",
@@ -2455,23 +2458,25 @@ def create_principal_return(
             actor=locked_actor,
             module_revision=revisions[CompanyModuleCode.INVESTMENT],
         )
-        unallocated = amount
-        for credit in credits:
-            available = remaining_by_credit[credit.pk]
-            if available <= 0:
-                continue
-            allocation_amount = min(available, unallocated)
-            if allocation_amount > 0:
-                InvestorPrincipalReturnAllocation.objects.create(
-                    tenant=company,
-                    principal_return=principal_return,
-                    credit=credit,
-                    amount=allocation_amount,
-                    actor=locked_actor,
-                )
-                unallocated -= allocation_amount
-            if unallocated == 0:
-                break
+        with localcontext() as context:
+            context.prec = 80
+            unallocated = Decimal(amount)
+            for credit in credits:
+                available = remaining_by_credit[credit.pk]
+                if available <= 0:
+                    continue
+                allocation_amount = min(available, unallocated)
+                if allocation_amount > 0:
+                    InvestorPrincipalReturnAllocation.objects.create(
+                        tenant=company,
+                        principal_return=principal_return,
+                        credit=credit,
+                        amount=allocation_amount,
+                        actor=locked_actor,
+                    )
+                    unallocated -= allocation_amount
+                if unallocated == 0:
+                    break
         event, _movement, _event_data = record_capital_movement(
             tenant=company,
             branch=branch,

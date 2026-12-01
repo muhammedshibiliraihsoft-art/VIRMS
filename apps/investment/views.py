@@ -284,7 +284,7 @@ class Phase5BranchListView(InvestmentAPIView):
     def get(self, request, company_id):
         _reject_unknown(request.query_params, {"page"})
         company, scope, _ = services.read_scope(actor=request.user, company_id=company_id, action="investment.fund.read")
-        branches = Branch.objects.filter(tenant=company)
+        branches = Branch.objects.filter(tenant=company, is_active=True)
         if not scope.is_company_reader:
             branches = branches.filter(pk__in=scope.allowed_branch_ids)
         return self.paginate(branches.order_by("name", "id"), lambda branch: {

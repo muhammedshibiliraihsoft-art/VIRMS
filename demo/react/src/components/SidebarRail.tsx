@@ -103,7 +103,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
       return;
     }
 
-    if (group.id === 'settings') {
+    if (group.id === 'settings' && group.children.length <= 1) {
       onSelectRoute(group.primaryRouteKey);
       setPinnedGroupId(null);
       setHoveredGroupId(null);

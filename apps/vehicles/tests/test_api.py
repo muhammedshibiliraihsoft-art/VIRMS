@@ -206,3 +206,65 @@ class VehicleApiTests(TestCase):
         self.assertTrue(vehicle.is_active)
         self.assertEqual(vehicle.registration, "KL 11 AB 9100")
         self.assertEqual(vehicle.normalized_registration, "KL11AB9100")
+
+    def test_is_sold_filter_separates_sold_and_unsold_vehicles(self):
+        CompanyModuleState.objects.create(
+            tenant=self.company,
+            module_code="accounting",
+            state=CompanyModuleState.State.ENABLED,
+            version=1,
+            effective_from=timezone.now(),
+            changed_by=self.company_accountant,
+        )
+        unsold = self.create_vehicle_record(
+            self.company, self.branch_a, "KL 11 UN 1001", "Swift", self.company_accountant,
+        )
+        sold = self.create_vehicle_record(
+            self.company, self.branch_a, "KL 11 SD 1002", "Creta", self.company_accountant,
+        )
+        purchase_resp = self.post(
+            "purchases/",
+            {
+                "vehicle_id": str(sold.pk),
+                "branch_id": str(self.branch_a.pk),
+                "purchase_cost": "100000.00",
+                "seller_name": "Seller",
+                "initial_payment_amount": "0.00",
+            },
+            "is-sold-purchase",
+        )
+        self.assertEqual(purchase_resp.status_code, 201, purchase_resp.content)
+        sale_resp = self.post(
+            "sales/",
+            {
+                "vehicle_id": str(sold.pk),
+                "branch_id": str(self.branch_a.pk),
+                "sale_price": "120000.00",
+                "buyer_name": "Buyer",
+                "buyer_phone": "9999999999",
+            },
+            "is-sold-sale",
+        )
+        self.assertEqual(sale_resp.status_code, 201, sale_resp.content)
+
+        self.client.force_authenticate(user=self.company_accountant)
+        unsold_resp = self.client.get(
+            f"/api/v1/tenants/{self.company.pk}/vehicle-management/vehicles/?is_sold=false"
+        )
+        self.assertEqual(unsold_resp.status_code, 200, unsold_resp.content)
+        unsold_ids = {row["id"] for row in unsold_resp.data["results"]}
+        self.assertIn(str(unsold.pk), unsold_ids)
+        self.assertNotIn(str(sold.pk), unsold_ids)
+
+        sold_resp = self.client.get(
+            f"/api/v1/tenants/{self.company.pk}/vehicle-management/vehicles/?is_sold=true"
+        )
+        self.assertEqual(sold_resp.status_code, 200, sold_resp.content)
+        sold_ids = {row["id"] for row in sold_resp.data["results"]}
+        self.assertIn(str(sold.pk), sold_ids)
+        self.assertNotIn(str(unsold.pk), sold_ids)
+
+        invalid_resp = self.client.get(
+            f"/api/v1/tenants/{self.company.pk}/vehicle-management/vehicles/?is_sold=maybe"
+        )
+        self.assertEqual(invalid_resp.status_code, 400)

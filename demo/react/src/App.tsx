@@ -1,5 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { useQueryClient } from '@tanstack/react-query';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { authApi } from './api/authApi';
 import { useAuth } from './auth/AuthContext';
 import { AppShell } from './components/AppShell';
 import { RolePresentationProvider } from './auth/RolePresentationContext';
@@ -217,6 +218,58 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
   // Unified Canonical Demo Data State
   const [data, setData] = useState<Data>(initialData);
   const [activities, setActivities] = useState<ActivityItem[]>(initialActivities);
+
+  const isCompanyWideBranchReader = Boolean(
+    currentCompany?.company_wide_roles.includes('owner') ||
+      currentCompany?.company_wide_roles.includes('accountant')
+  );
+  const backendBranchesQuery = useQuery({
+    queryKey: ['companies', currentCompany?.id ?? null, 'branches'] as const,
+    queryFn: ({ signal }) =>
+      isCompanyWideBranchReader && typeof authApi.phase5Branches === 'function'
+        ? authApi.phase5Branches(currentCompany!.id, 1, signal)
+        : authApi.branches(currentCompany!.id, 1, signal),
+    enabled: Boolean(currentCompany?.id),
+    retry: false,
+  });
+
+  useEffect(() => {
+    const liveBranches = backendBranchesQuery.data?.results;
+    if (!currentCompany?.id || !liveBranches) return;
+    const mappedGarages = liveBranches.map((branch) => ({
+      id: branch.id,
+      name: branch.name,
+      location: companyName || currentCompany.name || 'Company Branch',
+      active: true,
+    }));
+    setData((prev) => {
+      const sameLength = prev.garages.length === mappedGarages.length;
+      const sameItems =
+        sameLength &&
+        prev.garages.every(
+          (g, idx) => g.id === mappedGarages[idx].id && g.name === mappedGarages[idx].name
+        );
+      if (sameItems) return prev;
+      return { ...prev, garages: mappedGarages };
+    });
+    setSelectedGarage((current) =>
+      current !== 'all' && !liveBranches.some((b) => b.id === current) ? 'all' : current
+    );
+  }, [backendBranchesQuery.data?.results, companyName, currentCompany?.id, currentCompany?.name]);
+
+  const effectiveBranchContexts = useMemo(() => {
+    const liveBranches = backendBranchesQuery.data?.results;
+    if (!liveBranches || liveBranches.length === 0) return branchContexts;
+    const existingById = new Map((branchContexts ?? []).map((b) => [b.id, b]));
+    return liveBranches.map((branch) => {
+      const existing = existingById.get(branch.id);
+      return {
+        id: branch.id,
+        name: branch.name,
+        roles: existing?.roles ?? companyWideRoles ?? [],
+      };
+    });
+  }, [backendBranchesQuery.data?.results, branchContexts, companyWideRoles]);
 
   // Modal State
   const [formModalState, setFormModalState] = useState<{
@@ -462,7 +515,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
       loginId={loginId}
       companyName={companyName}
       companyWideRoles={companyWideRoles}
-      branchContexts={branchContexts}
+      branchContexts={effectiveBranchContexts}
       branchesTruncated={branchesTruncated}
     >
       {roleNavigation.length === 0 ? (
@@ -504,6 +557,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
             <DashboardOverviewView
               onRecordReceipt={() => handleSelectRoute('Collections')}
               onNewSale={() => handleSelectRoute('Vehicle Sales')}
+              onOpenAccounts={() => handleSelectRoute('Accounting')}
               onSelectActivity={(item) =>
                 showStatusMessage('info', `Selected ${item.code}: ${item.title}`, undefined, 2500)
               }
@@ -632,9 +686,13 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         />
       ) : isGarageJobsView ? (
         <GarageWorkspaceView />
-      ) : activeRoute === 'Stock / Investor' && !investorOnly ? (
+      ) : (activeRoute === 'Stock / Investor' || activeRoute === 'Sold Vehicles') && !investorOnly ? (
         <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Vehicle workspace…</div>}>
-          <Phase5WorkspaceView routeKey="Stock / Investor" initialVehicleId={registerVehicleId} openRegistration={openVehicleRegistration} />
+          <Phase5WorkspaceView
+            routeKey={activeRoute === 'Sold Vehicles' ? 'Sold Vehicles' : 'Stock / Investor'}
+            initialVehicleId={registerVehicleId}
+            openRegistration={openVehicleRegistration}
+          />
         </React.Suspense>
       ) : isVehiclesView && investorOnly ? (
         <PendingViewPlaceholder
@@ -748,8 +806,15 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
           onOpenFormModal={(type, ctx) =>
             setFormModalState({ isOpen: true, type, context: ctx })
           }
-          onSuccessMessage={(msg) => showStatusMessage('info', 'Prototype settings action completed locally', `${msg} No changes were saved to the VIRMS backend.`, 5000)}
+          onSuccessMessage={(msg) => {
+            if (msg.startsWith('Branch "')) {
+              showStatusMessage('success', 'Branch updated', msg, 5000);
+            } else {
+              showStatusMessage('info', 'Prototype settings action completed locally', `${msg} No changes were saved to the VIRMS backend.`, 5000);
+            }
+          }}
           showNonThemeTabs={false}
+          showBranchesTab={Boolean(currentCompany)}
         />
       ) : (
         /* Reports Shell (All Reports & 17 Operational Reports) */

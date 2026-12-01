@@ -1,7 +1,7 @@
 import hashlib
 import json
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, connection
@@ -361,7 +361,7 @@ def record_investor_vehicle_profit_payment(
         tenant=tenant,
         event=event,
         account=payment.account,
-        delta=-Decimal(payment.amount),
+        delta=Decimal(payment.amount).copy_negate(),
     )
     AccountingSourceLink.objects.create(
         tenant=tenant,
@@ -436,7 +436,7 @@ def record_investor_exit_profit_payment(*, tenant, payment, actor, accounting_re
         amount=payment.amount, actor=actor, revision=accounting_revision, description=payment.reason,
         source_reference=f"INVESTOR-EXIT-PROFIT-{payment.pk}", effective_at=payment.effective_at,
     )
-    movement = AccountMovement.objects.create(tenant=tenant, event=event, account=payment.account, delta=-payment.amount)
+    movement = AccountMovement.objects.create(tenant=tenant, event=event, account=payment.account, delta=Decimal(payment.amount).copy_negate())
     AccountingSourceLink.objects.create(tenant=tenant, event=event, investor_exit_profit_payment=payment)
     return event, movement
 
@@ -485,7 +485,7 @@ def record_investor_interim_payment(
         tenant=tenant,
         event=event,
         account=payment.account,
-        delta=-Decimal(payment.amount),
+        delta=Decimal(payment.amount).copy_negate(),
     )
     AccountingSourceLink.objects.create(
         tenant=tenant,
@@ -863,10 +863,12 @@ def _application_total(target_event):
             "reversal_of_id", flat=True
         )
     )
-    return sum(
-        (row.amount for row in rows if row.pk not in reversed_ids),
-        Decimal("0.00"),
-    )
+    with localcontext() as context:
+        context.prec = 80
+        return sum(
+            (Decimal(row.amount) for row in rows if row.pk not in reversed_ids),
+            Decimal("0.00"),
+        )
 
 
 def _active_source_application(source_event):
@@ -934,7 +936,9 @@ def create_receipt_or_payment(
         branch = _get_branch(scope.company, branch_id, allow_company_wide=True)
         scope.validate_write_branch(branch.pk if branch else None, allow_company_wide=True)
         account = _get_account(scope.company, account_id)
-        outstanding = target.amount - _application_total(target)
+        with localcontext() as context:
+            context.prec = 80
+            outstanding = Decimal(target.amount) - _application_total(target)
         if Decimal(amount) > outstanding:
             raise AccountingConflict(
                 "Amount exceeds the current outstanding Income/Expense.",
@@ -1093,7 +1097,7 @@ def create_transfer(*, actor, company_id, branch_id, from_account_id, to_account
             effective_at=effective_at,
         )
         movements = [
-            AccountMovement(tenant=scope.company, event=event, account=source, delta=-Decimal(amount)),
+            AccountMovement(tenant=scope.company, event=event, account=source, delta=Decimal(amount).copy_negate()),
             AccountMovement(tenant=scope.company, event=event, account=destination, delta=Decimal(amount)),
         ]
         AccountMovement.objects.bulk_create(movements)
@@ -1170,7 +1174,7 @@ def _reverse_event(event, *, actor, revision, reason):
             tenant_id=event.tenant_id,
             event=reversal,
             account=movement.account,
-            delta=-movement.delta,
+            delta=Decimal(movement.delta).copy_negate(),
         )
     return reversal, old_movements
 
@@ -1189,7 +1193,9 @@ def _replacement_event(event, *, actor, revision, reason, branch, values):
         if amount <= 0:
             raise ValidationError({"replacement.amount": "Amount must be greater than zero."})
         applications = _active_applications_for_target(event)
-        applied = sum((row.amount for row in applications), Decimal("0.00"))
+        with localcontext() as context:
+            context.prec = 80
+            applied = sum((Decimal(row.amount) for row in applications), Decimal("0.00"))
         if amount < applied:
             raise AccountingConflict(
                 "Replacement Income/Expense cannot cover its existing actual applications.",
@@ -1237,7 +1243,9 @@ def _replacement_event(event, *, actor, revision, reason, branch, values):
             )
         target_application = active[0]
         target = target_application.target_event
-        available = target.amount - _application_total(target) + target_application.amount
+        with localcontext() as context:
+            context.prec = 80
+            available = Decimal(target.amount) - _application_total(target) + Decimal(target_application.amount)
         if amount > available:
             raise AccountingConflict(
                 "Replacement amount exceeds the current outstanding Income/Expense.",
@@ -1364,7 +1372,7 @@ def _replacement_event(event, *, actor, revision, reason, branch, values):
                 tenant_id=event.tenant_id,
                 event=replacement,
                 account=source,
-                delta=-amount,
+                delta=Decimal(amount).copy_negate(),
             ),
             AccountMovement.objects.create(
                 tenant_id=event.tenant_id,
@@ -1611,7 +1619,9 @@ def reallocate_application(*, actor, company_id, application_id, target_event_id
             _require_enabled(revision)
         if not reason.strip():
             raise ValidationError({"reason": "A reallocation reason is required."})
-        outstanding = target.amount - _application_total(target)
+        with localcontext() as context:
+            context.prec = 80
+            outstanding = Decimal(target.amount) - _application_total(target)
         if application.amount > outstanding:
             raise AccountingConflict(
                 "Amount exceeds the new target's current outstanding balance.",

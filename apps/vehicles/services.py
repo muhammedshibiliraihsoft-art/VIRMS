@@ -69,6 +69,24 @@ def _money(value):
         return raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def _money_diff(initial, *deductions):
+    with localcontext() as context:
+        context.prec = 80
+        result = Decimal(initial)
+        for item in deductions:
+            result -= Decimal(item)
+        return result
+
+
+def _money_sum(*values):
+    with localcontext() as context:
+        context.prec = 80
+        total = Decimal("0.00")
+        for item in values:
+            total += Decimal(item)
+        return total
+
+
 def _purchase_source_values(purchase):
     correction = purchase.corrections.order_by("-version", "-id").first()
     return (
@@ -240,7 +258,7 @@ def _expense_data(expense):
                 "id": str(row.pk),
                 "amount": format(row.amount, ".2f"),
                 "applied_amount": format(row.applied_amount, ".2f"),
-                "excess_amount": format(row.amount - row.applied_amount, ".2f"),
+                "excess_amount": format(_money_diff(row.amount, row.applied_amount), ".2f"),
                 "account_id": str(row.account_id),
                 "effective_at": row.effective_at.isoformat(),
                 "excess_income_event_id": str(row.excess_income_event_id) if row.excess_income_event_id else None,
@@ -284,7 +302,7 @@ def _record_purchase_payment(*, company, branch, purchase, actor, account_id, am
         effective_at=effective_at,
     )
     movement = AccountMovement.objects.create(
-        tenant=company, event=event, account=account, delta=-amount
+        tenant=company, event=event, account=account, delta=Decimal(amount).copy_negate()
     )
     AccountingSourceLink.objects.create(
         tenant=company, event=event, vehicle_purchase_payment=payment
@@ -329,14 +347,16 @@ def _allocate_fund_use(
         .filter(current_investor_id=investor.pk)
         .order_by("effective_at", "id")
     )
-    available = {credit.pk: _available_credit(credit) for credit in credits}
-    total = sum(available.values(), Decimal("0.00"))
+    available = {credit.pk: Decimal(_available_credit(credit)) for credit in credits}
     amount = _money(amount)
-    if amount <= 0 or amount > total:
-        raise DomainConflict(
-            "The Investor does not have enough available Fund for this Vehicle Purchase.",
-            code="FUND_AVAILABLE_INSUFFICIENT",
-        )
+    with localcontext() as context:
+        context.prec = 80
+        total = sum(available.values(), Decimal("0.00"))
+        if amount <= 0 or amount > total:
+            raise DomainConflict(
+                "The Investor does not have enough available Fund for this Vehicle Purchase.",
+                code="FUND_AVAILABLE_INSUFFICIENT",
+            )
     fund_use = InvestorFundUse.objects.create(
         tenant=company,
         investor=investor,
@@ -348,20 +368,22 @@ def _allocate_fund_use(
         actor=actor,
         module_revision=revision,
     )
-    remaining = amount
-    for credit in credits:
-        part = min(max(available[credit.pk], Decimal("0.00")), remaining)
-        if part > 0:
-            InvestorFundUseAllocation.objects.create(
-                tenant=company,
-                fund_use=fund_use,
-                credit=credit,
-                amount=part,
-                actor=actor,
-            )
-            remaining -= part
-        if remaining == 0:
-            break
+    with localcontext() as context:
+        context.prec = 80
+        remaining = Decimal(amount)
+        for credit in credits:
+            part = min(max(available[credit.pk], Decimal("0.00")), remaining)
+            if part > 0:
+                InvestorFundUseAllocation.objects.create(
+                    tenant=company,
+                    fund_use=fund_use,
+                    credit=credit,
+                    amount=part,
+                    actor=actor,
+                )
+                remaining -= part
+            if remaining == 0:
+                break
     if remaining:
         raise DomainConflict(
             "The Investor's available Fund changed while allocating the Purchase.",
@@ -479,7 +501,7 @@ def _queryset_for_scope(queryset, *, scope, branch_id):
     return queryset.filter(current_branch_id__in=scope.allowed_branch_ids)
 
 
-def list_vehicles(*, actor, company_id, branch_id=None, search=""):
+def list_vehicles(*, actor, company_id, branch_id=None, search="", is_sold=None):
     company, scope, _ = read_scope(
         actor=actor,
         company_id=company_id,
@@ -490,6 +512,10 @@ def list_vehicles(*, actor, company_id, branch_id=None, search=""):
         "current_branch", "confirmed_sale"
     )
     queryset = _queryset_for_scope(queryset, scope=scope, branch_id=branch_id)
+    if is_sold is True:
+        queryset = queryset.filter(confirmed_sale__isnull=False)
+    elif is_sold is False:
+        queryset = queryset.filter(confirmed_sale__isnull=True)
     if search:
         queryset = queryset.filter(
             Q(normalized_registration__icontains=normalize_registration(search))
@@ -507,7 +533,14 @@ def vehicle_register_projection(
     context; inaccessible historical Branch sources are omitted or marked
     unavailable instead of being partially added to a cost.
     """
-    from apps.garage.models import GarageJob
+    from apps.garage.models import (
+        GarageCustomerCharge,
+        GarageCustomerCost,
+        GarageCustomerCostCorrection,
+        GarageCustomerReceipt,
+        GarageJob,
+        GarageReceiptCorrection,
+    )
 
     company, scope, _ = read_scope(
         actor=actor, company_id=company_id, action="vehicle.read", branch_id=branch_id,
@@ -665,6 +698,48 @@ def vehicle_register_projection(
     for row in expense_rows:
         expenses_by_vehicle.setdefault(row.vehicle_id, []).append(row)
 
+    # Customer Job money is derived only from the Branch-scoped Jobs already loaded
+    # for this page, so an inaccessible Branch source never contributes a partial total.
+    customer_job_ids = [
+        row.pk for jobs in jobs_by_vehicle.values() for row in jobs
+        if row.context == GarageJob.Context.EXTERNAL_CUSTOMER
+    ]
+    cost_by_job = {}
+    charge_by_job = {}
+    received_by_job = {}
+    if customer_job_ids:
+        cost_rows = list(GarageCustomerCost.objects.filter(
+            job_id__in=customer_job_ids,
+        ).order_by("created_at", "id").values("id", "job_id", "amount"))
+        current_cost_amount = {row["id"]: row["amount"] for row in cost_rows}
+        cost_job_by_cost = {row["id"]: row["job_id"] for row in cost_rows}
+        for correction in GarageCustomerCostCorrection.objects.filter(
+            cost_id__in=list(current_cost_amount),
+        ).order_by("version", "id").values("cost_id", "amount"):
+            current_cost_amount[correction["cost_id"]] = correction["amount"]
+        for cost_id, amount in current_cost_amount.items():
+            job_id = cost_job_by_cost[cost_id]
+            cost_by_job[job_id] = cost_by_job.get(job_id, Decimal("0.00")) + Decimal(amount)
+        for charge in GarageCustomerCharge.objects.filter(
+            job_id__in=customer_job_ids,
+        ).order_by("version", "id").values("job_id", "amount"):
+            charge_by_job[charge["job_id"]] = Decimal(charge["amount"])
+        for receipt in GarageCustomerReceipt.objects.filter(
+            job_id__in=customer_job_ids,
+        ).values("job_id").annotate(total=Sum("event__amount")):
+            received_by_job[receipt["job_id"]] = Decimal(receipt["total"] or Decimal("0.00"))
+        for correction in GarageReceiptCorrection.objects.filter(
+            receipt__job_id__in=customer_job_ids,
+        ).values("receipt__job_id").annotate(
+            previous=Sum("previous_event__amount"), replacement=Sum("replacement_event__amount"),
+        ):
+            job_id = correction["receipt__job_id"]
+            received_by_job[job_id] = (
+                received_by_job.get(job_id, Decimal("0.00"))
+                - Decimal(correction["previous"] or Decimal("0.00"))
+                + Decimal(correction["replacement"] or Decimal("0.00"))
+            )
+
     projected_rows = []
     for vehicle in rows:
         purchase = purchase_by_vehicle.get(vehicle.pk)
@@ -677,18 +752,45 @@ def vehicle_register_projection(
         if customer_jobs_for_vehicle:
             contexts.append("EXTERNAL_CUSTOMER")
 
+        customer_cost_value = Decimal("0.00")
+        customer_charge_value = Decimal("0.00")
+        customer_received_value = Decimal("0.00")
+        customer_charged = False
+        with localcontext() as customer_context:
+            customer_context.prec = 80
+            for customer_job in customer_jobs_for_vehicle:
+                customer_cost_value += cost_by_job.get(customer_job.pk, Decimal("0.00"))
+                customer_received_value += received_by_job.get(customer_job.pk, Decimal("0.00"))
+                if customer_job.pk in charge_by_job:
+                    customer_charge_value += charge_by_job[customer_job.pk]
+                    customer_charged = True
+        customer_phone = None
+        if len(customer_jobs_for_vehicle) == 1:
+            customer_phone = customer_jobs_for_vehicle[0].contact_phone or None
+
         if vehicle.pk in inaccessible_cost_vehicles:
             total_cost = None
             purchase_cost = None
         else:
             purchase_correction = max(purchase.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None) if purchase else None
-            purchase_cost_value = purchase_correction.purchase_cost if purchase_correction else purchase.purchase_cost if purchase else Decimal("0.00")
-            expense_cost_value = Decimal("0.00")
-            for expense in expenses_by_vehicle.get(vehicle.pk, []):
-                correction = max(expense.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
-                expense_cost_value += correction.amount if correction else expense.amount
-            purchase_cost = format(purchase_cost_value, ".2f") if purchase else None
-            total_cost = format(purchase_cost_value + expense_cost_value, ".2f")
+            with localcontext() as context:
+                context.prec = 80
+                purchase_cost_value = Decimal(
+                    purchase_correction.purchase_cost if purchase_correction
+                    else purchase.purchase_cost if purchase else Decimal("0.00")
+                )
+                expense_cost_value = Decimal("0.00")
+                for expense in expenses_by_vehicle.get(vehicle.pk, []):
+                    correction = max(expense.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
+                    expense_cost_value += Decimal(correction.amount if correction else expense.amount)
+                purchase_cost = format(purchase_cost_value, ".2f") if purchase else None
+                if purchase:
+                    # A Stock Vehicle keeps its Purchase plus Vehicle Expense costing.
+                    total_cost = format(purchase_cost_value + expense_cost_value, ".2f")
+                else:
+                    # A Customer Vehicle has no Purchase; approved Job costs are the
+                    # money placed into the Vehicle, matching the Stock card meaning.
+                    total_cost = format(expense_cost_value + customer_cost_value, ".2f")
 
         if getattr(vehicle, "confirmed_sale", None) is not None:
             row_status = "SOLD"
@@ -739,9 +841,20 @@ def vehicle_register_projection(
                 "Multiple jobs" if len(customer_jobs_for_vehicle) > 1
                 else customer_jobs_for_vehicle[0].contact_name if customer_jobs_for_vehicle else None
             ),
+            "customer_phone": customer_phone,
             "customer_status": (
                 "IN_SERVICE" if any(row.status == GarageJob.Status.OPEN for row in customer_jobs_for_vehicle)
                 else "COMPLETED" if customer_jobs_for_vehicle else None
+            ),
+            "customer_cost_total": (
+                format(customer_cost_value, ".2f") if customer_jobs_for_vehicle else None
+            ),
+            "customer_charge_total": format(customer_charge_value, ".2f") if customer_charged else None,
+            "customer_received_total": (
+                format(customer_received_value, ".2f") if customer_jobs_for_vehicle else None
+            ),
+            "customer_outstanding_total": (
+                format(customer_charge_value - customer_received_value, ".2f") if customer_charged else None
             ),
         })
 
@@ -1409,7 +1522,7 @@ def create_purchase(
         raise ValidationError({"purchase_cost": "Purchase cost must be greater than zero."})
     if investor_fund_amount < 0 or running_capital_amount < 0:
         raise ValidationError("Funding allocations cannot be negative.")
-    if investor_fund_amount + running_capital_amount != purchase_cost:
+    if _money_sum(investor_fund_amount, running_capital_amount) != purchase_cost:
         raise ValidationError({"funding": "Investor Fund and Company Running Capital must total the Purchase cost."})
     if (investor_fund_amount > 0) != bool(investor_id):
         raise ValidationError({"investor_id": "Select one Investor exactly when Investor Fund is used."})
@@ -1567,6 +1680,240 @@ def create_purchase(
         operation=operation,
         branch_id=branch_id,
     )
+
+
+def create_stock_vehicle_with_purchase(
+    *, actor, company_id, key, path, branch_id, registration, model,
+    purchase_cost, seller_name, seller_phone="", investor_id=None,
+    investor_fund_amount="0.00", running_capital_amount="0.00",
+    purchased_at=None, initial_payment_amount="0.00",
+    initial_payment_account_id=None, initial_payment_effective_at=None,
+):
+    """Atomically register a Stock Vehicle and record its Purchase in one transaction."""
+    registration = registration.strip()
+    model = model.strip()
+    purchase_cost = _money(purchase_cost)
+    investor_fund_amount = _money(investor_fund_amount)
+    running_capital_amount = _money(running_capital_amount)
+    initial_payment_amount = _money(initial_payment_amount)
+    purchased_at_was_supplied = purchased_at is not None
+    initial_payment_date_was_supplied = initial_payment_effective_at is not None
+    purchased_at = purchased_at or timezone.now()
+    initial_payment_effective_at = initial_payment_effective_at or timezone.now()
+
+    if not registration or not normalize_registration(registration):
+        raise ValidationError({"registration": "A registration number is required."})
+    if not model:
+        raise ValidationError({"model": "A vehicle model/description is required."})
+    if purchased_at > timezone.now():
+        raise ValidationError({"purchased_at": "Purchase date cannot be in the future."})
+    if initial_payment_amount < 0 or initial_payment_amount > purchase_cost:
+        raise ValidationError({"initial_payment_amount": "Initial payment must be between zero and the purchase cost."})
+    if purchase_cost <= 0:
+        raise ValidationError({"purchase_cost": "Purchase cost must be greater than zero."})
+    if investor_fund_amount < 0 or running_capital_amount < 0:
+        raise ValidationError("Funding allocations cannot be negative.")
+    if _money_sum(investor_fund_amount, running_capital_amount) != purchase_cost:
+        raise ValidationError({"funding": "Investor Fund and Company Running Capital must total the Purchase cost."})
+    if (investor_fund_amount > 0) != bool(investor_id):
+        raise ValidationError({"investor_id": "Select one Investor exactly when Investor Fund is used."})
+    if initial_payment_amount and not initial_payment_account_id:
+        raise ValidationError({"initial_payment_account_id": "Choose the Cash/Bank account used for the actual payment."})
+    if not initial_payment_amount and initial_payment_account_id:
+        raise ValidationError({"initial_payment_account_id": "An account is only allowed when an initial payment is recorded."})
+
+    modules = [CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING]
+    if investor_fund_amount > 0:
+        modules.append(CompanyModuleCode.INVESTMENT)
+    body = {
+        "branch_id": str(branch_id),
+        "registration": registration,
+        "model": model,
+        "purchase_cost": format(purchase_cost, ".2f"),
+        "seller_name": seller_name.strip(),
+        "seller_phone": seller_phone.strip(),
+        "investor_id": str(investor_id) if investor_id else None,
+        "investor_fund_amount": format(investor_fund_amount, ".2f"),
+        "running_capital_amount": format(running_capital_amount, ".2f"),
+        "purchased_at": purchased_at.isoformat() if purchased_at_was_supplied else None,
+        "initial_payment_amount": format(initial_payment_amount, ".2f"),
+        "initial_payment_account_id": str(initial_payment_account_id) if initial_payment_account_id else None,
+        "initial_payment_effective_at": (
+            initial_payment_effective_at.isoformat()
+            if initial_payment_date_was_supplied
+            else None
+        ),
+    }
+
+    def operation(company, branch, revisions, locked_actor):
+        require_action(
+            locked_actor,
+            "vehicle.create",
+            company=company,
+            branch=branch,
+        )
+        if not body["seller_name"]:
+            raise ValidationError({"seller_name": "Seller name is required."})
+        normalized = normalize_registration(registration)
+        if Vehicle.objects.filter(
+            tenant=company, normalized_registration=normalized, is_active=True
+        ).exists():
+            raise DomainConflict(
+                "An active Vehicle with this registration already exists in this Company.",
+                code="VEHICLE_REGISTRATION_DUPLICATE",
+            )
+        vehicle = Vehicle.objects.create(
+            tenant=company,
+            current_branch=branch,
+            registration=registration,
+            model=model,
+            created_by=locked_actor,
+            updated_by=locked_actor,
+        )
+        record_event(
+            action="vehicle.create",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=branch,
+            resource=vehicle,
+            metadata={
+                "vehicle_id": str(vehicle.pk),
+                "new_registration": vehicle.registration,
+                "new_model": vehicle.model,
+                "branch_id": str(branch.pk),
+            },
+        )
+
+        investor = None
+        if investor_fund_amount > 0:
+            require_action(
+                locked_actor,
+                "investment.fund.use",
+                company=company,
+                branch=branch,
+            )
+            investor = Investor.objects.select_for_update().filter(
+                tenant=company, pk=investor_id, is_active=True
+            ).first()
+            if investor is None:
+                raise NotFound("Active Investor not found.")
+            from apps.investment.services import assert_investor_accepts_new_funding
+
+            assert_investor_accepts_new_funding(company=company, investor=investor)
+
+        share_agreement = None
+        if investor is not None:
+            share_agreement = InvestorProfitShareAgreement.objects.filter(
+                tenant=company, investor=investor, effective_at__lte=purchased_at,
+            ).order_by("-effective_at", "-id").first()
+
+        purchase = VehiclePurchase.objects.create(
+            tenant=company,
+            vehicle=vehicle,
+            branch=branch,
+            purchase_cost=purchase_cost,
+            seller_name=body["seller_name"],
+            seller_phone=body["seller_phone"],
+            investor=investor,
+            investor_fund_amount=investor_fund_amount,
+            running_capital_amount=running_capital_amount,
+            investor_share_agreement=share_agreement,
+            investor_share_percentage_snapshot=(
+                share_agreement.share_percentage if share_agreement else None
+            ),
+            purchased_at=purchased_at,
+            actor=locked_actor,
+            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            investment_module_revision=(
+                revisions[CompanyModuleCode.INVESTMENT] if investor else None
+            ),
+        )
+        if investor is not None:
+            _allocate_fund_use(
+                company=company,
+                investor=investor,
+                branch=branch,
+                purchase=purchase,
+                amount=investor_fund_amount,
+                actor=locked_actor,
+                revision=revisions[CompanyModuleCode.INVESTMENT],
+                effective_at=purchased_at,
+            )
+
+        record_event(
+            action="vehicle.purchase.create",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=branch,
+            resource=purchase,
+            metadata={
+                "purchase_id": str(purchase.pk),
+                "vehicle_id": str(vehicle.pk),
+                "purchase_cost": format(purchase_cost, ".2f"),
+                "investor_id": str(investor.pk) if investor else None,
+                "investor_fund_amount": format(investor_fund_amount, ".2f"),
+                "running_capital_amount": format(running_capital_amount, ".2f"),
+                "investor_share_agreement_id": str(share_agreement.pk) if share_agreement else None,
+                "investor_share_percentage_snapshot": (
+                    format(share_agreement.share_percentage, ".4f")
+                    if share_agreement else None
+                ),
+            },
+        )
+        if initial_payment_amount:
+            require_action(
+                locked_actor,
+                "accounting.payment.create",
+                company=company,
+                branch=branch,
+            )
+            _record_purchase_payment(
+                company=company,
+                branch=branch,
+                purchase=purchase,
+                actor=locked_actor,
+                account_id=initial_payment_account_id,
+                amount=initial_payment_amount,
+                effective_at=initial_payment_effective_at,
+                reference="",
+                accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            )
+        return DomainMutationResult(
+            201,
+            {
+                "vehicle": _vehicle_data(vehicle),
+                "purchase": _purchase_data(purchase),
+            },
+        )
+
+    try:
+        return execute_domain_mutation(
+            actor=actor,
+            company_id=company_id,
+            method="POST",
+            path=path,
+            key=key,
+            body=body,
+            action="vehicle.purchase.create",
+            module_codes=tuple(modules),
+            idempotency_model=VehicleIdempotencyRecord,
+            operation=operation,
+            branch_id=branch_id,
+        )
+    except IntegrityError as exc:
+        constraint = getattr(
+            getattr(getattr(exc, "__cause__", None), "diag", None),
+            "constraint_name",
+            None,
+        )
+        if constraint == "vehicle_active_registration_uq":
+            raise DomainConflict(
+                "An active Vehicle with this registration already exists in this Company.",
+                code="VEHICLE_REGISTRATION_DUPLICATE",
+            ) from exc
+        raise
 
 
 def create_purchase_installment(
@@ -1926,7 +2273,7 @@ def create_expense_installment(
             effective_at=when,
         )
         AccountMovement.objects.create(
-            tenant=company, event=event, account=account, delta=-amount
+            tenant=company, event=event, account=account, delta=Decimal(amount).copy_negate()
         )
         AccountingSourceLink.objects.create(
             tenant=company, event=event, vehicle_expense_payment=payment
@@ -2022,8 +2369,10 @@ def create_expense_refund(
             raise ValidationError({"amount": "Refund must be positive and cannot be future-dated."})
         paid = expense.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
         prior_applied = expense.refunds.aggregate(total=Sum("applied_amount"))["total"] or Decimal("0.00")
-        applied = min(amount, max(Decimal("0.00"), paid - prior_applied))
-        excess = amount - applied
+        with localcontext() as context:
+            context.prec = 80
+            applied = min(Decimal(amount), max(Decimal("0.00"), Decimal(paid) - Decimal(prior_applied)))
+            excess = Decimal(amount) - applied
         category = None
         income_event = None
         if excess > 0:
@@ -2168,7 +2517,7 @@ def _source_fund_usage(*, purchase=None, expense=None, credit=None):
         adjustments = adjustments.filter(credit=credit)
     used = allocations.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
     adjusted = adjustments.aggregate(total=Sum("amount_delta"))["total"] or Decimal("0.00")
-    return used + adjusted
+    return _money_sum(used, adjusted)
 
 
 def _apply_fund_use_correction(
@@ -2177,7 +2526,7 @@ def _apply_fund_use_correction(
 ):
     old_amount = _money(old_amount)
     new_amount = _money(new_amount)
-    delta = new_amount - old_amount
+    delta = _money_diff(new_amount, old_amount)
     if delta == 0:
         return
     source = purchase or expense
@@ -2193,17 +2542,52 @@ def _apply_fund_use_correction(
         .order_by("effective_at", "id")
     )
     if delta > 0:
-        remaining = delta
-        for credit in credits:
-            available = max(Decimal("0.00"), _available_credit(credit))
-            part = min(available, remaining)
+        with localcontext() as context:
+            context.prec = 80
+            remaining = Decimal(delta)
+            for credit in credits:
+                available = max(Decimal("0.00"), Decimal(_available_credit(credit)))
+                part = min(available, remaining)
+                if part > 0:
+                    InvestorFundUseAdjustment.objects.create(
+                        tenant=company,
+                        credit=credit,
+                        purchase_correction=correction if purchase else None,
+                        expense_correction=correction if expense else None,
+                        amount_delta=part,
+                        actor=actor,
+                        module_revision=investment_revision,
+                        effective_at=effective_at,
+                        reason=correction.reason,
+                    )
+                    remaining -= part
+                if remaining == 0:
+                    break
+        if remaining > 0:
+            raise DomainConflict(
+                "Investor Fund availability changed while applying the Vehicle cost correction.",
+                code="FUND_AVAILABLE_INSUFFICIENT",
+            )
+        return
+
+    with localcontext() as context:
+        context.prec = 80
+        remaining = -Decimal(delta)
+        current_by_credit = [
+            (credit, _source_fund_usage(purchase=purchase, expense=expense, credit=credit))
+            for credit in credits
+        ]
+        # Reverse the original FIFO consumption order when releasing source allocation.
+        for credit, used in reversed(current_by_credit):
+            releasable = max(Decimal("0.00"), Decimal(used))
+            part = min(releasable, remaining)
             if part > 0:
                 InvestorFundUseAdjustment.objects.create(
                     tenant=company,
                     credit=credit,
                     purchase_correction=correction if purchase else None,
                     expense_correction=correction if expense else None,
-                    amount_delta=part,
+                    amount_delta=-part,
                     actor=actor,
                     module_revision=investment_revision,
                     effective_at=effective_at,
@@ -2212,37 +2596,6 @@ def _apply_fund_use_correction(
                 remaining -= part
             if remaining == 0:
                 break
-        if remaining > 0:
-            raise DomainConflict(
-                "Investor Fund availability changed while applying the Vehicle cost correction.",
-                code="FUND_AVAILABLE_INSUFFICIENT",
-            )
-        return
-
-    remaining = -delta
-    current_by_credit = [
-        (credit, _source_fund_usage(purchase=purchase, expense=expense, credit=credit))
-        for credit in credits
-    ]
-    # Reverse the original FIFO consumption order when releasing source allocation.
-    for credit, used in reversed(current_by_credit):
-        releasable = max(Decimal("0.00"), used)
-        part = min(releasable, remaining)
-        if part > 0:
-            InvestorFundUseAdjustment.objects.create(
-                tenant=company,
-                credit=credit,
-                purchase_correction=correction if purchase else None,
-                expense_correction=correction if expense else None,
-                amount_delta=-part,
-                actor=actor,
-                module_revision=investment_revision,
-                effective_at=effective_at,
-                reason=correction.reason,
-            )
-            remaining -= part
-        if remaining == 0:
-            break
     if remaining > 0:
         raise DomainConflict(
             "The current Investor Fund-use ledger does not match the correction's previous allocation.",
@@ -2308,7 +2661,8 @@ def create_purchase_refund(
             raise ValidationError({"effective_at": "An actual Seller refund cannot be future-dated."})
         paid = purchase.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
         already_refunded = purchase.refunds.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-        if amount <= 0 or amount > max(Decimal("0.00"), paid - already_refunded):
+        refundable = max(Decimal("0.00"), _money_diff(paid, already_refunded))
+        if amount <= 0 or amount > refundable:
             raise DomainConflict(
                 "Seller refund cannot exceed the Purchase's net actual payments.",
                 code="PURCHASE_REFUND_EXCEEDS_NET_PAID",
@@ -2390,7 +2744,7 @@ def correct_purchase(*, actor, company_id, purchase_id, key, path, purchase_cost
             raise ValidationError({"purchase_cost": "The corrected Purchase cost must differ from the current cost."})
         paid = purchase.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
         refunded = purchase.refunds.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-        net_paid = paid - refunded
+        net_paid = _money_diff(paid, refunded)
         if purchase_cost < net_paid:
             raise DomainConflict(
                 "Record the actual Seller refund before correcting cost below the net amount paid.",

@@ -320,6 +320,31 @@ class GarageApiTests(GarageIntegrityTests):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["results"][0]["status"], "COMPLETED")
 
+    def test_second_open_customer_job_is_rejected(self):
+        self.job()
+        payload = {"branch_id": str(self.branch.pk), "vehicle_id": str(self.vehicle.pk), "context": "EXTERNAL_CUSTOMER", "contact_name": "Second customer"}
+        response = self.client.post(self.url, payload, format="json", HTTP_IDEMPOTENCY_KEY="second-open-customer-job")
+        self.assertEqual(response.status_code, 409, response.content)
+        self.assertEqual(response.json()["code"], "GARAGE_OPEN_CUSTOMER_JOB_EXISTS")
+
+    def test_customer_job_creation_resumes_after_the_open_job_is_completed(self):
+        first = self.job()
+        completed = self.client.post(f"{self.url}{first.pk}/status/", {"status": "COMPLETED", "expected_version": 0}, format="json", HTTP_IDEMPOTENCY_KEY="complete-before-next-customer-job")
+        self.assertEqual(completed.status_code, 200, completed.content)
+        payload = {"branch_id": str(self.branch.pk), "vehicle_id": str(self.vehicle.pk), "context": "EXTERNAL_CUSTOMER", "contact_name": "Next visit"}
+        response = self.client.post(self.url, payload, format="json", HTTP_IDEMPOTENCY_KEY="next-customer-job")
+        self.assertEqual(response.status_code, 201, response.content)
+
+    def test_reopening_a_customer_job_is_rejected_while_another_is_open(self):
+        self.job()
+        completed = self.job()
+        status_url = f"{self.url}{completed.pk}/status/"
+        close = self.client.post(status_url, {"status": "COMPLETED", "expected_version": 0}, format="json", HTTP_IDEMPOTENCY_KEY="complete-second-customer-job")
+        self.assertEqual(close.status_code, 200, close.content)
+        reopen = self.client.post(status_url, {"status": "OPEN", "expected_version": 1}, format="json", HTTP_IDEMPOTENCY_KEY="reopen-second-customer-job")
+        self.assertEqual(reopen.status_code, 409, reopen.content)
+        self.assertEqual(reopen.json()["code"], "GARAGE_OPEN_CUSTOMER_JOB_EXISTS")
+
     def test_module_off_blocks_new_job(self):
         CompanyModuleState.objects.create(tenant=self.company, module_code="garage", state="disabled", version=2, effective_from=self.revision.effective_from, changed_by=self.actor)
         payload = {"branch_id": str(self.branch.pk), "vehicle_id": str(self.vehicle.pk), "context": "EXTERNAL_CUSTOMER", "contact_name": "Customer"}
@@ -899,3 +924,24 @@ class GarageApiTests(GarageIntegrityTests):
         self.client.force_authenticate(user=branch_only)
         denied = self.client.get(f"{self.url}?branch_id={branch_b.pk}")
         self.assertEqual(denied.status_code, 404, denied.content)
+
+    def test_job_dashboard_summary_allows_branch_scoped_user_own_branch_and_denies_other(self):
+        from apps.accounts.models import CompanyRoleGrant
+        from apps.tenants.models import Branch
+
+        branch_b = Branch.objects.create(tenant=self.company, name="Other Summary Branch")
+        branch_only = make_user("garage-summary-branch-a", tenant=self.company)
+        membership = branch_only.tenant_memberships.get(tenant=self.company)
+        CompanyRoleGrant.objects.create(
+            membership=membership, role="accountant", branch=self.branch, assigned_by=self.actor,
+        )
+        BranchAssignment.objects.create(membership=membership, branch=self.branch, assigned_by=self.actor)
+        self.client.force_authenticate(user=branch_only)
+
+        summary_url = f"{self.url}dashboard-summary/"
+        own = self.client.get(f"{summary_url}?branch_id={self.branch.pk}")
+        self.assertEqual(own.status_code, 200, own.content)
+        self.assertEqual(own.data["branch_id"], str(self.branch.pk))
+
+        other = self.client.get(f"{summary_url}?branch_id={branch_b.pk}")
+        self.assertEqual(other.status_code, 404, other.content)

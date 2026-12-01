@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, Plus, RefreshCw, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Image as ImageIcon, Plus, RefreshCw, X } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
 import { accountingAccounts, accountingCategories, AccountingAccount, AccountingCategory } from '../../api/accountingApi';
 import { authApi } from '../../api/authApi';
@@ -11,7 +11,7 @@ import { BranchListItem, BranchSummary } from '../../api/types';
 import type { CompanyModuleCode } from '../../api/types';
 import { PageKpiRow, PageKpiItem } from './PageKpiRow';
 
-type RouteKey = 'Stock / Investor' | 'Investor Fund' | 'Vehicle Sales' | 'Collections' | 'Sale Corrections & Refunds' | 'Running Capital';
+type RouteKey = 'Stock / Investor' | 'Sold Vehicles' | 'Investor Fund' | 'Vehicle Sales' | 'Collections' | 'Sale Corrections & Refunds' | 'Running Capital';
 type FormKind =
   | 'vehicle' | 'purchase' | 'purchasePayment' | 'purchaseRefund' | 'purchaseCorrection'
   | 'expense' | 'expensePayment' | 'expenseRefund' | 'expenseCorrection' | 'sale'
@@ -284,7 +284,7 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
   }, [search]);
 
   const isFundRoute = routeKey === 'Investor Fund';
-  const isVehicleRoute = routeKey === 'Stock / Investor' || routeKey === 'Running Capital';
+  const isVehicleRoute = routeKey === 'Stock / Investor' || routeKey === 'Sold Vehicles' || routeKey === 'Running Capital';
   const isSalesRoute = routeKey === 'Vehicle Sales' || routeKey === 'Collections' || routeKey === 'Sale Corrections & Refunds';
   const needsVehicleList = isVehicleRoute;
   const states = new Map((moduleQuery.data?.modules ?? []).map((row) => [row.code, row.state]));
@@ -313,12 +313,12 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
     ? branchQuery.data ?? []
     : currentCompany?.branches ?? [];
   const branchOptions: FieldOption[] = branches.map((branch) => ({ value: branch.id, label: branch.name }));
-  const purchaseNeedsAccount = formAction?.kind === 'purchase' && isPositiveMoney(formValues.initial_payment_amount ?? '0.00');
+  const purchaseNeedsAccount = (formAction?.kind === 'purchase' || formAction?.kind === 'vehicle') && isPositiveMoney(formValues.initial_payment_amount || '0.00');
   const needsCashAccount = Boolean(formAction && (
-    ['purchasePayment', 'purchaseRefund', 'expensePayment', 'expenseRefund', 'saleReceipt', 'saleRefund', 'fundCredit', 'principalReturn', 'profitPayment'].includes(formAction.kind) || purchaseNeedsAccount
+    ['vehicle', 'purchasePayment', 'purchaseRefund', 'expensePayment', 'expenseRefund', 'saleReceipt', 'saleRefund', 'fundCredit', 'principalReturn', 'profitPayment'].includes(formAction.kind) || purchaseNeedsAccount
   ));
   const needsPaymentPreference = Boolean(formAction && (
-    ['purchase', 'purchasePayment', 'purchaseRefund', 'expensePayment', 'expenseRefund', 'saleReceipt', 'saleRefund', 'fundCredit', 'principalReturn'].includes(formAction.kind) || purchaseNeedsAccount
+    ['vehicle', 'purchase', 'purchasePayment', 'purchaseRefund', 'expensePayment', 'expenseRefund', 'saleReceipt', 'saleRefund', 'fundCredit', 'principalReturn'].includes(formAction.kind) || purchaseNeedsAccount
   ));
 
   const accountsQuery = useQuery({
@@ -346,12 +346,13 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
       }
       return investors;
     },
-    enabled: canRead && (isFundRoute || Boolean(formAction && ['purchase', 'expense', 'fundCredit', 'fundCreditCorrection', 'principalReturn'].includes(formAction.kind))),
+    enabled: canRead && (isFundRoute || Boolean(formAction && ['vehicle', 'purchase', 'expense', 'fundCredit', 'fundCreditCorrection', 'principalReturn'].includes(formAction.kind))),
     retry: false,
   });
+  const vehicleIsSoldFilter = routeKey === 'Sold Vehicles' ? true : routeKey === 'Stock / Investor' ? false : undefined;
   const vehiclesQuery = useQuery({
-    queryKey: currentCompany && user ? queryKeys.phase5.vehicles(user.id, currentCompany.id, page, branchId || undefined, debouncedSearch || undefined) : ['companies', 'unavailable', ...PHASE5_ROOT, 'vehicles'],
-    queryFn: ({ signal }) => currentCompany ? phase5Api.vehicles(currentCompany.id, { page, branchId: branchId || undefined, search: debouncedSearch || undefined }, signal) : Promise.reject(new Error('A Company is required.')),
+    queryKey: currentCompany && user ? queryKeys.phase5.vehicles(user.id, currentCompany.id, page, branchId || undefined, debouncedSearch || undefined, vehicleIsSoldFilter) : ['companies', 'unavailable', ...PHASE5_ROOT, 'vehicles'],
+    queryFn: ({ signal }) => currentCompany ? phase5Api.vehicles(currentCompany.id, { page, branchId: branchId || undefined, search: debouncedSearch || undefined, isSold: vehicleIsSoldFilter }, signal) : Promise.reject(new Error('A Company is required.')),
     enabled: canRead && needsVehicleList,
     retry: false,
   });
@@ -384,7 +385,7 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
     queryFn: ({ signal }) => currentCompany
       ? phase5Api.vehicleRegister(currentCompany.id, { context: 'stock', branchId: branchId || undefined }, signal)
       : Promise.reject(new Error('A Company is required.')),
-    enabled: canRead && moduleOn(VEHICLE_MODULE) && routeKey === 'Stock / Investor',
+    enabled: canRead && moduleOn(VEHICLE_MODULE) && (routeKey === 'Stock / Investor' || routeKey === 'Sold Vehicles'),
     retry: false,
     select: (response) => response.summary,
   });
@@ -481,8 +482,12 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
   const startForm = (kind: FormKind, targetId?: string) => {
     setMessage(null);
     setFormAction({ kind, targetId });
-    const defaults: Record<string, string> = { effective_at: localDateTime(), sold_at: localDateTime(), amount: '', purchase_cost: '', sale_price: '', investor_fund_amount: '0.00', initial_payment_amount: '0.00' };
-    if (kind === 'vehicle') defaults.branch_id = branchId || branches[0]?.id || '';
+    const defaults: Record<string, string> = { effective_at: localDateTime(), sold_at: localDateTime(), amount: '', purchase_cost: '', sale_price: '', investor_fund_amount: '', initial_payment_amount: '' };
+    if (kind === 'vehicle') {
+      defaults.branch_id = branchId || branches[0]?.id || '';
+      defaults.account_id = preferenceQuery.data?.account_id ?? '';
+      defaults.purchased_at = localDateTime();
+    }
     if (kind === 'fundCredit' || kind === 'principalReturn') {
       defaults.branch_id = branchId || branches[0]?.id || '';
       defaults.investor_id = targetId || investorFilterId || '';
@@ -506,10 +511,13 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
   );
 
   useEffect(() => {
-    if (!formAction || !preferenceQuery.data?.account_id) return;
-    if (!['purchase', 'purchasePayment', 'purchaseRefund', 'expensePayment', 'expenseRefund', 'saleReceipt', 'saleRefund', 'fundCredit', 'principalReturn'].includes(formAction.kind)) return;
-    setFormValues((previous) => previous.account_id ? previous : { ...previous, account_id: preferenceQuery.data.account_id ?? '' });
-  }, [formAction, preferenceQuery.data?.account_id]);
+    if (!formAction) return;
+    if (!['vehicle', 'purchase', 'purchasePayment', 'purchaseRefund', 'expensePayment', 'expenseRefund', 'saleReceipt', 'saleRefund', 'fundCredit', 'principalReturn'].includes(formAction.kind)) return;
+    const activeAccounts = ((accountsQuery.data ?? []) as AccountingAccount[]).filter((account) => account.is_active);
+    const defaultAccountId = preferenceQuery.data?.account_id || (activeAccounts.length === 1 ? activeAccounts[0].id : '');
+    if (!defaultAccountId) return;
+    setFormValues((previous) => previous.account_id ? previous : { ...previous, account_id: defaultAccountId });
+  }, [formAction, preferenceQuery.data?.account_id, accountsQuery.data]);
 
   const mutation = useMutation({
     mutationFn: async ({ action, values }: { action: FormAction; values: Record<string, string> }) => {
@@ -586,7 +594,7 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
   const formFields = formAction ? fieldsForAction(formAction, {
     branches: branchOptions,
     accounts,
-    investors: formAction.kind === 'fundCreditCorrection' ? investors : visibleInvestors,
+    investors: formAction.kind === 'fundCreditCorrection' || formAction.kind === 'vehicle' ? investors.filter((investor) => investor.is_active) : visibleInvestors,
     vehicles,
     sale: saleDetailQuery.data ?? sales.find((item) => item.id === formAction.targetId) ?? null,
     expense: expenses.find((item) => item.id === formAction.targetId) ?? null,
@@ -594,9 +602,9 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
     incomeCategories,
     companyAccountant,
     investmentOn,
-    initialPaymentAmount: formValues.initial_payment_amount ?? '0.00',
-    investorFundAmount: formValues.investor_fund_amount ?? '0.00',
-    refundAmount: formValues.amount ?? '0.00',
+    initialPaymentAmount: formValues.initial_payment_amount || '0.00',
+    investorFundAmount: formValues.investor_fund_amount || '0.00',
+    refundAmount: formValues.amount || '0.00',
     investorProfitRemaining: financialPositionQuery.data?.confirmed_result?.investor_profit_remaining ?? '0.00',
   }) : [];
 
@@ -630,6 +638,7 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
   );
   const headerCopy: Record<RouteKey, { title: string; subtitle: string }> = {
     'Stock / Investor': { title: 'Stock / Investor Vehicles', subtitle: 'Backend vehicle register, purchase funding, direct vehicle costs and sales.' },
+    'Sold Vehicles': { title: 'Sold Vehicles', subtitle: 'Sold stock vehicles, sale settlements, expenses and result confirmations.' },
     'Investor Fund': { title: 'Investor Fund', subtitle: 'Company-wide investor profiles and branch-tagged fund records.' },
     'Vehicle Sales': { title: 'Vehicle Sales', subtitle: 'Confirmed sales and the current buyer balance for each vehicle.' },
     'Collections': { title: 'Collections', subtitle: 'Record actual buyer receipts against confirmed sales.' },
@@ -655,6 +664,12 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
         { label: 'Unsold', value: stockSummary ? (stockSummary.stock_count - stockSummary.stock_sold).toLocaleString('en-IN') : '—' },
         { label: 'Sold', value: stockSummary ? stockSummary.stock_sold.toLocaleString('en-IN') : '—' },
       ]
+      : routeKey === 'Sold Vehicles'
+        ? [
+          { label: 'Sold Vehicles', value: stockSummary ? stockSummary.stock_sold.toLocaleString('en-IN') : '—' },
+          { label: 'Total Stock Vehicles', value: stockSummary ? stockSummary.stock_count.toLocaleString('en-IN') : '—' },
+          { label: 'Unsold', value: stockSummary ? (stockSummary.stock_count - stockSummary.stock_sold).toLocaleString('en-IN') : '—' },
+        ]
       : routeKey === 'Vehicle Sales'
         ? [
           { label: 'Sold Vehicles', value: vehicleSummary ? vehicleSummary.sale_count.toLocaleString('en-IN') : '—' },
@@ -688,7 +703,7 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
               { label: 'Outstanding', value: '—' },
             ];
   const kpiModuleCode = isFundRoute ? INVESTMENT_MODULE : VEHICLE_MODULE;
-  const kpiQuery = isFundRoute ? fundSummaryQuery : routeKey === 'Stock / Investor' ? stockSummaryQuery : operationalSummaryQuery;
+  const kpiQuery = isFundRoute ? fundSummaryQuery : (routeKey === 'Stock / Investor' || routeKey === 'Sold Vehicles') ? stockSummaryQuery : operationalSummaryQuery;
   const kpiModulesOn = routeKey === 'Running Capital'
     ? moduleOn(VEHICLE_MODULE) && moduleOn(INVESTMENT_MODULE)
     : moduleOn(kpiModuleCode);
@@ -727,7 +742,18 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
       {message && <Notice tone="success">{message}</Notice>}
 
       {formAction && (
-        <form onSubmit={(event) => { event.preventDefault(); mutation.mutate({ action: formAction, values: formValues }); }} className="rounded-2xl border border-[#e2d8ce] bg-white p-3 shadow-sm dark:border-zinc-700 dark:bg-zinc-900 sm:p-4">
+        <div
+          className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/45 p-3 pt-6 backdrop-blur-[1px] sm:items-center sm:p-6"
+          onClick={closeForm}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-label={formTitle(formAction.kind)}
+            onClick={(event) => event.stopPropagation()}
+            onSubmit={(event) => { event.preventDefault(); mutation.mutate({ action: formAction, values: formValues }); }}
+            className="my-auto max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[#e2d8ce] bg-white p-4 shadow-2xl dark:border-zinc-700 dark:bg-zinc-900 sm:p-5"
+          >
           <div className="mb-3 flex items-start justify-between gap-3">
             <div>
               <h2 className="text-sm font-extrabold text-gray-950 dark:text-white">{formTitle(formAction.kind)}</h2>
@@ -758,7 +784,19 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
                     {(field.options ?? []).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                   </select>
                 ) : (
-                  <input required={field.required} type={field.type === 'money' ? 'text' : field.type === 'datetime' ? 'datetime-local' : 'text'} inputMode={field.type === 'money' ? 'decimal' : undefined} maxLength={field.type === 'text' ? 500 : undefined} placeholder={field.placeholder} value={formValues[field.key] ?? ''} onChange={(event) => setFormValues((previous) => ({ ...previous, [field.key]: event.target.value }))} className="h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white" />
+                  <input
+                    required={field.required}
+                    type={field.type === 'money' ? 'text' : field.type === 'datetime' ? 'datetime-local' : 'text'}
+                    inputMode={field.type === 'money' ? 'decimal' : undefined}
+                    maxLength={field.type === 'text' ? 500 : undefined}
+                    placeholder={field.placeholder}
+                    value={formValues[field.key] ?? ''}
+                    onChange={(event) => {
+                      const nextValue = field.key === 'registration' ? event.target.value.toUpperCase() : event.target.value;
+                      setFormValues((previous) => ({ ...previous, [field.key]: nextValue }));
+                    }}
+                    className={`h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white${field.key === 'registration' ? ' uppercase' : ''}`}
+                  />
                 )}
                 {field.help && <span className="font-medium leading-4 text-gray-400">{field.help}</span>}
               </label>
@@ -769,7 +807,7 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
               Excess {formatMoney(refundExcessAmount)} will be recorded as a new Company Income entry with its own category and note. The actual refund remains one Cash/Bank receipt.
             </p>
           )}
-          {(formAction.kind === 'purchase' || formAction.kind === 'expense') && (
+          {(formAction.kind === 'vehicle' || formAction.kind === 'purchase' || formAction.kind === 'expense') && (
             <p className="mt-2 text-[11px] text-gray-500 dark:text-gray-400">Company Running Capital is calculated as the full amount minus Investor Fund. Each source must total the recorded cost.</p>
           )}
           <div className="mt-3 flex items-center justify-end gap-2">
@@ -778,7 +816,8 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
               {mutation.isPending ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : null}{mutation.isPending ? 'Saving…' : 'Save'}
             </button>
           </div>
-        </form>
+          </form>
+        </div>
       )}
 
       {isFundRoute ? (
@@ -947,6 +986,9 @@ function fieldsForAction(kind: FormAction, context: {
   };
   const investorFields: FieldSpec[] = [{ key: 'investor_id', label: 'Investor', type: 'select', required: fundUsed(context.investorFundAmount), options: context.investors.map((investor) => ({ value: investor.id, label: investor.name })) }];
   const purchasePaymentFields = fundUsed(context.initialPaymentAmount) ? accountFields : [];
+  const vehiclePaymentFields: FieldSpec[] = context.accounts.some((account) => account.is_active)
+    ? [{ ...accountFields[0], required: fundUsed(context.initialPaymentAmount) }]
+    : purchasePaymentFields;
   const refundExcess = kind.kind === 'expenseRefund' && context.expense !== null && (() => {
     try { return moneyCents(context.refundAmount) > moneyCents(context.expense.net_paid); } catch { return false; }
   })();
@@ -954,7 +996,7 @@ function fieldsForAction(kind: FormAction, context: {
   const date = (key = 'effective_at', label = 'Effective date and time'): FieldSpec => ({ key, label, type: 'datetime' });
   const text = (key: string, label: string, required = true, help?: string): FieldSpec => ({ key, label, type: 'text', required, help });
   switch (kind.kind) {
-    case 'vehicle': return [text('registration', 'Registration'), text('model', 'Model / description'), ...branchFields];
+    case 'vehicle': return [text('registration', 'Registration'), text('model', 'Model / description'), ...branchFields, money('purchase_cost', 'Purchase cost'), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), money('initial_payment_amount', 'Initial seller payment (0 allowed)', false), ...vehiclePaymentFields, date('purchased_at', 'Purchase date')];
     case 'purchase': return [money('purchase_cost', 'Purchase cost'), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), money('initial_payment_amount', 'Initial seller payment (0 allowed)', false), ...purchasePaymentFields, date('purchased_at', 'Purchase date')];
     case 'purchasePayment': return [...accountFields, money('amount', 'Installment amount'), text('reference', 'Reference', false), date()];
     case 'purchaseRefund': return [...accountFields, money('amount', 'Refund received'), date()];
@@ -1007,7 +1049,19 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
     return moneyFromCents(remaining);
   };
   switch (action.kind) {
-    case 'vehicle': return { module: 'vehicle-management', suffix: 'vehicles/', body: { registration: values.registration, model: values.model, branch_id: values.branch_id } };
+    case 'vehicle': {
+      const fundUsed = moneyCents(investorFund) > 0n;
+      const payment = values.initial_payment_amount || '0.00';
+      return { module: 'vehicle-management', suffix: 'stock-vehicles/', body: {
+        registration: values.registration, model: values.model, branch_id: values.branch_id,
+        purchase_cost: values.purchase_cost, seller_name: values.seller_name, seller_phone: values.seller_phone ?? '',
+        investor_id: fundUsed ? values.investor_id : null, investor_fund_amount: investorFund,
+        running_capital_amount: runningCapital(values.purchase_cost, investorFund),
+        purchased_at: values.purchased_at ? toIso(values.purchased_at) : undefined,
+        initial_payment_amount: payment,
+        initial_payment_account_id: moneyCents(payment) > 0n ? values.account_id : null,
+      } };
+    }
     case 'purchase': {
       if (!context.selectedVehicle || context.selectedVehicle.id !== action.targetId) throw new Error('Reload the Vehicle before recording its Purchase.');
       const fundUsed = moneyCents(investorFund) > 0n;
@@ -1159,6 +1213,7 @@ function FundPanel(props: {
   branchId: string; onBranch: (value: string) => void; selectedInvestorId: string; onInvestorFilter: (value: string) => void; onAddInvestor: () => void; onEditInvestor: (investor: Phase5Investor) => void; onCredit: (investorId?: string) => void; onCorrectCredit: (credit: Phase5FundCredit) => void; onReturn: (investorId: string) => void;
   page: number; hasPrevious: boolean; hasNext: boolean; onPage: (page: number) => void; returnPage: number; returnHasPrevious: boolean; returnHasNext: boolean; onReturnPage: (page: number) => void; canProfileWrite: boolean; canFundWrite: boolean; canCreditCorrection: boolean; companyAccountant: boolean;
 }) {
+  const [agreementInvestor, setAgreementInvestor] = useState<Phase5Investor | null>(null);
   const investorNames = new Map(props.investors.map((row) => [row.id, row.name]));
   const branchNames = new Map(props.branches.map((row) => [row.id, row.name]));
   return (
@@ -1186,11 +1241,25 @@ function FundPanel(props: {
           />
         )}
         {props.investors.length ? <div className="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
-          {props.investors.map((investor) => <div key={investor.id} className="flex min-w-0 items-center justify-between gap-2 rounded-xl border border-[#eee6de] p-3 dark:border-zinc-800">
+          {props.investors.map((investor) => <div key={investor.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-[#eee6de] p-3 dark:border-zinc-800">
             <div className="min-w-0"><div className="truncate text-xs font-extrabold text-gray-900 dark:text-white">{investor.name}</div><div className="mt-1 text-[10px] text-gray-400">{investor.is_active ? 'Active' : 'Inactive'}</div></div>
-             <div className="flex shrink-0 gap-1.5"><button type="button" disabled={!props.canProfileWrite} onClick={() => props.onEditInvestor(investor)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[11px] font-bold disabled:opacity-50 dark:border-zinc-700">Edit</button><button type="button" disabled={!props.canFundWrite} onClick={() => props.onReturn(investor.id)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[11px] font-bold disabled:opacity-50 dark:border-zinc-700">Return principal</button></div>
+             <div className="flex flex-wrap shrink-0 gap-1.5">
+               <button type="button" disabled={!props.canProfileWrite} onClick={() => props.onEditInvestor(investor)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[11px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Edit</button>
+               {props.companyAccountant && props.investmentOn && (
+                 <button type="button" onClick={() => setAgreementInvestor(investor)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[11px] font-bold dark:border-zinc-700 cursor-pointer">Share Agreement</button>
+               )}
+               <button type="button" disabled={!props.canFundWrite} onClick={() => props.onReturn(investor.id)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[11px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Return principal</button>
+             </div>
           </div>)}
         </div> : <Empty>No Investor records are available in this Company.</Empty>}
+        {agreementInvestor && (
+          <ShareAgreementModal
+            companyId={props.companyId}
+            userId={props.userId}
+            investor={agreementInvestor}
+            onClose={() => setAgreementInvestor(null)}
+          />
+        )}
       </div>
       <div className="rounded-2xl border border-[#eee6de] bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900 sm:p-4">
         <h2 className="mb-2 text-sm font-extrabold text-gray-900 dark:text-white">Fund credits</h2>
@@ -1226,7 +1295,7 @@ function FundPanel(props: {
 function VehiclePanel(props: {
   onCapitalRecovery: () => void;
   onPrincipalRefundReview: () => void;
-  routeKey: 'Stock / Investor' | 'Running Capital'; vehicles: Phase5Vehicle[]; selectedVehicle: Phase5Vehicle | null; purchase: Phase5Purchase | null; expenses: Phase5Expense[]; sale: Phase5Sale | null; financialPosition: VehicleFinancialPosition | null;
+  routeKey: 'Stock / Investor' | 'Sold Vehicles' | 'Running Capital'; vehicles: Phase5Vehicle[]; selectedVehicle: Phase5Vehicle | null; purchase: Phase5Purchase | null; expenses: Phase5Expense[]; sale: Phase5Sale | null; financialPosition: VehicleFinancialPosition | null;
   canConfirmResult: boolean; confirmingResult: boolean; resultConfirmationError: string | null; onConfirmResult: (reason: string, loss?: ConfirmedLossAllocation) => void;
   canPayInvestorProfit: boolean; onPayInvestorProfit: (resultConfirmationId: string) => void;
   canCreateInvestorLossOffset: boolean; lossOffsetOptions: InvestorProfitLossOffsetOptions | null; lossOffsetOptionsLoading: boolean; lossOffsetOptionsError: string | null; creatingInvestorLossOffset: boolean; investorLossOffsetError: string | null;
@@ -1238,6 +1307,7 @@ function VehiclePanel(props: {
   detailPage: number; detailHasPrevious: boolean; detailHasNext: boolean; onDetailPage: (page: number) => void; expenseRunningCapitalTotal?: string;
 }) {
   const runningView = props.routeKey === 'Running Capital';
+  const hideRegisterButton = runningView || props.routeKey === 'Sold Vehicles';
   return (
     <>
       <div className="flex flex-col gap-2 rounded-2xl border border-[#eee6de] bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900 sm:flex-row sm:items-center sm:justify-between sm:p-4">
@@ -1245,56 +1315,156 @@ function VehiclePanel(props: {
           <label className="relative min-w-[190px] flex-1 sm:max-w-xs"><span className="sr-only">Search vehicles</span><input value={props.search} onChange={(event) => props.onSearch(event.target.value)} placeholder="Search registration or model" className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white" /></label>
           <BranchFilter branches={props.branches} value={props.branchId} onChange={props.onBranch} />
         </div>
-        {!runningView && <button type="button" disabled={!props.canVehicleWrite} onClick={props.onAddVehicle} className="inline-flex h-9 items-center justify-center gap-1 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black"><Plus className="h-3.5 w-3.5" /> Register Vehicle</button>}
+        {!hideRegisterButton && <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={props.onAddVehicle} className="inline-flex h-9 items-center justify-center gap-1 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black"><Plus className="h-3.5 w-3.5" /> Register Vehicle</button>}
       </div>
-      <div className="rounded-2xl border border-[#eee6de] bg-white p-2 dark:border-zinc-800 dark:bg-zinc-900 sm:p-3">
-        {props.loading ? <div role="status" className="p-5 text-center text-xs text-gray-500">Loading vehicle records…</div> : props.vehicles.length ? <div className="flex flex-col gap-1.5">
-          {props.vehicles.map((vehicle) => <div key={vehicle.id} className="flex flex-col gap-2 rounded-xl border border-transparent p-2.5 transition hover:border-[#eee6de] hover:bg-gray-50/70 dark:hover:border-zinc-800 dark:hover:bg-zinc-950/50 sm:flex-row sm:items-center sm:justify-between">
-            <button type="button" onClick={() => props.onSelectVehicle(vehicle)} className="min-w-0 flex-1 text-left">
-              <div className="flex min-w-0 items-center gap-2"><span className="truncate text-xs font-extrabold text-gray-950 dark:text-white">{vehicle.registration}</span><span className="truncate text-xs text-gray-500">{vehicle.model}</span>{vehicle.is_sold && <span className="shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-[9px] font-bold text-gray-600 dark:bg-zinc-800 dark:text-gray-300">Sold</span>}</div>
-              <div className="mt-1 text-[10px] text-gray-400">{vehicle.branch_name} · {vehicle.is_sold ? 'Sale confirmed' : 'Active stock vehicle'}</div>
+      <div className="rounded-2xl border border-[#eee6de] bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900 sm:p-4">
+        {props.loading ? <div role="status" className="p-5 text-center text-xs text-gray-500">Loading vehicle records…</div> : props.vehicles.length ? <div className="grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(200px,225px))]">
+          {props.vehicles.map((vehicle) => <div key={vehicle.id} className="flex flex-col rounded-2xl border border-[#eee6de] bg-white p-2 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700">
+            <button type="button" onClick={() => props.onSelectVehicle(vehicle)} className="group flex flex-1 flex-col text-left cursor-pointer">
+              <div
+                aria-hidden="true"
+                className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-xl border border-dashed border-[#dfd4c8] bg-[#faf7f4] text-gray-300 transition group-hover:border-[#cbbcae] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-600"
+              >
+                <span className="absolute left-2 top-2 rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-bold text-gray-800 shadow-xs dark:bg-zinc-900/95 dark:text-gray-100">
+                  {vehicle.is_sold ? 'Sold' : 'Active Stock'}
+                </span>
+                <ImageIcon className="h-7 w-7" />
+              </div>
+
+              <div className="mt-2 flex items-baseline justify-between gap-1.5 px-0.5">
+                <span className="truncate text-xs font-extrabold tracking-tight text-gray-950 dark:text-white">{vehicle.registration}</span>
+                <span className="shrink-0 truncate text-[11px] font-semibold text-gray-700 dark:text-gray-300">{vehicle.model}</span>
+              </div>
+              <div className="mt-0.5 truncate px-0.5 text-[10px] text-gray-500 dark:text-gray-400">
+                {vehicle.branch_name} · {vehicle.is_sold ? 'Sale confirmed' : 'Active stock'}
+              </div>
             </button>
-            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-              {!runningView && <button type="button" onClick={() => props.onSelectVehicle(vehicle)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold dark:border-zinc-700">Open</button>}
-              {!runningView && props.companyAccountant && <button type="button" disabled={!props.canVehicleWrite} onClick={() => props.onMove(vehicle)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700">Move Branch</button>}
-            </div>
+
+            {!runningView && (
+              <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-[#f0eae4] pt-2 dark:border-zinc-800">
+                <button type="button" onClick={() => props.onSelectVehicle(vehicle)} className="h-7 flex-1 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold text-gray-800 transition hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer">
+                  Open
+                </button>
+                {props.companyAccountant && (
+                  <button type="button" disabled={!props.canVehicleWrite} onClick={() => props.onMove(vehicle)} className="h-7 flex-1 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold text-gray-800 transition hover:bg-gray-50 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer">
+                    Move Branch
+                  </button>
+                )}
+              </div>
+            )}
           </div>)}
         </div> : <Empty>No backend vehicle records match this view.</Empty>}
         <PageControls page={props.page} hasPrevious={props.hasPrevious} hasNext={props.hasNext} onChange={props.onPage} />
       </div>
 
       {props.selectedVehicle && (
-        <div className="rounded-2xl border border-[#e2d8ce] bg-white p-3 dark:border-zinc-700 dark:bg-zinc-900 sm:p-4">
-          {props.canConfirmResult && props.financialPosition?.sale_id && <button
-            type="button" onClick={props.onCapitalRecovery}
-            className="mb-2 h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold dark:border-zinc-700"
-          >Confirm capital recovery</button>}
-          {props.companyAccountant && props.canVehicleWrite && props.canAccountingWrite && props.financialPosition?.sale_id &&
-            moneyCents(props.financialPosition.running_capital_cost) > 0n && moneyCents(props.financialPosition.buyer_refund_payable ?? '0.00') > 0n &&
-            <button type="button" onClick={props.onPrincipalRefundReview} className="mb-2 ml-1 h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold dark:border-zinc-700">Confirm principal refund obligation</button>}
-          <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
-            <div><div className="text-[10px] font-extrabold uppercase tracking-widest text-[var(--theme-primary)]">Vehicle workspace</div><h2 className="mt-0.5 text-sm font-extrabold text-gray-950 dark:text-white">{props.selectedVehicle.model} · {props.selectedVehicle.registration}</h2><p className="mt-1 text-[10px] text-gray-500">{props.selectedVehicle.branch_name} · {props.selectedVehicle.is_sold ? 'Sold' : 'Active'}</p></div>
-            <button type="button" onClick={() => props.onSelectVehicle(props.selectedVehicle!)} aria-label="Close vehicle details" className="rounded-full p-1.5 text-gray-500 hover:bg-gray-100 dark:hover:bg-zinc-800"><X className="h-4 w-4" /></button>
+        <div
+          className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/45 p-3 pt-6 backdrop-blur-[1px] sm:items-center sm:p-6"
+          onClick={() => props.onSelectVehicle(props.selectedVehicle!)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Vehicle workspace"
+            className="my-auto max-h-[90vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[#e2d8ce] bg-white p-4 shadow-2xl dark:border-zinc-700 dark:bg-zinc-900 sm:p-5"
+            onClick={(event) => event.stopPropagation()}
+          >
+            {props.canConfirmResult && props.financialPosition?.sale_id && <button
+              type="button" onClick={props.onCapitalRecovery}
+              className="mb-2 h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold dark:border-zinc-700"
+            >Confirm capital recovery</button>}
+            {props.companyAccountant && props.canVehicleWrite && props.canAccountingWrite && props.financialPosition?.sale_id &&
+              moneyCents(props.financialPosition.running_capital_cost) > 0n && moneyCents(props.financialPosition.buyer_refund_payable ?? '0.00') > 0n &&
+              <button type="button" onClick={props.onPrincipalRefundReview} className="mb-2 ml-1 h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold dark:border-zinc-700">Confirm principal refund obligation</button>}
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-2">
+              <div><div className="text-[10px] font-extrabold uppercase tracking-widest text-[var(--theme-primary)]">Vehicle workspace</div><h2 className="mt-0.5 text-sm font-extrabold text-gray-950 dark:text-white">{props.selectedVehicle.model} · {props.selectedVehicle.registration}</h2><p className="mt-1 text-[10px] text-gray-500">{props.selectedVehicle.branch_name} · {props.selectedVehicle.is_sold ? 'Sold' : 'Active'}</p></div>
+              <button type="button" onClick={() => props.onSelectVehicle(props.selectedVehicle!)} aria-label="Close vehicle details" className="rounded-full p-1.5 text-gray-500 hover:bg-gray-100 dark:hover:bg-zinc-800 cursor-pointer"><X className="h-4 w-4" /></button>
+            </div>
+            {props.detailLoading ? <div role="status" className="py-5 text-center text-xs text-gray-500">Loading purchase and expense records…</div> : (
+              <>
+                {props.financialPosition && <VehicleFinancialPositionCard position={props.financialPosition} canConfirm={props.canConfirmResult} isConfirming={props.confirmingResult} confirmError={props.resultConfirmationError} onConfirm={props.onConfirmResult} canPayInvestorProfit={props.canPayInvestorProfit} onPayInvestorProfit={props.onPayInvestorProfit} canCreateInvestorLossOffset={props.canCreateInvestorLossOffset} lossOffsetOptions={props.lossOffsetOptions} lossOffsetOptionsLoading={props.lossOffsetOptionsLoading} lossOffsetOptionsError={props.lossOffsetOptionsError} creatingInvestorLossOffset={props.creatingInvestorLossOffset} investorLossOffsetError={props.investorLossOffsetError} onCreateInvestorLossOffset={props.onCreateInvestorLossOffset} />}
+                {props.purchase ? (() => {
+                  const purchasePaid = moneyCents(props.purchase.seller_payable) <= 0n;
+                  return (
+                    <div className="mb-3 rounded-xl bg-gray-50 p-3 dark:bg-zinc-950">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold uppercase text-gray-400">
+                            <span>Purchase · {props.purchase.seller_name}{props.purchase.no_advance_warning ? ' · No advance paid' : ''}</span>
+                            <span className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold ${purchasePaid ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-[#18181b] text-white dark:bg-white dark:text-black'}`}>
+                              {purchasePaid ? 'Paid' : 'Unpaid'}
+                            </span>
+                          </div>
+                          <div className="mt-1 text-xs font-extrabold">
+                            Cost {formatMoney(props.purchase.purchase_cost)}{' '}
+                            <span className="font-medium text-gray-500">
+                              {purchasePaid
+                                ? `· Paid ${formatMoney(props.purchase.seller_paid)} · Payable ${formatMoney(props.purchase.seller_payable)}`
+                                : `· Payable ${formatMoney(props.purchase.seller_payable)} · Paid ${formatMoney(props.purchase.seller_paid)}`}
+                            </span>
+                          </div>
+                          <div className="mt-1 text-[10px] text-gray-500">Investor Fund {formatMoney(props.purchase.investor_fund_amount)} · Running Capital {formatMoney(props.purchase.running_capital_amount)}</div>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            disabled={!props.canAccountingWrite || purchasePaid}
+                            onClick={() => props.onPurchasePayment(props.purchase!)}
+                            className={`h-8 rounded-lg px-2.5 text-[10px] font-bold disabled:opacity-70 ${purchasePaid ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-[#18181b] text-white hover:bg-black dark:bg-white dark:text-black cursor-pointer'}`}
+                          >
+                            {purchasePaid ? 'Paid' : 'Pay'}
+                          </button>
+                          <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(props.purchase.seller_paid) <= 0n} onClick={() => props.onPurchaseRefund(props.purchase!)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Refund</button>
+                          <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || !props.canInvestmentWrite} onClick={() => props.onPurchaseCorrection(props.purchase!)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct cost</button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })() : !props.selectedVehicle.is_sold && <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-gray-50 p-3 dark:bg-zinc-950"><div className="text-xs font-bold">No purchase record yet.</div><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onPurchase(props.selectedVehicle!)} className="h-8 rounded-lg bg-[#18181b] px-3 text-[10px] font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black">Record Purchase</button></div>}
+
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><h3 className="text-xs font-extrabold text-gray-900 dark:text-white">Direct vehicle expenses</h3><button type="button" disabled={!props.canVehicleWrite} onClick={() => props.onAddExpense(props.selectedVehicle!)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer"><Plus className="mr-1 inline h-3 w-3" />Add expense</button></div>
+                {props.expenses.length ? <div className="flex flex-col divide-y divide-[#eee6de] dark:divide-zinc-800">{props.expenses.map((expense) => {
+                  const isPaid = moneyCents(expense.payable) <= 0n;
+                  return (
+                    <div key={expense.id} className="flex flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="truncate text-xs font-bold">{expense.description} · {formatMoney(expense.amount)}</span>
+                          <span className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold uppercase ${isPaid ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-[#18181b] text-white dark:bg-white dark:text-black'}`}>
+                            {isPaid ? 'Paid' : 'Unpaid'}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 text-[10px] text-gray-500">
+                          {isPaid
+                            ? `Paid ${formatMoney(expense.paid_total)} · Payable ${formatMoney(expense.payable)}`
+                            : `Payable ${formatMoney(expense.payable)} · Paid ${formatMoney(expense.paid_total)}`}
+                          {` · Investor ${formatMoney(expense.investor_fund_amount)} · Running Capital ${formatMoney(expense.running_capital_amount)}`}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          disabled={!props.canAccountingWrite || isPaid}
+                          onClick={() => props.onExpensePayment(expense)}
+                          className={`h-8 rounded-lg px-2.5 text-[10px] font-bold disabled:opacity-70 ${isPaid ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-[#18181b] text-white hover:bg-black dark:bg-white dark:text-black cursor-pointer'}`}
+                        >
+                          {isPaid ? 'Paid' : 'Pay'}
+                        </button>
+                        <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || !props.canInvestmentWrite} onClick={() => props.onExpenseRefund(expense)} className="h-8 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Refund</button>
+                        <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || !props.canInvestmentWrite} onClick={() => props.onExpenseCorrection(expense)} className="h-8 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct</button>
+                      </div>
+                    </div>
+                  );
+                })}</div> : <Empty>No direct vehicle expenses recorded.</Empty>}
+                <PageControls page={props.detailPage} hasPrevious={props.detailHasPrevious} hasNext={props.detailHasNext} onChange={props.onDetailPage} />
+
+                {props.routeKey === 'Running Capital' && !props.detailLoading && props.expenseRunningCapitalTotal !== undefined && <div className="mt-3 rounded-xl border border-dashed border-[#e2d8ce] p-3 text-[11px] text-gray-600 dark:border-zinc-700 dark:text-gray-300"><strong>Vehicle Company Running Capital:</strong> {formatMoney(moneyFromCents(moneyCents(props.purchase?.running_capital_amount ?? '0.00') + moneyCents(props.expenseRunningCapitalTotal)))}. This includes expenses visible under the selected Branch filter.</div>}
+
+                {props.sale && <div className="mt-3 rounded-xl border border-[#eee6de] p-3 dark:border-zinc-800"><div className="flex flex-wrap items-center justify-between gap-2"><div><div className="text-[10px] font-bold uppercase text-gray-400">Confirmed Sale · {props.sale.buyer_name}</div><div className="mt-1 text-xs font-extrabold">Sale {formatMoney(props.sale.sale_price)} · Received {formatMoney(props.sale.net_received)} · Receivable {formatMoney(props.sale.receivable)}</div><div className="mt-1 text-[10px] text-gray-500">Buyer refund payable {formatMoney(props.sale.refund_payable)} · Buyer {props.sale.buyer_phone}</div></div><div className="flex flex-wrap gap-1.5"><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (Boolean(props.sale.investor_funded) && !props.canInvestmentWrite) || moneyCents(props.sale.receivable) <= 0n} onClick={() => props.onSaleReceipt(props.sale!)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700">Receipt</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(props.sale.refund_payable) <= 0n} onClick={() => props.onSaleRefund(props.sale!)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700">Refund</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onSaleCorrection(props.sale!)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700">Correct Sale</button></div></div><SaleCorrectionHistory corrections={props.sale.corrections} /></div>}
+                {!props.selectedVehicle.is_sold && props.purchase && !runningView && <button type="button" disabled={!props.canVehicleWrite} onClick={() => props.onSale(props.selectedVehicle!)} className="mt-3 h-9 rounded-lg bg-[#18181b] px-3.5 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black">Confirm Sale</button>}
+              </>
+            )}
           </div>
-          {props.detailLoading ? <div role="status" className="py-5 text-center text-xs text-gray-500">Loading purchase and expense records…</div> : (
-            <>
-              {props.financialPosition && <VehicleFinancialPositionCard position={props.financialPosition} canConfirm={props.canConfirmResult} isConfirming={props.confirmingResult} confirmError={props.resultConfirmationError} onConfirm={props.onConfirmResult} canPayInvestorProfit={props.canPayInvestorProfit} onPayInvestorProfit={props.onPayInvestorProfit} canCreateInvestorLossOffset={props.canCreateInvestorLossOffset} lossOffsetOptions={props.lossOffsetOptions} lossOffsetOptionsLoading={props.lossOffsetOptionsLoading} lossOffsetOptionsError={props.lossOffsetOptionsError} creatingInvestorLossOffset={props.creatingInvestorLossOffset} investorLossOffsetError={props.investorLossOffsetError} onCreateInvestorLossOffset={props.onCreateInvestorLossOffset} />}
-              {props.purchase ? <div className="mb-3 rounded-xl bg-gray-50 p-3 dark:bg-zinc-950">
-                <div className="flex flex-wrap items-center justify-between gap-2"><div><div className="text-[10px] font-bold uppercase text-gray-400">Purchase · {props.purchase.seller_name}{props.purchase.no_advance_warning ? ' · No advance paid' : ''}</div><div className="mt-1 text-xs font-extrabold">Cost {formatMoney(props.purchase.purchase_cost)} <span className="font-medium text-gray-500">· Paid {formatMoney(props.purchase.seller_paid)} · Payable {formatMoney(props.purchase.seller_payable)}</span></div><div className="mt-1 text-[10px] text-gray-500">Investor Fund {formatMoney(props.purchase.investor_fund_amount)} · Running Capital {formatMoney(props.purchase.running_capital_amount)}</div></div>
-                  <div className="flex flex-wrap gap-1.5"><button type="button" disabled={!props.canAccountingWrite || moneyCents(props.purchase.seller_payable) <= 0n} onClick={() => props.onPurchasePayment(props.purchase!)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700">Pay</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(props.purchase.seller_paid) <= 0n} onClick={() => props.onPurchaseRefund(props.purchase!)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700">Refund</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || !props.canInvestmentWrite} onClick={() => props.onPurchaseCorrection(props.purchase!)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700">Correct cost</button></div>
-                </div>
-              </div> : !props.selectedVehicle.is_sold && <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-gray-50 p-3 dark:bg-zinc-950"><div className="text-xs font-bold">No purchase record yet.</div><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onPurchase(props.selectedVehicle!)} className="h-8 rounded-lg bg-[#18181b] px-3 text-[10px] font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black">Record Purchase</button></div>}
-
-              <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><h3 className="text-xs font-extrabold text-gray-900 dark:text-white">Direct vehicle expenses</h3><button type="button" disabled={!props.canVehicleWrite} onClick={() => props.onAddExpense(props.selectedVehicle!)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700"><Plus className="mr-1 inline h-3 w-3" />Add expense</button></div>
-              {props.expenses.length ? <div className="flex flex-col divide-y divide-[#eee6de] dark:divide-zinc-800">{props.expenses.map((expense) => <div key={expense.id} className="flex flex-col gap-2 py-2.5 sm:flex-row sm:items-center sm:justify-between"><div className="min-w-0"><div className="truncate text-xs font-bold">{expense.description} · {formatMoney(expense.amount)}</div><div className="mt-0.5 text-[10px] text-gray-500">Paid {formatMoney(expense.paid_total)} · Payable {formatMoney(expense.payable)} · Investor {formatMoney(expense.investor_fund_amount)} · Running Capital {formatMoney(expense.running_capital_amount)}</div></div><div className="flex flex-wrap gap-1.5"><button type="button" disabled={!props.canAccountingWrite || moneyCents(expense.payable) <= 0n} onClick={() => props.onExpensePayment(expense)} className="h-8 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700">Pay</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || !props.canInvestmentWrite} onClick={() => props.onExpenseRefund(expense)} className="h-8 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700">Refund</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || !props.canInvestmentWrite} onClick={() => props.onExpenseCorrection(expense)} className="h-8 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700">Correct</button></div></div>)}</div> : <Empty>No direct vehicle expenses recorded.</Empty>}
-              <PageControls page={props.detailPage} hasPrevious={props.detailHasPrevious} hasNext={props.detailHasNext} onChange={props.onDetailPage} />
-
-              {props.routeKey === 'Running Capital' && !props.detailLoading && props.expenseRunningCapitalTotal !== undefined && <div className="mt-3 rounded-xl border border-dashed border-[#e2d8ce] p-3 text-[11px] text-gray-600 dark:border-zinc-700 dark:text-gray-300"><strong>Vehicle Company Running Capital:</strong> {formatMoney(moneyFromCents(moneyCents(props.purchase?.running_capital_amount ?? '0.00') + moneyCents(props.expenseRunningCapitalTotal)))}. This includes expenses visible under the selected Branch filter.</div>}
-
-              {props.sale && <div className="mt-3 rounded-xl border border-[#eee6de] p-3 dark:border-zinc-800"><div className="flex flex-wrap items-center justify-between gap-2"><div><div className="text-[10px] font-bold uppercase text-gray-400">Confirmed Sale · {props.sale.buyer_name}</div><div className="mt-1 text-xs font-extrabold">Sale {formatMoney(props.sale.sale_price)} · Received {formatMoney(props.sale.net_received)} · Receivable {formatMoney(props.sale.receivable)}</div><div className="mt-1 text-[10px] text-gray-500">Buyer refund payable {formatMoney(props.sale.refund_payable)} · Buyer {props.sale.buyer_phone}</div></div><div className="flex flex-wrap gap-1.5"><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (Boolean(props.sale.investor_funded) && !props.canInvestmentWrite) || moneyCents(props.sale.receivable) <= 0n} onClick={() => props.onSaleReceipt(props.sale!)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700">Receipt</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(props.sale.refund_payable) <= 0n} onClick={() => props.onSaleRefund(props.sale!)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700">Refund</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onSaleCorrection(props.sale!)} className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700">Correct Sale</button></div></div><SaleCorrectionHistory corrections={props.sale.corrections} /></div>}
-              {!props.selectedVehicle.is_sold && props.purchase && !runningView && <button type="button" disabled={!props.canVehicleWrite} onClick={() => props.onSale(props.selectedVehicle!)} className="mt-3 h-9 rounded-lg bg-[#18181b] px-3.5 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black">Confirm Sale</button>}
-            </>
-          )}
         </div>
       )}
       {!props.canVehicleWrite && <Notice>Vehicle Management is OFF. Existing backend records are read-only, except permitted pre-existing payables when Accounting is ON.</Notice>}
@@ -1343,4 +1513,183 @@ function SaleCorrectionHistory({ corrections }: { corrections: Phase5SaleCorrect
 
 function Empty({ children }: { children: React.ReactNode }) {
   return <div className="rounded-xl bg-gray-50 px-3 py-6 text-center text-xs font-medium text-gray-500 dark:bg-zinc-950 dark:text-gray-400">{children}</div>;
+}
+
+function ShareAgreementModal({
+  companyId,
+  userId,
+  investor,
+  onClose,
+}: {
+  companyId: string;
+  userId: string;
+  investor: Phase5Investor;
+  onClose: () => void;
+}) {
+  const queryClient = useQueryClient();
+  const [sharePercentage, setSharePercentage] = useState('');
+  const [effectiveAt, setEffectiveAt] = useState(localDateTime);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+
+  const agreementsQuery = useQuery({
+    queryKey: ['companies', userId, companyId, ...PHASE5_ROOT, 'profit-share-agreements', investor.id] as const,
+    queryFn: ({ signal }) => phase5Api.profitShareAgreements(companyId, investor.id, signal),
+    retry: false,
+  });
+
+  const createMutation = useMutation({
+    mutationFn: () => {
+      const pct = Number(sharePercentage);
+      if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+        throw new Error('Share percentage must be between 0 and 100.');
+      }
+      return phase5Api.createProfitShareAgreement(companyId, userId, investor.id, {
+        share_percentage: pct.toFixed(4),
+        effective_at: toIso(effectiveAt),
+      });
+    },
+    onSuccess: async () => {
+      setSharePercentage('');
+      setErrorMessage(null);
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: ['companies', userId, companyId, ...PHASE5_ROOT, 'profit-share-agreements', investor.id],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: ['companies', userId, companyId, ...PHASE5_ROOT, 'vehicle-financial-position'],
+        }),
+      ]);
+    },
+    onError: (err: unknown) => {
+      setErrorMessage(errorText(err));
+    },
+  });
+
+  const rows = [...(agreementsQuery.data ?? [])].reverse();
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/50 p-3 pt-6 backdrop-blur-[1px] sm:items-center sm:p-6"
+      role="presentation"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !createMutation.isPending) onClose();
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Share Agreement for ${investor.name}`}
+        className="w-full max-w-lg rounded-2xl border border-[#eee6de] bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+      >
+        <div className="mb-4 flex items-start justify-between gap-2 border-b border-[#f0e7df] pb-3 dark:border-zinc-800">
+          <div>
+            <h3 className="text-sm font-extrabold text-gray-950 dark:text-white">
+              Share Agreement · {investor.name}
+            </h3>
+            <p className="mt-0.5 text-[11px] text-gray-500">
+              Applies to vehicles purchased at or after the effective time. Existing locked vehicle snapshots are never altered.
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="Close Share Agreement modal"
+            disabled={createMutation.isPending}
+            onClick={onClose}
+            className="rounded-full p-1.5 text-gray-500 hover:bg-gray-100 dark:hover:bg-zinc-800 cursor-pointer"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            setErrorMessage(null);
+            createMutation.mutate();
+          }}
+          className="space-y-3"
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div>
+              <label htmlFor="agreement-share-pct" className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
+                Investor Share (%) *
+              </label>
+              <input
+                id="agreement-share-pct"
+                type="number"
+                min="0"
+                max="100"
+                step="0.01"
+                required
+                placeholder="e.g. 50"
+                value={sharePercentage}
+                onChange={(event) => setSharePercentage(event.target.value)}
+                className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="agreement-effective-at" className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
+                Effective Date & Time *
+              </label>
+              <input
+                id="agreement-effective-at"
+                type="datetime-local"
+                required
+                value={effectiveAt}
+                onChange={(event) => setEffectiveAt(event.target.value)}
+                className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+              />
+            </div>
+          </div>
+
+          {errorMessage && <Notice tone="error">{errorMessage}</Notice>}
+
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              disabled={createMutation.isPending}
+              onClick={onClose}
+              className="h-9 rounded-lg border border-[#e2d8ce] px-3.5 text-xs font-bold text-gray-700 dark:border-zinc-700 dark:text-gray-300 cursor-pointer"
+            >
+              Close
+            </button>
+            <button
+              type="submit"
+              disabled={createMutation.isPending}
+              className="h-9 rounded-lg bg-[#18181b] px-4 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
+            >
+              {createMutation.isPending ? 'Saving…' : 'Save Agreement'}
+            </button>
+          </div>
+        </form>
+
+        <div className="mt-4 border-t border-[#f0e7df] pt-3 dark:border-zinc-800">
+          <h4 className="mb-2 text-xs font-bold text-gray-800 dark:text-gray-200">Saved Agreements</h4>
+          {agreementsQuery.isLoading ? (
+            <p className="text-xs text-gray-500">Loading agreements…</p>
+          ) : agreementsQuery.isError ? (
+            <p className="text-xs text-red-600">{errorText(agreementsQuery.error)}</p>
+          ) : rows.length === 0 ? (
+            <p className="text-xs text-gray-500">No share agreements configured yet.</p>
+          ) : (
+            <ul className="max-h-44 space-y-1.5 overflow-y-auto text-xs">
+              {rows.map((row) => (
+                <li
+                  key={row.id}
+                  className="flex items-center justify-between rounded-lg border border-[#eee6de] px-3 py-2 dark:border-zinc-800"
+                >
+                  <span className="font-extrabold text-gray-900 dark:text-white">
+                    {Number(row.share_percentage)}% Investor Share
+                  </span>
+                  <span className="text-[11px] text-gray-500">
+                    Effective {displayDateTime(row.effective_at)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 }

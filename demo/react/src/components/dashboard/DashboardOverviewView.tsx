@@ -17,12 +17,14 @@ import { accountingAccounts } from '../../api/accountingApi';
 interface DashboardOverviewViewProps {
   onRecordReceipt: () => void;
   onNewSale: () => void;
+  onOpenAccounts?: () => void;
   onSelectActivity: (item: ActivityItem) => void;
 }
 
 export const DashboardOverviewView: React.FC<DashboardOverviewViewProps> = ({
   onRecordReceipt,
   onNewSale,
+  onOpenAccounts,
   onSelectActivity,
 }) => {
   const { status, user, currentCompany } = useAuth();
@@ -110,6 +112,7 @@ export const DashboardOverviewView: React.FC<DashboardOverviewViewProps> = ({
             hasError={accountsQuery.isError || (!accountsQuery.data && !accountsQuery.isLoading)}
             onRecordReceipt={onRecordReceipt}
             onNewSale={onNewSale}
+            onOpenAccounts={onOpenAccounts}
           />
         </div>
 

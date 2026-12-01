@@ -38,7 +38,6 @@ export interface TopBarProps {
 export const TopBar: React.FC<TopBarProps> = ({
   activeTab,
   onSelectTab,
-  garages,
   selectedGarage,
   onSelectGarage,
   theme,
@@ -68,8 +67,8 @@ export const TopBar: React.FC<TopBarProps> = ({
     .join('; ');
   const currentGarageName =
     selectedGarage === 'all'
-      ? 'All Garages'
-      : garages.find((g) => g.id === selectedGarage)?.name || 'Central Garage';
+      ? 'All Branches'
+      : branchContexts.find((branch) => branch.id === selectedGarage)?.name || 'All Branches';
 
   return (
     <header className="flex items-center justify-between w-full h-11 pb-1 select-none">
@@ -232,7 +231,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </div>
               )}
               <div className="px-3 py-1.5 text-[9px] font-bold uppercase tracking-wider text-gray-400">
-                Prototype garage filter
+                Authorized branches
               </div>
               <button
                 role="menuitem"
@@ -246,28 +245,30 @@ export const TopBar: React.FC<TopBarProps> = ({
                     : 'text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-zinc-800/50'
                 }`}
               >
-                <span>All Garages (Consolidated)</span>
+                <span>All Branches (Company-wide)</span>
                 {selectedGarage === 'all' && <Check className="w-3.5 h-3.5 text-[var(--theme-primary)]" />}
               </button>
-              {garages.map((g) => (
+              {branchContexts.map((branch) => (
                 <button
-                  key={g.id}
+                  key={branch.id}
                   role="menuitem"
                   onClick={() => {
-                    onSelectGarage(g.id);
+                    onSelectGarage(branch.id);
                     setGarageMenuOpen(false);
                   }}
                   className={`w-full flex items-center justify-between px-3 py-1.5 text-xs font-semibold rounded-xl text-left transition cursor-pointer ${
-                    selectedGarage === g.id
+                    selectedGarage === branch.id
                       ? 'bg-gray-100 dark:bg-zinc-800 text-black dark:text-white font-bold'
                       : 'text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-zinc-800/50'
                   }`}
                 >
-                  <div>
-                    <div>{g.name}</div>
-                    <div className="text-[10px] text-gray-400 font-normal">{g.location}</div>
+                  <div className="min-w-0">
+                    <div className="truncate">{branch.name}</div>
+                    <div className="truncate text-[10px] text-gray-400 font-normal">
+                      {branch.roles.length ? branch.roles.join(', ') : 'Authorized branch'}
+                    </div>
                   </div>
-                  {selectedGarage === g.id && <Check className="w-3.5 h-3.5 text-[var(--theme-primary)]" />}
+                  {selectedGarage === branch.id && <Check className="w-3.5 h-3.5 shrink-0 text-[var(--theme-primary)]" />}
                 </button>
               ))}
             </div>

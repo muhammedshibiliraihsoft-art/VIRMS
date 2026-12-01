@@ -347,6 +347,7 @@ export async function companyPeriodConfirmations(companyId: string, signal?: Abo
 
 function parseCompanyPeriodConfirmation(value: unknown): CompanyPeriodConfirmation {
   const money = /^\d+\.\d{2}$/;
+  const signedMoney = /^-?\d+\.\d{2}$/;
   if (!isRecord(value) || typeof value.id !== 'string' || !uuidPattern.test(value.id) ||
       !['h1', 'h2', 'annual'].includes(String(value.period_type)) ||
       typeof value.period_start !== 'string' || typeof value.period_end !== 'string' ||
@@ -354,7 +355,8 @@ function parseCompanyPeriodConfirmation(value: unknown): CompanyPeriodConfirmati
       !(value.previous_id === null || (typeof value.previous_id === 'string' && uuidPattern.test(value.previous_id))) ||
       !(value.carryforward_source_id === null || (typeof value.carryforward_source_id === 'string' && uuidPattern.test(value.carryforward_source_id))) ||
       typeof value.source_version !== 'string' || !/^[0-9a-f]{64}$/.test(value.source_version) ||
-      !['accounting_result', 'prior_loss_carried_forward', 'loss_carried_forward', 'positive_after_loss', 'distributable_amount'].every((key) => typeof value[key] === 'string' && money.test(value[key] as string)) ||
+      typeof value.accounting_result !== 'string' || !signedMoney.test(value.accounting_result) ||
+      !['prior_loss_carried_forward', 'loss_carried_forward', 'positive_after_loss', 'distributable_amount'].every((key) => typeof value[key] === 'string' && money.test(value[key] as string)) ||
       typeof value.liabilities_reviewed !== 'boolean' || typeof value.liability_review_reason !== 'string' ||
       typeof value.reason !== 'string' || typeof value.confirmed_at !== 'string' ||
       typeof value.confirmed_by_id !== 'string' || !uuidPattern.test(value.confirmed_by_id) ||

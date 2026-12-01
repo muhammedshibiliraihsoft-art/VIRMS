@@ -172,4 +172,36 @@ describe('AllVehiclesView live Vehicle register', () => {
     expect(screen.getByRole('region', { name: 'Page key metrics' })).toHaveTextContent('Unavailable');
     expect(screen.getByRole('region', { name: 'Page key metrics' })).not.toHaveTextContent('₹0.00');
   });
+
+  it('opens the customer vehicle registration modal in-place without redirecting', async () => {
+    mocks.canWrite.mockReturnValue(true);
+    mocks.useCompanyModuleStates.mockReturnValue({
+      isLoading: false,
+      isSuccess: true,
+      isError: false,
+      data: {
+        modules: [
+          { code: 'vehicle_management', state: 'enabled' },
+          { code: 'garage', state: 'enabled' },
+        ],
+      },
+    });
+    const onRegisterVehicle = vi.fn();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AllVehiclesView mode="customer" onRegisterVehicle={onRegisterVehicle} />
+      </QueryClientProvider>,
+    );
+
+    const registerBtn = await screen.findByRole('button', { name: /Register Vehicle/i });
+    fireEvent.click(registerBtn);
+
+    expect(onRegisterVehicle).not.toHaveBeenCalled();
+    expect(await screen.findByRole('dialog', { name: 'Register customer vehicle' })).toBeInTheDocument();
+
+    const regInput = screen.getByLabelText('Registration *') as HTMLInputElement;
+    fireEvent.change(regInput, { target: { value: 'kl10ab1234' } });
+    expect(regInput.value).toBe('KL10AB1234');
+  });
 });

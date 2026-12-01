@@ -1,7 +1,8 @@
 """Protected internal commands. No generic CRUD or new public adapters."""
 
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import IntegrityError
+from django.db import IntegrityError, transaction
+from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 
 from apps.accounts.audit import record_event
@@ -90,7 +91,57 @@ def create_branch(*, actor, company, name):
             raise PermissionDenied("Authentication changed")
         company = Tenant.objects.select_for_update().get(pk=company.pk)
         actor = require_action(users[actor.pk], "branch.create", company=company)
-        return primitives._create_branch(actor=actor, company=company, name=name)
+        cleaned_name = name.strip() if isinstance(name, str) else name
+        if Branch.objects.filter(
+            tenant=company, is_active=True, name__iexact=cleaned_name
+        ).exists():
+            raise ValidationError(
+                {"name": "A Branch with this name already exists in this Company."}
+            )
+        return primitives._create_branch(actor=actor, company=company, name=cleaned_name)
+
+
+def delete_branch(*, actor, company, branch_id):
+    with locked_users(actor.pk) as users:
+        if (
+            actor.auth_epoch != users[actor.pk].auth_epoch
+            or actor.password != users[actor.pk].password
+        ):
+            raise PermissionDenied("Authentication changed")
+        company = Tenant.objects.select_for_update().get(pk=company.pk)
+        actor = require_action(users[actor.pk], "branch.delete", company=company)
+        branch = Branch.objects.select_for_update().filter(
+            pk=branch_id, tenant=company, is_active=True
+        ).first()
+        if branch is None:
+            raise LookupError("Branch not found.")
+        if (
+            CompanyRoleGrant.objects.filter(branch=branch)
+            .filter(current_interval())
+            .exists()
+        ):
+            raise ValidationError(
+                {"detail": "Cannot delete this Branch while active branch-scoped role grants exist."}
+            )
+        if branch.current_vehicles.filter(is_active=True).exists():
+            raise ValidationError(
+                {"detail": "Cannot delete this Branch while active vehicles are assigned to it."}
+            )
+        if branch.garage_jobs.filter(status="OPEN").exists():
+            raise ValidationError(
+                {"detail": "Cannot delete this Branch while open garage jobs exist on it."}
+            )
+        branch.is_active = False
+        branch.save(update_fields=["is_active", "updated_at"])
+        record_event(
+            action="branch.delete",
+            actor=actor,
+            company=company,
+            branch=branch,
+            resource=branch,
+            metadata={"branch_id": str(branch.pk)},
+        )
+        return branch.pk
 
 
 def set_company_module_state(

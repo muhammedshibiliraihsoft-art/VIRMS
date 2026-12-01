@@ -191,6 +191,16 @@ def exact_money_difference(initial, *deductions):
         return result
 
 
+def exact_money_sum(*values):
+    """Sum monetary positions without rounding at the default precision."""
+    with localcontext() as context:
+        context.prec = 80
+        total = Decimal("0.00")
+        for value in values:
+            total += Decimal(value)
+        return total
+
+
 def _summarize_investor_profit_periods(
     vehicle_results, calendar_versions, *, deal_profit_payments=(), interim_payments=(),
     loss_offsets=(),

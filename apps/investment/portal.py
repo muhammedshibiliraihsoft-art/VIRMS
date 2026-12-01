@@ -2,6 +2,7 @@
 
 from decimal import Decimal
 from datetime import timezone as datetime_timezone
+from zoneinfo import ZoneInfo
 
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
@@ -37,6 +38,7 @@ from apps.tenants.selectors import current_interval
 
 
 EXIT_TERMS_VERSION = "investor-exit-request-v1"
+INVESTOR_PROFIT_TIME_ZONE = ZoneInfo("Asia/Kolkata")
 
 
 def _binding_data(binding):
@@ -370,7 +372,7 @@ def _investor_portal_snapshot(*, company, binding):
     configurations = list(InvestorInterimConfiguration.objects.filter(
         tenant=company, investor=investor,
     ).order_by("effective_date", "id"))
-    today = timezone.localdate()
+    today = timezone.localdate(timezone=INVESTOR_PROFIT_TIME_ZONE)
     current_month_start = today.replace(day=1)
     active_interim = next((row for row in reversed(configurations)
                            if row.effective_date <= current_month_start), None)
@@ -384,7 +386,7 @@ def _investor_portal_snapshot(*, company, binding):
             tenant=company, investor=investor,
         ).order_by("effective_start", "version", "id")
     )
-    today = timezone.localdate()
+    today = timezone.localdate(timezone=INVESTOR_PROFIT_TIME_ZONE)
     active_calendars = [row for row in configured_calendars if row.effective_start <= today]
     if configured_calendars:
         calendar_versions = [
@@ -398,7 +400,10 @@ def _investor_portal_snapshot(*, company, binding):
         calendar_status = "CONFIGURED" if active_calendars else "SCHEDULED"
         calendar_source = "ACCOUNTANT_CONFIGURED"
     else:
-        calendar_start = timezone.localdate(first_credit_at).isoformat() if first_credit_at else None
+        calendar_start = (
+            timezone.localdate(first_credit_at, INVESTOR_PROFIT_TIME_ZONE).isoformat()
+            if first_credit_at else None
+        )
         calendar_versions = (
             [{"effective_start": calendar_start, "duration_months": 6, "version": 1}]
             if calendar_start else []
@@ -436,7 +441,9 @@ def _investor_portal_snapshot(*, company, binding):
     interim_payments = [
         {
             "id": str(row.pk),
-            "effective_payment_date": timezone.localdate(row.effective_at).isoformat(),
+            "effective_payment_date": timezone.localdate(
+                row.effective_at, INVESTOR_PROFIT_TIME_ZONE
+            ).isoformat(),
             "amount": format(row.amount, ".2f"),
         }
         for row in InvestorInterimPayment.objects.filter(

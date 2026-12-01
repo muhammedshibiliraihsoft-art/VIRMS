@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { accountingCorrectionPath, accountingMonthlyTrend, accountingMutation, parseAccountingEventsPage } from '../accountingApi';
+import {
+  accountingCorrectionPath,
+  accountingMonthlyTrend,
+  accountingMutation,
+  companyPeriodConfirmations,
+  parseAccountingEventsPage,
+} from '../accountingApi';
 import { requestApi } from '../client';
 
 vi.mock('../client', () => ({ requestApi: vi.fn() }));
@@ -118,5 +124,35 @@ describe('Accounting mutation idempotency', () => {
     await expect(accountingMutation(eventId, eventId, 'incomes/', 'POST', { amount: '125.00' }))
       .rejects.toThrow('Accounting changes cannot be saved because browser retry storage is unavailable.');
     expect(requestMock).not.toHaveBeenCalled();
+  });
+
+  it('accepts negative accounting_result in Company period confirmations', async () => {
+    const confirmation = {
+      id: eventId,
+      period_type: 'h1',
+      period_start: '2026-01-01',
+      period_end: '2026-06-30',
+      version: 1,
+      previous_id: null,
+      carryforward_source_id: null,
+      source_version: 'a'.repeat(64),
+      accounting_result: '-5000.00',
+      prior_loss_carried_forward: '0.00',
+      loss_carried_forward: '5000.00',
+      positive_after_loss: '0.00',
+      distributable_amount: '0.00',
+      owner_split_configuration_id: null,
+      owner_allocation_snapshot: [],
+      liabilities_reviewed: true,
+      liability_review_reason: 'Reviewed liabilities',
+      reason: 'Confirm loss period',
+      confirmed_at: '2026-07-01T10:00:00+05:30',
+      confirmed_by_id: eventId,
+      source_current: true,
+      is_latest: true,
+    };
+    requestMock.mockResolvedValueOnce({ confirmations: [confirmation], history: [confirmation] });
+    const parsed = await companyPeriodConfirmations(eventId);
+    expect(parsed.confirmations[0].accounting_result).toBe('-5000.00');
   });
 });

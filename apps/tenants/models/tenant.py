@@ -26,6 +26,9 @@ class TenantMembership(TimestampedUUIDModel):
         "accounts.User", on_delete=models.PROTECT, related_name="assigned_memberships"
     )
 
+    def __str__(self):
+        return f"{self.user} - {self.tenant}"
+
     class Meta:
         constraints = [
             models.CheckConstraint(

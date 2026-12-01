@@ -27,6 +27,8 @@ describe('Phase 5 API contracts', () => {
       contexts: ['STOCK', 'EXTERNAL_CUSTOMER'], type: 'Stock / Investor', person: 'North Motors',
       person_label: 'Seller', status: 'IN_SERVICE', purchase_cost: '9000.00', total_cost: '9500.00',
       financial_available: true, customer_job_count: 2, customer_contact: 'Multiple jobs', customer_status: 'IN_SERVICE',
+      customer_phone: null, customer_cost_total: '0.00', customer_charge_total: null,
+      customer_received_total: '0.00', customer_outstanding_total: null,
     };
     const result = {
       company_id: ids.company, branch_id: ids.branch, count: 21, next: '?page=2', previous: null,

@@ -3455,3 +3455,523 @@ class VehicleSaleApiTests(TestCase):
             Decimal("0.00"),
         )
         self.assertEqual(remaining_profit, Decimal("0.01"))
+
+    def test_exit_profit_payment_then_restatement_allows_repayment_and_ist_future_adjust(self):
+        from datetime import datetime, timezone as dt_timezone
+        from apps.investment.models import InvestorProfitPeriodPosition
+
+        p1_credit_at = datetime(2026, 1, 1, 0, 0, tzinfo=dt_timezone.utc)  # 2026-01-01 05:30 IST
+        p1_sale_at = datetime(2026, 1, 15, 6, 0, tzinfo=dt_timezone.utc)
+        # 2026-06-30 20:00 UTC == 2026-07-01 01:30 IST -> Period 2 (2026-07-01..2026-12-31)
+        p2_ist_boundary_sale_at = datetime(2026, 6, 30, 20, 0, tzinfo=dt_timezone.utc)
+
+        investor = self.create_investor("exit-restate-ist", credit_effective_at=p1_credit_at)
+        extra_credit = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/investment/fund/credits/",
+            {
+                "investor_id": str(investor.pk),
+                "branch_id": str(self.branch.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "20000.00",
+                "reference": "EXIT-RESTATE-EXTRA-FUND",
+                "effective_at": p1_credit_at.isoformat(),
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="exit-restate-extra-fund",
+        )
+        self.assertEqual(extra_credit.status_code, 201, extra_credit.content)
+        InvestorProfitShareAgreement.objects.create(
+            tenant=self.company, investor=investor, share_percentage=Decimal("50.0000"),
+            effective_at=p1_credit_at, actor=self.company_accountant,
+        )
+
+        # Period 1 Vehicle: Purchase 10000 (6000 investor), Sale 12000 -> net Profit 2000 -> Investor share 1000.00
+        v1 = self.create_vehicle("KL 11 R 1001")
+        self.create_purchase(v1, investor=investor)
+        s1 = self.post(
+            "sales/",
+            {
+                "vehicle_id": str(v1.pk),
+                "branch_id": str(self.branch.pk),
+                "sale_price": "12000.00",
+                "buyer_name": "Buyer P1",
+                "buyer_phone": "9876543210",
+                "sold_at": p1_sale_at.isoformat(),
+            },
+            "exit-restate-s1",
+        )
+        self.assertEqual(s1.status_code, 201, s1.content)
+        r1 = self.post(
+            f"sales/{s1.data['id']}/receipts/",
+            {"account_id": str(self.bank.pk), "amount": "12000.00", "reference": "EXIT-RESTATE-R1"},
+            "exit-restate-r1",
+            self.branch_accountant,
+        )
+        self.assertEqual(r1.status_code, 201, r1.content)
+        pos1 = self.financial_position(v1)
+        res1_v1 = self.post(
+            f"vehicles/{v1.pk}/financial-position/confirm/",
+            {"expected_source_version": pos1.data["source_version"], "reason": "P1 Profit 1000"},
+            "exit-restate-res1-v1",
+        )
+        self.assertEqual(res1_v1.status_code, 201, res1_v1.content)
+        self.client.force_authenticate(user=self.company_accountant)
+        rec1 = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/investment/sales/{s1.data['id']}/capital-recoveries/",
+            {"expected_source_version": pos1.data["source_version"], "reason": "Recover P1 capital"},
+            format="json", HTTP_IDEMPOTENCY_KEY="exit-restate-rec1",
+        )
+        self.assertEqual(rec1.status_code, 201, rec1.content)
+
+        # Reconcile & confirm Period 1 (+1000.00 PAYABLE)
+        base = f"/api/v1/tenants/{self.company.pk}/investment/investors/{investor.pk}/"
+        self.client.force_authenticate(user=self.company_accountant)
+        periods = self.client.get(base + "profit-periods/").data["periods"]
+        p1 = periods[0]
+        self.assertEqual(p1["period_start"], "2026-01-01")
+        snap1 = self.client.post(
+            base + "profit-period-reconciliations/",
+            {"period_start": p1["period_start"], "expected_source_version": p1["source_version"], "reason": "P1 v1"},
+            format="json", HTTP_IDEMPOTENCY_KEY="exit-restate-snap1",
+        )
+        self.assertEqual(snap1.status_code, 201, snap1.content)
+        ppos1 = self.client.post(
+            base + "profit-positions/",
+            {"reconciliation_id": snap1.data["id"], "expected_source_version": p1["source_version"], "reason": "P1 pos v1"},
+            format="json", HTTP_IDEMPOTENCY_KEY="exit-restate-ppos1",
+        )
+        self.assertEqual(ppos1.status_code, 201, ppos1.content)
+        self.assertEqual(ppos1.data["kind"], "PAYABLE")
+
+        # Period 2 Vehicle (prepared before Exit Request so Exit has no unsold/unrecovered blockers):
+        # Sale at 2026-06-30T20:00:00Z (= 2026-07-01 01:30 IST)
+        v2 = self.create_vehicle("KL 11 R 1002")
+        self.create_purchase(v2, investor=investor)
+        s2 = self.post(
+            "sales/",
+            {
+                "vehicle_id": str(v2.pk),
+                "branch_id": str(self.branch.pk),
+                "sale_price": "12000.00",
+                "buyer_name": "Buyer P2 IST",
+                "buyer_phone": "9876543210",
+                "sold_at": p2_ist_boundary_sale_at.isoformat(),
+            },
+            "exit-restate-s2",
+        )
+        self.assertEqual(s2.status_code, 201, s2.content)
+        r2 = self.post(
+            f"sales/{s2.data['id']}/receipts/",
+            {"account_id": str(self.bank.pk), "amount": "12000.00", "reference": "EXIT-RESTATE-R2"},
+            "exit-restate-r2",
+            self.branch_accountant,
+        )
+        self.assertEqual(r2.status_code, 201, r2.content)
+        pos2 = self.financial_position(v2)
+        res2 = self.post(
+            f"vehicles/{v2.pk}/financial-position/confirm/",
+            {"expected_source_version": pos2.data["source_version"], "reason": "P2 Profit 1000"},
+            "exit-restate-res2",
+        )
+        self.assertEqual(res2.status_code, 201, res2.content)
+        self.client.force_authenticate(user=self.company_accountant)
+        rec2 = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/investment/sales/{s2.data['id']}/capital-recoveries/",
+            {"expected_source_version": pos2.data["source_version"], "reason": "Recover P2 capital"},
+            format="json", HTTP_IDEMPOTENCY_KEY="exit-restate-rec2",
+        )
+        self.assertEqual(rec2.status_code, 201, rec2.content)
+        p2 = self.client.get(base + "profit-periods/").data["periods"][1]
+        self.assertEqual(p2["period_start"], "2026-07-01")
+        snap2 = self.client.post(
+            base + "profit-period-reconciliations/",
+            {"period_start": p2["period_start"], "expected_source_version": p2["source_version"], "reason": "P2 v1"},
+            format="json", HTTP_IDEMPOTENCY_KEY="exit-restate-snap2",
+        )
+        self.assertEqual(snap2.status_code, 201, snap2.content)
+        ppos2 = self.client.post(
+            base + "profit-positions/",
+            {"reconciliation_id": snap2.data["id"], "expected_source_version": p2["source_version"], "reason": "P2 pos v1"},
+            format="json", HTTP_IDEMPOTENCY_KEY="exit-restate-ppos2",
+        )
+        self.assertEqual(ppos2.status_code, 201, ppos2.content)
+
+        # Bind Investor & create Exit Request, return principal, and pay 1000.00 via Exit Profit payment
+        self.add_revision("investor_portal", 1)
+        investor_user = make_user("exit-restate-portal-user", role="investor", tenant=self.company)
+        self.assertEqual(
+            self.client.post(
+                base + "portal-binding/",
+                {"account_id": str(investor_user.pk)},
+                format="json", HTTP_IDEMPOTENCY_KEY="exit-restate-bind",
+            ).status_code,
+            201,
+        )
+        self.client.force_authenticate(user=investor_user)
+        exit_req = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/investment/portal/self/exit-requests/",
+            {"terms_accepted": True},
+            format="json", HTTP_IDEMPOTENCY_KEY="exit-restate-exit-req",
+        )
+        self.assertEqual(exit_req.status_code, 201, exit_req.content)
+        self.client.force_authenticate(user=self.company_accountant)
+        settlement = self.client.get(base + f"exit-requests/{exit_req.data['id']}/settlement/")
+        self.assertEqual(settlement.status_code, 200, settlement.content)
+        principal_pay = self.client.post(
+            base + f"exit-requests/{exit_req.data['id']}/principal-payments/",
+            {
+                "branch_id": str(self.branch.pk),
+                "account_id": str(self.cash.pk),
+                "amount": settlement.data["principal_available"],
+                "reference": "EXIT-RESTATE-PRINCIPAL",
+                "effective_at": timezone.now().isoformat(),
+                "expected_source_version": settlement.data["source_version"],
+                "reason": "Return available principal before Exit Profit",
+            },
+            format="json", HTTP_IDEMPOTENCY_KEY="exit-restate-principal",
+        )
+        self.assertEqual(principal_pay.status_code, 201, principal_pay.content)
+        settlement = self.client.get(base + f"exit-requests/{exit_req.data['id']}/settlement/")
+        self.assertEqual(settlement.status_code, 200, settlement.content)
+        exit_pay = self.client.post(
+            base + f"exit-requests/{exit_req.data['id']}/profit-payments/",
+            {
+                "position_id": ppos1.data["id"],
+                "branch_id": str(self.branch.pk),
+                "account_id": str(self.bank.pk),
+                "amount": "1000.00",
+                "effective_at": timezone.now().isoformat(),
+                "expected_source_version": settlement.data["source_version"],
+                "reason": "Pay full Exit Profit 1000",
+            },
+            format="json", HTTP_IDEMPOTENCY_KEY="exit-restate-pay",
+        )
+        self.assertEqual(exit_pay.status_code, 201, exit_pay.content)
+
+        # Add historical VehicleExpense on v1 reducing net profit from 2000 to 400 (Investor share 200.00)
+        exp = self.post(
+            f"vehicles/{v1.pk}/expenses/",
+            {
+                "amount": "1600.00",
+                "description": "Late P1 expense restating profit to 200",
+                "investor_id": str(investor.pk),
+                "investor_fund_amount": "0.00",
+                "running_capital_amount": "1600.00",
+            },
+            "exit-restate-exp",
+        )
+        self.assertEqual(exp.status_code, 201, exp.content)
+        pos1_v2 = self.financial_position(v1)
+        res1_v2 = self.post(
+            f"vehicles/{v1.pk}/financial-position/confirm/",
+            {"expected_source_version": pos1_v2.data["source_version"], "reason": "Restate P1 Profit to 200"},
+            "exit-restate-res1-v2",
+        )
+        self.assertEqual(res1_v2.status_code, 201, res1_v2.content)
+
+        self.client.force_authenticate(user=self.company_accountant)
+        p1_v2 = self.client.get(base + "profit-periods/").data["periods"][0]
+        snap1_v2 = self.client.post(
+            base + "profit-period-reconciliations/",
+            {"period_start": p1_v2["period_start"], "expected_source_version": p1_v2["source_version"], "reason": "P1 v2"},
+            format="json", HTTP_IDEMPOTENCY_KEY="exit-restate-snap1-v2",
+        )
+        self.assertEqual(snap1_v2.status_code, 201, snap1_v2.content)
+        ppos1_v2 = self.client.post(
+            base + "profit-positions/",
+            {"reconciliation_id": snap1_v2.data["id"], "expected_source_version": p1_v2["source_version"], "reason": "P1 pos v2"},
+            format="json", HTTP_IDEMPOTENCY_KEY="exit-restate-ppos1-v2",
+        )
+        self.assertEqual(ppos1_v2.status_code, 201, ppos1_v2.content)
+        self.assertEqual(ppos1_v2.data["kind"], "RECOVERABLE")
+        self.assertEqual(ppos1_v2.data["amount"], "800.00")
+
+        # H-01: SQL investment_period_position_net must deduct Exit Profit payment (-800.00)
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT investment_period_position_net(%s)", [ppos1_v2.data["id"]])
+            self.assertEqual(cursor.fetchone()[0], Decimal("-800.00"))
+
+        # H-03: Period 2 Sale at 2026-06-30T20:00:00Z (= 2026-07-01 01:30 IST) allows future-adjustment for 500.00
+        self.client.force_authenticate(user=self.company_accountant)
+        p1_v2_pos = InvestorProfitPeriodPosition.objects.get(pk=ppos1_v2.data["id"])
+        p2_pos = InvestorProfitPeriodPosition.objects.get(pk=ppos2.data["id"])
+        future_adj = self.client.post(
+            base + f"profit-positions/{p1_v2_pos.pk}/future-adjustments/",
+            {
+                "profit_position_id": str(p2_pos.pk),
+                "profit_result_id": res2.data["id"],
+                "amount": "500.00",
+                "expected_source_version": ppos1_v2.data["source_version"],
+                "expected_profit_source_version": ppos2.data["source_version"],
+                "reason": "Adjust restated Exit Profit debt against IST boundary P2 Profit",
+            },
+            format="json", HTTP_IDEMPOTENCY_KEY="exit-restate-future-adj",
+        )
+        self.assertEqual(future_adj.status_code, 201, future_adj.content)
+
+        # Remaining recoverable on Period 1 is 300.00 -> receive_period_repayment succeeds with 201
+        repay = self.client.post(
+            base + f"profit-positions/{p1_v2_pos.pk}/repayments/",
+            {
+                "branch_id": str(self.branch.pk),
+                "account_id": str(self.bank.pk),
+                "amount": "300.00",
+                "effective_at": timezone.now().isoformat(),
+                "expected_source_version": future_adj.data["recoverable_position"]["source_version"],
+                "reason": "Repay remaining restated Exit Profit debt",
+            },
+            format="json", HTTP_IDEMPOTENCY_KEY="exit-restate-repay",
+        )
+        self.assertEqual(repay.status_code, 201, repay.content)
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT investment_period_position_net(%s)", [str(p1_v2_pos.pk)])
+            self.assertEqual(cursor.fetchone()[0], Decimal("0.00"))
+
+    def test_sql_period_source_version_returns_null_when_unconfirmed_sale_added_in_period(self):
+        credit_at = timezone.now() - timedelta(days=30)
+        investor = self.create_investor("unconfirmed-sale-hash", credit_effective_at=credit_at)
+        extra_credit = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/investment/fund/credits/",
+            {
+                "investor_id": str(investor.pk),
+                "branch_id": str(self.branch.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "20000.00",
+                "reference": "UNCONFIRMED-SALE-EXTRA-FUND",
+                "effective_at": credit_at.isoformat(),
+            },
+            format="json", HTTP_IDEMPOTENCY_KEY="unconfirmed-sale-extra-fund",
+        )
+        self.assertEqual(extra_credit.status_code, 201, extra_credit.content)
+        InvestorProfitShareAgreement.objects.create(
+            tenant=self.company, investor=investor, share_percentage=Decimal("50.0000"),
+            effective_at=credit_at, actor=self.company_accountant,
+        )
+
+        v1 = self.create_vehicle("KL 11 U 1001")
+        self.create_purchase(v1, investor=investor)
+        s1 = self.create_sale(v1)
+        self.assertEqual(self.receipt(s1.data["id"], key="unconfirmed-r1", amount="12000.00").status_code, 201)
+        pos1 = self.financial_position(v1)
+        res1 = self.post(
+            f"vehicles/{v1.pk}/financial-position/confirm/",
+            {"expected_source_version": pos1.data["source_version"], "reason": "Confirmed sale 1"},
+            "unconfirmed-res1",
+        )
+        self.assertEqual(res1.status_code, 201, res1.content)
+
+        base = f"/api/v1/tenants/{self.company.pk}/investment/investors/{investor.pk}/"
+        self.client.force_authenticate(user=self.company_accountant)
+        period = self.client.get(base + "profit-periods/").data["periods"][0]
+        snap = self.client.post(
+            base + "profit-period-reconciliations/",
+            {"period_start": period["period_start"], "expected_source_version": period["source_version"], "reason": "Snapshot 1"},
+            format="json", HTTP_IDEMPOTENCY_KEY="unconfirmed-snap",
+        )
+        self.assertEqual(snap.status_code, 201, snap.content)
+
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT investment_profit_period_source_version(%s)", [snap.data["id"]])
+            self.assertEqual(cursor.fetchone()[0], snap.data["source_version"])
+
+        # Add a second Investor-funded VehicleSale in the same period WITHOUT VehicleResultConfirmation
+        v2 = self.create_vehicle("KL 11 U 1002")
+        self.create_purchase(v2, investor=investor)
+        s2 = self.create_sale(v2)
+        self.assertEqual(s2.status_code, 201, s2.content)
+
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT investment_profit_period_source_version(%s)", [snap.data["id"]])
+            self.assertIsNone(cursor.fetchone()[0])
+
+    def test_30_digit_precision_for_purchase_correction_and_fund_allocations(self):
+        big_paid = Decimal("1000000000000000000000000000.04")
+        reduced_cost = Decimal("1000000000000000000000000000.00")
+        big_fund = Decimal("1000000000000000000000000000.01")
+        lot_two = Decimal("1000000000000000000000000000.00")
+
+        # 1) Purchase paid in full at 30 digits -> reducing cost by 0.04 without Seller refund MUST return 409
+        v1 = self.create_vehicle("KL 11 D 3001")
+        purchase = self.post(
+            "purchases/",
+            {
+                "vehicle_id": str(v1.pk),
+                "branch_id": str(self.branch.pk),
+                "purchase_cost": format(big_paid, ".2f"),
+                "seller_name": "Big Seller",
+                "investor_id": None,
+                "investor_fund_amount": "0.00",
+                "running_capital_amount": format(big_paid, ".2f"),
+                "initial_payment_amount": format(big_paid, ".2f"),
+                "initial_payment_account_id": str(self.bank.pk),
+            },
+            "big-30-purchase",
+        )
+        self.assertEqual(purchase.status_code, 201, purchase.content)
+        blocked_corr = self.post(
+            f"purchases/{purchase.data['id']}/corrections/",
+            {"purchase_cost": format(reduced_cost, ".2f"), "reason": "Try dropping 0.04"},
+            "big-30-purchase-corr-blocked",
+        )
+        self.assertEqual(blocked_corr.status_code, 409, blocked_corr.content)
+        self.assertEqual(blocked_corr.json()["code"], "PURCHASE_CORRECTION_REQUIRES_SELLER_REFUND")
+
+        # 2) Fund Investor with 10^27 + 0.01 and allocate full amount in VehicleExpense (201, not 409)
+        self.client.force_authenticate(user=self.company_accountant)
+        inv_resp = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/investment/investors/",
+            {"name": "Precision Investor"},
+            format="json", HTTP_IDEMPOTENCY_KEY="big-30-inv",
+        )
+        self.assertEqual(inv_resp.status_code, 201, inv_resp.content)
+        investor_id = inv_resp.data["id"]
+        self.assertEqual(
+            self.client.post(
+                f"/api/v1/tenants/{self.company.pk}/investment/fund/credits/",
+                {
+                    "investor_id": investor_id,
+                    "branch_id": str(self.branch.pk),
+                    "account_id": str(self.bank.pk),
+                    "amount": format(big_fund, ".2f"),
+                    "reference": "BIG-30-CREDIT-EXP",
+                    "effective_at": (timezone.now() - timedelta(minutes=5)).isoformat(),
+                },
+                format="json", HTTP_IDEMPOTENCY_KEY="big-30-credit-exp",
+            ).status_code,
+            201,
+        )
+        v2 = self.create_vehicle("KL 11 D 3002")
+        self.create_purchase(v2)
+        exp_ok = self.post(
+            f"vehicles/{v2.pk}/expenses/",
+            {
+                "amount": format(big_fund, ".2f"),
+                "description": "30-digit investor expense",
+                "investor_id": investor_id,
+                "investor_fund_amount": format(big_fund, ".2f"),
+                "running_capital_amount": "0.00",
+            },
+            "big-30-exp-ok",
+        )
+        self.assertEqual(exp_ok.status_code, 201, exp_ok.content)
+
+        # 3) Principal return across Lot1=0.01 + Lot2=10^27.00 for 10^27.00 -> allocates 0.01 + 999...99 cleanly
+        inv2_resp = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/investment/investors/",
+            {"name": "Precision Return Investor"},
+            format="json", HTTP_IDEMPOTENCY_KEY="big-30-inv2",
+        )
+        self.assertEqual(inv2_resp.status_code, 201, inv2_resp.content)
+        inv2_id = inv2_resp.data["id"]
+        for idx, amt in enumerate((Decimal("0.01"), lot_two)):
+            self.assertEqual(
+                self.client.post(
+                    f"/api/v1/tenants/{self.company.pk}/investment/fund/credits/",
+                    {
+                        "investor_id": inv2_id,
+                        "branch_id": str(self.branch.pk),
+                        "account_id": str(self.bank.pk),
+                        "amount": format(amt, ".2f"),
+                        "reference": f"BIG-30-LOT-{idx}",
+                        "effective_at": (timezone.now() - timedelta(minutes=5 - idx)).isoformat(),
+                    },
+                    format="json", HTTP_IDEMPOTENCY_KEY=f"big-30-lot-{idx}",
+                ).status_code,
+                201,
+            )
+        ret_ok = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/investment/fund/principal-returns/",
+            {
+                "investor_id": inv2_id,
+                "branch_id": str(self.branch.pk),
+                "account_id": str(self.bank.pk),
+                "amount": format(lot_two, ".2f"),
+                "reference": "BIG-30-RETURN",
+                "effective_at": timezone.now().isoformat(),
+            },
+            format="json", HTTP_IDEMPOTENCY_KEY="big-30-return",
+        )
+        self.assertEqual(ret_ok.status_code, 201, ret_ok.content)
+        self.assertEqual(
+            [row["amount"] for row in ret_ok.data["allocations"]],
+            ["0.01", "999999999999999999999999999.99"],
+        )
+        summary = self.client.get(
+            f"/api/v1/tenants/{self.company.pk}/investment/fund/summary/",
+            {"investor_id": inv2_id},
+        )
+        self.assertEqual(summary.status_code, 200, summary.content)
+        self.assertEqual(summary.data["available_amount"], "0.01")
+
+    def test_stock_vehicle_registration_creates_vehicle_and_purchase_atomically_and_rolls_back_on_error(self):
+        from apps.vehicles.models import VehiclePurchase
+
+        investor = self.create_investor("atomic-stock")
+        # 1) Failure in Purchase step (insufficient Investor Fund) rolls back Vehicle creation completely
+        failed = self.post(
+            "stock-vehicles/",
+            {
+                "registration": "KL 11 A 9901",
+                "model": "Atomic Rollback Car",
+                "branch_id": str(self.branch.pk),
+                "purchase_cost": "25000.00",
+                "seller_name": "Atomic Seller",
+                "investor_id": str(investor.pk),
+                "investor_fund_amount": "25000.00",
+                "running_capital_amount": "0.00",
+                "initial_payment_amount": "0.00",
+            },
+            "atomic-stock-fail",
+        )
+        self.assertEqual(failed.status_code, 409, failed.content)
+        self.assertFalse(Vehicle.objects.filter(tenant=self.company, registration="KL 11 A 9901").exists())
+        self.assertFalse(VehiclePurchase.objects.filter(tenant=self.company, seller_name="Atomic Seller").exists())
+
+        # 2) Valid request creates Vehicle + VehiclePurchase atomically and updates stock_count to 1
+        created = self.post(
+            "stock-vehicles/",
+            {
+                "registration": "KL 11 A 9902",
+                "model": "Atomic Stock Car",
+                "branch_id": str(self.branch.pk),
+                "purchase_cost": "10000.00",
+                "seller_name": "Atomic Seller",
+                "investor_id": str(investor.pk),
+                "investor_fund_amount": "6000.00",
+                "running_capital_amount": "4000.00",
+                "initial_payment_amount": "2000.00",
+                "initial_payment_account_id": str(self.bank.pk),
+            },
+            "atomic-stock-ok",
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.data["vehicle"]["registration"], "KL 11 A 9902")
+        self.assertEqual(created.data["purchase"]["purchase_cost"], "10000.00")
+        self.assertEqual(created.data["purchase"]["seller_paid"], "2000.00")
+
+        # Idempotent replay returns same IDs without duplicating Vehicle or Purchase
+        replay = self.post(
+            "stock-vehicles/",
+            {
+                "registration": "KL 11 A 9902",
+                "model": "Atomic Stock Car",
+                "branch_id": str(self.branch.pk),
+                "purchase_cost": "10000.00",
+                "seller_name": "Atomic Seller",
+                "investor_id": str(investor.pk),
+                "investor_fund_amount": "6000.00",
+                "running_capital_amount": "4000.00",
+                "initial_payment_amount": "2000.00",
+                "initial_payment_account_id": str(self.bank.pk),
+            },
+            "atomic-stock-ok",
+        )
+        self.assertEqual(replay.status_code, 201, replay.content)
+        self.assertEqual(replay.data["vehicle"]["id"], created.data["vehicle"]["id"])
+        self.assertEqual(replay.data["purchase"]["id"], created.data["purchase"]["id"])
+
+        register_summary = self.client.get(
+            f"/api/v1/tenants/{self.company.pk}/vehicle-management/register-summary/?context=stock"
+        )
+        self.assertEqual(register_summary.status_code, 200, register_summary.content)
+        self.assertEqual(register_summary.data["summary"]["stock_count"], 1)

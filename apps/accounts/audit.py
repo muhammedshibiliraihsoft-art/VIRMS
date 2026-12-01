@@ -19,6 +19,7 @@ ACTIONS = {
     "module.configure",
     "branch.create",
     "branch.rename",
+    "branch.delete",
     "membership.add",
     "membership.end",
     "role.add",

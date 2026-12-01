@@ -19,6 +19,7 @@ PLATFORM_ACTIONS = {
     "investor.agreement.configure",
     "branch.create",
     "branch.rename",
+    "branch.delete",
     "membership.add",
     "membership.end",
     "role.add",
@@ -245,9 +246,21 @@ def require_action(
             branch=branch,
         )
     if action in PLATFORM_ACTIONS:
-        if not platform:
-            deny()
-        return current
+        if platform:
+            return current
+        if action in (
+            "branch.create",
+            "branch.delete",
+            "investor.agreement.configure",
+        ) and current.account_kind == User.AccountKind.COMPANY:
+            has_company_admin_grant = CompanyRoleGrant.objects.filter(
+                membership=membership,
+                branch__isnull=True,
+                role__in=(CompanyRoleGrant.Role.OWNER, CompanyRoleGrant.Role.ACCOUNTANT),
+            ).filter(current_interval()).exists()
+            if has_company_admin_grant:
+                return current
+        deny()
     if action in PLATFORM_SCOPED_LIFECYCLE_ACTIONS and platform:
         # Back Office lifecycle authority remains constrained to the single
         # current Company membership and exact target resolved by the caller.

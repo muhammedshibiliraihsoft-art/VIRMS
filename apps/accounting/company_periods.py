@@ -2,7 +2,7 @@
 import hashlib
 import json
 from datetime import datetime, timezone as datetime_timezone
-from decimal import Decimal
+from decimal import Decimal, localcontext
 
 from django.db.models import Case, DecimalField, ExpressionWrapper, F, Sum, Value, When
 from django.utils import timezone
@@ -123,7 +123,9 @@ def list_confirmations(*, actor, company_id):
         enriched = []
         for allocation in data["owner_allocation_snapshot"]:
             amount_paid = paid.get((row.period_start, row.period_end, allocation["recipient_id"]), Decimal("0.00"))
-            due = Decimal(allocation["amount"]) - amount_paid
+            with localcontext() as context:
+                context.prec = 80
+                due = Decimal(allocation["amount"]) - Decimal(amount_paid)
             enriched.append({**allocation, "paid_amount": format(amount_paid, ".2f"),
                              "outstanding_amount": format(max(Decimal("0.00"), due), ".2f"),
                              "payment_review_required": amount_paid > Decimal(allocation["amount"])})
@@ -356,7 +358,9 @@ def pay_owner_distribution(*, actor, company_id, confirmation_id, recipient_id, 
             tenant=company, confirmation__period_start=confirmation.period_start,
             confirmation__period_end=confirmation.period_end, recipient_id=recipient_id,
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-        outstanding = Decimal(allocation["amount"]) - paid
+        with localcontext() as context:
+            context.prec = 80
+            outstanding = Decimal(allocation["amount"]) - Decimal(paid)
         if amount > outstanding:
             raise DomainConflict("Payment exceeds this Owner's current outstanding allocation.", code="OWNER_PAYMENT_EXCEEDS_OUTSTANDING")
         account = AccountingAccount.objects.select_for_update().filter(tenant=company, pk=account_id, is_active=True).first()
@@ -376,7 +380,7 @@ def pay_owner_distribution(*, actor, company_id, confirmation_id, recipient_id, 
             amount=amount, actor=locked_actor, revision=revision, description=reason,
             source_reference=f"OWNER-DISTRIBUTION-{payment.pk}", effective_at=effective_at)
         payment.accounting_event = event
-        movement = AccountMovement.objects.create(tenant=company, event=event, account=account, delta=-amount)
+        movement = AccountMovement.objects.create(tenant=company, event=event, account=account, delta=Decimal(amount).copy_negate())
         payment.save(force_insert=True)
         record_event(action="accounting.owner_distribution.pay", actor=locked_actor, subject=locked_actor,
             company=company, branch=branch, resource=payment, reason=reason,
@@ -384,10 +388,13 @@ def pay_owner_distribution(*, actor, company_id, confirmation_id, recipient_id, 
                       "recipient_id": str(recipient_id), "accounting_event_id": str(event.pk),
                       "amount": format(amount, ".2f"), "branch_id": str(branch.pk), "account_id": str(account.pk),
                       "source_version": expected_source_version})
-        remaining = outstanding - amount
+        with localcontext() as context:
+            context.prec = 80
+            remaining = outstanding - Decimal(amount)
+            new_paid = Decimal(paid) + Decimal(amount)
         return DomainMutationResult(201, {"id": str(payment.pk), "confirmation_id": str(confirmation.pk),
             "recipient_id": str(recipient_id), "amount": format(amount, ".2f"),
-            "paid_amount": format(paid + amount, ".2f"), "outstanding_amount": format(remaining, ".2f"),
+            "paid_amount": format(new_paid, ".2f"), "outstanding_amount": format(remaining, ".2f"),
             "accounting_event_id": str(event.pk), "movement_id": str(movement.pk)})
 
     return execute_domain_mutation(actor=actor, company_id=company_id, method="POST", path=path, key=key,

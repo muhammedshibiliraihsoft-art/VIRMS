@@ -42,7 +42,8 @@ def confirm_principal_refund_review(*, actor, company_id, sale_id, principal_amo
         total = recoveries.aggregate(total=Sum("investor_principal"))["total"] or Decimal("0")
         debited = VehiclePrincipalRefundDebit.objects.filter(tenant=company, refund__sale=sale).aggregate(
             total=Sum("amount"))["total"] or Decimal("0")
-        if amount > min(total - debited, Decimal(position["buyer_refund_payable"] or "0")):
+        from apps.investment.finance import exact_money_difference
+        if amount > min(exact_money_difference(total, debited), Decimal(position["buyer_refund_payable"] or "0")):
             raise DomainConflict("Principal obligation exceeds recovered principal or Buyer refund payable.",
                                  code="REFUND_PRINCIPAL_EXCEEDS_BALANCE")
         existing = VehiclePrincipalRefundReview.objects.filter(tenant=company, sale_correction=correction).first()
