@@ -374,7 +374,12 @@ class JobStockCostCreateView(GarageView):
     def post(self, request, company_id, job_id):
         serializer = VehicleExpenseWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        result = services.create_stock_cost(actor=request.user, company_id=company_id, job_id=job_id, key=request.headers.get("Idempotency-Key"), path=request.path, **serializer.validated_data)
+        data = {
+            k: v
+            for k, v in serializer.validated_data.items()
+            if k not in ("inventory_product_id", "inventory_quantity", "inventory_price_type", "fitting_charge")
+        }
+        result = services.create_stock_cost(actor=request.user, company_id=company_id, job_id=job_id, key=request.headers.get("Idempotency-Key"), path=request.path, **data)
         return Response(result.body, status=result.status)
 
 

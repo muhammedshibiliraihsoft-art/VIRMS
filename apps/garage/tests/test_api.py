@@ -1104,6 +1104,7 @@ class GarageApiTests(GarageIntegrityTests):
         self.assertEqual(too_much.status_code, 400)
 
         # Cross-branch product rejected
+        from apps.tenants.models import Branch
         other_branch = Branch.objects.create(tenant=self.company, name="East")
         east_prod = InventoryProduct.objects.create(
             company=self.company,

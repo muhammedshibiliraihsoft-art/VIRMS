@@ -2237,7 +2237,6 @@ def create_vehicle_expense(
                 "amount": format(effective_amount, ".2f"),
                 "investor_fund_amount": format(fund_amount, ".2f"),
                 "running_capital_amount": format(running_amount, ".2f"),
-                "inventory_product_id": str(inv_product.pk) if inv_product else None,
             },
         )
         if fund_amount > 0:

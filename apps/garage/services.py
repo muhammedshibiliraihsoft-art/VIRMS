@@ -472,7 +472,7 @@ def write_customer_cost(*, actor, company_id, job_id, amount=None, key, path, de
                     note=description or "",
                     garage_cost=cost,
                 )
-            metadata = {"job_id": str(job.pk), "expense_id": str(cost.pk), "amount": format(effective_amount, ".2f"), "reference": reference, "inventory_product_id": str(inv_product.pk) if inv_product else None}
+            metadata = {"job_id": str(job.pk), "expense_id": str(cost.pk), "amount": format(effective_amount, ".2f"), "reference": reference}
         record_event(action=action, actor=current, subject=current, company=company, branch=branch, resource=job, reason=reason, metadata=metadata)
         return DomainMutationResult(201, customer_cost_data(cost))
 
