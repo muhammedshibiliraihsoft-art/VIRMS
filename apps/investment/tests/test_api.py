@@ -820,3 +820,35 @@ class InvestmentApiTests(TestCase):
         self.assertEqual(event.subject_id, back_office.pk)
         self.assertEqual(event.metadata.get("investor_share_agreement_id"), created.data["id"])
         self.assertEqual(event.metadata.get("investor_id"), investor.data["id"])
+
+        self.client.force_authenticate(user=self.branch_accountant)
+        listed = self.client.get(self.path(f"investors/{investor.data['id']}/profit-share-agreements/"))
+        self.assertEqual(listed.status_code, 200, listed.content)
+        self.assertEqual(len(listed.data), 1)
+        self.assertEqual(listed.data[0]["id"], created.data["id"])
+
+    def test_fund_summary_with_investor_id_filter_succeeds(self):
+        investor = self.post("investors/", {"name": "Summary Filter Investor"}, "summary-filter-investor")
+        self.assertEqual(investor.status_code, 201, investor.content)
+        credit = self.post(
+            "fund/credits/",
+            {
+                "investor_id": investor.data["id"],
+                "branch_id": str(self.branch_a.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "1500.00",
+                "reference": "SUMMARY-FILTER-001",
+                "effective_at": timezone.now().isoformat(),
+            },
+            "summary-filter-credit",
+        )
+        self.assertEqual(credit.status_code, 201, credit.content)
+        self.client.force_authenticate(user=self.company_accountant)
+        summary = self.client.get(
+            self.path("fund/summary/"),
+            {"investor_id": investor.data["id"]},
+        )
+        self.assertEqual(summary.status_code, 200, summary.content)
+        self.assertEqual(summary.data["credit_total"], "1500.00")
+        self.assertEqual(summary.data["investor_share_total"], "0.00")
+        self.assertEqual(summary.data["investor_profit_payable"], "0.00")

@@ -9,7 +9,7 @@ from django.db.models.functions import Coalesce
 
 from apps.garage import services
 from apps.garage.models import GarageCustomerCostPayment, GarageCustomerCostPaymentCorrection, GarageCustomerCostRefund, GarageJob, GarageReceiptCorrection, LabourPaymentCorrection
-from apps.accounting.models import AccountingApplication
+from apps.accounting.models import AccountMovement, AccountingApplication
 from apps.vehicles.serializers import VehicleExpenseWriteSerializer
 
 
@@ -32,7 +32,7 @@ class StatusSerializer(serializers.Serializer):
 
 
 class WorkSerializer(serializers.Serializer):
-    description = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
+    description = serializers.CharField(max_length=500, trim_whitespace=True)
 
 
 class StockCostSerializer(serializers.Serializer):
@@ -50,7 +50,7 @@ class CustomerReceiptSerializer(serializers.Serializer):
     account_id = serializers.UUIDField()
     amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
     reference = serializers.CharField(max_length=200, trim_whitespace=True)
-    effective_at = serializers.DateTimeField(required=False)
+    effective_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
 
 
 class CustomerCostSerializer(serializers.Serializer):
@@ -96,10 +96,14 @@ class CustomerCostCorrectionSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
 
 
+class CustomerCostCancelSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=500, trim_whitespace=True)
+
+
 class CustomerCostPaymentSerializer(serializers.Serializer):
     account_id = serializers.UUIDField()
     amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
-    effective_at = serializers.DateTimeField(required=False, default=None)
+    effective_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
 
 
 class CustomerCostRefundPreviewSerializer(serializers.Serializer):
@@ -109,7 +113,7 @@ class CustomerCostRefundPreviewSerializer(serializers.Serializer):
 class CustomerCostRefundSerializer(serializers.Serializer):
     account_id = serializers.UUIDField()
     amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
-    effective_at = serializers.DateTimeField(required=False, default=None)
+    effective_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
     excess_income_category_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     excess_income_description = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
 
@@ -127,7 +131,7 @@ class LabourStatusSerializer(serializers.Serializer):
 
 class LabourPersonUpdateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=160, trim_whitespace=True)
-    phone = serializers.CharField(max_length=40, allow_blank=True, trim_whitespace=True)
+    phone = serializers.CharField(max_length=40, required=False, allow_blank=True, allow_null=True, default=None, trim_whitespace=True)
     expected_updated_at = serializers.DateTimeField()
 
 
@@ -185,6 +189,15 @@ class LabourPersonListCreateView(GarageView):
 
 
 class LabourPersonDetailView(GarageView):
+    def get(self, request, company_id, person_id):
+        if request.query_params:
+            raise serializers.ValidationError({"query": "No filters are supported."})
+        from rest_framework.exceptions import NotFound
+        person = services.list_labour_people(actor=request.user, company_id=company_id).filter(pk=person_id).first()
+        if person is None:
+            raise NotFound("Labour person not found.")
+        return Response(services.labour_person_data(person))
+
     def patch(self, request, company_id, person_id):
         serializer = LabourPersonUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -210,7 +223,16 @@ class LabourPaymentView(GarageView):
             raise NotFound("Labour person not found.")
         paginator = PageNumberPagination()
         paginator.page_size = 20
-        rows = person.payments.select_related("event").prefetch_related(Prefetch("corrections", queryset=LabourPaymentCorrection.objects.select_related("replacement_event", "previous_event").order_by("-version"), to_attr="ordered_corrections")).order_by("-created_at", "id")
+        rows = person.payments.select_related("event").prefetch_related(
+            Prefetch("event__movements", queryset=AccountMovement.objects.select_related("account"), to_attr="prefetched_movements"),
+            Prefetch(
+                "corrections",
+                queryset=LabourPaymentCorrection.objects.select_related("replacement_event", "previous_event").prefetch_related(
+                    Prefetch("replacement_event__movements", queryset=AccountMovement.objects.select_related("account"), to_attr="prefetched_movements"),
+                ).order_by("-version"),
+                to_attr="ordered_corrections",
+            ),
+        ).order_by("-created_at", "id")
         page = paginator.paginate_queryset(rows, request, view=self)
         return paginator.get_paginated_response([services.labour_payment_data(payment) for payment in page])
 
@@ -250,7 +272,7 @@ class LabourPaymentCorrectionView(GarageView):
 
 class JobListCreateView(GarageView):
     def get(self, request, company_id):
-        if set(request.query_params) - {"page", "branch_id", "context"}:
+        if set(request.query_params) - {"page", "branch_id", "context", "status", "search"}:
             raise serializers.ValidationError({"query": "Unsupported query parameter."})
         branch_id = request.query_params.get("branch_id")
         if branch_id:
@@ -264,8 +286,17 @@ class JobListCreateView(GarageView):
         context = request.query_params.get("context") or None
         if context is not None and context not in GarageJob.Context.values:
             raise serializers.ValidationError({"context": "A valid Job context is required."})
+        job_status = request.query_params.get("status") or None
+        if job_status is not None and job_status not in GarageJob.Status.values:
+            raise serializers.ValidationError({"status": "A valid Job status is required."})
+        search = (request.query_params.get("search") or "").strip()[:80]
         rows = services.list_jobs(
-            actor=request.user, company_id=company_id, branch_id=branch_id, context=context,
+            actor=request.user,
+            company_id=company_id,
+            branch_id=branch_id,
+            context=context,
+            status=job_status,
+            search=search,
         )
         paginator = PageNumberPagination()
         paginator.page_size = 20
@@ -290,6 +321,8 @@ class JobDashboardSummaryView(GarageView):
                 branch_id = str(UUID(branch_id))
             except (TypeError, ValueError):
                 raise serializers.ValidationError({"branch_id": "A valid Branch id is required."})
+        else:
+            branch_id = None
         return Response(services.job_summary(actor=request.user, company_id=company_id, branch_id=branch_id))
 
 
@@ -360,7 +393,15 @@ class JobStockCostView(GarageView):
         job = services.get_job(actor=request.user, company_id=company_id, job_id=job_id)
         paginator = PageNumberPagination()
         paginator.page_size = 20
-        page = paginator.paginate_queryset(job.stock_cost_links.select_related("expense").prefetch_related("expense__corrections").order_by("created_at", "id"), request, view=self)
+        page = paginator.paginate_queryset(
+            job.stock_cost_links.select_related(
+                "expense__investor", "expense__inventory_product",
+            ).prefetch_related(
+                "expense__corrections", "expense__payments", "expense__refunds",
+            ).order_by("created_at", "id"),
+            request,
+            view=self,
+        )
         return paginator.get_paginated_response([services.stock_cost_data(link) for link in page])
 
     def post(self, request, company_id, job_id):
@@ -374,12 +415,14 @@ class JobStockCostCreateView(GarageView):
     def post(self, request, company_id, job_id):
         serializer = VehicleExpenseWriteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        data = {
-            k: v
-            for k, v in serializer.validated_data.items()
-            if k not in ("inventory_product_id", "inventory_quantity", "inventory_price_type", "fitting_charge")
-        }
-        result = services.create_stock_cost(actor=request.user, company_id=company_id, job_id=job_id, key=request.headers.get("Idempotency-Key"), path=request.path, **data)
+        result = services.create_stock_cost(
+            actor=request.user,
+            company_id=company_id,
+            job_id=job_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
         return Response(result.body, status=result.status)
 
 
@@ -407,7 +450,16 @@ class JobCustomerReceiptView(GarageView):
         job = services.get_job(actor=request.user, company_id=company_id, job_id=job_id)
         paginator = PageNumberPagination()
         paginator.page_size = 20
-        rows = job.customer_receipts.select_related("event").prefetch_related(Prefetch("corrections", queryset=GarageReceiptCorrection.objects.select_related("replacement_event", "previous_event").order_by("-version"), to_attr="ordered_corrections")).order_by("created_at", "id")
+        rows = job.customer_receipts.select_related("event").prefetch_related(
+            Prefetch("event__movements", queryset=AccountMovement.objects.select_related("account"), to_attr="prefetched_movements"),
+            Prefetch(
+                "corrections",
+                queryset=GarageReceiptCorrection.objects.select_related("replacement_event", "previous_event").prefetch_related(
+                    Prefetch("replacement_event__movements", queryset=AccountMovement.objects.select_related("account"), to_attr="prefetched_movements"),
+                ).order_by("-version"),
+                to_attr="ordered_corrections",
+            ),
+        ).order_by("created_at", "id")
         page = paginator.paginate_queryset(rows, request, view=self)
         return paginator.get_paginated_response([services.receipt_data(receipt) for receipt in page])
 
@@ -459,7 +511,7 @@ class JobCustomerCostView(GarageView):
         refunds = GarageCustomerCostRefund.objects.filter(cost_id=OuterRef("pk")).order_by().values("cost_id").annotate(total=Sum("applied_amount")).values("total")
         paid = ExpressionWrapper(Coalesce(Subquery(original, output_field=amount_field), Value(Decimal("0.00")), output_field=amount_field) +
                                  Coalesce(Subquery(adjustments, output_field=amount_field), Value(Decimal("0.00")), output_field=amount_field), output_field=amount_field)
-        rows = job.customer_costs.select_related("inventory_product").annotate(calculated_paid=paid,
+        rows = job.customer_costs.select_related("inventory_product", "cancellation").annotate(calculated_paid=paid,
             calculated_refunded=Coalesce(Subquery(refunds, output_field=amount_field), Value(Decimal("0.00")), output_field=amount_field)
         ).prefetch_related("corrections").order_by("created_at", "id")
         page = paginator.paginate_queryset(rows, request, view=self)
@@ -527,7 +579,16 @@ class JobCustomerCostPaymentView(GarageView):
             raise NotFound("Customer Job cost not found.")
         paginator = PageNumberPagination()
         paginator.page_size = 20
-        rows = cost.payments.select_related("event").prefetch_related(Prefetch("corrections", queryset=GarageCustomerCostPaymentCorrection.objects.select_related("previous_event", "replacement_event").order_by("-version"), to_attr="ordered_corrections")).order_by("created_at", "id")
+        rows = cost.payments.select_related("event").prefetch_related(
+            Prefetch("event__movements", queryset=AccountMovement.objects.select_related("account"), to_attr="prefetched_movements"),
+            Prefetch(
+                "corrections",
+                queryset=GarageCustomerCostPaymentCorrection.objects.select_related("previous_event", "replacement_event").prefetch_related(
+                    Prefetch("replacement_event__movements", queryset=AccountMovement.objects.select_related("account"), to_attr="prefetched_movements"),
+                ).order_by("-version"),
+                to_attr="ordered_corrections",
+            ),
+        ).order_by("created_at", "id")
         page = paginator.paginate_queryset(rows, request, view=self)
         return paginator.get_paginated_response([services.customer_cost_payment_data(payment) for payment in page])
 
@@ -583,4 +644,20 @@ class JobCustomerCostCorrectionView(GarageView):
         serializer = CustomerCostCorrectionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         result = services.write_customer_cost(actor=request.user, company_id=company_id, job_id=job_id, cost_id=cost_id, key=request.headers.get("Idempotency-Key"), path=request.path, **serializer.validated_data)
+        return Response(result.body, status=result.status)
+
+
+class JobCustomerCostCancelView(GarageView):
+    def post(self, request, company_id, job_id, cost_id):
+        serializer = CustomerCostCancelSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.cancel_customer_cost(
+            actor=request.user,
+            company_id=company_id,
+            job_id=job_id,
+            cost_id=cost_id,
+            reason=serializer.validated_data["reason"],
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+        )
         return Response(result.body, status=result.status)

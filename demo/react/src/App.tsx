@@ -63,13 +63,10 @@ const GarageRevenueView = React.lazy(() =>
   }))
 );
 import { AllVehiclesView } from './components/AllVehiclesView';
-import { VehicleDetailView } from './components/VehicleDetailView';
 import { GarageWorkspaceView } from './components/shared/GarageWorkspaceView';
 import { LabourWorkspace } from './components/shared/LabourWorkspace';
-import { GarageJobDetailView } from './components/GarageJobDetailView';
 import { PendingViewPlaceholder } from './components/PendingViewPlaceholder';
 import { ReportShell } from './components/shared/ReportShell';
-import { FinancialLedgerView } from './components/shared/FinancialLedgerView';
 import { InventoryPage } from './components/shared/InventoryPage';
 import { CompanyResultView } from './components/shared/CompanyResultView';
 import { InvestorProfitReviewView } from './components/shared/InvestorProfitReviewView';
@@ -110,18 +107,27 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [themePalette, setThemePalette] = useState<string>(getStoredThemePalette);
   const branchScopedRoles = branchContexts?.flatMap((branch) => branch.roles) ?? [];
-  const [activeRoute, setActiveRoute] = useState<string>(() =>
-    getRoleNavigation(companyWideRoles, branchScopedRoles)[0]?.children[0]?.routeKey ?? ''
+  const [activeRoute, setActiveRoute] = useState<string>(() => {
+    const nav = getRoleNavigation(companyWideRoles, branchScopedRoles);
+    const defaultRoute = nav[0]?.children[0]?.routeKey ?? '';
+    try {
+      const fromUrl = new URLSearchParams(window.location.search).get('route');
+      const fromStorage = window.sessionStorage.getItem('virms:activeRoute');
+      const candidate = fromUrl || fromStorage;
+      if (candidate && isRoleRouteVisible(nav, candidate, companyWideRoles)) {
+        return candidate;
+      }
+    } catch {}
+    return defaultRoute;
+  });
+  const [activeTab, setActiveTab] = useState<string>(() =>
+    activeRoute === 'Dashboard' || activeRoute === 'Overview' || !activeRoute ? 'Overview' : activeRoute
   );
-  const [activeTab, setActiveTab] = useState<string>('Overview');
   const [selectedGarage, setSelectedGarage] = useState<string>('all');
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
   const [statusMessages, setStatusMessages] = useState<StatusMessage[]>([]);
   const [openVehicleRegistration, setOpenVehicleRegistration] = useState(false);
   const [registerVehicleId, setRegisterVehicleId] = useState<string | null>(null);
-  const [selectedVehicleId, setSelectedVehicleId] = useState<string | null>(null);
-  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
-  const [jobDetailOrigin, setJobDetailOrigin] = useState<'vehicle' | 'garage-jobs'>('garage-jobs');
 
   // Switchable Dashboard Views & Performance-Safe Cache State (Overview is official locked default)
   const [dashboardViewId, setDashboardViewId] = useState<DashboardViewId>(() =>
@@ -344,55 +350,23 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
     setActiveRoute(routeKey);
     setRegisterVehicleId(null);
     setOpenVehicleRegistration(false);
-    if (routeKey !== 'Garage Job Detail') {
-      setSelectedJobId(null);
-    }
-    if (routeKey !== 'Vehicle Detail') {
-      setSelectedVehicleId(null);
-    }
+    try {
+      window.sessionStorage.setItem('virms:activeRoute', routeKey);
+      const url = new URL(window.location.href);
+      if (routeKey === 'Dashboard' || routeKey === 'Overview') {
+        url.searchParams.delete('route');
+      } else {
+        url.searchParams.set('route', routeKey);
+        url.searchParams.delete('view');
+      }
+      window.history.replaceState(null, '', url.pathname + (url.search ? url.search : ''));
+    } catch {}
     if (routeKey === 'Dashboard' || routeKey === 'Overview') {
       setActiveTab('Overview');
       setDashboardViewId('overview');
-      try {
-        const url = new URL(window.location.href);
-        url.searchParams.delete('view');
-        window.history.replaceState(null, '', url.pathname + (url.search ? url.search : ''));
-      } catch {}
     } else {
       setActiveTab(routeKey);
     }
-    showStatusMessage('info', `Navigated to: ${routeKey}`, undefined, 2000);
-  };
-
-  const handleToggleJobStatus = (jobToToggle: Job) => {
-    setData((prev) => ({
-      ...prev,
-      jobs: prev.jobs.map((j) =>
-        j.id === jobToToggle.id
-          ? {
-              ...j,
-              status: j.status === 'Open' ? 'Completed' : 'Open',
-              statusHistory: [
-                ...(j.statusHistory ?? []),
-                {
-                  id: 'sh-' + Date.now(),
-                  timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '),
-                  from: j.status,
-                  to: j.status === 'Open' ? 'Completed' : 'Open',
-                  actor: 'Demo Accountant',
-                  note: 'Status toggled in demo session',
-                },
-              ],
-            }
-          : j
-      ),
-    }));
-    showStatusMessage(
-      'info',
-      'Prototype job status changed locally only',
-      `Job ${jobToToggle.number} was not saved to the VIRMS backend.`,
-      5000
-    );
   };
 
   const handleSelectGarage = (garageId: string) => {
@@ -435,20 +409,14 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
 
   // Route Classification
   const isDashboardView = activeRoute === 'Dashboard' || activeRoute === 'Overview';
-  const isVehicleDetailView = activeRoute === 'Vehicle Detail';
-  const isGarageJobDetailView =
-    activeRoute === 'Garage Job Detail' || (activeRoute === 'Garage Jobs' && selectedJobId !== null);
-  const isGarageJobsView =
-    (activeRoute === 'Garage Jobs' || activeTab === 'Garage Jobs') && !isGarageJobDetailView;
+  const isGarageJobsView = activeRoute === 'Garage Jobs' || activeTab === 'Garage Jobs';
   const isVehiclesView =
     (activeRoute === 'Vehicles' ||
       activeRoute === 'All Vehicles' ||
       activeRoute === 'Stock / Investor' ||
       activeRoute === 'Customer Vehicles' ||
       activeTab === 'Vehicles') &&
-    !isVehicleDetailView &&
-    !isGarageJobsView &&
-    !isGarageJobDetailView;
+    !isGarageJobsView;
 
   // Auto-refresh active dashboard effect (Runs only for active dashboard when tab is visible)
   useEffect(() => {
@@ -461,20 +429,6 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
     return () => clearInterval(timer);
   }, [autoRefreshInterval, dashboardViewId, selectedGarage, isDashboardView]);
 
-  // Selected Entities
-  const selectedVehicle =
-    vehicles.find((v) => v.id === selectedVehicleId) ||
-    vehicles.find((v) => v.id === 'v-6') ||
-    vehicles[0];
-
-  const selectedJob =
-    jobs.find((j) => j.id === selectedJobId) ||
-    jobs.find((j) => j.number === 'JOB-1048') ||
-    jobs[0];
-
-  const jobVehicle =
-    vehicles.find((v) => v.id === selectedJob?.vehicleId) || vehicles[0];
-
   const vehicleMode =
     activeRoute === 'Stock / Investor'
       ? 'stock-investor'
@@ -483,7 +437,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
       : 'all';
 
   return (
-    <RolePresentationProvider companyWideRoles={companyWideRoles}>
+    <RolePresentationProvider companyWideRoles={companyWideRoles} branchScopedRoles={branchScopedRoles}>
     <AppShell
       activeRoute={activeRoute}
       activeTab={activeTab}
@@ -496,7 +450,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         } else if (tab === 'Accounting') {
           handleSelectRoute('Accounting');
         } else if (tab === 'Inventory') {
-          handleSelectRoute('Items & Purchases');
+          handleSelectRoute('Inventory');
         } else if (tab === 'Reports') {
           handleSelectRoute('All Reports');
         } else {
@@ -514,6 +468,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
       onOpenHelp={() => showStatusMessage('info', 'VIRMS Documentation & User Guides', undefined, 3000)}
       onLogout={handleLogout}
       loginId={loginId}
+      companyId={currentCompany?.id}
       companyName={companyName}
       companyWideRoles={companyWideRoles}
       branchContexts={effectiveBranchContexts}
@@ -529,7 +484,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         </div>
       ) : investorOnly && ['Dashboard', 'Investor Fund', 'Stock / Investor', 'Investor Profit & Interim', 'Reconciliation & Settlement'].includes(activeRoute) ? (
         <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 bg-white p-4 text-xs text-gray-500 dark:border-zinc-800 dark:bg-zinc-900">Loading your private Investor workspace…</div>}>
-          <InvestorPortalView routeKey={activeRoute} />
+          <InvestorPortalView routeKey={activeRoute} onNavigateRoute={handleSelectRoute} />
         </React.Suspense>
       ) : isDashboardView && investorOnly ? (
         <PendingViewPlaceholder
@@ -600,91 +555,6 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
             )}
           </React.Suspense>
         </div>
-      ) : isVehicleDetailView && selectedVehicle ? (
-        /* Faithful Vehicle Detail View with Landscape Image Slot */
-        <VehicleDetailView
-          vehicle={selectedVehicle}
-          garages={garages}
-          jobs={jobs}
-          data={data}
-          onBack={() => {
-            setSelectedVehicleId(null);
-            handleSelectRoute(
-              selectedVehicle.type === 'Customer' ? 'Customer Vehicles' : 'Stock / Investor'
-            );
-          }}
-          onCreateJob={(veh) => {
-            setFormModalState({
-              isOpen: true,
-              type: 'job',
-              context: { vehicleId: veh.id, garageId: veh.garageId },
-            });
-          }}
-          onAddExpense={(veh) => {
-            setFormModalState({
-              isOpen: true,
-              type: 'vehicleExpense',
-              context: { vehicleId: veh.id, garageId: veh.garageId },
-            });
-          }}
-          onViewJobDetail={(job) => {
-            setSelectedJobId(job.id);
-            setJobDetailOrigin('vehicle');
-            setActiveRoute('Garage Job Detail');
-            showStatusMessage('info', `Job Detail: ${job.number}`, job.description, 3000);
-          }}
-        />
-      ) : isGarageJobDetailView && selectedJob ? (
-        /* Faithful Redesign of Garage Job Detail */
-        <GarageJobDetailView
-          job={selectedJob}
-          vehicle={jobVehicle}
-          garages={garages}
-          data={data}
-          selectedGarage={selectedGarage}
-          onSelectGarage={handleSelectGarage}
-          backLabel={
-            jobDetailOrigin === 'vehicle' ? 'Back to Vehicle Workspace' : 'Back to Garage Jobs'
-          }
-          onBack={() => {
-            setSelectedJobId(null);
-            if (jobDetailOrigin === 'vehicle') {
-              setActiveRoute('Vehicle Detail');
-            } else {
-              setActiveRoute('Garage Jobs');
-            }
-          }}
-          onAddWork={(j) => {
-            setFormModalState({
-              isOpen: true,
-              type: 'jobWork',
-              context: { jobId: j.id, vehicleId: j.vehicleId },
-            });
-          }}
-          onAddCostOrCharge={(j) => {
-            if (jobVehicle.type === 'Customer') {
-              setFormModalState({
-                isOpen: true,
-                type: 'customerCharge',
-                context: { jobId: j.id, vehicleId: j.vehicleId },
-              });
-            } else {
-              setFormModalState({
-                isOpen: true,
-                type: 'jobExpense',
-                context: { jobId: j.id, vehicleId: j.vehicleId },
-              });
-            }
-          }}
-          onReceive={(j) => {
-            setFormModalState({
-              isOpen: true,
-              type: 'customerReceipt',
-              context: { jobId: j.id },
-            });
-          }}
-          onToggleJobStatus={handleToggleJobStatus}
-        />
       ) : isGarageJobsView ? (
         <GarageWorkspaceView />
       ) : activeRoute === 'Labour' ? (
@@ -761,18 +631,6 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Garage Revenue…</div>}>
           <GarageRevenueView onOpenGarageJobs={() => handleSelectRoute('Garage Jobs')} />
         </React.Suspense>
-      ) : activeRoute === 'Running Capital' ? (
-        /* Financial Ledgers & Registers */
-        <FinancialLedgerView
-          routeKey={activeRoute}
-          data={data}
-          garages={garages}
-          selectedGarage={selectedGarage}
-          onSelectGarage={handleSelectGarage}
-          onOpenFormModal={(type, ctx) =>
-            setFormModalState({ isOpen: true, type, context: ctx })
-          }
-        />
       ) : activeRoute === 'Garages / Branches' ||
         activeRoute === 'Demo Data' ||
         activeRoute === 'Appearance & Theme' ||
@@ -796,6 +654,13 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
           onSuccessMessage={(msg) => {
             if (msg.startsWith('Branch "')) {
               showStatusMessage('success', 'Branch updated', msg, 5000);
+            } else if (
+              msg.startsWith('Password ') ||
+              msg.startsWith('Account ') ||
+              msg.startsWith('Sessions ') ||
+              msg.startsWith('Reset request ')
+            ) {
+              showStatusMessage('success', 'Settings updated', msg, 5000);
             } else {
               showStatusMessage('info', 'Prototype settings action completed locally', `${msg} No changes were saved to the VIRMS backend.`, 5000);
             }

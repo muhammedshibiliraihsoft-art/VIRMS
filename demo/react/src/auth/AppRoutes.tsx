@@ -5,6 +5,7 @@ import { useCompanyModuleStates } from '../api/queries';
 import { AuthLoadingPage, AuthUnavailablePage, FirstPasswordPage, LoginPage } from './AuthPages';
 import { authScopeFingerprint, AuthProvider, isPlatformUser, useAuth } from './AuthContext';
 import { BackOfficePage } from './BackOfficePage';
+import { NotFoundPage } from './NotFoundPage';
 
 export const AppRoutes: React.FC<{ protectedApp?: React.ReactNode }> = ({ protectedApp }) => {
   const auth = useAuth();
@@ -61,13 +62,23 @@ export const AppRoutes: React.FC<{ protectedApp?: React.ReactNode }> = ({ protec
         }
       />
       <Route
-        path="*"
+        path="/"
         element={
           auth.status === 'anonymous'
             ? <Navigate to="/login" replace />
             : auth.status === 'password_change_required'
               ? <Navigate to="/password/change" replace />
               : scopedProtectedContent
+        }
+      />
+      <Route
+        path="*"
+        element={
+          auth.status === 'anonymous'
+            ? <Navigate to="/login" replace />
+            : auth.status === 'password_change_required'
+              ? <Navigate to="/password/change" replace />
+              : <NotFoundPage />
         }
       />
     </Routes>

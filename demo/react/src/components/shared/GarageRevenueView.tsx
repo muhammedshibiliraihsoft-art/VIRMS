@@ -200,10 +200,10 @@ export const GarageRevenueView: React.FC<GarageRevenueViewProps> = ({ onOpenGara
       <PageKpiRow
         status={kpiStatus}
         items={[
-          { label: 'Actual Garage Receipts (Page)', value: formatPaise(actualReceiptsPaise) },
-          { label: 'Customer Job Charges (Page)', value: formatPaise(billedChargesPaise) },
-          { label: 'Outstanding Receivable (Page)', value: formatPaise(outstandingPaise) },
-          { label: 'Garage Receipt Events', value: String(eventsQuery.data?.count ?? 0) },
+          { label: 'Actual Garage Receipts (Page)', value: kpiStatus === 'loading' ? '—' : formatPaise(actualReceiptsPaise) },
+          { label: 'Customer Job Charges (Page)', value: kpiStatus === 'loading' ? '—' : formatPaise(billedChargesPaise) },
+          { label: 'Outstanding Receivable (Page)', value: kpiStatus === 'loading' ? '—' : formatPaise(outstandingPaise) },
+          { label: 'Garage Receipt Events', value: kpiStatus === 'loading' ? '—' : String(eventsQuery.data?.count ?? 0) },
         ]}
       />
 

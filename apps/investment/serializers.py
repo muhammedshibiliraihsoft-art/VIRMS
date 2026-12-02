@@ -83,6 +83,45 @@ class InvestorExitProfitPaymentSerializer(serializers.Serializer):
 class InvestorExitSettlementCloseSerializer(serializers.Serializer):
     expected_source_version = serializers.RegexField(r"^[0-9a-f]{64}$")
     reason = serializers.CharField(max_length=500, trim_whitespace=True, min_length=3)
+    early_closure = serializers.BooleanField(required=False, default=False)
+    overpayment_disposition = serializers.ChoiceField(
+        choices=("KEEP_OPEN", "WAIVE"),
+        required=False,
+    )
+
+
+class InvestorExitOverpaymentDispositionSerializer(serializers.Serializer):
+    position_id = serializers.UUIDField()
+    branch_id = serializers.UUIDField(required=False, allow_null=True)
+    disposition = serializers.ChoiceField(choices=("KEEP_OPEN", "WAIVE"))
+    reason = serializers.CharField(max_length=500, trim_whitespace=True, min_length=3)
+
+
+class InvestorExitOverpaymentRepaymentSerializer(serializers.Serializer):
+    branch_id = serializers.UUIDField()
+    account_id = serializers.UUIDField()
+    amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
+    effective_at = serializers.DateTimeField()
+    note = serializers.CharField(max_length=500, trim_whitespace=True, min_length=3)
+
+
+class InvestorExitOverpaymentRepaymentEditSerializer(serializers.Serializer):
+    applied_amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.00"))
+    note = serializers.CharField(max_length=500, trim_whitespace=True, allow_blank=True, required=False, default="")
+    reason = serializers.CharField(max_length=500, trim_whitespace=True, min_length=3)
+
+
+class InvestorExitOverpaymentExcessChoiceSerializer(serializers.Serializer):
+    choice = serializers.ChoiceField(choices=("KEEP_DUE_BACK", "REFUND"))
+    reason = serializers.CharField(max_length=500, trim_whitespace=True, min_length=3)
+
+
+class InvestorExitOverpaymentRefundSerializer(serializers.Serializer):
+    branch_id = serializers.UUIDField()
+    account_id = serializers.UUIDField()
+    amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
+    effective_at = serializers.DateTimeField()
+    reason = serializers.CharField(max_length=500, trim_whitespace=True, min_length=3)
 
 
 class InvestorListQuerySerializer(serializers.Serializer):
@@ -94,6 +133,26 @@ class InvestorInterimCreateSerializer(serializers.Serializer):
         max_digits=16, decimal_places=2, min_value=Decimal("0.00")
     )
     effective_date = serializers.DateField()
+    cycle_day = serializers.IntegerField(min_value=1, max_value=31, required=False, allow_null=True)
+
+
+class InvestorInterimScheduleActionSerializer(serializers.Serializer):
+    period_month = serializers.DateField()
+    action_type = serializers.ChoiceField(choices=("SKIP", "DELAY", "NOTE"))
+    note = serializers.CharField(max_length=500, min_length=3)
+    deferred_to_date = serializers.DateField(required=False, allow_null=True)
+
+    def validate_period_month(self, value):
+        if value.day != 1:
+            raise serializers.ValidationError("Use the first day of the schedule month.")
+        return value
+
+
+class InvestorInterimPaymentReversalSerializer(serializers.Serializer):
+    branch_id = serializers.UUIDField()
+    account_id = serializers.UUIDField()
+    effective_at = serializers.DateTimeField(required=False)
+    reason = serializers.CharField(max_length=500, min_length=3)
 
 
 class InvestorInterimPaymentCreateSerializer(serializers.Serializer):

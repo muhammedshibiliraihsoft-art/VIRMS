@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { accountingAccounts } from '../../api/accountingApi';
 import { garageApi, GarageCharge, GarageCustomerCost, GarageJob, GarageReceipt } from '../../api/garageApi';
@@ -19,11 +19,6 @@ import { useInventoryProducts } from '../../api/inventoryQueries';
 type Action = 'charge' | 'cost' | 'costCorrection' | 'receipt';
 interface Props { companyId: string; userId: string; job: GarageJob; accountingEnabled: boolean; canWrite?: boolean; disabled?: boolean; onBusyChange?: (busy: boolean) => void }
 
-const voucherSuggestions = (charges: GarageCharge[], costs: GarageCustomerCost[]): string[] => Array.from(new Set([
-  ...charges.map(row => row.reference),
-  ...costs.map(row => row.reference),
-].map(value => (value ?? '').trim()).filter(value => value !== ''))).sort();
-
 export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job, accountingEnabled, canWrite = true, disabled = false, onBusyChange }) => {
   const client = useQueryClient();
   const [action, setAction] = useState<Action | null>(null);
@@ -38,25 +33,30 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
   );
   const [costPage, setCostPage] = useState(1);
   const [correctingCost, setCorrectingCost] = useState<GarageCustomerCost | null>(null);
-  const [paymentCostId, setPaymentCostId] = useState<string | null>(null);
+  const [cancellingCost, setCancellingCost] = useState<GarageCustomerCost | null>(null);
+  const [cancelReason, setCancelReason] = useState('');
   const [chargeVersion, setChargeVersion] = useState(0);
+  const [paymentCostId, setPaymentCostId] = useState<string | null>(null);
   const [printMenuOpen, setPrintMenuOpen] = useState(false);
   const [printState, setPrintState] = useState<{ document: GaragePrintDocument; receiptId?: string | null } | null>(null);
   const [unpaidPrompt, setUnpaidPrompt] = useState(false);
   const printAfterReceipt = useRef(false);
+  const formRef = useRef<HTMLFormElement>(null);
   const chargeChanged = action === 'charge' && chargeVersion !== (job.charge_version ?? 0);
   const [history, setHistory] = useState<{ kind: 'charges' | 'receipts' | 'cost'; costId?: string } | null>(null);
   const costs = useQuery({ queryKey: ['garage', userId, companyId, 'customer-costs', job.id, costPage], queryFn: ({ signal }) => garageApi.customerCosts(companyId, job.id, costPage, signal), retry: false });
-  const charges = useQuery({ queryKey: ['garage', userId, companyId, 'charges', job.id], queryFn: ({ signal }) => garageApi.charges(companyId, job.id, 1, signal), enabled: action === 'charge', retry: false });
-  const accounts = useQuery({ queryKey: ['garage', userId, companyId, 'accounts'], queryFn: ({ signal }) => accountingAccounts(companyId, signal), enabled: action === 'receipt' && accountingEnabled, retry: false });
+  const accounts = useQuery({ queryKey: queryKeys.accountingAccounts(userId, companyId), queryFn: ({ signal }) => accountingAccounts(companyId, signal), enabled: action === 'receipt' && accountingEnabled, retry: false });
   const branchProducts = useInventoryProducts(
     userId,
     { companyId, branchId: job.branch_id, isActive: true, page: 1 },
     { enabled: action === 'cost' && Boolean(companyId && userId && job.branch_id) },
   );
-  const selectedInvProduct = (branchProducts.data?.results ?? []).find(
-    (item) => item.id === invAttachment.productId,
-  );
+  const selectedInvProduct =
+    invAttachment.selectedProduct?.id === invAttachment.productId
+      ? invAttachment.selectedProduct
+      : (branchProducts.data?.results ?? []).find(
+          (item) => item.id === invAttachment.productId,
+        );
   const invCalc = computeInventoryTotal(
     selectedInvProduct,
     invAttachment.quantity,
@@ -64,15 +64,26 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
     invAttachment.fittingCharge,
   );
   const isInventoryCost = action === 'cost' && Boolean(invAttachment.productId);
+  useEffect(() => {
+    if (job.status !== 'OPEN') {
+      if (action === 'charge' || action === 'cost' || action === 'costCorrection') {
+        setAction(null);
+      }
+      setCancellingCost(null);
+    }
+  }, [job.status, action]);
   const mutation = useMutation({ mutationFn: async (): Promise<GarageCharge | GarageCustomerCost | GarageReceipt> => {
     if (action === 'charge') {
       if (chargeChanged) throw new Error('The charge changed. Close and reopen the form to review it.');
       const correcting = (job.charge_version ?? 0) > 0;
+      if (correcting && !description.trim()) throw new Error('Reason for correction is required.');
+      if (!correcting && !voucher.trim()) throw new Error('Voucher / bill number is required.');
       return garageApi.charge(companyId, userId, job.id, correcting
         ? { amount, expected_version: chargeVersion, reason: description.trim() }
         : { amount, expected_version: chargeVersion, reason: description.trim(), reference: voucher.trim() });
     }
     if (action === 'cost') {
+      if (!voucher.trim()) throw new Error('Voucher / bill number is required.');
       if (invAttachment.productId) {
         return garageApi.customerCost(companyId, userId, job.id, {
           description: description.trim(),
@@ -85,8 +96,14 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
       }
       return garageApi.customerCost(companyId, userId, job.id, { amount, description: description.trim(), reference: voucher.trim() });
     }
-    if (action === 'costCorrection' && correctingCost) return garageApi.correctCustomerCost(companyId, userId, job.id, correctingCost.id, { amount, expected_version: correctingCost.version, reason: description.trim() });
-    if (action === 'receipt') return garageApi.receipt(companyId, userId, job.id, { amount, account_id: accountId, reference: reference.trim(), ...(receiptDate ? { effective_at: new Date(receiptDate).toISOString() } : {}) });
+    if (action === 'costCorrection' && correctingCost) {
+      if (!description.trim()) throw new Error('Reason for correction is required.');
+      return garageApi.correctCustomerCost(companyId, userId, job.id, correctingCost.id, { amount, expected_version: correctingCost.version, reason: description.trim() });
+    }
+    if (action === 'receipt') {
+      if (!reference.trim()) throw new Error('Receipt reference is required.');
+      return garageApi.receipt(companyId, userId, job.id, { amount, account_id: accountId, reference: reference.trim(), ...(receiptDate ? { effective_at: new Date(receiptDate).toISOString() } : {}) });
+    }
     throw new Error('Choose an action.');
   }, onMutate: () => onBusyChange?.(true), onSuccess: async (result) => {
     if (action === 'receipt') {
@@ -99,10 +116,38 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
     if (action === 'cost' && invAttachment.productId) {
       await client.invalidateQueries({ queryKey: queryKeys.inventory.base(userId, companyId) });
     }
-    await Promise.all([client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'job', job.id] }), client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'customer-costs', job.id] }), client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'history', job.id] })]);
+    await Promise.all([
+      client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'job', job.id] }),
+      client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'jobs'] }),
+      client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'customer-costs', job.id] }),
+      client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'charges', job.id] }),
+      client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'history', job.id] }),
+      client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'print', job.id] }),
+    ]);
     setAction(null); setAmount(''); setDescription(''); setReference(''); setVoucher(''); setAccountId(''); setReceiptDate(''); setInvAttachment(EMPTY_INVENTORY_ATTACHMENT);
   }, onError: () => { printAfterReceipt.current = false; }, onSettled: () => onBusyChange?.(false) });
-  const choose = (next: Action, cost?: GarageCustomerCost) => { mutation.reset(); printAfterReceipt.current = false; setAction(next); setChargeVersion(job.charge_version ?? 0); setCorrectingCost(cost ?? null); setAmount(cost?.amount ?? ''); setDescription(''); setReference(''); setVoucher(cost?.reference ?? ''); setAccountId(''); setReceiptDate(''); setInvAttachment(EMPTY_INVENTORY_ATTACHMENT); };
+  const cancelCostMutation = useMutation({
+    mutationFn: async () => {
+      if (!cancellingCost) throw new Error('Select a cost to cancel.');
+      if (!cancelReason.trim()) throw new Error('A cancellation reason is required.');
+      return garageApi.cancelCustomerCost(companyId, userId, job.id, cancellingCost.id, { reason: cancelReason.trim() });
+    },
+    onMutate: () => onBusyChange?.(true),
+    onSuccess: async () => {
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'job', job.id] }),
+        client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'jobs'] }),
+        client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'customer-costs', job.id] }),
+        client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'history', job.id] }),
+        client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'print', job.id] }),
+        client.invalidateQueries({ queryKey: queryKeys.inventory.base(userId, companyId) }),
+      ]);
+      setCancellingCost(null);
+      setCancelReason('');
+    },
+    onSettled: () => onBusyChange?.(false),
+  });
+  const choose = (next: Action, cost?: GarageCustomerCost) => { mutation.reset(); cancelCostMutation.reset(); printAfterReceipt.current = false; setCancellingCost(null); setCancelReason(''); setAction(next); setChargeVersion(job.charge_version ?? 0); setCorrectingCost(cost ?? null); setAmount(cost?.amount ?? ''); setDescription(''); setReference(''); setVoucher(cost?.reference ?? ''); setAccountId(''); setReceiptDate(''); setInvAttachment(EMPTY_INVENTORY_ATTACHMENT); };
   const openPrint = (document: GaragePrintDocument, receiptId?: string | null) => {
     setPrintMenuOpen(false);
     if (document === 'charge' && job.customer_charge != null && Number(job.outstanding ?? '0') > 0) {
@@ -112,8 +157,8 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
     setPrintState({ document, receiptId: receiptId ?? null });
   };
   const activeAccounts = accounts.data?.filter(account => account.is_active) ?? [];
-  const suggestions = voucherSuggestions(charges.data?.results ?? [], costs.data?.results ?? []);
   const needsVoucher = action === 'cost' || (action === 'charge' && (job.charge_version ?? 0) === 0);
+  const anyPending = mutation.isPending || cancelCostMutation.isPending;
   return <div className="space-y-3 border-t border-gray-100 pt-3 dark:border-zinc-800">
     <h3 className="text-xs font-bold">Customer job amounts</h3>
     <p className="text-xs text-gray-500">Recorded cost ₹{job.customer_cost_total ?? '0.00'}</p>
@@ -133,15 +178,36 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
     {costs.isPending && <p role="status" className="text-xs">Loading costs…</p>}{costs.isError && <p role="alert" className="text-xs text-red-600">Costs could not be loaded.</p>}
     {costs.isSuccess && <><ul className="space-y-2 text-xs">{costs.data.results.map(cost => {
       const invSummary = formatInventoryRowSummary(cost);
-      return <li key={cost.id} className="flex flex-wrap items-center justify-between gap-2"><div><span>{cost.description || cost.inventory_product_name || 'Customer cost'} · ₹{cost.amount}{cost.reference ? ` · Voucher ${cost.reference}` : ''} · Paid ₹{cost.paid} · Due ₹{cost.payable}</span>{invSummary && <div className="mt-0.5 text-[11px] font-medium text-[var(--theme-primary)]">{invSummary}</div>}</div><span className="flex flex-wrap gap-2"><button type="button" disabled={disabled || mutation.isPending} onClick={() => setPrintState({ document: 'cost' })} className="rounded border border-gray-300 px-2 py-1">Print</button><button type="button" disabled={disabled || mutation.isPending} onClick={() => setHistory({ kind: 'cost', costId: cost.id })} className="rounded border border-gray-300 px-2 py-1">History</button><button type="button" disabled={disabled || mutation.isPending} onClick={() => { setPaymentCostId(cost.id); setAction(null); }} className="rounded border border-gray-300 px-2 py-1">Payments</button>{canWrite && job.status === 'OPEN' && <button type="button" disabled={disabled || mutation.isPending} onClick={() => choose('costCorrection', cost)} className="rounded border border-gray-300 px-2 py-1">Correct</button>}</span></li>;
+      const canCancelCost = canWrite && job.status === 'OPEN' && !cost.is_cancelled && Number(cost.paid) === 0 && Number(cost.refunded) === 0;
+      return <li key={cost.id} className="flex flex-wrap items-center justify-between gap-2"><div><span className={cost.is_cancelled ? 'line-through text-gray-400' : ''}>{cost.description || cost.inventory_product_name || 'Customer cost'} · ₹{cost.is_cancelled && cost.original_amount ? cost.original_amount : cost.amount}{cost.reference ? ` · Voucher ${cost.reference}` : ''} · Paid ₹{cost.paid} · Due ₹{cost.payable}</span>{cost.is_cancelled && <span className="ml-1.5 rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-600 dark:bg-zinc-800 dark:text-gray-300">Cancelled{cost.cancellation_reason ? ` (${cost.cancellation_reason})` : ''}</span>}{invSummary && <div className="mt-0.5 text-[11px] font-medium text-[var(--theme-primary)]">{invSummary}</div>}</div><span className="flex flex-wrap gap-2"><button type="button" disabled={disabled || anyPending} onClick={() => setPrintState({ document: 'cost' })} className="rounded border border-gray-300 px-2 py-1">Print</button><button type="button" disabled={disabled || anyPending} onClick={() => setHistory({ kind: 'cost', costId: cost.id })} className="rounded border border-gray-300 px-2 py-1">History</button><button type="button" disabled={disabled || anyPending} onClick={() => { setPaymentCostId(cost.id); setAction(null); setCancellingCost(null); }} className="rounded border border-gray-300 px-2 py-1">Payments</button>{canWrite && job.status === 'OPEN' && !cost.is_cancelled && <button type="button" disabled={disabled || anyPending} onClick={() => choose('costCorrection', cost)} className="rounded border border-gray-300 px-2 py-1">Correct</button>}{canCancelCost && <button type="button" disabled={disabled || anyPending} onClick={() => { cancelCostMutation.reset(); setAction(null); setCancellingCost(cost); setCancelReason(''); }} className="rounded border border-red-300 px-2 py-1 text-red-700 dark:border-red-900 dark:text-red-300">Cancel cost</button>}</span></li>;
     })}</ul>{costs.data.results.length === 0 && <p className="text-xs text-gray-500">No customer job costs.</p>}<div className="flex gap-3 text-xs"><button type="button" disabled={disabled || !costs.data.previous} onClick={() => { setPaymentCostId(null); setCostPage(p => p - 1); }} className="disabled:opacity-40">Previous</button><span>Page {costPage}</span><button type="button" disabled={disabled || !costs.data.next} onClick={() => { setPaymentCostId(null); setCostPage(p => p + 1); }} className="disabled:opacity-40">Next</button></div></>}
-    {paymentCostId && costs.data?.results.find(cost => cost.id === paymentCostId) && <GarageCostPayments key={paymentCostId} companyId={companyId} userId={userId} jobId={job.id} cost={costs.data.results.find(cost => cost.id === paymentCostId)!} canWrite={canWrite} accountingEnabled={accountingEnabled} disabled={disabled || mutation.isPending} onBusyChange={onBusyChange ?? (() => {})} onClose={() => setPaymentCostId(null)} />}
-    {history && <GarageCustomerHistory key={`${history.kind}:${history.costId ?? ''}`} companyId={companyId} userId={userId} jobId={job.id} kind={history.kind} costId={history.costId} canCorrect={canWrite && accountingEnabled} disabled={disabled || mutation.isPending} onBusyChange={onBusyChange} onPrint={(kind, id) => kind === 'receipts' ? openPrint('receipt', id) : openPrint('charge')} onClose={() => setHistory(null)} />}
+    {cancellingCost && canWrite && job.status === 'OPEN' && (
+      <form
+        onSubmit={event => {
+          event.preventDefault();
+          if (!anyPending && cancelReason.trim()) cancelCostMutation.mutate();
+        }}
+        className="space-y-2 rounded border border-red-200 p-3 dark:border-red-900/60"
+      >
+        <h4 className="text-xs font-semibold">Cancel unpaid cost: {cancellingCost.description || cancellingCost.inventory_product_name || cancellingCost.reference}</h4>
+        <fieldset disabled={anyPending} className="space-y-2">
+          <label htmlFor="garage-cancel-cost-reason" className="block text-xs">Reason for cancellation</label>
+          <input id="garage-cancel-cost-reason" required maxLength={500} value={cancelReason} onChange={event => setCancelReason(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" />
+          {cancelCostMutation.isError && <p role="alert" className="text-xs text-red-600">{cancelCostMutation.error instanceof Error ? cancelCostMutation.error.message : 'Cost could not be cancelled.'}</p>}
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" disabled={anyPending || !cancelReason.trim()} className="rounded bg-red-600 px-3 py-2 text-xs text-white disabled:opacity-40">{cancelCostMutation.isPending ? 'Cancelling…' : 'Confirm cancel'}</button>
+            <button type="button" onClick={() => { setCancellingCost(null); setCancelReason(''); }} className="rounded border border-gray-300 px-3 py-2 text-xs">Back</button>
+          </div>
+        </fieldset>
+      </form>
+    )}
+    {paymentCostId && costs.data?.results.find(cost => cost.id === paymentCostId) && <GarageCostPayments key={paymentCostId} companyId={companyId} userId={userId} jobId={job.id} cost={costs.data.results.find(cost => cost.id === paymentCostId)!} canWrite={canWrite} accountingEnabled={accountingEnabled} disabled={disabled || anyPending} onBusyChange={onBusyChange ?? (() => {})} onClose={() => setPaymentCostId(null)} />}
+    {history && <GarageCustomerHistory key={`${history.kind}:${history.costId ?? ''}`} companyId={companyId} userId={userId} jobId={job.id} kind={history.kind} costId={history.costId} canCorrect={canWrite && accountingEnabled} disabled={disabled || anyPending} onBusyChange={onBusyChange} onPrint={(kind, id) => kind === 'receipts' ? openPrint('receipt', id) : openPrint('charge')} onClose={() => setHistory(null)} />}
     {canWrite && <fieldset disabled={disabled} className="space-y-3"><div className="flex flex-wrap gap-2 text-xs">
-      {job.status === 'OPEN' && <><button type="button" disabled={mutation.isPending} onClick={() => choose('charge')} className="rounded border border-gray-300 px-3 py-2">{job.customer_charge == null ? 'Set charge' : 'Correct charge'}</button><button type="button" disabled={mutation.isPending} onClick={() => choose('cost')} className="rounded border border-gray-300 px-3 py-2">Add cost</button></>}
-      {accountingEnabled && job.customer_charge != null && <button type="button" disabled={mutation.isPending} onClick={() => choose('receipt')} className="rounded border border-gray-300 px-3 py-2">Record receipt</button>}
+      {job.status === 'OPEN' && <><button type="button" disabled={anyPending} onClick={() => choose('charge')} className="rounded border border-gray-300 px-3 py-2">{job.customer_charge == null ? 'Set charge' : 'Correct charge'}</button><button type="button" disabled={anyPending} onClick={() => choose('cost')} className="rounded border border-gray-300 px-3 py-2">Add cost</button></>}
+      {accountingEnabled && job.customer_charge != null && <button type="button" disabled={anyPending || job.outstanding == null || Number(job.outstanding) <= 0} onClick={() => choose('receipt')} className="rounded border border-gray-300 px-3 py-2 disabled:opacity-40">Record receipt</button>}
     </div>
-    {action && <form onSubmit={event => { event.preventDefault(); if (!mutation.isPending && !chargeChanged) mutation.mutate(); }} className="space-y-2 rounded border border-gray-200 p-3 dark:border-zinc-800">
+    {action && <form ref={formRef} onSubmit={event => { event.preventDefault(); if (!mutation.isPending && !chargeChanged) mutation.mutate(); }} className="space-y-2 rounded border border-gray-200 p-3 dark:border-zinc-800">
       <h4 className="text-xs font-semibold">{action === 'charge' ? 'Customer charge' : action === 'cost' ? 'Customer job cost' : action === 'costCorrection' ? `Correct ${correctingCost?.description ?? 'cost'}` : 'Customer receipt'}</h4>
       <fieldset disabled={mutation.isPending} className="space-y-2">
         {action === 'cost' && (
@@ -161,23 +227,23 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
             <input id="garage-finance-amount" type="number" min={action === 'charge' ? '0' : '0.01'} step="0.01" required value={amount} onChange={event => setAmount(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" />
           </>
         )}
-        {action !== 'receipt' && <><label htmlFor="garage-finance-description" className="block text-xs">{action === 'cost' ? 'Description (optional)' : 'Reason for correction'}</label><input id="garage-finance-description" value={description} onChange={event => setDescription(event.target.value)} required={action === 'costCorrection' || (action === 'charge' && (job.charge_version ?? 0) > 0)} maxLength={500} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" />{action === 'cost' && <p className="text-xs text-gray-500">Records the cost; it does not record a payment.</p>}</>}
-        {needsVoucher && <><label htmlFor="garage-finance-voucher" className="block text-xs">Voucher / bill number</label><input id="garage-finance-voucher" list="garage-voucher-references" required maxLength={200} value={voucher} onChange={event => setVoucher(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" /><datalist id="garage-voucher-references">{suggestions.map(value => <option key={value} value={value} />)}</datalist><p className="text-xs text-gray-500">Choose an earlier voucher or type the bill number. It must be unique in this Company.</p></>}
+        {action !== 'receipt' && <><label htmlFor="garage-finance-description" className="block text-xs">{action === 'cost' ? 'Description (optional)' : action === 'charge' && (job.charge_version ?? 0) === 0 ? 'Note (optional)' : 'Reason for correction'}</label><input id="garage-finance-description" value={description} onChange={event => setDescription(event.target.value)} required={action === 'costCorrection' || (action === 'charge' && (job.charge_version ?? 0) > 0)} maxLength={500} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" />{action === 'cost' && <p className="text-xs text-gray-500">Records the cost; it does not record a payment.</p>}</>}
+        {needsVoucher && <><label htmlFor="garage-finance-voucher" className="block text-xs">Voucher / bill number</label><input id="garage-finance-voucher" required maxLength={200} value={voucher} onChange={event => setVoucher(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" /><p className="text-xs text-gray-500">Enter a unique bill / voucher number for this Company.</p></>}
         {action === 'receipt' && <><label htmlFor="garage-receipt-account" className="block text-xs">Cash / Bank account</label><select id="garage-receipt-account" value={accountId} onChange={event => setAccountId(event.target.value)} required className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900"><option value="">Select account</option>{activeAccounts.map(account => <option key={account.id} value={account.id}>{account.label} · {account.account_type}</option>)}</select>{accounts.isPending && <p role="status" className="text-xs">Loading accounts…</p>}{accounts.isError && <p role="alert" className="text-xs text-red-600">Accounts could not be loaded.</p>}<label htmlFor="garage-receipt-reference" className="block text-xs">Receipt reference</label><input id="garage-receipt-reference" required maxLength={200} value={reference} onChange={event => setReference(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" /><label htmlFor="garage-receipt-date" className="block text-xs">Received date and time (optional)</label><input id="garage-receipt-date" type="datetime-local" value={receiptDate} onChange={event => setReceiptDate(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" /><p className="text-xs text-gray-500">Leave blank to use the current time. Only record money actually received. Outstanding ₹{job.outstanding ?? '—'}.</p></>}
         {chargeChanged && <p role="alert" className="text-xs text-red-600">The charge changed. Cancel and reopen the form to review the latest amount.</p>}
         {mutation.isError && <p role="alert" className="text-xs text-red-600">{mutation.error instanceof Error ? mutation.error.message : 'Could not save.'}</p>}
-        <div className="flex flex-wrap gap-2"><button type="submit" disabled={chargeChanged || mutation.isPending || (action === 'receipt' && (!accounts.isSuccess || !accountId)) || (isInventoryCost && Boolean(invCalc.stockError))} className="rounded bg-[var(--theme-primary)] px-3 py-2 text-xs text-white disabled:opacity-40">{mutation.isPending ? 'Saving…' : 'Save'}</button>{action === 'receipt' && <button type="button" disabled={chargeChanged || mutation.isPending || !accounts.isSuccess || !accountId} onClick={() => { printAfterReceipt.current = true; mutation.mutate(); }} className="rounded border border-gray-300 px-3 py-2 text-xs disabled:opacity-40">{mutation.isPending ? 'Saving…' : 'Save & print'}</button>}<button type="button" onClick={() => setAction(null)} className="rounded border border-gray-300 px-3 py-2 text-xs">Cancel</button></div>
+        <div className="flex flex-wrap gap-2"><button type="submit" onClick={() => { printAfterReceipt.current = false; }} disabled={chargeChanged || mutation.isPending || (action === 'receipt' && (!accounts.isSuccess || !accountId)) || (isInventoryCost && Boolean(invCalc.stockError))} className="rounded bg-[var(--theme-primary)] px-3 py-2 text-xs text-white disabled:opacity-40">{mutation.isPending ? 'Saving…' : 'Save'}</button>{action === 'receipt' && <button type="button" disabled={chargeChanged || mutation.isPending || !accounts.isSuccess || !accountId} onClick={() => { printAfterReceipt.current = true; formRef.current?.requestSubmit(); }} className="rounded border border-gray-300 px-3 py-2 text-xs disabled:opacity-40">{mutation.isPending ? 'Saving…' : 'Save & print'}</button>}<button type="button" onClick={() => { printAfterReceipt.current = false; setAction(null); }} className="rounded border border-gray-300 px-3 py-2 text-xs">Cancel</button></div>
       </fieldset>
     </form>}</fieldset>}
     {unpaidPrompt && <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-3" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setUnpaidPrompt(false); }}>
       <section role="dialog" aria-modal="true" aria-label="Bill is not fully paid" className="w-full max-w-md space-y-3 rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
         <h4 className="text-sm font-bold">Bill is not fully paid</h4>
         <p className="text-xs text-gray-600 dark:text-gray-300">Outstanding ₹{job.outstanding ?? '—'}. Record the money received now, or print the bill as unpaid.</p>
-        {accountingEnabled && <button type="button" onClick={() => { setUnpaidPrompt(false); choose('receipt'); printAfterReceipt.current = true; }} className="block w-full rounded bg-[var(--theme-primary)] px-3 py-2 text-xs text-white">Record receipt & print</button>}
+        {canWrite && accountingEnabled && <button type="button" onClick={() => { setUnpaidPrompt(false); choose('receipt'); printAfterReceipt.current = true; }} className="block w-full rounded bg-[var(--theme-primary)] px-3 py-2 text-xs text-white">Record receipt & print</button>}
         <button type="button" onClick={() => { setUnpaidPrompt(false); setPrintState({ document: 'charge' }); }} className="block w-full rounded border border-gray-300 px-3 py-2 text-xs">Print bill only (unpaid)</button>
         <button type="button" onClick={() => setUnpaidPrompt(false)} className="block w-full rounded border border-gray-300 px-3 py-2 text-xs">Cancel</button>
       </section>
     </div>}
-    {printState && <GaragePrintModal companyId={companyId} jobId={job.id} document={printState.document} receiptId={printState.receiptId ?? null} onClose={() => setPrintState(null)} />}
+    {printState && <GaragePrintModal companyId={companyId} userId={userId} jobId={job.id} document={printState.document} receiptId={printState.receiptId ?? null} onClose={() => setPrintState(null)} />}
   </div>;
 };

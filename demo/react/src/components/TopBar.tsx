@@ -13,6 +13,8 @@ import { Garage } from '../types';
 import type { NavGroup } from '../data/navigationRegistry';
 import { getRoleQuickSections } from '../data/roleNavigation';
 import type { BranchSummary } from '../api/types';
+import { useLanguage } from '../i18n/LanguageContext';
+import { WebPushToggle } from './shared/WebPushToggle';
 
 export interface TopBarProps {
   activeTab: string;
@@ -28,6 +30,7 @@ export interface TopBarProps {
   onOpenSearch?: () => void;
   onOpenMobileMenu?: () => void;
   loginId?: string;
+  companyId?: string;
   companyName?: string;
   companyWideRoles?: string[];
   navigationGroups: NavGroup[];
@@ -49,6 +52,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onOpenSearch,
   onOpenMobileMenu,
   loginId = '',
+  companyId,
   companyName = '',
   companyWideRoles = [],
   navigationGroups,
@@ -57,6 +61,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   dataSourceBadge,
 }) => {
   const [garageMenuOpen, setGarageMenuOpen] = useState(false);
+  const { t, trNav } = useLanguage();
 
   const tabs = getRoleQuickSections(navigationGroups);
 
@@ -69,13 +74,16 @@ export const TopBar: React.FC<TopBarProps> = ({
     .join('; ');
   const currentGarageName =
     selectedGarage === 'all'
-      ? 'All Branches'
-      : branchContexts.find((branch) => branch.id === selectedGarage)?.name || 'All Branches';
+      ? t('nav.All Branches')
+      : branchContexts.find((branch) => branch.id === selectedGarage)?.name || t('nav.All Branches');
+
+  const isInvestorOnly = companyWideRoles.length > 0 && companyWideRoles.every((r) => r === 'investor');
 
   return (
     <header className="flex items-center justify-between w-full h-11 pb-1 select-none">
       {/* 1. Left: Mobile Menu Button + Brand Identity */}
       <div className="flex items-center gap-2 shrink-0">
+        {!isInvestorOnly && (
         <button
           onClick={onOpenMobileMenu}
           aria-expanded={mobileDrawerOpen}
@@ -86,6 +94,7 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <Menu className="w-4 h-4" />
         </button>
+        )}
 
         {/* Brand Icon Badge */}
         <div
@@ -106,7 +115,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </div>
 
-      {/* 2. Center: Reusable Navigation Tabs (Hidden on small viewports) */}
+      {/* 2. Center: Reusable Navigation Tabs (Hidden on small viewports and Investor-only portal) */}
+      {!(companyWideRoles.length > 0 && companyWideRoles.every((r) => r === 'investor')) && (
       <nav
         aria-label="Quick section navigation"
         className="hidden lg:flex items-center gap-1 overflow-x-auto scrollbar-none px-1"
@@ -125,16 +135,17 @@ export const TopBar: React.FC<TopBarProps> = ({
             >
               {tab.shortLabel ? (
                 <>
-                  <span className="hidden xl:inline">{tab.label}</span>
-                  <span className="xl:hidden">{tab.shortLabel}</span>
+                  <span className="hidden xl:inline">{trNav(tab.label)}</span>
+                  <span className="xl:hidden">{trNav(tab.shortLabel)}</span>
                 </>
               ) : (
-                tab.label
+                trNav(tab.label)
               )}
             </button>
           );
         })}
       </nav>
+      )}
 
       {/* 3. Right: Utility Controls, Theme, Refresh & Garage Filter */}
       <div className="flex items-center gap-1.5 shrink-0">
@@ -175,6 +186,10 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Sun className="w-3.5 h-3.5 text-amber-400" />
           )}
         </button>
+
+        {companyWideRoles.includes('owner') && companyId && (
+          <WebPushToggle roleScope="owner" companyId={companyId} authenticated />
+        )}
 
         {/* Notifications Indicator */}
         <button

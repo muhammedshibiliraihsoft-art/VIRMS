@@ -36,6 +36,7 @@ const mocks = vi.hoisted(() => ({
     configureProfitCalendar: vi.fn(),
     paymentAccountPreference: vi.fn(),
     confirmVehicleResult: vi.fn(),
+    endVehicleInvestorResponsibility: vi.fn(),
     recordInvestorVehicleProfitPayment: vi.fn(),
     investorProfitLossOffsetOptions: vi.fn(),
     recordInvestorProfitLossOffset: vi.fn(),
@@ -238,7 +239,9 @@ describe('Phase 5 Vehicle API workspace', () => {
     await user.click(await screen.findByRole('button', { name: /KL 11 P 5050/ }));
     const investorLoss = await screen.findByLabelText('Investor Loss amount');
     const companyLoss = screen.getByLabelText('Company Loss amount');
-    await user.type(screen.getByLabelText('Accountant review note'), 'Reviewed Loss impact');
+    const noteInput = screen.getByLabelText('Accountant review note');
+    await user.clear(noteInput);
+    await user.type(noteInput, 'Reviewed Loss impact');
     await user.clear(investorLoss);
     await user.type(investorLoss, '600.00');
     expect(screen.getByRole('button', { name: 'Confirm reviewed Loss' })).toBeDisabled();
@@ -283,8 +286,12 @@ describe('Phase 5 Vehicle API workspace', () => {
     renderView('Stock / Investor');
     await user.click(await screen.findByRole('button', { name: /KL 11 P 5050/ }));
     const confirm = await screen.findByRole('button', { name: 'Confirm result' });
+    const noteInput = screen.getByLabelText('Accountant review note');
+    expect(noteInput).toHaveValue('Verified and confirmed');
+    expect(confirm).toBeEnabled();
+    await user.clear(noteInput);
     expect(confirm).toBeDisabled();
-    await user.type(screen.getByLabelText('Accountant review note'), 'Checked source records');
+    await user.type(noteInput, 'Checked source records');
     await user.click(confirm);
     await waitFor(() => expect(mocks.phase5Api.confirmVehicleResult).toHaveBeenCalledWith(
       ids.company, ids.user, ids.vehicle,
@@ -766,5 +773,75 @@ describe('Phase 5 Vehicle API workspace', () => {
       reason: 'The transfer was assigned to the wrong Investor.',
     });
 
+  });
+
+  it('shows Garage Job badge on linked expenses, blocks completed job edits, and allows ending settled Investor responsibility', async () => {
+    const user = userEvent.setup();
+    mocks.phase5Api.expenses.mockResolvedValue({
+      count: 1, next: null, previous: null, running_capital_total: '0.00',
+      results: [{
+        id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+        vehicle_id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        amount: '1500.00',
+        description: 'Garage brake service',
+        investor_id: ids.investor,
+        investor_fund_amount: '1500.00',
+        running_capital_amount: '0.00',
+        paid_total: '0.00',
+        applied_refund_total: '0.00',
+        net_paid: '0.00',
+        payable: '1500.00',
+        effective_at: '2026-11-19T00:00:00Z',
+        garage_job_id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        garage_job_status: 'COMPLETED',
+        payments: [],
+        refunds: [],
+      }],
+    });
+    mocks.phase5Api.vehicleFinancialPosition.mockResolvedValue({
+      vehicle_id: ids.vehicle, company_id: ids.company, branch_id: ids.branch,
+      purchase_id: '66666666-6666-4666-8666-666666666666', sale_id: ids.sale,
+      investor_id: ids.investor, investor_share_agreement_id: null, investor_share_percentage_snapshot: '30.0000',
+      profit_share_status: 'AVAILABLE', purchase_cost: '10000.00', vehicle_expense_cost: '1500.00',
+      total_vehicle_cost: '11500.00', investor_fund_cost: '11500.00', running_capital_cost: '0.00',
+      sale_price: '15000.00', actual_net_collection: '15000.00', buyer_receivable: '0.00',
+      buyer_refund_payable: '0.00', calculated_result: '3500.00', status: 'READY_FOR_REVIEW',
+      settlement_eligible: true, source_version: 'a'.repeat(64),
+      confirmed_result: {
+        id: ids.result, version: 1, source_version: 'a'.repeat(64), is_current: true,
+        result_kind: 'PROFIT', result_amount: '3500.00', investor_share_amount: '1050.00',
+        company_share_amount: '2450.00', investor_profit_paid: '0.00',
+        investor_profit_remaining: '1050.00', investor_profit_overpaid: '0.00',
+        suggested_investor_loss: null, suggested_company_loss: null,
+        confirmed_at: '2026-11-19T00:00:00Z', reason: 'Confirmed',
+      },
+      capital_recovery: { investor_principal: '11500.00', running_capital: '0.00', is_current: true, is_complete: true },
+      investor_responsibility: {
+        status: 'ACTIVE', investor_id: ids.investor, investor_name: 'Nila',
+        started_at: '2026-11-01T00:00:00Z', ended_at: null, ended_by_id: null, end_reason: null,
+      },
+      purchase_correction_version: 0, expense_correction_versions: [], sale_correction_version: 0,
+    });
+    mocks.phase5Api.endVehicleInvestorResponsibility.mockResolvedValue({
+      status: 'ENDED', investor_id: ids.investor, investor_name: 'Nila',
+      started_at: '2026-11-01T00:00:00Z', ended_at: '2026-11-20T00:00:00Z',
+      ended_by_id: ids.user, end_reason: 'All settled',
+    });
+
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    expect(await screen.findByText('Garage Job · Completed')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Pay' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Refund' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Correct' })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: 'End Investor responsibility' }));
+    await user.type(screen.getByLabelText('Reason to end Investor responsibility'), 'All settled');
+    await user.click(screen.getByRole('button', { name: 'Confirm end' }));
+    await waitFor(() => expect(mocks.phase5Api.endVehicleInvestorResponsibility).toHaveBeenCalledWith(
+      ids.company, ids.user, ids.vehicle, 'All settled',
+    ));
   });
 });

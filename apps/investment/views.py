@@ -18,6 +18,8 @@ from .serializers import (
     InvestorInterimCreateSerializer,
     InvestorInterimPaymentCreateSerializer,
     InvestorInterimPaymentQuerySerializer,
+    InvestorInterimPaymentReversalSerializer,
+    InvestorInterimScheduleActionSerializer,
     InvestorExitCancellationRequestSerializer,
     InvestorExitCancellationReviewSerializer,
     InvestorExitNoticeExtensionSerializer,
@@ -25,6 +27,11 @@ from .serializers import (
     InvestorExitLossApplicationSerializer,
     InvestorExitProfitPaymentSerializer,
     InvestorExitSettlementCloseSerializer,
+    InvestorExitOverpaymentDispositionSerializer,
+    InvestorExitOverpaymentRepaymentSerializer,
+    InvestorExitOverpaymentRepaymentEditSerializer,
+    InvestorExitOverpaymentExcessChoiceSerializer,
+    InvestorExitOverpaymentRefundSerializer,
     InvestorExitRequestSerializer,
     InvestorPortalBindingSerializer,
     InvestorPortalBindingRevokeSerializer,
@@ -58,7 +65,21 @@ def _config_data(row):
         "investor_id": str(row.investor_id),
         "amount": format(row.amount, ".2f"),
         "effective_date": row.effective_date.isoformat(),
+        "cycle_day": row.cycle_day,
         "recorded_at": row.created_at.isoformat(),
+        "actor_id": str(row.actor_id),
+    }
+
+
+def _schedule_action_data(row):
+    return {
+        "id": str(row.pk),
+        "investor_id": str(row.investor_id),
+        "period_month": row.period_month.isoformat(),
+        "action_type": row.action_type,
+        "note": row.note,
+        "deferred_to_date": row.deferred_to_date.isoformat() if row.deferred_to_date else None,
+        "created_at": row.created_at.isoformat(),
         "actor_id": str(row.actor_id),
     }
 
@@ -224,11 +245,150 @@ class InvestorExitRequestListView(InvestmentAPIView):
         company = Tenant.objects.filter(pk=company_id, is_active=True).first()
         if company is None:
             raise NotFound("Company not found.")
-        require_action(request.user, "investment.exit.notice.extend", company=company)
+        require_action(request.user, "investment.exit.settlement.read", company=company)
         if not Investor.objects.filter(tenant=company, pk=investor_id, is_active=True).exists():
             raise NotFound("Investor not found.")
         rows = InvestorExitRequest.objects.filter(tenant=company, investor_id=investor_id).order_by("-created_at", "-id")
         return self.paginate(rows, portal._exit_request_data)
+
+
+class CompanyExitRequestListView(InvestmentAPIView):
+    def get(self, request, company_id):
+        _reject_unknown(request.query_params, {"page", "status"})
+        status_filter = request.query_params.get("status")
+        if status_filter and status_filter not in {
+            InvestorExitRequest.Status.REQUESTED,
+            InvestorExitRequest.Status.CANCELLATION_PENDING,
+            InvestorExitRequest.Status.CANCELLED,
+            InvestorExitRequest.Status.SETTLED,
+        }:
+            raise ValidationError({"status": "Unsupported Exit status filter."})
+        from apps.investment.exit_settlement import list_company_exit_requests
+
+        rows = list_company_exit_requests(
+            actor=request.user, company_id=company_id, status_filter=status_filter,
+        )
+        return self.paginate(rows, lambda row: row)
+
+
+class InvestorExitSettlementHistoryView(InvestmentAPIView):
+    def get(self, request, company_id, investor_id, exit_request_id):
+        _reject_unknown(request.query_params, set())
+        from apps.investment.exit_settlement import get_exit_settlement_history
+
+        return Response(get_exit_settlement_history(
+            actor=request.user,
+            company_id=company_id,
+            investor_id=investor_id,
+            exit_request_id=exit_request_id,
+        ))
+
+
+class InvestorExitOverpaymentDispositionView(InvestmentAPIView):
+    def get(self, request, company_id, investor_id, exit_request_id):
+        _reject_unknown(request.query_params, set())
+        from apps.investment.exit_settlement import exit_settlement_position
+
+        position = exit_settlement_position(
+            actor=request.user,
+            company_id=company_id,
+            investor_id=investor_id,
+            exit_request_id=exit_request_id,
+        )
+        return Response({"results": position["overpayment_dispositions"]})
+
+    def post(self, request, company_id, investor_id, exit_request_id):
+        serializer = InvestorExitOverpaymentDispositionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        from apps.investment.exit_settlement import record_exit_overpayment_disposition
+
+        data = dict(serializer.validated_data)
+        result = record_exit_overpayment_disposition(
+            actor=request.user,
+            company_id=company_id,
+            investor_id=investor_id,
+            exit_request_id=exit_request_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class InvestorExitOverpaymentRepaymentView(InvestmentAPIView):
+    def post(self, request, company_id, investor_id, exit_request_id, disposition_id):
+        serializer = InvestorExitOverpaymentRepaymentSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        from apps.investment.exit_settlement import record_exit_overpayment_repayment
+
+        result = record_exit_overpayment_repayment(
+            actor=request.user,
+            company_id=company_id,
+            investor_id=investor_id,
+            exit_request_id=exit_request_id,
+            disposition_id=disposition_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class InvestorExitOverpaymentRepaymentEditView(InvestmentAPIView):
+    def post(self, request, company_id, investor_id, exit_request_id, repayment_id):
+        serializer = InvestorExitOverpaymentRepaymentEditSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        from apps.investment.exit_settlement import edit_exit_overpayment_repayment
+
+        result = edit_exit_overpayment_repayment(
+            actor=request.user,
+            company_id=company_id,
+            investor_id=investor_id,
+            exit_request_id=exit_request_id,
+            repayment_id=repayment_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class InvestorExitOverpaymentExcessChoiceView(InvestmentAPIView):
+    def post(self, request, company_id, investor_id, exit_request_id, disposition_id):
+        serializer = InvestorExitOverpaymentExcessChoiceSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        from apps.investment.exit_settlement import record_exit_overpayment_excess_choice
+
+        result = record_exit_overpayment_excess_choice(
+            actor=request.user,
+            company_id=company_id,
+            investor_id=investor_id,
+            exit_request_id=exit_request_id,
+            disposition_id=disposition_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class InvestorExitOverpaymentRefundView(InvestmentAPIView):
+    def post(self, request, company_id, investor_id, exit_request_id, disposition_id):
+        serializer = InvestorExitOverpaymentRefundSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        from apps.investment.exit_settlement import record_exit_overpayment_refund
+
+        result = record_exit_overpayment_refund(
+            actor=request.user,
+            company_id=company_id,
+            investor_id=investor_id,
+            exit_request_id=exit_request_id,
+            disposition_id=disposition_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
 
 
 class InvestorPortalBindingView(InvestmentAPIView):
@@ -294,8 +454,9 @@ class Phase5BranchListView(InvestmentAPIView):
 
 class InvestorListCreateView(InvestmentAPIView):
     def get(self, request, company_id):
-        _reject_unknown(request.query_params, {"page"})
-        queryset = services.list_investors(actor=request.user, company_id=company_id)
+        _reject_unknown(request.query_params, {"page", "search"})
+        search = (request.query_params.get("search") or "").strip()[:80]
+        queryset = services.list_investors(actor=request.user, company_id=company_id, search=search)
         return self.paginate(queryset, _investor_data)
 
     def post(self, request, company_id):
@@ -384,6 +545,44 @@ class InvestorInterimPaymentView(InvestmentAPIView):
         return Response(result.body, status=result.status)
 
 
+class InvestorInterimScheduleActionView(InvestmentAPIView):
+    def get(self, request, company_id, investor_id):
+        _reject_unknown(request.query_params, {"page"})
+        queryset = services.list_interim_schedule_actions(
+            actor=request.user, company_id=company_id, investor_id=investor_id,
+        )
+        return self.paginate(queryset, _schedule_action_data)
+
+    def post(self, request, company_id, investor_id):
+        serializer = InvestorInterimScheduleActionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.create_interim_schedule_action(
+            actor=request.user,
+            company_id=company_id,
+            investor_id=investor_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class InvestorInterimPaymentReversalView(InvestmentAPIView):
+    def post(self, request, company_id, investor_id, payment_id):
+        serializer = InvestorInterimPaymentReversalSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.reverse_interim_payment(
+            actor=request.user,
+            company_id=company_id,
+            investor_id=investor_id,
+            payment_id=payment_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
 class InvestorProfitCalendarConfigurationView(InvestmentAPIView):
     def get(self, request, company_id, investor_id):
         if request.query_params:
@@ -442,6 +641,15 @@ class InvestorProfitRecoveryReceiptView(InvestmentAPIView):
 
 
 class InvestorProfitPositionView(InvestmentAPIView):
+    def get(self, request, company_id, investor_id):
+        if request.query_params:
+            raise ValidationError({"query": "No filters are supported."})
+        return Response({
+            "results": services.list_profit_positions(
+                actor=request.user, company_id=company_id, investor_id=investor_id,
+            )
+        })
+
     def post(self, request, company_id, investor_id):
         from .serializers import InvestorProfitPositionSerializer
         from .period_positions import confirm_period_position
@@ -455,7 +663,36 @@ class InvestorProfitPositionView(InvestmentAPIView):
         return Response(result.body, status=result.status)
 
 
+class InvestorProfitFutureAdjustmentListView(InvestmentAPIView):
+    def get(self, request, company_id, investor_id):
+        if request.query_params:
+            raise ValidationError({"query": "No filters are supported."})
+        return Response({
+            "results": services.list_profit_future_adjustments(
+                actor=request.user, company_id=company_id, investor_id=investor_id,
+            )
+        })
+
+
+class InvestorProfitRecoveryReceiptListView(InvestmentAPIView):
+    def get(self, request, company_id, investor_id):
+        if request.query_params:
+            raise ValidationError({"query": "No filters are supported."})
+        return Response({
+            "results": services.list_profit_recovery_receipts(
+                actor=request.user, company_id=company_id, investor_id=investor_id,
+            )
+        })
+
+
 class InvestorProfitPeriodReconciliationView(InvestmentAPIView):
+    def get(self, request, company_id, investor_id):
+        _reject_unknown(request.query_params, {"page"})
+        queryset = services.list_profit_period_reconciliations(
+            actor=request.user, company_id=company_id, investor_id=investor_id,
+        )
+        return self.paginate(queryset, services._profit_period_reconciliation_data)
+
     def post(self, request, company_id, investor_id):
         serializer = InvestorProfitPeriodReconciliationSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -601,3 +838,12 @@ class PrincipalReturnListCreateView(InvestmentAPIView):
             **serializer.validated_data,
         )
         return Response(result.body, status=result.status)
+
+
+class InterimOverviewView(InvestmentAPIView):
+    def get(self, request, company_id):
+        _reject_unknown(request.query_params, {"investor_id", "branch_id"})
+        filters = _query(FundLedgerQuerySerializer, request.query_params)
+        return Response(
+            services.interim_overview(actor=request.user, company_id=company_id, **filters)
+        )

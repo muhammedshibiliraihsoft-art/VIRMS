@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   History,
   Package,
@@ -9,6 +10,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
 import { useCanPresentBusinessWriteActions } from '../../auth/RolePresentationContext';
+import { authApi } from '../../api/authApi';
+import { queryKeys } from '../../api/queryKeys';
 import {
   InventoryMovementType,
   InventoryProduct,
@@ -168,7 +171,26 @@ export const InventoryPage: React.FC = () => {
   const canWrite = useCanPresentBusinessWriteActions();
   const userId = user?.id ?? '';
   const companyId = currentCompany?.id ?? '';
-  const branches = useMemo(() => currentCompany?.branches ?? [], [currentCompany?.branches]);
+  const branchesQuery = useQuery({
+    queryKey: queryKeys.branches(userId, companyId, 0),
+    queryFn: async ({ signal }) => {
+      const all: Array<{ id: string; name: string }> = [];
+      let p = 1;
+      while (true) {
+        const res = await authApi.branches(companyId, p, signal);
+        all.push(...res.results);
+        if (!res.next) break;
+        p += 1;
+      }
+      return all;
+    },
+    enabled: Boolean(userId && companyId) && typeof authApi.branches === 'function',
+    retry: false,
+  });
+  const branches = useMemo(
+    () => branchesQuery.data ?? currentCompany?.branches ?? [],
+    [branchesQuery.data, currentCompany?.branches],
+  );
 
   const [search, setSearch] = useState('');
   const [branchFilter, setBranchFilter] = useState('');
@@ -262,8 +284,8 @@ export const InventoryPage: React.FC = () => {
         status={productsQuery.isPending ? 'loading' : productsQuery.isError ? 'unavailable' : 'ready'}
         items={[
           { label: 'Total Products', value: String(kpis.total) },
-          { label: 'Low Stock (≤ 5)', value: String(kpis.low) },
-          { label: 'Out of Stock', value: String(kpis.out) },
+          { label: 'Low Stock (Page, ≤ 5)', value: String(kpis.low) },
+          { label: 'Out of Stock (Page)', value: String(kpis.out) },
           { label: 'Loaded Page Value', value: formatCurrency(kpis.value) },
         ]}
       />
@@ -735,6 +757,7 @@ export const InventoryPage: React.FC = () => {
         <MovementHistoryModal
           userId={userId}
           companyId={companyId}
+          branchId={branchFilter || undefined}
           product={historyState.product ?? null}
           onClose={() => setHistoryState(null)}
         />
@@ -763,24 +786,34 @@ const AddProductModal: React.FC<{
   const [openingStock, setOpeningStock] = useState('0.00');
   const [reference, setReference] = useState('');
   const [note, setNote] = useState('');
+  const [nameError, setNameError] = useState<string | null>(null);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (mutation.isPending) return;
-    await mutation.mutateAsync({
-      company_id: companyId,
-      branch_id: branchId,
-      name: name.trim(),
-      sku: sku.trim(),
-      unit: unit.trim() || 'pcs',
-      purchase_price: purchasePrice,
-      retail_price: retailPrice,
-      default_fitting_charge: defaultFittingCharge || '0.00',
-      opening_stock: openingStock || '0.00',
-      reference: reference.trim(),
-      note: note.trim(),
-    });
-    onClose();
+    if (!name.trim()) {
+      setNameError('Product name is required.');
+      return;
+    }
+    setNameError(null);
+    try {
+      await mutation.mutateAsync({
+        company_id: companyId,
+        branch_id: branchId,
+        name: name.trim(),
+        sku: sku.trim(),
+        unit: unit.trim() || 'pcs',
+        purchase_price: purchasePrice,
+        retail_price: retailPrice,
+        default_fitting_charge: defaultFittingCharge || '0.00',
+        opening_stock: openingStock || '0.00',
+        reference: reference.trim(),
+        note: note.trim(),
+      });
+      onClose();
+    } catch {
+      // ErrorBanner displays mutation.error
+    }
   };
 
   return (
@@ -791,6 +824,7 @@ const AddProductModal: React.FC<{
       busy={mutation.isPending}
     >
       <form onSubmit={handleSubmit} className="space-y-3">
+        {nameError && <ErrorBanner>{nameError}</ErrorBanner>}
         {mutation.isError && <ErrorBanner>{errorMessage(mutation.error)}</ErrorBanner>}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
@@ -958,23 +992,33 @@ const EditProductModal: React.FC<{
     product.default_fitting_charge,
   );
   const [isActive, setIsActive] = useState(product.is_active);
+  const [nameError, setNameError] = useState<string | null>(null);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (mutation.isPending) return;
-    await mutation.mutateAsync({
-      productId: product.id,
-      input: {
-        name: name.trim(),
-        sku: sku.trim(),
-        unit: unit.trim() || 'pcs',
-        purchase_price: purchasePrice,
-        retail_price: retailPrice,
-        default_fitting_charge: defaultFittingCharge || '0.00',
-        is_active: isActive,
-      },
-    });
-    onClose();
+    if (!name.trim()) {
+      setNameError('Product name is required.');
+      return;
+    }
+    setNameError(null);
+    try {
+      await mutation.mutateAsync({
+        productId: product.id,
+        input: {
+          name: name.trim(),
+          sku: sku.trim(),
+          unit: unit.trim() || 'pcs',
+          purchase_price: purchasePrice,
+          retail_price: retailPrice,
+          default_fitting_charge: defaultFittingCharge || '0.00',
+          is_active: isActive,
+        },
+      });
+      onClose();
+    } catch {
+      // ErrorBanner displays mutation.error
+    }
   };
 
   return (
@@ -985,6 +1029,7 @@ const EditProductModal: React.FC<{
       busy={mutation.isPending}
     >
       <form onSubmit={handleSubmit} className="space-y-3">
+        {nameError && <ErrorBanner>{nameError}</ErrorBanner>}
         {mutation.isError && <ErrorBanner>{errorMessage(mutation.error)}</ErrorBanner>}
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
@@ -1114,18 +1159,22 @@ const StockInModal: React.FC<{
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (mutation.isPending) return;
-    await mutation.mutateAsync({
-      productId: product.id,
-      input: {
-        company_id: companyId,
-        quantity,
-        ...(purchasePrice !== '' ? { purchase_price: purchasePrice } : {}),
-        ...(retailPrice !== '' ? { retail_price: retailPrice } : {}),
-        reference: reference.trim(),
-        note: note.trim(),
-      },
-    });
-    onClose();
+    try {
+      await mutation.mutateAsync({
+        productId: product.id,
+        input: {
+          company_id: companyId,
+          quantity,
+          ...(purchasePrice !== '' ? { purchase_price: purchasePrice } : {}),
+          ...(retailPrice !== '' ? { retail_price: retailPrice } : {}),
+          reference: reference.trim(),
+          note: note.trim(),
+        },
+      });
+      onClose();
+    } catch {
+      // ErrorBanner displays mutation.error
+    }
   };
 
   return (
@@ -1236,14 +1285,16 @@ const StockInModal: React.FC<{
 const MovementHistoryModal: React.FC<{
   userId: string;
   companyId: string;
+  branchId?: string;
   product: InventoryProduct | null;
   onClose: () => void;
-}> = ({ userId, companyId, product, onClose }) => {
+}> = ({ userId, companyId, branchId, product, onClose }) => {
   const [movementType, setMovementType] = useState<InventoryMovementType | ''>('');
   const [page, setPage] = useState(1);
 
   const movementsQuery = useInventoryMovements(userId, {
     companyId,
+    branchId,
     productId: product?.id,
     movementType: movementType || undefined,
     page,

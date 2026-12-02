@@ -497,6 +497,48 @@ def record_investor_interim_payment(
     return event, movement, data
 
 
+def record_investor_interim_payment_reversal(
+    *, tenant, payment, branch, account, amount, effective_at, reason, actor, accounting_revision,
+):
+    """Post an audited reversal of an erroneous Monthly Interim payment as a Cash/Bank inflow."""
+    if not connection.in_atomic_block:
+        raise RuntimeError("Investor Interim payment reversals require an outer transaction.")
+    if (
+        payment.tenant_id != tenant.pk
+        or branch.tenant_id != tenant.pk
+        or account.tenant_id != tenant.pk
+        or not account.is_active
+        or Decimal(amount) != Decimal(payment.amount)
+        or Decimal(amount) <= 0
+        or accounting_revision is None
+        or accounting_revision.tenant_id != tenant.pk
+        or accounting_revision.module_code != CompanyModuleCode.ACCOUNTING
+        or accounting_revision.state != CompanyModuleState.State.ENABLED
+    ):
+        raise ValidationError("Investor Interim reversal source, Branch, or module scope does not match.")
+
+    event = _event_row(
+        tenant=tenant,
+        branch=branch,
+        event_type=AccountingEvent.EventType.INVESTOR_INTERIM_REVERSAL,
+        amount=Decimal(amount),
+        actor=actor,
+        revision=accounting_revision,
+        description=f"Monthly Interim reversal ({payment.period_month:%Y-%m}): {reason[:200]}",
+        source_reference=f"INVESTOR-INTERIM-REVERSAL-{payment.pk}",
+        effective_at=effective_at,
+    )
+    movement = AccountMovement.objects.create(
+        tenant=tenant,
+        event=event,
+        account=account,
+        delta=Decimal(amount),
+    )
+    data = event_data(event)
+    data.update({"account_id": str(account.pk), "movement_id": str(movement.pk)})
+    return event, movement, data
+
+
 def record_vehicle_company_share_recognition(
     *, tenant, result_confirmation, actor, accounting_revision,
 ):
@@ -1122,6 +1164,7 @@ def create_transfer(*, actor, company_id, branch_id, from_account_id, to_account
 def _active_applications_for_target(target_event):
     rows = list(
         AccountingApplication.objects.select_for_update()
+        .select_related("source_event")
         .filter(tenant_id=target_event.tenant_id, target_event=target_event, effect_sign=1)
         .order_by("id")
     )
@@ -1193,6 +1236,14 @@ def _replacement_event(event, *, actor, revision, reason, branch, values):
         if amount <= 0:
             raise ValidationError({"replacement.amount": "Amount must be greater than zero."})
         applications = _active_applications_for_target(event)
+        if any(
+            application.source_event.event_type == AccountingEvent.EventType.GARAGE_COST_REFUND
+            for application in applications
+        ):
+            raise AccountingConflict(
+                "Income created from a Garage cost refund excess cannot be corrected here.",
+                code="ACCOUNTING_GARAGE_REFUND_EXCESS_LOCKED",
+            )
         with localcontext() as context:
             context.prec = 80
             applied = sum((Decimal(row.amount) for row in applications), Decimal("0.00"))
@@ -1602,6 +1653,11 @@ def reallocate_application(*, actor, company_id, application_id, target_event_id
         ):
             raise PermissionDenied("Branch Accountant cannot reassign a cash application to another Branch.")
         _ensure_target_current(target)
+        if application.source_event.event_type == AccountingEvent.EventType.GARAGE_COST_REFUND:
+            raise AccountingConflict(
+                "Applications from a Garage cost refund cannot be reallocated.",
+                code="ACCOUNTING_GARAGE_REFUND_APPLICATION_LOCKED",
+            )
         expected_type = (
             AccountingEvent.EventType.INCOME
             if application.source_event.event_type == AccountingEvent.EventType.RECEIPT

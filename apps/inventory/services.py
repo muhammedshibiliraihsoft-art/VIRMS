@@ -1,19 +1,25 @@
 from dataclasses import dataclass
 from decimal import Decimal, ROUND_HALF_UP
+import hashlib
+import json
 import re
 
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
 from rest_framework.exceptions import NotFound, ValidationError
 
-from apps.accounts.models import User
+from apps.accounts.audit import record_event
+from apps.accounts.models import CompanyRoleGrant, User
 from apps.common.business_scope import business_scope
+from apps.common.domain_mutations import DomainConflict
 from apps.inventory.models import (
     INVENTORY_UNIT_CODES,
+    InventoryIdempotencyRecord,
     InventoryProduct,
     StockMovement,
 )
-from apps.tenants.models import Branch, Tenant
+from apps.tenants.models import Branch, BranchAssignment, Tenant
+from apps.tenants.selectors import current_interval
 
 
 def _q2(value) -> Decimal:
@@ -55,6 +61,93 @@ def resolve_authorized_branch(company, scope, branch_id):
     if not scope.is_company_reader and branch.pk not in scope.allowed_branch_ids:
         raise PermissionDenied("Not authorized")
     return branch
+
+
+def require_inventory_accountant(actor, company, branch):
+    if branch is None or branch.tenant_id != company.pk or not branch.is_active:
+        raise NotFound("Branch not found.")
+    membership = (
+        actor.tenant_memberships.filter(tenant=company)
+        .filter(current_interval())
+        .first()
+    )
+    if membership is None:
+        raise PermissionDenied("Only Accountant roles can create or modify inventory.")
+    grants = CompanyRoleGrant.objects.filter(
+        membership=membership,
+        role=CompanyRoleGrant.Role.ACCOUNTANT,
+    ).filter(current_interval())
+    if grants.filter(branch__isnull=True).exists():
+        return
+    if (
+        grants.filter(branch=branch).exists()
+        and BranchAssignment.objects.filter(membership=membership, branch=branch)
+        .filter(current_interval())
+        .exists()
+    ):
+        return
+    raise PermissionDenied("Only Accountant roles can create or modify inventory.")
+
+
+def execute_inventory_idempotent_write(
+    *, actor, company, branch, method, path, key, body, operation
+):
+    require_inventory_accountant(actor, company, branch)
+    if key is not None:
+        if not key or len(key) > 128:
+            raise ValidationError(
+                {"Idempotency-Key": "A key of 1 to 128 characters is required."}
+            )
+        canonical = json.dumps(
+            body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+        )
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    else:
+        digest = None
+
+    with transaction.atomic():
+        locked_company = (
+            Tenant.objects.select_for_update()
+            .filter(pk=company.pk, is_active=True)
+            .first()
+        )
+        if locked_company is None:
+            raise NotFound("Company not found.")
+        locked_branch = (
+            Branch.objects.select_for_update()
+            .filter(pk=branch.pk, tenant=locked_company, is_active=True)
+            .first()
+        )
+        if locked_branch is None:
+            raise NotFound("Branch not found.")
+        if key is not None:
+            existing = InventoryIdempotencyRecord.objects.filter(
+                tenant=company, actor=actor, key=key
+            ).first()
+            if existing is not None:
+                if (
+                    existing.method != method
+                    or existing.path != path
+                    or existing.request_hash != digest
+                ):
+                    raise DomainConflict(
+                        "Idempotency-Key was already used for a different request.",
+                        code="IDEMPOTENCY_KEY_REUSED",
+                    )
+                return existing.response_status, existing.response_body
+        status_code, response_body = operation()
+        if key is not None:
+            InventoryIdempotencyRecord.objects.create(
+                tenant=company,
+                actor=actor,
+                key=key,
+                method=method,
+                path=path,
+                request_hash=digest,
+                response_status=status_code,
+                response_body=response_body,
+            )
+        return status_code, response_body
 
 
 def product_data(product: InventoryProduct) -> dict:
@@ -219,6 +312,24 @@ def create_product(
                 note=(note or "").strip(),
                 created_by=actor,
             )
+        record_event(
+            action="inventory.product.create",
+            actor=actor,
+            subject=actor,
+            company=company,
+            branch=branch,
+            resource=product,
+            metadata={
+                "product_id": str(product.pk),
+                "name": product.name,
+                "sku": product.sku,
+                "unit": product.unit,
+                "opening_stock": format(q_opening, ".2f"),
+                "purchase_price": format(q_purchase, ".2f"),
+                "retail_price": format(q_retail, ".2f"),
+                "default_fitting_charge": format(q_fitting, ".2f"),
+            },
+        )
         return product
 
 
@@ -268,6 +379,24 @@ def update_product(actor, product: InventoryProduct, data: dict) -> InventoryPro
         locked.default_fitting_charge = q_fitting
         locked.is_active = bool(is_active)
         locked.save()
+        record_event(
+            action="inventory.product.update",
+            actor=actor,
+            subject=actor,
+            company=locked.company,
+            branch=locked.branch,
+            resource=locked,
+            metadata={
+                "product_id": str(locked.pk),
+                "name": locked.name,
+                "sku": locked.sku,
+                "unit": locked.unit,
+                "is_active": locked.is_active,
+                "purchase_price": format(locked.purchase_price, ".2f"),
+                "retail_price": format(locked.retail_price, ".2f"),
+                "default_fitting_charge": format(locked.default_fitting_charge, ".2f"),
+            },
+        )
         return locked
 
 
@@ -322,6 +451,23 @@ def record_stock_in(
             reference=(reference or "").strip(),
             note=(note or "").strip(),
             created_by=actor,
+        )
+        record_event(
+            action="inventory.stock.in",
+            actor=actor,
+            subject=actor,
+            company=company,
+            branch=branch,
+            resource=product,
+            metadata={
+                "product_id": str(product.pk),
+                "movement_id": str(movement.pk),
+                "quantity": format(q_qty, ".2f"),
+                "balance_after": format(product.stock_qty, ".2f"),
+                "purchase_price": format(product.purchase_price, ".2f"),
+                "retail_price": format(product.retail_price, ".2f"),
+                "reference": movement.reference,
+            },
         )
         return product, movement
 

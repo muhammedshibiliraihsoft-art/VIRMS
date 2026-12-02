@@ -117,6 +117,24 @@ export function getRoleNavigation(
   if (!roles.length) {
     if (!(branchScopedRoles ?? []).includes('accountant')) return [];
     const groups: NavGroup[] = [];
+    const vehiclesGroup = navigationRegistry.find((group) => group.id === 'vehicles');
+    if (vehiclesGroup) {
+      const children = vehiclesGroup.children
+        .filter((child) => child.routeKey === 'Customer Vehicles')
+        .map((child) => ({ ...child }));
+      if (children.length) {
+        groups.push({ ...vehiclesGroup, primaryRouteKey: children[0].routeKey, children });
+      }
+    }
+    const garageGroup = navigationRegistry.find((group) => group.id === 'garage-operations');
+    if (garageGroup) {
+      const children = garageGroup.children
+        .filter((child) => child.routeKey === 'Garage Jobs' || child.routeKey === 'Labour')
+        .map((child) => ({ ...child }));
+      if (children.length) {
+        groups.push({ ...garageGroup, primaryRouteKey: children[0].routeKey, children });
+      }
+    }
     const inventoryGroup = navigationRegistry.find((group) => group.id === 'inventory');
     if (inventoryGroup) {
       groups.push({ ...inventoryGroup, children: inventoryGroup.children.map((child) => ({ ...child })) });
@@ -124,6 +142,7 @@ export function getRoleNavigation(
     const accountingGroup = navigationRegistry.find((group) => group.id === 'company-accounting');
     if (accountingGroup) {
       const accountingRoutes = new Set([
+        'Garage Revenue',
         'Company Income',
         'Company Expenses',
         'Transactions',
@@ -134,6 +153,15 @@ export function getRoleNavigation(
         .map((child) => ({ ...child }));
       if (children.length) {
         groups.push({ ...accountingGroup, primaryRouteKey: children[0].routeKey, children });
+      }
+    }
+    const settingsGroup = navigationRegistry.find((group) => group.id === 'settings');
+    if (settingsGroup) {
+      const children = settingsGroup.children
+        .filter((child) => child.routeKey === 'Appearance & Theme')
+        .map((child) => ({ ...child }));
+      if (children.length) {
+        groups.push({ ...settingsGroup, primaryRouteKey: children[0].routeKey, children });
       }
     }
     return groups;
@@ -169,8 +197,14 @@ export function getRoleQuickSections(navigation: readonly NavGroup[]): RoleQuick
     );
 }
 
-export function canPresentBusinessWriteActions(companyWideRoles?: readonly string[]): boolean {
-  return (companyWideRoles ?? []).includes('accountant');
+export function canPresentBusinessWriteActions(
+  companyWideRoles?: readonly string[],
+  branchScopedRoles?: readonly string[],
+): boolean {
+  return (
+    (companyWideRoles ?? []).includes('accountant') ||
+    (branchScopedRoles ?? []).includes('accountant')
+  );
 }
 
 export function isInvestorOnlyRole(companyWideRoles?: readonly string[]): boolean {

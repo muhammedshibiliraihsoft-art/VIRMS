@@ -235,7 +235,7 @@ def _summarize_investor_profit_periods(
                 "result_count": 0,
                 "sources": [],
                 "status": "CALCULATED_NOT_RECONCILED",
-                "paid_status": "NOT_RECONCILED",
+                "paid_status": "NO_PAYMENT",
             },
         )
 

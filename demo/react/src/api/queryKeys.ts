@@ -1,5 +1,9 @@
 export const queryKeys = {
   authMe: ['auth', 'me'] as const,
+  companyAccounts: (userId: string, companyId: string) =>
+    ['companies', userId, companyId, 'auth', 'accounts'] as const,
+  passwordResetRequests: (userId: string, companyId: string) =>
+    ['companies', userId, companyId, 'auth', 'reset-requests'] as const,
   companies: (userId: string) => ['companies', userId] as const,
   company: (userId: string, companyId: string) => ['companies', userId, companyId] as const,
   companyModuleStates: (userId: string, companyId: string) =>
@@ -23,9 +27,11 @@ export const queryKeys = {
     eventType?: string,
     branchId?: string,
     currentOnly?: boolean,
+    search?: string,
   ) => [
     'companies', userId, companyId, 'accounting', 'events', page, eventType ?? 'all', branchId ?? 'all',
     ...(currentOnly ? (['current'] as const) : ([] as const)),
+    ...(search?.trim() ? ([search.trim()] as const) : ([] as const)),
   ] as const,
   accountingEvent: (userId: string, companyId: string, eventId: string) =>
     ['companies', userId, companyId, 'accounting', 'event', eventId] as const,
@@ -50,8 +56,8 @@ export const queryKeys = {
       ['companies', userId, companyId, 'phase8', 'investor-profit-periods', investorId] as const,
     investorPortalBinding: (userId: string, companyId: string, investorId: string) =>
       ['companies', userId, companyId, 'phase10', 'investor-portal-binding', investorId] as const,
-    vehicles: (userId: string, companyId: string, page: number, branchId?: string, search?: string, isSold?: boolean) =>
-      ['companies', userId, companyId, 'phase5', 'vehicles', page, branchId ?? 'all', search ?? '', isSold === undefined ? 'all' : isSold ? 'sold' : 'unsold'] as const,
+    vehicles: (userId: string, companyId: string, page: number, branchId?: string, search?: string, isSold?: boolean, investorId?: string) =>
+      ['companies', userId, companyId, 'phase5', 'vehicles', page, branchId ?? 'all', search ?? '', isSold === undefined ? 'all' : isSold ? 'sold' : 'unsold', ...(investorId ? [investorId] : [])] as const,
     vehicleRegister: (
       userId: string,
       companyId: string,
@@ -59,7 +65,8 @@ export const queryKeys = {
       search: string,
       context: string,
       status: string,
-    ) => ['companies', userId, companyId, 'vehicle-management', 'register-summary', page, search, context, status] as const,
+      investorId?: string,
+    ) => ['companies', userId, companyId, 'vehicle-management', 'register-summary', page, search, context, status, ...(investorId ? [investorId] : [])] as const,
     vehicle: (userId: string, companyId: string, vehicleId: string) =>
       ['companies', userId, companyId, 'phase5', 'vehicle', vehicleId] as const,
     vehicleFinancialPosition: (userId: string, companyId: string, vehicleId: string) =>
@@ -72,18 +79,28 @@ export const queryKeys = {
       ['companies', userId, companyId, 'phase5', 'expenses', vehicleId, page, branchId ?? 'all'] as const,
     expense: (userId: string, companyId: string, expenseId: string) =>
       ['companies', userId, companyId, 'phase5', 'expense', expenseId] as const,
-    sales: (userId: string, companyId: string, page: number, branchId?: string) =>
-      ['companies', userId, companyId, 'phase5', 'sales', page, branchId ?? 'all'] as const,
+    sales: (userId: string, companyId: string, page: number, branchId?: string, investorId?: string, search?: string) =>
+      ['companies', userId, companyId, 'phase5', 'sales', page, branchId ?? 'all', ...(investorId ? [investorId] : []), ...(search?.trim() ? [search.trim()] : [])] as const,
     sale: (userId: string, companyId: string, saleId: string) =>
       ['companies', userId, companyId, 'phase5', 'sale', saleId] as const,
     investors: (userId: string, companyId: string, page: number) =>
       ['companies', userId, companyId, 'phase5', 'investors', page] as const,
+    investorDetail: (userId: string, companyId: string, investorId: string) =>
+      ['companies', userId, companyId, 'phase5', 'investor-detail', investorId] as const,
+    investorAgreements: (userId: string, companyId: string, investorId: string) =>
+      ['companies', userId, companyId, 'phase5', 'profit-share-agreements', investorId] as const,
+    investorInterimConfigurations: (userId: string, companyId: string, investorId: string) =>
+      ['companies', userId, companyId, 'phase5', 'interim-configurations', investorId] as const,
+    investorExitRequests: (userId: string, companyId: string, investorId: string) =>
+      ['companies', userId, companyId, 'phase8', 'investor-exit-requests', investorId] as const,
     fundCredits: (userId: string, companyId: string, page: number, branchId?: string, investorId?: string) =>
       ['companies', userId, companyId, 'phase5', 'fund-credits', page, branchId ?? 'all', investorId ?? 'all'] as const,
     fundSummary: (userId: string, companyId: string, branchId?: string, investorId?: string) =>
       ['companies', userId, companyId, 'phase5', 'fund-summary', branchId ?? 'all', investorId ?? 'all'] as const,
     principalReturns: (userId: string, companyId: string, page: number, branchId?: string, investorId?: string) =>
       ['companies', userId, companyId, 'phase5', 'principal-returns', page, branchId ?? 'all', investorId ?? 'all'] as const,
+    interimOverview: (userId: string, companyId: string, branchId?: string, investorId?: string) =>
+      ['companies', userId, companyId, 'phase5', 'interim-overview', branchId ?? 'all', investorId ?? 'all'] as const,
     branches: (userId: string, companyId: string) =>
       ['companies', userId, companyId, 'phase5', 'branches'] as const,
     accounts: (userId: string, companyId: string) =>

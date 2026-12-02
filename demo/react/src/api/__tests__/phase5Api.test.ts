@@ -206,7 +206,7 @@ describe('Phase 5 API contracts', () => {
 
     expect(result.vehicles[0]).toEqual({
       vehicle_id: ids.vehicle, registration: 'KL 11 P 5050', model: 'Hatchback',
-      branch_name: 'Central', sale_status: 'NOT_SOLD', confirmed_result_status: 'NOT_CONFIRMED',
+      branch_name: 'Central', image_url: null, sale_status: 'NOT_SOLD', confirmed_result_status: 'NOT_CONFIRMED',
     });
     expect(result.vehicle_results[0].loss_offset_applied).toBe('100.00');
     expect(result.profit_periods[0]?.confirmed_snapshot?.net_position).toBe('400.00');
@@ -702,6 +702,89 @@ describe('Phase 5 API contracts', () => {
     });
 
     await expect(phase5Api.vehicles(ids.company, { page: 1 })).rejects.toThrow('Invalid Vehicle id response.');
+  });
+
+  it('accepts SETTLED exit requests in InvestorPortalSnapshot', async () => {
+    requestMock.mockResolvedValueOnce({
+      investor_id: ids.vehicle,
+      name: 'Settled Investor',
+      binding_id: ids.sale,
+      fund_position: {
+        credit_total: '5000.00', principal_return_total: '5000.00', committed_vehicle_total: '0.00',
+        use_adjustment_total: '0.00', ledger_available_amount: '0.00',
+        withdrawal_eligible: false, status: 'PHASE8_RECONCILIATION_REQUIRED',
+      },
+      vehicles: [],
+      interim: { status: 'NOT_CONFIGURED', monthly_amount: null, effective_date: null, payout_status: 'NOT_RECONCILED' },
+      profit_calendar: { status: 'NOT_AVAILABLE', start_date: null, duration_months: null, source: null },
+      profit_period_status: 'CALENDAR_NOT_AVAILABLE', unassigned_result_count: 0,
+      profit_periods: [],
+      vehicle_results: [],
+      exit_requests: [{
+        id: ids.sale,
+        status: 'SETTLED',
+        terms_version: 'investor-exit-request-v1',
+        terms_accepted_at: '2026-11-19T00:00:00Z',
+        requested_at: '2026-11-19T00:00:00Z',
+        history: [{
+          version: 2,
+          action: 'SETTLEMENT_CLOSED',
+          previous_status: 'REQUESTED',
+          new_status: 'SETTLED',
+          reason: 'All balances settled',
+          recorded_at: '2026-11-20T00:00:00Z',
+        }],
+      }],
+    });
+
+    const result = await phase5Api.investorPortalSelf(ids.company);
+    expect(result.exit_requests[0]?.status).toBe('SETTLED');
+  });
+
+  it('parses derived portal fields and extended Fund history activity types', async () => {
+    requestMock.mockResolvedValueOnce({
+      investor_id: ids.vehicle,
+      name: 'Derived Investor',
+      binding_id: ids.sale,
+      fund_position: {
+        credit_total: '50000.00', principal_return_total: '0.00', committed_vehicle_total: '20000.00',
+        use_adjustment_total: '500.00', ledger_available_amount: '30000.00',
+        withdrawal_eligible: true, status: 'EXIT_IN_PROGRESS',
+      },
+      vehicles: [],
+      interim: {
+        status: 'CONFIGURED', monthly_amount: '1000.00', effective_date: '2026-01-01',
+        payout_status: 'DUE', due_count: 1, due_total: '1000.00',
+        due_items: [{ period_month: '2026-02-01', period_label: 'Feb 2026', configured_amount: '1000.00', paid_amount: '0.00', remaining_amount: '1000.00' }],
+      },
+      profit_calendar: { status: 'CONFIGURED', start_date: '2026-01-01', duration_months: 6, source: 'ACCOUNTANT_CONFIGURED' },
+      profit_period_status: 'RECONCILED', unassigned_result_count: 0,
+      profit_periods: [],
+      vehicle_results: [],
+      exit_requests: [],
+      exit_settlement: {
+        exit_request_id: ids.sale, status: 'REQUESTED', principal_available: '30000.00', residual_confirmed_loss: '0.00',
+        closure: null, overpayment_dispositions: [],
+      },
+    });
+    const profile = await phase5Api.investorPortalSelf(ids.company);
+    expect(profile.fund_position.withdrawal_eligible).toBe(true);
+    expect(profile.interim.payout_status).toBe('DUE');
+    expect(profile.interim.due_items?.[0]?.period_label).toBe('Feb 2026');
+
+    requestMock.mockResolvedValueOnce({
+      count: 4, next: null, previous: null,
+      results: [
+        { id: ids.vehicle, effective_at: '2026-05-01T00:00:00Z', amount: '1000.00', activity_type: 'CAPITAL_RECOVERY', branch_name: 'Central', vehicle_registration: 'KL 11 A 1' },
+        { id: ids.sale, effective_at: '2026-05-02T00:00:00Z', amount: '-500.00', activity_type: 'PRINCIPAL_REFUND_DEBIT', branch_name: 'Central', vehicle_registration: 'KL 11 A 1' },
+        { id: ids.company, effective_at: '2026-05-03T00:00:00Z', amount: '-250.00', activity_type: 'EXIT_LOSS_ALLOCATION', branch_name: 'Central', vehicle_registration: 'KL 11 A 1' },
+        { id: ids.branch, effective_at: '2026-05-04T00:00:00Z', amount: '2000.00', activity_type: 'CREDIT_ATTRIBUTION_IN', branch_name: 'Central', vehicle_registration: null },
+      ],
+    });
+    const history = await phase5Api.investorPortalFundHistory(ids.company, 1);
+    expect(history.results.map((r) => r.activity_type)).toEqual([
+      'CAPITAL_RECOVERY', 'PRINCIPAL_REFUND_DEBIT', 'EXIT_LOSS_ALLOCATION', 'CREDIT_ATTRIBUTION_IN',
+    ]);
   });
 });
 

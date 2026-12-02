@@ -5,6 +5,7 @@ import { buildGarageDocument, PRINT_DOCUMENTS, PRINT_LAYOUTS, printHtml, selectR
 
 interface Props {
   companyId?: string;
+  userId?: string;
   jobId?: string;
   /** When provided the document is built from this payload instead of the Company API (prototype dataset). */
   data?: GaragePrintData;
@@ -17,9 +18,9 @@ interface Props {
  * Preview and print one Garage document. Printing never records money: the
  * receipt must already exist through the normal Record receipt flow.
  */
-export const GaragePrintModal: React.FC<Props> = ({ companyId = '', jobId, data, document, receiptId = null, onClose }) => {
+export const GaragePrintModal: React.FC<Props> = ({ companyId = '', userId = '', jobId, data, document, receiptId = null, onClose }) => {
   const [layout, setLayout] = useState<GaragePrintLayout>('A5');
-  const print = useQuery({ queryKey: ['garage', companyId, 'print', jobId], queryFn: ({ signal }) => garageApi.printJob(companyId, jobId!, signal), enabled: data === undefined && !!companyId && !!jobId, retry: false });
+  const print = useQuery({ queryKey: ['garage', userId, companyId, 'print', jobId], queryFn: ({ signal }) => garageApi.printJob(companyId, jobId!, signal), enabled: data === undefined && !!companyId && !!jobId, retry: false });
   const payload = data ?? print.data;
   const title = PRINT_DOCUMENTS.find(row => row.id === document)?.label ?? 'Print';
   const html = useMemo(() => payload ? buildGarageDocument(payload, document, { layout, receiptId }) : '', [payload, document, layout, receiptId]);

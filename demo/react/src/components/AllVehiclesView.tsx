@@ -23,6 +23,9 @@ import { hasCompanyBranchReadRole, useCompanyModuleStates } from '../api/queries
 import { PageKpiItem, PageKpiRow } from './shared/PageKpiRow';
 import { EntityViewToggle, EntityViewMode } from './shared/EntityViewToggle';
 import { LockedTableShell, LOCKED_TABLE_THEAD_CLASS, LOCKED_TABLE_TBODY_CLASS, ENTITY_CARD_GRID_CLASS } from './shared/LockedTableShell';
+import { VehicleImageSlot } from './shared/VehicleImageSlot';
+import { useLanguage } from '../i18n/LanguageContext';
+import { VehicleImageUploadField } from './shared/VehicleImageUploadField';
 
 export type VehiclePageMode = 'all' | 'stock-investor' | 'customer';
 
@@ -94,6 +97,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
 }) => {
   const canPresentWriteActions = useCanPresentBusinessWriteActions();
   const { status: authStatus, user, currentCompany } = useAuth();
+  const { t } = useLanguage();
   const moduleQuery = useCompanyModuleStates();
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -105,6 +109,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
     return 'All';
   });
   const [statusFilter, setStatusFilter] = useState<string>('All');
+  const [investorFilterId, setInvestorFilterId] = useState<string>('');
   const [viewMode, setViewMode] = useState<EntityViewMode>('cards');
 
   // Sync type filter when incoming mode changes
@@ -147,8 +152,10 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   const [regBranchId, setRegBranchId] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
+  const [regImageFile, setRegImageFile] = useState<File | null>(null);
   const [registerError, setRegisterError] = useState<string | null>(null);
   const [registerSuccess, setRegisterSuccess] = useState<string | null>(null);
+  const [partialCreatedVehicle, setPartialCreatedVehicle] = useState<{ id: string; branch_id: string; registration: string } | null>(null);
   const [selectedCustomerVehicle, setSelectedCustomerVehicle] = useState<VehicleRegisterRow | null>(null);
 
   const isCompanyWideManager = Boolean(
@@ -156,11 +163,21 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
       currentCompany?.company_wide_roles.includes('accountant')
   );
   const branchesQuery = useQuery({
-    queryKey: ['companies', currentCompany?.id ?? null, 'branches'] as const,
-    queryFn: ({ signal }) =>
-      isCompanyWideManager && typeof authApi.phase5Branches === 'function'
-        ? authApi.phase5Branches(currentCompany!.id, 1, signal)
-        : authApi.branches(currentCompany!.id, 1, signal),
+    queryKey: ['companies', user?.id ?? null, currentCompany?.id ?? null, 'branches', 'all'] as const,
+    queryFn: async ({ signal }) => {
+      const all: Array<{ id: string; name: string }> = [];
+      let p = 1;
+      while (true) {
+        const res =
+          isCompanyWideManager && typeof authApi.phase5Branches === 'function'
+            ? await authApi.phase5Branches(currentCompany!.id, p, signal)
+            : await authApi.branches(currentCompany!.id, p, signal);
+        all.push(...res.results);
+        if (!res.next) break;
+        p += 1;
+      }
+      return { results: all };
+    },
     enabled: Boolean(currentCompany?.id) && mode === 'customer',
     retry: false,
   });
@@ -170,19 +187,32 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
     mutationFn: async () => {
       if (!currentCompany || !user) throw new Error('Company and user session are required.');
       if (!garageModuleOn) throw new Error('Garage module must be enabled to register Customer Vehicles.');
-      const createdVehicle = await phase5Api.createVehicle(currentCompany.id, user.id, {
-        branch_id: regBranchId,
-        registration: regNumber.trim().toUpperCase(),
-        model: regModel.trim(),
-      });
-      await garageApi.createJob(currentCompany.id, user.id, {
-        vehicle_id: createdVehicle.id,
-        branch_id: createdVehicle.branch_id,
-        context: 'EXTERNAL_CUSTOMER',
-        contact_name: customerName.trim(),
-        contact_phone: customerPhone.trim(),
-      });
-      return createdVehicle;
+      const targetVehicle =
+        partialCreatedVehicle ??
+        (await phase5Api.createVehicle(currentCompany.id, user.id, {
+          branch_id: regBranchId,
+          registration: regNumber.trim().toUpperCase(),
+          model: regModel.trim(),
+          image: regImageFile,
+        }));
+      try {
+        await garageApi.createJob(currentCompany.id, user.id, {
+          vehicle_id: targetVehicle.id,
+          branch_id: targetVehicle.branch_id,
+          context: 'EXTERNAL_CUSTOMER',
+          contact_name: customerName.trim(),
+          contact_phone: customerPhone.trim(),
+        });
+      } catch (jobErr) {
+        setPartialCreatedVehicle({
+          id: targetVehicle.id,
+          branch_id: targetVehicle.branch_id,
+          registration: targetVehicle.registration,
+        });
+        const msg = jobErr instanceof Error ? jobErr.message : 'Garage job could not be created.';
+        throw new Error(`Vehicle ${targetVehicle.registration} was registered, but creating the garage job failed: ${msg}`);
+      }
+      return targetVehicle;
     },
     onSuccess: async (created) => {
       if (currentCompany && user) {
@@ -191,11 +221,13 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
           queryClient.invalidateQueries({ queryKey: ['garage', user.id, currentCompany.id] }),
         ]);
       }
+      setPartialCreatedVehicle(null);
       setCustomerRegisterOpen(false);
       setRegNumber('');
       setRegModel('');
       setCustomerName('');
       setCustomerPhone('');
+      setRegImageFile(null);
       setRegisterError(null);
       setRegisterSuccess(`Customer vehicle ${created.registration} registered with active garage job.`);
     },
@@ -206,11 +238,13 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
 
   const handleOpenRegister = () => {
     if (mode === 'customer') {
+      setPartialCreatedVehicle(null);
       setRegBranchId(branches[0]?.id ?? '');
       setRegNumber('');
       setRegModel('');
       setCustomerName('');
       setCustomerPhone('');
+      setRegImageFile(null);
       setRegisterError(null);
       setCustomerRegisterOpen(true);
       return;
@@ -225,13 +259,33 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
     }
     onViewVehicleDetail?.(row);
   };
+  const investmentModuleOn = moduleQuery.isSuccess && moduleQuery.data.modules.some(
+    (row) => row.code === 'investment' && row.state === 'enabled',
+  );
+  const investorsQuery = useQuery({
+    queryKey: currentCompany && user ? queryKeys.phase5.investors(user.id, currentCompany.id, 1) : ['companies', 'unavailable', 'phase5', 'investors'],
+    queryFn: async ({ signal }) => {
+      if (!currentCompany) throw new Error('A Company is required.');
+      let p = 1;
+      let res = await phase5Api.investors(currentCompany.id, p, signal);
+      const list = [...res.results];
+      while (res.next) {
+        res = await phase5Api.investors(currentCompany.id, ++p, signal);
+        list.push(...res.results);
+      }
+      return list;
+    },
+    enabled: canRead && investmentModuleOn && mode !== 'customer',
+    retry: false,
+  });
+  const activeInvestorFilter = investmentModuleOn && mode !== 'customer' && investorFilterId ? investorFilterId : undefined;
   const registerQuery = useQuery({
     queryKey: currentCompany && user
-      ? queryKeys.phase5.vehicleRegister(user.id, currentCompany.id, page, debouncedSearch, context, status)
+      ? queryKeys.phase5.vehicleRegister(user.id, currentCompany.id, page, debouncedSearch, context, status, activeInvestorFilter)
       : ['companies', 'unavailable', 'vehicle-management', 'register-summary'],
     queryFn: ({ signal }) => currentCompany
       ? phase5Api.vehicleRegister(currentCompany.id, {
-        page, search: debouncedSearch || undefined, context, status,
+        page, search: debouncedSearch || undefined, context, status, investorId: activeInvestorFilter,
       }, signal)
       : Promise.reject(new Error('A Company is required.')),
     enabled: canRead && vehicleModuleOn,
@@ -408,6 +462,21 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
               />
             </div>
 
+            {/* Investor Filter */}
+            {investmentModuleOn && (investorsQuery.data?.length ?? 0) > 0 && (
+              <select
+                aria-label="Filter by Investor"
+                value={investorFilterId}
+                onChange={(e) => { setInvestorFilterId(e.target.value); setPage(1); }}
+                className="py-1 px-2.5 rounded-full bg-white dark:bg-zinc-800/80 border border-gray-200/80 dark:border-zinc-700 text-[11px] font-semibold text-gray-800 dark:text-white focus:outline-none focus:ring-1 focus:ring-[var(--theme-primary-border)]"
+              >
+                <option value="">All Investors</option>
+                {(investorsQuery.data ?? []).filter((inv) => inv.is_active).map((inv) => (
+                  <option key={inv.id} value={inv.id}>{inv.name}</option>
+                ))}
+              </select>
+            )}
+
             {/* View Mode Toggle */}
             <EntityViewToggle value={viewMode} onChange={setViewMode} />
 
@@ -493,22 +562,28 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                       key={veh.id}
                       className="flex flex-col rounded-lg border border-[#e5ddd4] bg-white p-2 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700 group"
                     >
-                      {/* Top 4:3 Media / Image Placeholder */}
+                      {/* Top 4:3 Media / Image Slot */}
                       <button
                         type="button"
                         onClick={() => handleOpenDetail(veh.source)}
                         className="flex flex-1 flex-col text-left cursor-pointer"
                       >
-                        <div className="relative flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-md border border-dashed border-[#dfd4c8] bg-[#faf7f4] text-gray-300 transition group-hover:border-[#cbbcae] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-600">
-                          <span className="absolute left-2 top-2 rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-bold text-gray-800 shadow-xs dark:bg-zinc-900/95 dark:text-gray-100">
-                            {veh.type === 'Stock / Investor' ? 'Stock' : veh.type}
-                          </span>
-                          <span className="absolute right-2 top-2 inline-flex max-w-[110px] items-center gap-0.5 rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-semibold text-gray-600 shadow-xs dark:bg-zinc-900/95 dark:text-gray-300">
-                            <MapPin className="h-2.5 w-2.5 shrink-0 text-gray-400" />
-                            <span className="truncate">{veh.branchName}</span>
-                          </span>
-                          <Car className="h-7 w-7 text-gray-300 transition-transform duration-200 group-hover:scale-105 dark:text-zinc-600" />
-                        </div>
+                        <VehicleImageSlot
+                          imageUrl={veh.source.image_url}
+                          alt={`${veh.number} ${veh.model}`}
+                          size="card"
+                          topLeftBadge={(
+                            <span className="rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-bold text-gray-800 shadow-xs dark:bg-zinc-900/95 dark:text-gray-100">
+                              {veh.type === 'Stock / Investor' ? 'Stock' : veh.type}
+                            </span>
+                          )}
+                          topRightBadge={(
+                            <span className="inline-flex max-w-[110px] items-center gap-0.5 rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-semibold text-gray-600 shadow-xs dark:bg-zinc-900/95 dark:text-gray-300">
+                              <MapPin className="h-2.5 w-2.5 shrink-0 text-gray-400" />
+                              <span className="truncate">{veh.branchName}</span>
+                            </span>
+                          )}
+                        />
 
                         {/* Primary Title + Status */}
                         <div className="mt-2 flex items-baseline justify-between gap-1.5 px-0.5">
@@ -537,10 +612,14 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                       <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-[#f0eae4] pt-2 px-0.5 dark:border-zinc-800">
                         <div>
                           <div className="text-[8px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">
-                            Total Cost
+                            {veh.type === 'Customer' && veh.source.customer_charge_total !== null ? 'Charge / Due' : 'Total Cost'}
                           </div>
                           <div className="text-xs font-extrabold tabular-nums text-gray-950 dark:text-white">
-                            {veh.financialAvailable ? formatApiMoney(veh.totalCost) : 'Unavailable'}
+                            {veh.type === 'Customer' && veh.source.customer_charge_total !== null
+                              ? `${formatApiMoney(veh.source.customer_charge_total)} · Due ${veh.source.customer_outstanding_total === null ? '—' : formatApiMoney(veh.source.customer_outstanding_total)}`
+                              : veh.financialAvailable
+                                ? formatApiMoney(veh.totalCost)
+                                : 'Unavailable'}
                           </div>
                         </div>
 
@@ -945,10 +1024,12 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                   <input
                     id="cust-veh-reg"
                     required
+                    maxLength={40}
+                    readOnly={Boolean(partialCreatedVehicle)}
                     value={regNumber}
                     onChange={(event) => setRegNumber(event.target.value.toUpperCase())}
                     placeholder="KL10AB1234"
-                    className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs uppercase dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                    className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs uppercase read-only:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white dark:read-only:bg-zinc-800"
                   />
                 </div>
                 <div>
@@ -958,10 +1039,12 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                   <input
                     id="cust-veh-model"
                     required
+                    maxLength={120}
+                    readOnly={Boolean(partialCreatedVehicle)}
                     value={regModel}
                     onChange={(event) => setRegModel(event.target.value)}
                     placeholder="e.g. Swift 2022"
-                    className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                    className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs read-only:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white dark:read-only:bg-zinc-800"
                   />
                 </div>
                 <div>
@@ -971,9 +1054,10 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                   <select
                     id="cust-veh-branch"
                     required
+                    disabled={Boolean(partialCreatedVehicle)}
                     value={regBranchId}
                     onChange={(event) => setRegBranchId(event.target.value)}
-                    className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                    className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
                   >
                     <option value="">Select…</option>
                     {branches.map((branch) => (
@@ -988,6 +1072,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                   <input
                     id="cust-veh-name"
                     required
+                    maxLength={160}
                     value={customerName}
                     onChange={(event) => setCustomerName(event.target.value)}
                     placeholder="Customer full name"
@@ -1000,6 +1085,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                   </label>
                   <input
                     id="cust-veh-phone"
+                    maxLength={40}
                     value={customerPhone}
                     onChange={(event) => setCustomerPhone(event.target.value)}
                     placeholder="Optional"
@@ -1007,6 +1093,13 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                   />
                 </div>
               </div>
+              {!partialCreatedVehicle && (
+                <VehicleImageUploadField
+                  value={regImageFile}
+                  onChange={(file) => setRegImageFile(file)}
+                  disabled={registerCustomerMutation.isPending}
+                />
+              )}
               {registerError && (
                 <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-2.5 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
                   {registerError}
@@ -1016,7 +1109,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                 <button
                   type="button"
                   disabled={registerCustomerMutation.isPending}
-                  onClick={() => setCustomerRegisterOpen(false)}
+                  onClick={() => { setPartialCreatedVehicle(null); setCustomerRegisterOpen(false); }}
                   className="h-9 rounded-lg border border-[#e2d8ce] px-3.5 text-xs font-bold text-gray-700 dark:border-zinc-700 dark:text-gray-300 cursor-pointer"
                 >
                   Cancel
@@ -1026,7 +1119,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                   disabled={registerCustomerMutation.isPending}
                   className="h-9 rounded-lg bg-[#18181b] px-4 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
                 >
-                  {registerCustomerMutation.isPending ? 'Saving…' : 'Save'}
+                  {registerCustomerMutation.isPending ? 'Saving…' : partialCreatedVehicle ? 'Retry creating job' : 'Save'}
                 </button>
               </div>
             </form>
@@ -1046,55 +1139,90 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
             role="dialog"
             aria-modal="true"
             aria-label="Customer vehicle details"
-            className="w-full max-w-lg rounded-2xl border border-[#eee6de] bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+            className="virms-glass-card w-full max-w-md rounded-2xl p-4 shadow-2xl"
           >
-            <div className="mb-3 flex items-start justify-between gap-2 border-b border-[#f0e7df] pb-3 dark:border-zinc-800">
-              <div>
-                <div className="text-[10px] font-extrabold uppercase tracking-widest text-[var(--theme-primary)]">Customer vehicle</div>
-                <h2 className="mt-0.5 text-base font-extrabold text-gray-950 dark:text-white">
+            <div className="mb-2.5 flex items-start justify-between gap-2 border-b border-[#efe7df]/70 pb-2 dark:border-zinc-800/70">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-[var(--theme-primary)]">
+                    {t('veh.customerVehicle')}
+                  </span>
+                  <span className="rounded-full border border-[#ebe2d8] bg-white/80 px-2 py-0.5 text-[10px] font-bold text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200">
+                    {selectedCustomerVehicle.customer_status === 'IN_SERVICE'
+                      ? t('veh.inService')
+                      : selectedCustomerVehicle.customer_status === 'COMPLETED'
+                        ? t('veh.completed')
+                        : (selectedCustomerVehicle.customer_status || selectedCustomerVehicle.status)}
+                  </span>
+                </div>
+                <h2 className="mt-0.5 truncate text-sm font-extrabold text-gray-950 dark:text-white">
                   {selectedCustomerVehicle.registration} · {selectedCustomerVehicle.model}
                 </h2>
-                <p className="mt-0.5 text-xs text-gray-500">{selectedCustomerVehicle.branch_name}</p>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">{selectedCustomerVehicle.branch_name}</p>
               </div>
               <button
                 type="button"
                 aria-label="Close customer vehicle details"
                 onClick={() => setSelectedCustomerVehicle(null)}
-                className="rounded-full p-1.5 text-gray-500 hover:bg-gray-100 dark:hover:bg-zinc-800 cursor-pointer"
+                className="rounded-full p-1 text-gray-500 hover:bg-gray-100/80 dark:hover:bg-zinc-800 cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="grid grid-cols-2 gap-3 text-xs">
-              <div>
-                <div className="text-gray-500">Customer</div>
-                <div className="font-bold text-gray-900 dark:text-white">{selectedCustomerVehicle.customer_contact || selectedCustomerVehicle.person || '—'}</div>
+            <div className="mb-2.5">
+              <VehicleImageSlot
+                imageUrl={selectedCustomerVehicle.image_url}
+                alt={`${selectedCustomerVehicle.registration} ${selectedCustomerVehicle.model}`}
+                size="card"
+                interactive={false}
+              />
+            </div>
+            <div className="grid grid-cols-3 gap-2 rounded-xl border border-[#efe7df]/70 bg-white/60 px-2.5 py-2 text-xs dark:border-zinc-800/70 dark:bg-zinc-950/40">
+              <div className="min-w-0">
+                <div className="text-[10px] text-gray-500">{t('veh.customer')}</div>
+                <div className="truncate font-bold text-gray-900 dark:text-white">{selectedCustomerVehicle.customer_contact || selectedCustomerVehicle.person || '—'}</div>
               </div>
-              <div>
-                <div className="text-gray-500">Garage jobs</div>
-                <div className="font-bold text-gray-900 dark:text-white">{selectedCustomerVehicle.customer_job_count}</div>
+              <div className="min-w-0">
+                <div className="text-[10px] text-gray-500">{t('veh.phone')}</div>
+                <div className="truncate font-bold text-gray-900 dark:text-white">{selectedCustomerVehicle.customer_phone || '—'}</div>
               </div>
-              <div>
-                <div className="text-gray-500">Status</div>
-                <div className="font-bold text-gray-900 dark:text-white">{selectedCustomerVehicle.customer_status || selectedCustomerVehicle.status}</div>
-              </div>
-              <div>
-                <div className="text-gray-500">Total cost</div>
-                <div className="font-bold text-gray-900 dark:text-white">{selectedCustomerVehicle.financial_available ? formatApiMoney(selectedCustomerVehicle.total_cost) : 'Unavailable'}</div>
-              </div>
-              <div>
-                <div className="text-gray-500">Customer charge</div>
-                <div className="font-bold text-gray-900 dark:text-white">{selectedCustomerVehicle.customer_charge_total === null ? '—' : formatApiMoney(selectedCustomerVehicle.customer_charge_total)}</div>
-              </div>
-              <div>
-                <div className="text-gray-500">Received</div>
-                <div className="font-bold text-gray-900 dark:text-white">{selectedCustomerVehicle.customer_received_total === null ? '—' : formatApiMoney(selectedCustomerVehicle.customer_received_total)}</div>
-              </div>
-              <div>
-                <div className="text-gray-500">Outstanding</div>
-                <div className="font-bold text-gray-900 dark:text-white">{selectedCustomerVehicle.customer_outstanding_total === null ? '—' : formatApiMoney(selectedCustomerVehicle.customer_outstanding_total)}</div>
+              <div className="min-w-0">
+                <div className="text-[10px] text-gray-500">{t('veh.garageJobs')}</div>
+                <div className="font-bold tabular-nums text-gray-900 dark:text-white">{selectedCustomerVehicle.customer_job_count}</div>
               </div>
             </div>
+            <div className="mt-2 grid grid-cols-2 gap-1.5 text-xs sm:grid-cols-4">
+              <div className="rounded-xl border border-[#efe7df]/70 bg-white/60 px-2.5 py-1.5 dark:border-zinc-800/70 dark:bg-zinc-950/40">
+                <div className="text-[10px] text-gray-500">{t('veh.totalCost')}</div>
+                <div className="font-bold tabular-nums text-gray-900 dark:text-white">{selectedCustomerVehicle.financial_available ? formatApiMoney(selectedCustomerVehicle.total_cost) : t('common.unavailable')}</div>
+              </div>
+              <div className="rounded-xl border border-[#efe7df]/70 bg-white/60 px-2.5 py-1.5 dark:border-zinc-800/70 dark:bg-zinc-950/40">
+                <div className="text-[10px] text-gray-500">{t('veh.customerCharge')}</div>
+                <div className="font-bold tabular-nums text-gray-900 dark:text-white">{selectedCustomerVehicle.customer_charge_total === null ? '—' : formatApiMoney(selectedCustomerVehicle.customer_charge_total)}</div>
+              </div>
+              <div className="rounded-xl border border-[#efe7df]/70 bg-white/60 px-2.5 py-1.5 dark:border-zinc-800/70 dark:bg-zinc-950/40">
+                <div className="text-[10px] text-gray-500">{t('veh.received')}</div>
+                <div className="font-bold tabular-nums text-gray-900 dark:text-white">{selectedCustomerVehicle.customer_received_total === null ? '—' : formatApiMoney(selectedCustomerVehicle.customer_received_total)}</div>
+              </div>
+              <div className="rounded-xl border border-[#efe7df]/70 bg-white/60 px-2.5 py-1.5 dark:border-zinc-800/70 dark:bg-zinc-950/40">
+                <div className="text-[10px] text-gray-500">{t('veh.outstanding')}</div>
+                <div className="font-bold tabular-nums text-[var(--theme-primary)]">{selectedCustomerVehicle.customer_outstanding_total === null ? '—' : formatApiMoney(selectedCustomerVehicle.customer_outstanding_total)}</div>
+              </div>
+            </div>
+            {onSelectRoute && (
+              <div className="mt-4 flex justify-end border-t border-[#f0e7df] pt-3 dark:border-zinc-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedCustomerVehicle(null);
+                    onSelectRoute('Garage Jobs');
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#18181b] px-4 text-xs font-bold text-white hover:opacity-90 dark:bg-white dark:text-black cursor-pointer"
+                >
+                  {t('veh.openGarageJobs')}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

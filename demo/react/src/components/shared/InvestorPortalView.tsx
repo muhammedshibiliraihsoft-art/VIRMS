@@ -1,21 +1,41 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, ArrowDownLeft, CarFront, Clock3, RefreshCw, ShieldCheck } from 'lucide-react';
-import { phase5Api } from '../../api/phase5Api';
+import {
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  CarFront,
+  Clock3,
+  LayoutDashboard,
+  PieChart,
+  RefreshCw,
+  ShieldCheck,
+  TrendingUp,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { InvestorFundActivity, InvestorPortalSnapshot, phase5Api } from '../../api/phase5Api';
 import { queryKeys } from '../../api/queryKeys';
 import { useAuth } from '../../auth/AuthContext';
+import { useLanguage } from '../../i18n/LanguageContext';
+import { VehicleImageSlot } from './VehicleImageSlot';
+import { WebPushToggle } from './WebPushToggle';
 
-type Props = { routeKey: string };
-
-const routeTitles: Record<string, string> = {
-  Dashboard: 'My Investor Overview',
-  'Investor Fund': 'My Fund Position',
-  'Stock / Investor': 'My Stock Vehicles',
-  'Investor Profit & Interim': 'Profit & Interim',
-  'Reconciliation & Settlement': 'Reconciliation & Exit',
+type Props = {
+  routeKey: string;
+  onNavigateRoute?: (routeKey: string) => void;
 };
 
-function money(value: string | null | undefined) {
+const NAV_ITEMS = [
+  { key: 'Dashboard', shortLabel: 'Overview', icon: LayoutDashboard },
+  { key: 'Stock / Investor', shortLabel: 'Vehicles', icon: CarFront },
+  { key: 'Investor Fund', shortLabel: 'Fund', icon: Wallet },
+  { key: 'Investor Profit & Interim', shortLabel: 'Profit', icon: TrendingUp },
+  { key: 'Reconciliation & Settlement', shortLabel: 'Exit', icon: ShieldCheck },
+] as const;
+
+function money(value: string | null | undefined, hidden = false) {
+  if (hidden) return '••••••';
   if (!value) return '—';
   if (!/^-?\d+\.\d{2}$/.test(value)) return '—';
   const negative = value.startsWith('-');
@@ -25,25 +45,46 @@ function money(value: string | null | undefined) {
   return `${negative ? '-' : ''}₹${grouped}.${fraction}`;
 }
 
-function date(value: string | null | undefined) {
+function moneyNum(value: string | null | undefined): number {
+  if (!value) return 0;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function formatDate(value: string | null | undefined) {
   if (!value) return '—';
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? '—' : new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium' }).format(parsed);
 }
 
-export const InvestorPortalView: React.FC<Props> = ({ routeKey }) => {
+export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute }) => {
   const { status, user, currentCompany } = useAuth();
+  const { t, trNav } = useLanguage();
   const queryClient = useQueryClient();
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [cancellationReason, setCancellationReason] = useState('');
-  const queryKey = currentCompany && user ? queryKeys.phase5.investorPortal(user.id, currentCompany.id) : ['investor-portal', 'unavailable'];
+  const [selectedVehicle, setSelectedVehicle] = useState<InvestorPortalSnapshot['vehicles'][number] | null>(null);
+  const [recentModalOpen, setRecentModalOpen] = useState(false);
+
+  const queryKey = currentCompany && user
+    ? queryKeys.phase5.investorPortal(user.id, currentCompany.id)
+    : ['investor-portal', 'unavailable'];
+
   const profileQuery = useQuery({
     queryKey,
-    queryFn: ({ signal }) => currentCompany ? phase5Api.investorPortalSelf(currentCompany.id, signal) : Promise.reject(new Error('A verified Company is required.')),
+    queryFn: ({ signal }) => currentCompany
+      ? phase5Api.investorPortalSelf(currentCompany.id, signal)
+      : Promise.reject(new Error('A verified Company is required.')),
     enabled: status === 'authenticated' && Boolean(user && currentCompany),
     retry: false,
   });
-  const showFund = routeKey === 'Investor Fund' || routeKey === 'Dashboard';
+
+  const showOverview = routeKey === 'Dashboard';
+  const showFund = routeKey === 'Investor Fund' || showOverview;
+  const showProfit = routeKey === 'Investor Profit & Interim' || showOverview;
+  const showVehicles = routeKey === 'Stock / Investor';
+  const showExit = routeKey === 'Reconciliation & Settlement';
+
   const fundHistoryQuery = useInfiniteQuery({
     queryKey: currentCompany && user
       ? queryKeys.phase5.investorFundHistory(user.id, currentCompany.id)
@@ -56,7 +97,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey }) => {
     enabled: status === 'authenticated' && Boolean(user && currentCompany && profileQuery.data) && showFund,
     retry: false,
   });
-  const showProfit = routeKey === 'Investor Profit & Interim' || routeKey === 'Dashboard';
+
   const interimHistoryQuery = useInfiniteQuery({
     queryKey: currentCompany && user
       ? queryKeys.phase5.investorInterimPaymentHistory(user.id, currentCompany.id)
@@ -69,24 +110,34 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey }) => {
     enabled: status === 'authenticated' && Boolean(user && currentCompany && profileQuery.data) && showProfit,
     retry: false,
   });
+
   const fundHistory = fundHistoryQuery.data?.pages.flatMap((page) => page.results) ?? [];
   const interimHistory = interimHistoryQuery.data?.pages.flatMap((page) => page.results) ?? [];
+
   const refresh = async () => {
     await profileQuery.refetch();
     if (showFund) await fundHistoryQuery.refetch();
     if (showProfit) await interimHistoryQuery.refetch();
   };
+
   const refreshAfterMutation = async () => {
     await queryClient.invalidateQueries({ queryKey });
     await profileQuery.refetch();
     setTermsAccepted(false);
     setCancellationReason('');
   };
+
   const exitMutation = useMutation({
-    mutationFn: () => currentCompany && user ? phase5Api.requestInvestorExit(currentCompany.id, user.id) : Promise.reject(new Error('A verified Investor session is required.')),
+    mutationFn: () => currentCompany && user
+      ? phase5Api.requestInvestorExit(currentCompany.id, user.id)
+      : Promise.reject(new Error('A verified Investor session is required.')),
     onSuccess: refreshAfterMutation,
   });
-  const activeRequest = profileQuery.data?.exit_requests.find((request) => request.status === 'REQUESTED' || request.status === 'CANCELLATION_PENDING');
+
+  const activeRequest = profileQuery.data?.exit_requests.find(
+    (request) => request.status === 'REQUESTED' || request.status === 'CANCELLATION_PENDING'
+  );
+
   const cancellationMutation = useMutation({
     mutationFn: () => currentCompany && user && activeRequest
       ? phase5Api.requestInvestorExitCancellation(currentCompany.id, user.id, activeRequest.id, cancellationReason.trim())
@@ -94,115 +145,905 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey }) => {
     onSuccess: refreshAfterMutation,
   });
 
-  const pageTitle = routeTitles[routeKey] ?? routeTitles.Dashboard;
-  if (profileQuery.isLoading) return <div className="rounded-2xl border border-gray-200 bg-white p-5 text-sm text-gray-500 dark:border-zinc-800 dark:bg-zinc-900" role="status">Loading your private Investor information…</div>;
-  if (profileQuery.isError || !profileQuery.data) return (
-    <section className="mx-auto max-w-3xl rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100" role="alert">
-      <div className="flex items-start gap-2"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><div className="min-w-0"><h1 className="font-bold">Investor information is unavailable</h1><p className="mt-1 text-xs">The server could not verify an active Investor account for this Company. Private financial details remain hidden.</p><button type="button" onClick={() => void refresh()} className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-300 px-3 text-xs font-bold dark:border-amber-800"><RefreshCw className="h-3.5 w-3.5" />Try again</button></div></div>
-    </section>
-  );
+  const pageTitles: Record<string, string> = {
+    Dashboard: t('inv.overviewTitle'),
+    'Stock / Investor': t('inv.vehiclesTitle'),
+    'Investor Fund': t('inv.fundTitle'),
+    'Investor Profit & Interim': t('inv.profitTitle'),
+    'Reconciliation & Settlement': t('inv.exitTitle'),
+  };
+  const pageTitle = pageTitles[routeKey] ?? t('inv.overviewTitle');
+
+  const aggregates = useMemo(() => {
+    const profile = profileQuery.data;
+    if (!profile) {
+      return {
+        grossProfit: 0,
+        dealProfitPaid: 0,
+        interimPaid: 0,
+        lossShare: 0,
+        utilizationPct: 0,
+        monthlyBars: [] as Array<{ key: string; label: string; total: number }>,
+      };
+    }
+    const grossProfit = profile.profit_periods.reduce((acc, p) => acc + moneyNum(p.gross_investor_profit), 0);
+    const dealProfitPaid = profile.profit_periods.reduce((acc, p) => acc + moneyNum(p.deal_profit_paid), 0);
+    const interimPaid = profile.profit_periods.reduce((acc, p) => acc + moneyNum(p.interim_paid), 0);
+    const lossShare = profile.profit_periods.reduce((acc, p) => acc + moneyNum(p.investor_loss_share), 0);
+
+    const creditTotal = moneyNum(profile.fund_position.credit_total);
+    const committedTotal = moneyNum(profile.fund_position.committed_vehicle_total);
+    const utilizationPct = creditTotal > 0 ? Math.min(100, Math.round((committedTotal / creditTotal) * 100)) : 0;
+
+    // Group last 6 months from interimHistory + vehicle_results
+    const now = new Date();
+    const months: Array<{ key: string; label: string; total: number }> = [];
+    for (let i = 5; i >= 0; i -= 1) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      const label = d.toLocaleDateString('en-US', { month: 'short' }).toUpperCase();
+      months.push({ key, label, total: 0 });
+    }
+    for (const p of interimHistory) {
+      if (p.is_reversed) continue;
+      const monthKey = (p.period_month || p.effective_at || '').slice(0, 7);
+      const target = months.find((m) => m.key === monthKey);
+      if (target) target.total += moneyNum(p.amount);
+    }
+    for (const r of profile.vehicle_results) {
+      const monthKey = (r.effective_sale_date || r.confirmed_at || '').slice(0, 7);
+      const target = months.find((m) => m.key === monthKey);
+      if (target) target.total += moneyNum(r.deal_profit_paid);
+    }
+
+    return {
+      grossProfit,
+      dealProfitPaid,
+      interimPaid,
+      lossShare,
+      utilizationPct,
+      monthlyBars: months,
+    };
+  }, [profileQuery.data, interimHistory]);
+
+  if (profileQuery.isLoading) {
+    return (
+      <div className="virms-glass-card rounded-2xl p-5 text-sm text-gray-500" role="status">
+        Loading your private Investor information…
+      </div>
+    );
+  }
+
+  if (profileQuery.isError || !profileQuery.data) {
+    return (
+      <section className="mx-auto max-w-3xl rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100" role="alert">
+        <div className="flex items-start gap-2">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <div className="min-w-0">
+            <h1 className="font-bold">Investor information is unavailable</h1>
+            <p className="mt-1 text-xs">The server could not verify an active Investor account for this Company. Private financial details remain hidden.</p>
+            <button type="button" onClick={() => void refresh()} className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-300 px-3 text-xs font-bold dark:border-amber-800 cursor-pointer">
+              <RefreshCw className="h-3.5 w-3.5" />{t('common.retry')}
+            </button>
+          </div>
+        </div>
+      </section>
+    );
+  }
 
   const profile = profileQuery.data;
   const fund = profile.fund_position;
-  const showVehicles = routeKey === 'Stock / Investor' || routeKey === 'Dashboard';
-  const showExit = routeKey === 'Reconciliation & Settlement' || routeKey === 'Dashboard';
+  const goTo = (targetRoute: string) => {
+    if (onNavigateRoute) onNavigateRoute(targetRoute);
+  };
+
+  const maxBar = Math.max(1, ...aggregates.monthlyBars.map((b) => b.total));
+  const soldCount = profile.vehicles.filter((v) => v.sale_status !== 'NOT_SOLD').length;
+  const inStockCount = profile.vehicles.length - soldCount;
+  const totalCapital = Math.max(1, moneyNum(fund.committed_vehicle_total) + moneyNum(fund.principal_return_total) + aggregates.lossShare + moneyNum(fund.use_adjustment_total));
+  const committedPct = Math.round((moneyNum(fund.committed_vehicle_total) / totalCapital) * 100);
+  const returnedPct = Math.round((moneyNum(fund.principal_return_total) / totalCapital) * 100);
 
   return (
-    <main className="mx-auto flex w-full max-w-6xl flex-col gap-3.5 pb-8" aria-label="Investor portal">
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 pb-3 dark:border-zinc-800">
-        <div><p className="text-[10px] font-bold uppercase tracking-widest text-[var(--theme-primary)]">Investor Portal · Private</p><h1 className="mt-1 text-xl font-extrabold text-gray-950 dark:text-white sm:text-2xl">{pageTitle}</h1><p className="mt-1 text-xs text-gray-500 dark:text-gray-400">{profile.name} · Only information linked to your verified account is shown.</p></div>
-        <button type="button" onClick={() => void refresh()} disabled={profileQuery.isFetching} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 text-xs font-bold disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900"><RefreshCw className={`h-3.5 w-3.5 ${profileQuery.isFetching ? 'animate-spin' : ''}`} />Refresh</button>
+    <main className="mx-auto flex w-full max-w-6xl flex-col gap-2 sm:gap-2.5 pb-20 lg:pb-6" aria-label="Investor portal">
+      {/* Ultra-Compact Single-Line Header */}
+      <header className="flex items-center justify-between gap-2 pb-1">
+        <h1 className="truncate text-base font-extrabold text-gray-950 dark:text-white sm:text-xl">
+          Hi, {profile.name}
+        </h1>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          <WebPushToggle
+            roleScope="investor"
+            companyId={currentCompany?.id}
+            authenticated={status === 'authenticated'}
+          />
+          <button
+            type="button"
+            onClick={() => void refresh()}
+            disabled={profileQuery.isFetching}
+            aria-label={t('common.refresh')}
+            className="virms-glass-pill inline-flex h-7 sm:h-8 items-center gap-1 rounded-full border border-[#e5ddd4] bg-white/80 px-2.5 text-[11px] font-bold text-gray-800 hover:bg-white disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900/80 dark:text-gray-100 cursor-pointer"
+          >
+            <RefreshCw className={`h-3 w-3 ${profileQuery.isFetching ? 'animate-spin' : ''}`} />
+            <span className="hidden sm:inline">{t('common.refresh')}</span>
+          </button>
+        </div>
       </header>
 
-      {(showFund || showProfit) && <section className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4" aria-label="Fund summary">
-        <Metric label="Fund credited" value={money(fund.credit_total)} />
-        <Metric label="Principal returned" value={money(fund.principal_return_total)} />
-        <Metric label="Committed to vehicles" value={money(fund.committed_vehicle_total)} />
-        <Metric label="Ledger available" value={money(fund.ledger_available_amount)} />
-      </section>}
+      {/* OVERVIEW BENTO DASHBOARD (NO EXIT & SETTLEMENT HERE) */}
+      {showOverview && (
+        <div className="space-y-2 sm:space-y-2.5">
+          {/* Row 1: Hero (6 cols) + Profit Card (3 cols) + Committed/Loss Card (3 cols) */}
+          <div className="grid grid-cols-1 gap-2 sm:gap-2.5 lg:grid-cols-12">
+            {/* C1: Hero Ledger Card */}
+            <section className="virms-glass-card rounded-[20px] p-3 sm:p-4 lg:col-span-6 flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
+                    <Wallet className="h-3.5 w-3.5" />
+                  </span>
+                  <span className="text-xs font-bold text-gray-700 dark:text-gray-200">{t('inv.ledgerAvailable')}</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  <span className="rounded-full border border-gray-200 bg-white/80 px-2 py-0.5 text-[9px] font-bold text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200">
+                    INR ₹
+                  </span>
+                  <span className="rounded-full bg-blue-50 px-2 py-0.5 text-[9px] font-bold text-blue-700 dark:bg-blue-950/60 dark:text-blue-300">
+                    {fund.status.replaceAll('_', ' ')}
+                  </span>
+                </div>
+              </div>
 
-      {showFund && <section className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-xs text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
-        <div className="flex items-start gap-2"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /><p><strong>{fund.status === 'MANUAL_REVIEW_REQUIRED' ? 'Manual review required.' : 'Balance shown for information.'}</strong> This ledger amount is not a confirmed withdrawal amount. Principal withdrawal eligibility will appear after the approved Phase 8 reconciliation is available.</p></div>
-      </section>}
+              <div className="my-1.5 sm:my-2.5">
+                <p className="text-2xl sm:text-3xl font-extrabold tracking-tight tabular-nums text-gray-950 dark:text-white">
+                  {money(fund.ledger_available_amount)}
+                </p>
+              </div>
 
-      {showFund && <section className="rounded-2xl border border-gray-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900 sm:p-4">
-        <SectionTitle icon={<ArrowDownLeft className="h-4 w-4" />} title="Fund activity history" count={fundHistoryQuery.data?.pages[0]?.count ?? 0} />
-        {fundHistoryQuery.isLoading ? <p className="py-3 text-xs text-gray-500" role="status">Loading your Fund history…</p> : null}
-        {fundHistoryQuery.isError && <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200" role="alert"><span>Fund history could not be loaded. Retry after checking your connection.</span><button type="button" onClick={() => void fundHistoryQuery.refetch()} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-red-300 px-3 font-bold dark:border-red-800"><RefreshCw className="h-3.5 w-3.5" />Retry</button></div>}
-        {!fundHistoryQuery.isLoading && !fundHistoryQuery.isError && fundHistory.length === 0 && <Empty>No Fund credits, returns, or Vehicle commitments are recorded.</Empty>}
-        {fundHistory.length > 0 && <ul className="mt-2 divide-y divide-gray-100 dark:divide-zinc-800">{fundHistory.map((entry) => <li key={`${entry.activity_type}:${entry.id}`} className="grid gap-1 py-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-          <div className="min-w-0"><p className="text-xs font-bold">{activityLabel(entry.activity_type)}{entry.vehicle_registration ? ` · ${entry.vehicle_registration}` : ''}</p><p className="mt-0.5 text-[10px] text-gray-500">{date(entry.effective_at)} · Branch: {entry.branch_name}</p></div>
-          <strong className="text-xs tabular-nums sm:text-right">{money(entry.amount)}</strong>
-        </li>)}</ul>}
-        {fundHistoryQuery.hasNextPage && <button type="button" onClick={() => void fundHistoryQuery.fetchNextPage()} disabled={fundHistoryQuery.isFetchingNextPage} className="mt-2 inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-200 px-3 text-xs font-bold disabled:opacity-50 dark:border-zinc-700">
-          {fundHistoryQuery.isFetchingNextPage ? 'Loading…' : 'Load more'}
-        </button>}
-      </section>}
+              <p className="text-[11px] text-gray-600 dark:text-gray-300 mb-2">
+                {t('inv.fundCredited')}: <strong className="tabular-nums text-gray-950 dark:text-white">{money(fund.credit_total)}</strong>
+              </p>
 
-      {showVehicles && <section className="rounded-2xl border border-gray-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900 sm:p-4">
-        <SectionTitle icon={<CarFront className="h-4 w-4" />} title="My Stock Vehicles" count={profile.vehicles.length} />
-        {profile.vehicles.length === 0 ? <Empty>No Investor-funded Vehicles are linked to your profile.</Empty> : <div className="mt-2 divide-y divide-gray-100 dark:divide-zinc-800">{profile.vehicles.map((vehicle) => <article key={vehicle.vehicle_id} className="grid gap-2 py-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
-          <div className="min-w-0"><h2 className="truncate text-sm font-bold">{vehicle.registration} · {vehicle.model}</h2><p className="mt-0.5 text-[11px] text-gray-500">Branch: {vehicle.branch_name} · Sale/collection status: {vehicle.sale_status.replaceAll('_', ' ').toLowerCase()}</p></div>
-          <div className="text-left sm:text-right"><p className="text-[10px] font-bold uppercase text-gray-400">Result status</p><p className="mt-0.5 text-xs font-bold">{vehicle.confirmed_result_status.replaceAll('_', ' ').toLowerCase()}</p>{vehicle.confirmed_result && <><p className="text-xs">Investor share {money(vehicle.confirmed_result.investor_share_amount)}</p><p className="text-xs text-gray-500">Deal Profit paid {money(vehicle.confirmed_result.deal_profit_paid)}</p></>}</div>
-        </article>)}</div>}
-      </section>}
+              <div className="flex flex-wrap gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => goTo('Stock / Investor')}
+                  className="rounded-full bg-blue-600 hover:bg-blue-700 px-3 py-1.5 text-[11px] font-bold text-white shadow-xs transition cursor-pointer"
+                >
+                  {t('inv.activeVehicles')} ({profile.vehicles.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => goTo('Investor Profit & Interim')}
+                  className="rounded-full bg-[#18181b] hover:bg-black px-3 py-1.5 text-[11px] font-bold text-white dark:bg-white dark:text-black cursor-pointer"
+                >
+                  {t('inv.profitTitle')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => goTo('Investor Fund')}
+                  className="rounded-full border border-gray-200 bg-white/80 hover:bg-white px-3 py-1.5 text-[11px] font-bold text-gray-800 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200 cursor-pointer"
+                >
+                  {t('inv.fundTitle')}
+                </button>
+              </div>
+            </section>
 
-      {showProfit && <section className="rounded-2xl border border-gray-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900 sm:p-4">
-        <SectionTitle icon={<ArrowDownLeft className="h-4 w-4" />} title="Profit and Interim" count={profile.vehicle_results.length} />
-        <div className="mt-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[11px] text-blue-950 dark:border-blue-900 dark:bg-blue-950/30 dark:text-blue-100">Vehicle results are grouped by Sale date using your Investor-specific calendar{profile.profit_calendar.duration_months ? ` (${profile.profit_calendar.duration_months} months)` : ''}. Gross Profit, Deal Profit paid, Interim paid, Loss, and applied Loss offset are separate recorded/calculation figures. An Accountant-confirmed snapshot records a reviewed calculation only; it does not establish a payable balance, authorize payment, or close settlement.</div>
-        <div className="mt-3 rounded-xl border border-gray-100 p-3 dark:border-zinc-800">
-          <p className="text-[10px] font-bold uppercase text-gray-400">Profit periods · {profile.profit_period_status.replaceAll('_', ' ').toLowerCase()}</p>
-          <p className="mt-1 text-[10px] text-gray-500">{profile.profit_calendar.start_date ? `Starts ${date(profile.profit_calendar.start_date)} · ${profile.profit_calendar.duration_months} months` : 'Calendar starts after the first Fund credit is recorded.'}</p>
-          {profile.profit_periods.length ? <ul className="mt-1 divide-y divide-gray-100 dark:divide-zinc-800">{profile.profit_periods.map((period) => <li key={period.period_start} className="grid gap-1 py-2"><div className="flex flex-wrap items-center justify-between gap-1"><span className="text-xs font-semibold">{date(period.period_start)} – {date(period.period_end)} · {period.result_count} Vehicle results</span><span className="text-[10px] font-bold uppercase text-gray-500">{period.reconciliation_status.replaceAll('_', ' ').toLowerCase()}</span></div><span className="text-[11px] tabular-nums">Gross profit {money(period.gross_investor_profit)} · Deal paid {money(period.deal_profit_paid)} · Interim paid {money(period.interim_paid)} · Loss {money(period.investor_loss_share)} · Offset {money(period.loss_offset_applied)}</span>{period.confirmed_snapshot && <div className="rounded-lg bg-gray-50 px-2.5 py-2 text-[11px] dark:bg-zinc-950"><p className="font-semibold">Last Accountant-confirmed calculation: {money(period.confirmed_snapshot.net_position)} · version {period.confirmed_snapshot.version} · {date(period.confirmed_snapshot.confirmed_at)}</p>{period.reconciliation_status === 'RESTATEMENT_REQUIRED' && period.confirmed_snapshot.pending_restatement_adjustment !== null && <p className="mt-1 text-amber-800 dark:text-amber-200">Source records changed. Difference awaiting review: {money(period.confirmed_snapshot.pending_restatement_adjustment)}. This is not a payment or deduction.</p>}<p className="mt-1 text-[10px] text-gray-500">This signed calculation is not a payable or settlement.</p></div>}{!period.confirmed_snapshot && <p className="text-[10px] text-gray-500">Calculation is not yet Accountant-confirmed.</p>}</li>)}</ul> : <Empty>No period calculation is available yet.</Empty>}
-          {profile.unassigned_result_count > 0 && <p className="mt-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300">{profile.unassigned_result_count} result(s) need Accountant review and are not included.</p>}
+            {/* Phone first-fold 2-col pair / Desktop 3+3 cols */}
+            <div className="grid grid-cols-2 gap-2 sm:gap-2.5 lg:col-span-6">
+              {/* C2: Green Profit Card */}
+              <section className="virms-glass-card rounded-[20px] p-3 sm:p-4 flex flex-col justify-between">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-emerald-500 text-white">
+                    <TrendingUp className="h-3 w-3" />
+                  </span>
+                  <span className="truncate text-[11px] sm:text-xs font-bold text-gray-800 dark:text-gray-100">{t('inv.grossProfit')}</span>
+                </div>
+                <div className="my-1.5 sm:my-2.5">
+                  <p className="text-lg sm:text-2xl font-extrabold tabular-nums text-gray-950 dark:text-white">
+                    {money(aggregates.grossProfit.toFixed(2))}
+                  </p>
+                  <span className="mt-0.5 inline-block rounded-full bg-emerald-100 px-2 py-0.5 text-[9px] font-bold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
+                    {profile.profit_periods.length} Periods
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 border-t border-gray-200/70 pt-2 text-[10px] dark:border-zinc-800/70">
+                  <div className="min-w-0">
+                    <div className="truncate text-[9px] text-gray-500">{t('inv.dealProfitPaid')}</div>
+                    <div className="font-bold tabular-nums text-gray-900 dark:text-white">{money(aggregates.dealProfitPaid.toFixed(2))}</div>
+                  </div>
+                  <div className="min-w-0">
+                    <div className="truncate text-[9px] text-gray-500">{t('inv.interimPaid')}</div>
+                    <div className="font-bold tabular-nums text-gray-900 dark:text-white">{money(aggregates.interimPaid.toFixed(2))}</div>
+                  </div>
+                </div>
+              </section>
+
+              {/* C3: Committed & Loss Card */}
+              <section className="virms-glass-card rounded-[20px] p-3 sm:p-4 flex flex-col justify-between">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-red-500 text-white">
+                    <PieChart className="h-3 w-3" />
+                  </span>
+                  <span className="truncate text-[11px] sm:text-xs font-bold text-gray-800 dark:text-gray-100">{t('inv.committedVehicles')}</span>
+                </div>
+                <div className="my-1.5 sm:my-2.5">
+                  <p className="text-lg sm:text-2xl font-extrabold tabular-nums text-gray-950 dark:text-white">
+                    {money(fund.committed_vehicle_total)}
+                  </p>
+                  <span className="mt-0.5 inline-block rounded-full bg-red-50 px-2 py-0.5 text-[9px] font-bold text-red-600 dark:bg-red-950/60 dark:text-red-300">
+                    {profile.vehicles.length} Vehicles
+                  </span>
+                </div>
+                <div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-gray-100 dark:bg-zinc-800 flex">
+                    <div className="h-full bg-blue-600" style={{ width: `${committedPct}%` }} />
+                    <div className="h-full bg-lime-400" style={{ width: `${returnedPct}%` }} />
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap gap-2 text-[9px] text-gray-500">
+                    <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-blue-600" />Active</span>
+                    <span className="flex items-center gap-1"><span className="h-1.5 w-1.5 rounded-full bg-lime-500" />Returned</span>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          {/* Mobile Compact Quick Row (Vehicles + Returned + Interim) visible in first screen */}
+          <div className="grid grid-cols-3 gap-2 lg:hidden">
+            <button
+              type="button"
+              onClick={() => goTo('Stock / Investor')}
+              className="virms-glass-card rounded-2xl p-2.5 text-left cursor-pointer"
+            >
+              <div className="text-[9px] font-bold text-gray-500 truncate">{t('inv.activeVehicles')}</div>
+              <div className="mt-0.5 text-sm font-extrabold tabular-nums text-gray-950 dark:text-white">{profile.vehicles.length}</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => goTo('Investor Fund')}
+              className="virms-glass-card rounded-2xl p-2.5 text-left cursor-pointer"
+            >
+              <div className="text-[9px] font-bold text-gray-500 truncate">{t('inv.principalReturned')}</div>
+              <div className="mt-0.5 text-xs font-extrabold tabular-nums text-gray-950 dark:text-white truncate">{money(fund.principal_return_total)}</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => goTo('Investor Profit & Interim')}
+              className="virms-glass-card rounded-2xl p-2.5 text-left cursor-pointer"
+            >
+              <div className="text-[9px] font-bold text-gray-500 truncate">{t('inv.monthlyInterim')}</div>
+              <div className="mt-0.5 text-xs font-extrabold tabular-nums text-gray-950 dark:text-white truncate">{money(profile.interim.monthly_amount)}</div>
+            </button>
+          </div>
+
+          {/* Row 2: Dark Gauge (4 cols) + 6-Month Chart (5 cols) + Right Column (3 cols) */}
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-12">
+            {/* C4: Dark Gauge Card */}
+            <section className="rounded-[24px] bg-[#18181b] p-4 sm:p-5 text-white shadow-lg lg:col-span-4 flex flex-col justify-between border border-white/10">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-zinc-200">{t('inv.capitalUtilization')}</span>
+                <span className="rounded-full bg-zinc-800 px-2.5 py-0.5 text-[10px] font-bold text-zinc-300">
+                  {aggregates.utilizationPct}%
+                </span>
+              </div>
+
+              {/* Semi-circular SVG Gauge (Reference Cobalt Blue) */}
+              <div className="my-3 flex flex-col items-center">
+                <svg viewBox="0 0 180 100" className="w-44 h-24 overflow-visible" aria-hidden="true">
+                  <path
+                    d="M 15 90 A 75 75 0 0 1 165 90"
+                    fill="none"
+                    stroke="rgba(255,255,255,0.12)"
+                    strokeWidth="12"
+                    strokeLinecap="round"
+                  />
+                  <path
+                    d="M 15 90 A 75 75 0 0 1 165 90"
+                    fill="none"
+                    stroke="#2563EB"
+                    strokeWidth="12"
+                    strokeLinecap="round"
+                    strokeDasharray="235.6"
+                    strokeDashoffset={235.6 - (235.6 * aggregates.utilizationPct) / 100}
+                  />
+                </svg>
+                <div className="-mt-10 text-center">
+                  <div className="text-lg font-extrabold tabular-nums">{money(fund.committed_vehicle_total)}</div>
+                  <div className="text-[10px] text-zinc-400">/ {money(fund.credit_total)}</div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl bg-zinc-900/90 border border-zinc-800 p-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-zinc-400">{t('inv.monthlyInterim')}</span>
+                  <strong className="tabular-nums text-white">{money(profile.interim.monthly_amount)}</strong>
+                </div>
+                <div className="mt-1.5 flex items-center justify-between text-[10px] text-zinc-400">
+                  <span>{profile.interim.payout_status.replaceAll('_', ' ')}</span>
+                  {profile.interim.due_total && Number(profile.interim.due_total) > 0 && (
+                    <span className="font-bold text-lime-400">Due {money(profile.interim.due_total)}</span>
+                  )}
+                </div>
+              </div>
+            </section>
+
+            {/* C5: 6-Month Payout Bar Chart (Reference Blue) */}
+            <section className="virms-glass-card rounded-[24px] p-4 sm:p-5 lg:col-span-5 flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <h2 className="text-xs font-extrabold text-gray-900 dark:text-white">{t('inv.payoutOverview')}</h2>
+                <span className="rounded-full border border-gray-200 bg-white/80 px-2.5 py-0.5 text-[10px] font-bold text-gray-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-300">
+                  6M
+                </span>
+              </div>
+              <div className="flex h-40 items-end justify-between gap-2 pt-4">
+                {aggregates.monthlyBars.map((bar) => {
+                  const pct = Math.max(10, Math.round((bar.total / maxBar) * 100));
+                  const hasValue = bar.total > 0;
+                  return (
+                    <div key={bar.key} className="flex flex-1 flex-col items-center gap-1.5 h-full justify-end">
+                      <div className="w-full max-w-[38px] flex-1 flex items-end">
+                        <div
+                          title={`${bar.label}: ${money(bar.total.toFixed(2))}`}
+                          className={`w-full rounded-t-xl transition-all ${
+                            hasValue
+                              ? 'bg-blue-600 shadow-xs'
+                              : 'bg-gray-200/70 dark:bg-zinc-800/80'
+                          }`}
+                          style={{ height: `${hasValue ? pct : 18}%` }}
+                        />
+                      </div>
+                      <span className="text-[10px] font-bold text-gray-500 dark:text-gray-400">{bar.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* C6 Banner (Profit Calendar & Interim — NO Exit!) + C7 & C8 Mini Cards */}
+            <div className="flex flex-col gap-3 md:col-span-2 lg:col-span-3">
+              <section className="virms-glass-card rounded-[24px] p-4 flex flex-col justify-between">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="rounded-full bg-blue-600 px-2.5 py-0.5 text-[10px] font-bold text-white">
+                    {profile.profit_calendar.duration_months ? `${profile.profit_calendar.duration_months}M Calendar` : 'Calendar'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => goTo('Investor Profit & Interim')}
+                    aria-label={t('inv.profitTitle')}
+                    className="flex h-7 w-7 items-center justify-center rounded-full bg-[#18181b] text-white dark:bg-white dark:text-black cursor-pointer"
+                  >
+                    <ArrowUpRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+                <p className="mt-2.5 text-sm font-extrabold text-gray-950 dark:text-white">{t('inv.profitCalendar')}</p>
+                <p className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                  {profile.unassigned_result_count > 0
+                    ? `${profile.unassigned_result_count} result(s) awaiting review`
+                    : profile.profit_period_status.replaceAll('_', ' ').toLowerCase()}
+                </p>
+              </section>
+
+              <div className="grid grid-cols-2 gap-3 flex-1">
+                <button
+                  type="button"
+                  onClick={() => goTo('Stock / Investor')}
+                  className="virms-glass-card rounded-[22px] p-3.5 text-left flex flex-col justify-between hover:border-blue-300 transition cursor-pointer"
+                >
+                  <span className="text-[10px] font-bold text-gray-500">{t('inv.activeVehicles')}</span>
+                  <div className="mt-2 flex items-baseline justify-between">
+                    <span className="text-2xl font-extrabold text-gray-950 dark:text-white tabular-nums">{profile.vehicles.length}</span>
+                    <span className="text-[10px] font-bold text-emerald-600">{soldCount} / {inStockCount}</span>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => goTo('Investor Fund')}
+                  className="virms-glass-card rounded-[22px] p-3.5 text-left flex flex-col justify-between hover:border-blue-300 transition cursor-pointer"
+                >
+                  <span className="text-[10px] font-bold text-gray-500">{t('inv.principalReturned')}</span>
+                  <div className="mt-2 flex items-baseline justify-between gap-1">
+                    <span className="truncate text-sm font-extrabold text-gray-950 dark:text-white tabular-nums">{money(fund.principal_return_total)}</span>
+                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+                  </div>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Row 3: Compact Recent Activity Trigger (No-Scroll Overview) */}
+          <section className="virms-glass-card rounded-[22px] p-4 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <span className="flex h-8 w-8 items-center justify-center rounded-full bg-blue-50 text-blue-600 dark:bg-blue-950/60 dark:text-blue-400">
+                <Clock3 className="h-4 w-4" />
+              </span>
+              <div>
+                <h2 className="text-sm font-bold text-gray-950 dark:text-white">{t('inv.recentActivity')}</h2>
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                  {fundHistoryQuery.data?.pages[0]?.count ?? 0} Fund entries · {interimHistoryQuery.data?.pages[0]?.count ?? 0} Interim entries
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setRecentModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[#18181b] px-4 py-2 text-xs font-bold text-white dark:bg-white dark:text-black cursor-pointer"
+            >
+              <span>{t('dash.viewRecent40')}</span>
+              <ArrowUpRight className="h-3.5 w-3.5" />
+            </button>
+          </section>
         </div>
-        <div className="mt-3 grid gap-2 sm:grid-cols-[1fr_2fr]">
-          <div className="rounded-xl bg-gray-50 p-3 dark:bg-zinc-950"><p className="text-[10px] font-bold uppercase text-gray-400">Monthly Interim</p><p className="mt-1 text-base font-extrabold">{money(profile.interim.monthly_amount)}</p><p className="mt-1 text-[10px] text-gray-500">{profile.interim.status === 'CONFIGURED' ? `Effective ${date(profile.interim.effective_date)}` : 'No current configuration'}</p><p className="mt-1 text-[10px] text-gray-500">Payout: not reconciled</p></div>
-          <div className="rounded-xl border border-gray-100 p-3 dark:border-zinc-800"><p className="text-[10px] font-bold uppercase text-gray-400">Confirmed Vehicle results</p>{profile.vehicle_results.length ? <ul className="mt-1 divide-y divide-gray-100 dark:divide-zinc-800">{profile.vehicle_results.map((result) => <li key={result.vehicle_id} className="flex flex-wrap justify-between gap-1 py-2 text-xs"><span>{date(result.effective_sale_date)} · {result.result_kind.toLowerCase()} · {result.status.toLowerCase().replaceAll('_', ' ')}</span><strong>Investor share {money(result.investor_share_amount)} · offset {money(result.loss_offset_applied)} · paid {money(result.deal_profit_paid)}</strong></li>)}</ul> : <Empty>No confirmed Vehicle result is available.</Empty>}</div>
-        </div>
-        <div className="mt-3 rounded-xl border border-gray-100 p-3 dark:border-zinc-800">
-          <SectionTitle icon={<ArrowDownLeft className="h-4 w-4" />} title="Interim payment history" count={interimHistoryQuery.data?.pages[0]?.count ?? 0} />
-          {interimHistoryQuery.isLoading && <p className="py-3 text-xs text-gray-500" role="status">Loading your Interim payment history…</p>}
-          {interimHistoryQuery.isError && <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200" role="alert"><span>Interim payment history could not be loaded. Retry after checking your connection.</span><button type="button" onClick={() => void interimHistoryQuery.refetch()} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-red-300 px-3 font-bold dark:border-red-800"><RefreshCw className="h-3.5 w-3.5" />Retry</button></div>}
-          {!interimHistoryQuery.isLoading && !interimHistoryQuery.isError && interimHistory.length === 0 && <Empty>No Monthly Interim payments are recorded.</Empty>}
-          {interimHistory.length > 0 && <ul className="mt-2 divide-y divide-gray-100 dark:divide-zinc-800">{interimHistory.map((payment) => <li key={payment.id} className="grid gap-1 py-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"><div><p className="text-xs font-bold">Interim payment · {date(payment.period_month)}</p><p className="mt-0.5 text-[10px] text-gray-500">Paid {date(payment.effective_at)}</p></div><strong className="text-xs tabular-nums sm:text-right">{money(payment.amount)}</strong></li>)}</ul>}
-          {interimHistoryQuery.hasNextPage && <button type="button" onClick={() => void interimHistoryQuery.fetchNextPage()} disabled={interimHistoryQuery.isFetchingNextPage} className="mt-2 inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-200 px-3 text-xs font-bold disabled:opacity-50 dark:border-zinc-700">{interimHistoryQuery.isFetchingNextPage ? 'Loading…' : 'Load more'}</button>}
-        </div>
-      </section>}
+      )}
 
-      {showExit && <section className="rounded-2xl border border-gray-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900 sm:p-4">
-        <SectionTitle icon={<Clock3 className="h-4 w-4" />} title="Exit request and settlement" count={profile.exit_requests.length} />
-        <p className="mt-2 text-[11px] text-gray-600 dark:text-gray-300">The normal Exit notice is three months. An Accountant may extend the deadline. A notice ending does not automatically settle the account or release committed Fund.</p>
-        <p className="mt-1 text-[11px] text-gray-600 dark:text-gray-300">After an Exit request, new Fund credits and new Vehicle purchases using this Fund are blocked. Previously funded work may continue. Cancellation requires Company Accountant approval.</p>
-        <p className="mt-1 text-[11px] text-gray-600 dark:text-gray-300">Submitting a request does not withdraw Fund or pay Profit; Company Accountant review and final settlement are separate.</p>
-        {profile.exit_requests.length > 0 && <ul className="mt-2 divide-y divide-gray-100 dark:divide-zinc-800">{profile.exit_requests.map((request) => <li key={request.id} className="flex flex-wrap items-center justify-between gap-2 py-2"><div><span className="text-xs font-bold">{request.status.replaceAll('_', ' ')} · requested {date(request.requested_at)}</span>{request.notice_deadline && <p className="mt-1 text-[11px] text-gray-600 dark:text-gray-300">Notice deadline: {date(request.notice_deadline)}{(request.notice_extensions?.length ?? 0) > 0 ? ' · extended by Company Accountant' : ''}</p>}</div><span className="text-[10px] text-gray-500">Terms {request.terms_version} accepted {date(request.terms_accepted_at)}</span></li>)}</ul>}
-        {!activeRequest && <div className="mt-3 rounded-xl bg-gray-50 p-3 dark:bg-zinc-950"><label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={termsAccepted} onChange={(event) => setTermsAccepted(event.target.checked)} className="mt-0.5 h-4 w-4 rounded border-gray-300" /><span>I have read and accept the Exit request terms. I understand this is a request only and does not itself settle or pay any amount.</span></label><button type="button" disabled={!termsAccepted || exitMutation.isPending} onClick={() => exitMutation.mutate()} className="mt-2 inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black"><ShieldCheck className="h-3.5 w-3.5" />{exitMutation.isPending ? 'Submitting…' : 'Submit Exit request'}</button></div>}
-        {activeRequest?.status === 'REQUESTED' && <div className="mt-3 flex flex-col gap-2 rounded-xl bg-gray-50 p-3 dark:bg-zinc-950 sm:flex-row sm:items-end"><label className="min-w-0 flex-1 text-[10px] font-bold text-gray-600 dark:text-gray-300">Reason for requesting cancellation <span className="font-normal">(optional)</span><input value={cancellationReason} onChange={(event) => setCancellationReason(event.target.value)} maxLength={500} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900" /></label><button type="button" disabled={cancellationMutation.isPending} onClick={() => cancellationMutation.mutate()} className="h-9 shrink-0 rounded-lg border border-gray-300 px-3 text-xs font-bold disabled:opacity-50 dark:border-zinc-700">{cancellationMutation.isPending ? 'Sending…' : 'Request cancellation'}</button></div>}
-        {activeRequest?.status === 'CANCELLATION_PENDING' && <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">Cancellation request is pending Company-level Accountant review.</p>}
-        {(exitMutation.error || cancellationMutation.error) && <p role="alert" className="mt-2 text-xs text-red-700 dark:text-red-300">{(exitMutation.error || cancellationMutation.error) instanceof Error ? (exitMutation.error || cancellationMutation.error as Error).message : 'The request failed. Refresh before retrying.'}</p>}
-      </section>}
+      {/* MY STOCK VEHICLES — PURE IMAGE GALLERY + BOTTOM GRADIENT POPUP */}
+      {showVehicles && (
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-xs text-gray-500 dark:text-gray-400">{t('inv.galleryHint')}</p>
+            <span className="rounded-full virms-glass-card px-3 py-1 text-xs font-bold text-gray-800 dark:text-gray-200">
+              {profile.vehicles.length} {t('inv.activeVehicles')}
+            </span>
+          </div>
+
+          {profile.vehicles.length === 0 ? (
+            <div className="virms-glass-card rounded-2xl p-6 text-center text-xs text-gray-500">
+              No Investor-funded Vehicles are linked to your profile.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+              {profile.vehicles.map((vehicle) => (
+                <button
+                  key={vehicle.vehicle_id}
+                  type="button"
+                  onClick={() => setSelectedVehicle(vehicle)}
+                  aria-label={`${vehicle.registration} · ${vehicle.model}`}
+                  className="group relative overflow-hidden rounded-2xl virms-glass-card p-1.5 text-left transition hover:scale-[1.01] hover:shadow-lg cursor-pointer"
+                >
+                  <VehicleImageSlot
+                    imageUrl={vehicle.image_url}
+                    alt={`${vehicle.registration} · ${vehicle.model}`}
+                    size="card"
+                    className="!rounded-xl"
+                  />
+                  <span className="sr-only">{vehicle.registration} · {vehicle.model}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* INVESTOR FUND PAGE */}
+      {routeKey === 'Investor Fund' && (
+        <>
+          <section className="grid grid-cols-2 gap-2 lg:grid-cols-5" aria-label="Fund summary">
+            <Metric label="Fund credited" value={money(fund.credit_total)} />
+            <Metric label="Principal returned" value={money(fund.principal_return_total)} />
+            <Metric label="Committed to vehicles" value={money(fund.committed_vehicle_total)} />
+            <Metric label="Usage adjustments" value={money(fund.use_adjustment_total)} />
+            <Metric label="Ledger available" value={money(fund.ledger_available_amount)} />
+          </section>
+
+          {fund.status === 'MANUAL_REVIEW_REQUIRED' && (
+            <section className="rounded-xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-4 w-4 shrink-0" />
+                <strong>Manual review required.</strong>
+              </div>
+            </section>
+          )}
+
+          <section className="virms-glass-card rounded-2xl p-3 sm:p-4">
+            <SectionTitle icon={<ArrowDownLeft className="h-4 w-4" />} title="Fund activity history" count={fundHistoryQuery.data?.pages[0]?.count ?? 0} />
+            {fundHistoryQuery.isLoading ? <p className="py-3 text-xs text-gray-500" role="status">Loading your Fund history…</p> : null}
+            {fundHistoryQuery.isError && (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200" role="alert">
+                <span>Fund history could not be loaded. Retry after checking your connection.</span>
+                <button type="button" onClick={() => void fundHistoryQuery.refetch()} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-red-300 px-3 font-bold dark:border-red-800"><RefreshCw className="h-3.5 w-3.5" />Retry</button>
+              </div>
+            )}
+            {!fundHistoryQuery.isLoading && !fundHistoryQuery.isError && fundHistory.length === 0 && <Empty>No Fund credits, returns, or Vehicle commitments are recorded.</Empty>}
+            {fundHistory.length > 0 && (
+              <ul className="mt-2 divide-y divide-gray-100 dark:divide-zinc-800">
+                {fundHistory.map((entry) => (
+                  <li key={`${entry.activity_type}:${entry.id}`} className="grid gap-1 py-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold">{activityLabel(entry.activity_type)}{entry.vehicle_registration ? ` · ${entry.vehicle_registration}` : ''}</p>
+                      <p className="mt-0.5 text-[10px] text-gray-500">{formatDate(entry.effective_at)} · Branch: {entry.branch_name}</p>
+                    </div>
+                    <strong className="text-xs tabular-nums sm:text-right">{money(entry.amount)}</strong>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {fundHistoryQuery.hasNextPage && (
+              <button type="button" onClick={() => void fundHistoryQuery.fetchNextPage()} disabled={fundHistoryQuery.isFetchingNextPage} className="mt-2 inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-200 px-3 text-xs font-bold disabled:opacity-50 dark:border-zinc-700">
+                {fundHistoryQuery.isFetchingNextPage ? 'Loading…' : 'Load more'}
+              </button>
+            )}
+          </section>
+        </>
+      )}
+
+      {/* PROFIT & INTERIM PAGE */}
+      {routeKey === 'Investor Profit & Interim' && (
+        <section className="virms-glass-card rounded-2xl p-3 sm:p-4 space-y-3">
+          <SectionTitle icon={<ArrowDownLeft className="h-4 w-4" />} title="Profit and Interim" count={profile.vehicle_results.length} />
+          <div className="rounded-xl border border-blue-200 bg-blue-50/90 px-3 py-2 text-[11px] text-blue-950 dark:border-blue-900 dark:bg-blue-950/30 dark:text-blue-100">
+            Vehicle results are grouped by Sale date using your Investor-specific calendar{profile.profit_calendar.duration_months ? ` (${profile.profit_calendar.duration_months} months)` : ''}. Gross Profit, Deal Profit paid, Interim paid, Loss, and applied Loss offset are separate recorded/calculation figures. An Accountant-confirmed snapshot records a reviewed calculation only; it does not establish a payable balance, authorize payment, or close settlement.
+          </div>
+          <div className="rounded-xl border border-[#efe7df]/80 p-3 dark:border-zinc-800">
+            <p className="text-[10px] font-bold uppercase text-gray-400">Profit periods · {profile.profit_period_status.replaceAll('_', ' ').toLowerCase()}</p>
+            <p className="mt-1 text-[10px] text-gray-500">{profile.profit_calendar.start_date ? `Starts ${formatDate(profile.profit_calendar.start_date)} · ${profile.profit_calendar.duration_months} months` : 'Calendar starts after the first Fund credit is recorded.'}</p>
+            {profile.profit_periods.length ? (
+              <ul className="mt-1 divide-y divide-gray-100 dark:divide-zinc-800">
+                {profile.profit_periods.map((period) => (
+                  <li key={period.period_start} className="grid gap-1 py-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1">
+                      <span className="text-xs font-semibold">{formatDate(period.period_start)} – {formatDate(period.period_end)} · {period.result_count} Vehicle results</span>
+                      <span className="text-[10px] font-bold uppercase text-gray-500">{period.reconciliation_status.replaceAll('_', ' ').toLowerCase()} · {period.paid_status.replaceAll('_', ' ').toLowerCase()}</span>
+                    </div>
+                    <span className="text-[11px] tabular-nums">Gross profit {money(period.gross_investor_profit)} · Deal paid {money(period.deal_profit_paid)} · Interim paid {money(period.interim_paid)} · Loss {money(period.investor_loss_share)} · Offset {money(period.loss_offset_applied)}</span>
+                    {period.confirmed_snapshot && (
+                      <div className="rounded-lg bg-gray-50 px-2.5 py-2 text-[11px] dark:bg-zinc-950">
+                        <p className="font-semibold">Last Accountant-confirmed calculation: {money(period.confirmed_snapshot.net_position)} · version {period.confirmed_snapshot.version} · {formatDate(period.confirmed_snapshot.confirmed_at)}</p>
+                        {period.confirmed_position && <p className="mt-1 text-[11px] font-medium">Confirmed position: {period.confirmed_position.kind.toLowerCase()} {money(period.confirmed_position.amount)} · Repaid/recovered {money(period.confirmed_position.recovery_received)} · Exit paid {money(period.confirmed_position.profit_paid)} · Future profit applied {money(period.confirmed_position.future_profit_applied)}</p>}
+                        {period.reconciliation_status === 'RESTATEMENT_REQUIRED' && period.confirmed_snapshot.pending_restatement_adjustment !== null && <p className="mt-1 text-amber-800 dark:text-amber-200">Source records changed. Difference awaiting review: {money(period.confirmed_snapshot.pending_restatement_adjustment)}. This is not a payment or deduction.</p>}
+                        <p className="mt-1 text-[10px] text-gray-500">{period.confirmed_snapshot.notice ? `${period.confirmed_snapshot.notice} ` : ''}This signed calculation is not a payable or settlement.</p>
+                      </div>
+                    )}
+                    {!period.confirmed_snapshot && <p className="text-[10px] text-gray-500">Calculation is not yet Accountant-confirmed.</p>}
+                  </li>
+                ))}
+              </ul>
+            ) : <Empty>No period calculation is available yet.</Empty>}
+            {profile.unassigned_result_count > 0 && <p className="mt-1 text-[11px] font-semibold text-amber-700 dark:text-amber-300">{profile.unassigned_result_count} result(s) need Accountant review and are not included.</p>}
+          </div>
+
+          <div className="grid gap-2.5 sm:grid-cols-[1fr_2fr]">
+            <div className="rounded-xl bg-gray-50 p-3 dark:bg-zinc-950">
+              <p className="text-[10px] font-bold uppercase text-gray-400">Monthly Interim</p>
+              <p className="mt-1 text-base font-extrabold">{money(profile.interim.monthly_amount)}</p>
+              <p className="mt-1 text-[10px] text-gray-500">{profile.interim.status === 'CONFIGURED' ? `Effective ${formatDate(profile.interim.effective_date)}` : 'No current configuration'}</p>
+              <p className="mt-1 text-[10px] text-gray-500">
+                Payout: {profile.interim.payout_status.toLowerCase().replaceAll('_', ' ')}
+                {profile.interim.due_total && Number(profile.interim.due_total) > 0 ? ` · Due ${money(profile.interim.due_total)}` : ''}
+              </p>
+              {profile.interim.due_items && profile.interim.due_items.length > 0 && (
+                <ul className="mt-2 space-y-1 border-t border-gray-200 pt-1.5 text-[10px] dark:border-zinc-800">
+                  {profile.interim.due_items.map((item) => (
+                    <li key={item.period_month} className="flex justify-between gap-2 tabular-nums">
+                      <span>{item.period_label}</span>
+                      <span>Due {money(item.remaining_amount)}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div className="rounded-xl border border-[#efe7df]/80 p-3 dark:border-zinc-800">
+              <p className="text-[10px] font-bold uppercase text-gray-400">Confirmed Vehicle results</p>
+              {profile.vehicle_results.length ? (
+                <ul className="mt-1 divide-y divide-gray-100 dark:divide-zinc-800">
+                  {profile.vehicle_results.map((result) => (
+                    <li key={result.vehicle_id} className="flex flex-wrap justify-between gap-1 py-2 text-xs">
+                      <span>{formatDate(result.effective_sale_date)} · {result.result_kind.toLowerCase()} · {result.status.toLowerCase().replaceAll('_', ' ')}</span>
+                      <strong>Investor share {money(result.investor_share_amount)} · offset {money(result.loss_offset_applied)} · paid {money(result.deal_profit_paid)}</strong>
+                    </li>
+                  ))}
+                </ul>
+              ) : <Empty>No confirmed Vehicle result is available.</Empty>}
+            </div>
+          </div>
+
+          <div className="rounded-xl border border-[#efe7df]/80 p-3 dark:border-zinc-800">
+            <SectionTitle icon={<ArrowDownLeft className="h-4 w-4" />} title="Interim payment history" count={interimHistoryQuery.data?.pages[0]?.count ?? 0} />
+            {interimHistoryQuery.isLoading && <p className="py-3 text-xs text-gray-500" role="status">Loading your Interim payment history…</p>}
+            {interimHistoryQuery.isError && (
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200" role="alert">
+                <span>Interim payment history could not be loaded. Retry after checking your connection.</span>
+                <button type="button" onClick={() => void interimHistoryQuery.refetch()} className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-red-300 px-3 font-bold dark:border-red-800"><RefreshCw className="h-3.5 w-3.5" />Retry</button>
+              </div>
+            )}
+            {!interimHistoryQuery.isLoading && !interimHistoryQuery.isError && interimHistory.length === 0 && <Empty>No Monthly Interim payments are recorded.</Empty>}
+            {interimHistory.length > 0 && (
+              <ul className="mt-2 divide-y divide-gray-100 dark:divide-zinc-800">
+                {interimHistory.map((payment) => (
+                  <li key={payment.id} className="grid gap-1 py-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+                    <div>
+                      <p className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
+                        <span>Interim payment · {formatDate(payment.period_month)}</span>
+                        {payment.is_reversed && <span className="rounded bg-red-100 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:bg-red-950/60 dark:text-red-300">Reversed</span>}
+                      </p>
+                      <p className="mt-0.5 text-[10px] text-gray-500">Paid {formatDate(payment.effective_at)}</p>
+                    </div>
+                    <strong className={`text-xs tabular-nums sm:text-right ${payment.is_reversed ? 'text-gray-400 line-through' : ''}`}>{money(payment.amount)}</strong>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {interimHistoryQuery.hasNextPage && (
+              <button type="button" onClick={() => void interimHistoryQuery.fetchNextPage()} disabled={interimHistoryQuery.isFetchingNextPage} className="mt-2 inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-200 px-3 text-xs font-bold disabled:opacity-50 dark:border-zinc-700">
+                {interimHistoryQuery.isFetchingNextPage ? 'Loading…' : 'Load more'}
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* EXIT & SETTLEMENT — DEDICATED PAGE ONLY */}
+      {showExit && (
+        <section className="virms-glass-card rounded-2xl p-3 sm:p-4">
+          <SectionTitle icon={<Clock3 className="h-4 w-4" />} title="Exit request and settlement" count={profile.exit_requests.length} />
+          <p className="mt-2 text-[11px] text-gray-600 dark:text-gray-300">The normal Exit notice is three months. An Accountant may extend the deadline. A notice ending does not automatically settle the account or release committed Fund.</p>
+          <p className="mt-1 text-[11px] text-gray-600 dark:text-gray-300">After an Exit request, new Fund credits and new Vehicle purchases using this Fund are blocked. Previously funded work may continue. Cancellation requires Company Accountant approval.</p>
+          <p className="mt-1 text-[11px] text-gray-600 dark:text-gray-300">Submitting a request does not withdraw Fund or pay Profit; Company Accountant review and final settlement are separate.</p>
+          {profile.exit_settlement && (
+            <div className="mt-3 rounded-xl border border-gray-200 bg-gray-50 p-3 text-xs dark:border-zinc-800 dark:bg-zinc-950">
+              <p className="text-[10px] font-bold uppercase text-gray-400">Current settlement summary · {profile.exit_settlement.status.replaceAll('_', ' ')}</p>
+              <p className="mt-1 tabular-nums font-semibold">
+                Available principal {money(profile.exit_settlement.principal_available)} · Residual confirmed loss {money(profile.exit_settlement.residual_confirmed_loss)}
+              </p>
+              {profile.exit_settlement.closure && (
+                <p className="mt-1 text-[11px] text-emerald-700 dark:text-emerald-300">
+                  Closed {formatDate(profile.exit_settlement.closure.closed_at)}{profile.exit_settlement.closure.is_early_closure ? ' (early closure)' : ''}
+                </p>
+              )}
+              {profile.exit_settlement.overpayment_dispositions && profile.exit_settlement.overpayment_dispositions.length > 0 && (
+                <ul className="mt-2 space-y-1 border-t border-gray-200 pt-2 text-[11px] dark:border-zinc-800">
+                  {profile.exit_settlement.overpayment_dispositions.map((disp) => (
+                    <li key={disp.id}>
+                      Restatement overpayment ({disp.disposition.replaceAll('_', ' ').toLowerCase()}): {money(disp.original_amount)} · Repaid {money(disp.repaid_total)} · Remaining open {money(disp.remaining_balance)}
+                      {Number(disp.excess_amount) > 0 ? ` · Excess ${money(disp.excess_amount)} (refunded ${money(disp.refunded_total)}, due back ${money(disp.due_back_remaining)})` : ''}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          {profile.exit_requests.length > 0 && (
+            <ul className="mt-2 divide-y divide-gray-100 dark:divide-zinc-800">
+              {profile.exit_requests.map((request) => (
+                <li key={request.id} className="space-y-1.5 py-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="text-xs font-bold">{request.status.replaceAll('_', ' ')} · requested {formatDate(request.requested_at)}</span>
+                      {request.notice_deadline && <p className="mt-0.5 text-[11px] text-gray-600 dark:text-gray-300">Notice deadline: {formatDate(request.notice_deadline)}{(request.notice_extensions?.length ?? 0) > 0 ? ' · extended by Company Accountant' : ''}</p>}
+                      {request.closure && <p className="mt-0.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">Settled on {formatDate(request.closure.closed_at)}{request.closure.is_early_closure ? ' · Early closure approved' : ''}</p>}
+                    </div>
+                    <span className="text-[10px] text-gray-500">Terms {request.terms_version} accepted {formatDate(request.terms_accepted_at)}</span>
+                  </div>
+                  {(request.notice_extensions?.length ?? 0) > 0 && (
+                    <ul className="rounded-lg bg-gray-50 px-2.5 py-1.5 text-[10px] text-gray-600 dark:bg-zinc-950 dark:text-gray-300">
+                      {request.notice_extensions!.map((ext) => (
+                        <li key={ext.id}>Extension #{ext.version}: {formatDate(ext.previous_deadline)} → {formatDate(ext.deadline)} · {ext.reason}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {request.history.length > 0 && (
+                    <ul className="space-y-0.5 pl-2 text-[10px] text-gray-500">
+                      {request.history.map((ev) => (
+                        <li key={ev.version}>v{ev.version} · {ev.action.replaceAll('_', ' ').toLowerCase()} ({ev.new_status}) · {formatDate(ev.recorded_at)}{ev.reason ? ` — ${ev.reason}` : ''}</li>
+                      ))}
+                    </ul>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          {!activeRequest && (
+            <div className="mt-3 rounded-xl bg-gray-50 p-3 dark:bg-zinc-950">
+              <label className="flex items-start gap-2 text-xs">
+                <input type="checkbox" checked={termsAccepted} onChange={(event) => setTermsAccepted(event.target.checked)} className="mt-0.5 h-4 w-4 rounded border-gray-300" />
+                <span>I have read and accept the Exit request terms. I understand this is a request only and does not itself settle or pay any amount.</span>
+              </label>
+              <button type="button" disabled={!termsAccepted || exitMutation.isPending} onClick={() => exitMutation.mutate()} className="mt-2 inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">
+                <ShieldCheck className="h-3.5 w-3.5" />{exitMutation.isPending ? 'Submitting…' : 'Submit Exit request'}
+              </button>
+            </div>
+          )}
+          {activeRequest?.status === 'REQUESTED' && (
+            <div className="mt-3 flex flex-col gap-2 rounded-xl bg-gray-50 p-3 dark:bg-zinc-950 sm:flex-row sm:items-end">
+              <label className="min-w-0 flex-1 text-[10px] font-bold text-gray-600 dark:text-gray-300">
+                Reason for requesting cancellation <span className="font-normal">(optional)</span>
+                <input value={cancellationReason} onChange={(event) => setCancellationReason(event.target.value)} maxLength={500} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900" />
+              </label>
+              <button type="button" disabled={cancellationMutation.isPending} onClick={() => cancellationMutation.mutate()} className="h-9 shrink-0 rounded-lg border border-gray-300 px-3 text-xs font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">
+                {cancellationMutation.isPending ? 'Sending…' : 'Request cancellation'}
+              </button>
+            </div>
+          )}
+          {activeRequest?.status === 'CANCELLATION_PENDING' && (
+            <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
+              Cancellation request is pending Company-level Accountant review.
+            </p>
+          )}
+          {(exitMutation.error || cancellationMutation.error) && (
+            <p role="alert" className="mt-2 text-xs text-red-700 dark:text-red-300">
+              {(exitMutation.error || cancellationMutation.error) instanceof Error
+                ? (exitMutation.error || cancellationMutation.error as Error).message
+                : 'The request failed. Refresh before retrying.'}
+            </p>
+          )}
+        </section>
+      )}
+
+      {/* VEHICLE GALLERY POPUP MODAL (HIGH-CLARITY IMAGE + SMOOTH BOTTOM GRADIENT DETAILS) */}
+      {selectedVehicle && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-6 backdrop-blur-sm"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setSelectedVehicle(null);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${selectedVehicle.registration} · ${selectedVehicle.model}`}
+            className="relative w-full max-w-2xl overflow-hidden rounded-[26px] border border-white/15 bg-zinc-950 shadow-2xl"
+          >
+            <button
+              type="button"
+              aria-label={t('common.close')}
+              onClick={() => setSelectedVehicle(null)}
+              className="absolute right-3 top-3 z-20 flex h-9 w-9 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-md hover:bg-black/80 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+
+            <div className="relative aspect-[4/3] min-h-[260px] w-full bg-zinc-900">
+              {selectedVehicle.image_url ? (
+                <img
+                  src={selectedVehicle.image_url}
+                  alt={`${selectedVehicle.registration} · ${selectedVehicle.model}`}
+                  className="h-full w-full object-cover"
+                />
+              ) : (
+                <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 pb-16 text-zinc-500">
+                  <CarFront className="h-10 w-10 text-[var(--theme-primary)]" />
+                  <span className="text-[11px] font-bold">{t('veh.noPhoto')}</span>
+                </div>
+              )}
+
+              {/* Compact Smooth Bottom Gradient Overlay */}
+              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/70 to-transparent px-3.5 pb-3 pt-7 text-white">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <h2 className="truncate text-sm font-extrabold tracking-tight">
+                      {selectedVehicle.registration} · {selectedVehicle.model}
+                    </h2>
+                    <p className="truncate text-[10px] text-zinc-300">
+                      Branch: {selectedVehicle.branch_name} · Sale/collection status: {selectedVehicle.sale_status.replaceAll('_', ' ').toLowerCase()}
+                    </p>
+                  </div>
+                  <span className="shrink-0 rounded-full bg-white/15 px-2 py-0.5 text-[9px] font-bold uppercase backdrop-blur-md">
+                    {selectedVehicle.confirmed_result_status.replaceAll('_', ' ').toLowerCase()}
+                  </span>
+                </div>
+
+                {selectedVehicle.confirmed_result && (
+                  <div className="mt-2 grid grid-cols-3 gap-1.5 rounded-xl border border-white/15 bg-white/10 px-2.5 py-1.5 text-[11px] backdrop-blur-md">
+                    <div>
+                      <div className="text-[9px] text-zinc-300">{t('inv.investorShare')}</div>
+                      <div className="font-extrabold tabular-nums">{money(selectedVehicle.confirmed_result.investor_share_amount)}</div>
+                    </div>
+                    <div>
+                      <div className="text-[9px] text-zinc-300">{t('inv.dealProfitPaid')}</div>
+                      <div className="font-extrabold tabular-nums">{money(selectedVehicle.confirmed_result.deal_profit_paid)}</div>
+                    </div>
+                    <div>
+                      <div className="text-[9px] text-zinc-300">{t('inv.lossOffset')}</div>
+                      <div className="font-extrabold tabular-nums">{money(selectedVehicle.confirmed_result.loss_offset_applied)}</div>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* RECENT ACTIVITY 40-RECORD MODAL */}
+      {recentModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 sm:p-6 backdrop-blur-[2px]"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) setRecentModalOpen(false);
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={t('inv.recentActivity')}
+            className="virms-glass-card flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-[24px] p-4 sm:p-5 shadow-2xl"
+          >
+            <div className="mb-3 flex items-center justify-between border-b border-[#efe7df]/70 pb-3 dark:border-zinc-800/70">
+              <h2 className="text-base font-extrabold text-gray-950 dark:text-white">{t('inv.recentActivity')}</h2>
+              <button type="button" aria-label={t('common.close')} onClick={() => setRecentModalOpen(false)} className="rounded-full p-1.5 text-gray-500 hover:bg-gray-100/80 dark:hover:bg-zinc-800 cursor-pointer">
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="overflow-y-auto space-y-2 pr-1">
+              {fundHistory.slice(0, 40).map((entry) => (
+                <div key={`${entry.activity_type}:${entry.id}`} className="flex items-center justify-between gap-2 rounded-xl border border-[#efe7df]/70 bg-white/60 px-3 py-2 text-xs dark:border-zinc-800/70 dark:bg-zinc-950/40">
+                  <div className="min-w-0">
+                    <p className="font-bold truncate">{activityLabel(entry.activity_type)}{entry.vehicle_registration ? ` · ${entry.vehicle_registration}` : ''}</p>
+                    <p className="text-[10px] text-gray-500">{formatDate(entry.effective_at)} · {entry.branch_name}</p>
+                  </div>
+                  <strong className="tabular-nums shrink-0">{money(entry.amount)}</strong>
+                </div>
+              ))}
+              {fundHistory.length === 0 && <Empty>No Fund credits, returns, or Vehicle commitments are recorded.</Empty>}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* PHONE & TABLET FLOATING BOTTOM NAV BAR (< 1024px) — No sidebar on mobile/tablet */}
+      {onNavigateRoute && (
+        <nav
+          aria-label="Mobile floating navigation"
+          className="fixed inset-x-3 bottom-3 z-40 mx-auto flex max-w-md items-center justify-around rounded-full border border-white/25 bg-[#18181b]/90 px-2 py-1.5 text-white shadow-2xl backdrop-blur-md lg:hidden"
+        >
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            const active = routeKey === item.key;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => goTo(item.key)}
+                className={`flex flex-col items-center gap-0.5 rounded-full px-3 py-1 text-[10px] font-bold transition cursor-pointer ${
+                  active ? 'bg-white text-black' : 'text-zinc-300 hover:text-white'
+                }`}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                <span>{item.shortLabel}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
     </main>
   );
 };
 
 function Metric({ label, value }: { label: string; value: string }) {
-  return <div className="rounded-xl border border-gray-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900"><p className="text-[10px] font-bold uppercase text-gray-400">{label}</p><p className="mt-1 text-base font-extrabold tabular-nums text-gray-950 dark:text-white">{value}</p></div>;
+  return (
+    <div className="virms-glass-card rounded-2xl p-3">
+      <p className="text-[10px] font-bold uppercase text-gray-400">{label}</p>
+      <p className="mt-1 text-base font-extrabold tabular-nums text-gray-950 dark:text-white">{value}</p>
+    </div>
+  );
 }
 
 function SectionTitle({ icon, title, count }: { icon: React.ReactNode; title: string; count: number }) {
-  return <div className="flex items-center justify-between gap-2"><h2 className="flex items-center gap-1.5 text-sm font-extrabold text-gray-950 dark:text-white">{icon}{title}</h2><span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-600 dark:bg-zinc-800 dark:text-gray-300">{count}</span></div>;
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <h2 className="flex items-center gap-1.5 text-sm font-extrabold text-gray-950 dark:text-white">{icon}{title}</h2>
+      <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-600 dark:bg-zinc-800 dark:text-gray-300">{count}</span>
+    </div>
+  );
 }
 
 function Empty({ children }: React.PropsWithChildren) {
   return <p className="py-3 text-xs text-gray-500">{children}</p>;
 }
 
-function activityLabel(type: 'FUND_CREDIT' | 'PRINCIPAL_RETURN' | 'VEHICLE_COMMITMENT' | 'COMMITMENT_ADJUSTMENT') {
-  const labels = {
+function activityLabel(type: InvestorFundActivity['activity_type']) {
+  const labels: Record<InvestorFundActivity['activity_type'], string> = {
     FUND_CREDIT: 'Fund credited',
     PRINCIPAL_RETURN: 'Principal returned',
     VEHICLE_COMMITMENT: 'Committed to Vehicle',
     COMMITMENT_ADJUSTMENT: 'Vehicle commitment corrected',
+    CAPITAL_RECOVERY: 'Capital recovered from sale',
+    PRINCIPAL_REFUND_DEBIT: 'Buyer principal refund reversal',
+    EXIT_LOSS_ALLOCATION: 'Applied to Exit loss',
+    CREDIT_ATTRIBUTION_IN: 'Fund credit transferred in',
+    CREDIT_ATTRIBUTION_OUT: 'Fund credit transferred out',
   };
   return labels[type];
 }

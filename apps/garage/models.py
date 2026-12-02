@@ -254,6 +254,27 @@ class GarageCustomerCostCorrection(TimestampedUUIDModel):
         raise ValidationError("Garage customer cost corrections are retained.")
 
 
+class GarageCustomerCostCancellation(TimestampedUUIDModel):
+    cost = models.OneToOneField(GarageCustomerCost, on_delete=models.PROTECT, related_name="cancellation")
+    reason = models.CharField(max_length=500)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="garage_customer_cost_cancellations")
+    module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="garage_customer_cost_cancellations")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(reason__regex=r"\S"), name="garage_cost_cancel_reason_ck"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Garage customer cost cancellations are append-only.")
+        self.reason = self.reason.strip()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Garage customer cost cancellations are retained.")
+
+
 class GarageCustomerCostPayment(TimestampedUUIDModel):
     cost = models.ForeignKey(GarageCustomerCost, on_delete=models.PROTECT, related_name="payments")
     event = models.OneToOneField("accounting.AccountingEvent", on_delete=models.PROTECT, related_name="garage_customer_cost_payment")

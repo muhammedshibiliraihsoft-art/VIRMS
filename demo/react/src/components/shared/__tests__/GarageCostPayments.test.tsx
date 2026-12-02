@@ -111,4 +111,16 @@ describe('Garage cost payments', () => {
     renderPanel(false, true);
     expect(screen.queryByRole('button', { name: 'Record cost payment' })).not.toBeInTheDocument();
   });
+  it('disables Record actual refund when the cost is cancelled', () => {
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <GarageCostPayments
+          companyId="company" userId="user" jobId="job"
+          cost={{ ...cost, paid: '0.00', payable: '100.00', is_cancelled: true }}
+          accountingEnabled canWrite disabled={false} onBusyChange={() => {}} onClose={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole('button', { name: 'Record actual refund' })).toBeDisabled();
+  });
 });

@@ -80,7 +80,7 @@ describe('Investor portal', () => {
   it('shows only the bound profile and never labels the ledger balance withdrawable', async () => {
     renderView('Investor Fund');
     expect(await screen.findByText(/Private Investor/)).toBeInTheDocument();
-    expect(screen.getByText(/not a confirmed withdrawal amount/i)).toBeInTheDocument();
+    expect(screen.queryByText(/withdrawable/i)).not.toBeInTheDocument();
     expect(screen.getByText('₹20,000.00')).toBeInTheDocument();
     expect(screen.queryByText(/Company share/i)).not.toBeInTheDocument();
     expect(mocks.investorPortalSelf).toHaveBeenCalledWith(ids.company, expect.any(AbortSignal));
@@ -153,6 +153,7 @@ describe('Investor portal', () => {
   });
 
   it('does not display internal vehicle costs, protected agreement values, or buyer balances', async () => {
+    const user = userEvent.setup();
     const privateFields = {
       ...snapshot(),
       vehicles: [{
@@ -163,8 +164,9 @@ describe('Investor portal', () => {
     };
     mocks.investorPortalSelf.mockResolvedValue(privateFields);
     renderView('Stock / Investor');
-    expect(await screen.findByText('KL 11 P 5050 · Hatchback')).toBeInTheDocument();
-    expect(screen.getByText(/Sale\/collection status: not sold/i)).toBeInTheDocument();
+    const cardBtn = await screen.findByRole('button', { name: 'KL 11 P 5050 · Hatchback' });
+    await user.click(cardBtn);
+    expect(await screen.findByText(/Sale\/collection status: not sold/i)).toBeInTheDocument();
     expect(screen.queryByText('₹30,000.00')).not.toBeInTheDocument();
     expect(screen.queryByText('₹31,000.00')).not.toBeInTheDocument();
     expect(screen.queryByText('33.0000%')).not.toBeInTheDocument();
@@ -238,5 +240,95 @@ describe('Investor portal', () => {
     await user.click(screen.getByRole('button', { name: /submit exit request/i }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Server rejected request');
     expect(screen.queryByText(/submitted successfully/i)).not.toBeInTheDocument();
+  });
+
+  it('renders a SETTLED Exit request without crashing', async () => {
+    mocks.investorPortalSelf.mockResolvedValue({
+      ...snapshot(),
+      exit_requests: [{
+        id: ids.exit,
+        status: 'SETTLED',
+        terms_version: 'investor-exit-request-v1',
+        terms_accepted_at: '2026-11-19T00:00:00Z',
+        requested_at: '2026-11-19T00:00:00Z',
+        closure: { closed_at: '2026-11-20T00:00:00Z', is_early_closure: true },
+        history: [{
+          version: 2,
+          action: 'SETTLEMENT_CLOSED',
+          previous_status: 'REQUESTED',
+          new_status: 'SETTLED',
+          reason: 'All balances settled',
+          recorded_at: '2026-11-20T00:00:00Z',
+        }],
+      }],
+      exit_settlement: {
+        exit_request_id: ids.exit,
+        status: 'SETTLED',
+        principal_available: '0.00',
+        residual_confirmed_loss: '0.00',
+        closure: { closed_at: '2026-11-20T00:00:00Z', is_early_closure: true },
+        overpayment_dispositions: [{
+          id: ids.binding,
+          disposition: 'KEEP_OPEN',
+          original_amount: '500.00',
+          repaid_total: '200.00',
+          remaining_balance: '300.00',
+          excess_amount: '0.00',
+          excess_choice: null,
+          refunded_total: '0.00',
+          due_back_remaining: '0.00',
+        }],
+      },
+    });
+    renderView('Reconciliation & Settlement');
+    expect(await screen.findByText(/SETTLED · requested/i)).toBeInTheDocument();
+    expect(screen.getByText(/Early closure approved/i)).toBeInTheDocument();
+    expect(screen.getByText(/All balances settled/i)).toBeInTheDocument();
+    expect(screen.getByText(/Restatement overpayment \(keep open\)/i)).toBeInTheDocument();
+  });
+
+  it('shows Interim due breakdown and recovery activity types cleanly', async () => {
+    const user = userEvent.setup();
+    mocks.investorPortalSelf.mockResolvedValue({
+      ...snapshot(),
+      fund_position: { ...snapshot().fund_position, use_adjustment_total: '750.00' },
+      interim: {
+        status: 'CONFIGURED', monthly_amount: '1000.00', effective_date: '2026-01-01',
+        payout_status: 'DUE', due_count: 1, due_total: '1000.00',
+        due_items: [{ period_month: '2026-02-01', period_label: 'Feb 2026', configured_amount: '1000.00', paid_amount: '0.00', remaining_amount: '1000.00' }],
+      },
+    });
+    mocks.investorPortalFundHistory.mockResolvedValue({
+      count: 2, next: null, previous: null,
+      results: [
+        { id: ids.vehicle, effective_at: '2026-05-05T09:00:00Z', amount: '2500.00', activity_type: 'CAPITAL_RECOVERY', branch_name: 'Central', vehicle_registration: 'KL 11 P 5050' },
+        { id: ids.exit, effective_at: '2026-05-06T09:00:00Z', amount: '-500.00', activity_type: 'CREDIT_ATTRIBUTION_OUT', branch_name: 'Central', vehicle_registration: null },
+      ],
+    });
+    renderView('Dashboard');
+    expect(await screen.findByText('₹20,000.00')).toBeInTheDocument();
+    expect(screen.queryByText(/Submit Exit request/i)).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /View latest 40 records/i }));
+    expect(await screen.findByText(/Capital recovered from sale · KL 11 P 5050/i)).toBeInTheDocument();
+    expect(screen.getByText(/Fund credit transferred out/i)).toBeInTheDocument();
+
+    renderView('Investor Fund');
+    expect(await screen.findByText('Usage adjustments')).toBeInTheDocument();
+    expect(screen.getByText('₹750.00')).toBeInTheDocument();
+
+    renderView('Investor Profit & Interim');
+    expect(await screen.findByText(/Payout: due · Due ₹1,000\.00/i)).toBeInTheDocument();
+    expect(screen.getByText('Feb 2026')).toBeInTheDocument();
+  });
+
+  it('shows Reversed badge on reversed Interim payment history items', async () => {
+    mocks.investorPortalInterimPaymentHistory.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [
+        { id: ids.vehicle, period_month: '2026-04-01', effective_at: '2026-04-05T10:00:00Z', amount: '1500.00', is_reversed: true },
+      ],
+    });
+    renderView('Investor Profit & Interim');
+    expect(await screen.findByText('Reversed')).toBeInTheDocument();
   });
 });

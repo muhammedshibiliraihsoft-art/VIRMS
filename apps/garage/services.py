@@ -1,6 +1,6 @@
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.db import transaction
-from django.db.models import Count, OuterRef, Prefetch, Q, Subquery, Sum
+from django.db.models import Count, DecimalField, ExpressionWrapper, F, OuterRef, Prefetch, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 from decimal import Decimal, localcontext
@@ -11,13 +11,18 @@ from apps.accounts.audit import record_event
 from apps.accounts.policy import require_action
 from apps.common.business_scope import business_scope
 from apps.common.domain_mutations import DomainConflict, DomainMutationResult, execute_domain_mutation
-from apps.garage.models import GarageCustomerCharge, GarageCustomerCost, GarageCustomerCostCorrection, GarageCustomerCostPayment, GarageCustomerCostPaymentCorrection, GarageCustomerCostRefund, GarageCustomerReceipt, GarageReceiptCorrection, GarageJob, GarageJobStatusChange, GarageStockCostLink, GarageWorkEntry, LabourPayment, LabourPaymentCorrection, LabourPerson, LabourStatusChange
+from apps.garage.models import GarageCustomerCharge, GarageCustomerCost, GarageCustomerCostCancellation, GarageCustomerCostCorrection, GarageCustomerCostPayment, GarageCustomerCostPaymentCorrection, GarageCustomerCostRefund, GarageCustomerReceipt, GarageReceiptCorrection, GarageJob, GarageJobStatusChange, GarageStockCostLink, GarageWorkEntry, LabourPayment, LabourPaymentCorrection, LabourPerson, LabourStatusChange
 from apps.accounting.models import AccountingAccount, AccountingApplication, AccountingCategory, AccountingEvent, AccountMovement
 from apps.accounting.services import _event_row, _reverse_event
 from apps.tenants.models import Branch, BranchAssignment, CompanyModuleCode, Tenant
 from apps.tenants.selectors import current_interval
 from apps.vehicles.models import Vehicle, VehicleExpense, VehicleIdempotencyRecord
-from apps.vehicles.services import _vehicle_investor_ids, create_vehicle_expense
+from apps.vehicles.services import (
+    _expense_totals,
+    _vehicle_has_active_investor_responsibility,
+    _vehicle_investor_responsibility_data,
+    create_vehicle_expense,
+)
 
 
 def _require_job_action(actor, action, company, branch, resource=None):
@@ -36,8 +41,66 @@ def _lock_voucher_scope(company):
     Tenant.objects.select_for_update().filter(pk=company.pk).first()
 
 
+def _movement_account(event):
+    if event is None:
+        return None
+    movements = getattr(event, "prefetched_movements", None)
+    if movements is not None:
+        return movements[0].account if movements else None
+    movement = event.movements.select_related("account").first()
+    return movement.account if movement else None
+
+
 def job_data(job):
-    return {"id": str(job.pk), "vehicle_id": str(job.vehicle_id), "branch_id": str(job.branch_id), "vehicle_registration": job.vehicle.registration, "vehicle_model": job.vehicle.model, "branch_name": job.branch.name, "context": job.context, "contact_name": job.contact_name, "contact_phone": job.contact_phone, "status": job.status, "status_version": job.status_version, "created_at": job.created_at.isoformat()}
+    data = {
+        "id": str(job.pk),
+        "vehicle_id": str(job.vehicle_id),
+        "branch_id": str(job.branch_id),
+        "vehicle_registration": job.vehicle.registration,
+        "vehicle_model": job.vehicle.model,
+        "branch_name": job.branch.name,
+        "context": job.context,
+        "contact_name": job.contact_name,
+        "contact_phone": job.contact_phone,
+        "status": job.status,
+        "status_version": job.status_version,
+        "created_at": job.created_at.isoformat(),
+    }
+    if job.context == GarageJob.Context.EXTERNAL_CUSTOMER:
+        if hasattr(job, "annotated_charge_amount"):
+            charge_amount = job.annotated_charge_amount
+            charge_version = job.annotated_charge_version or 0
+            received = job.annotated_received or Decimal("0.00")
+        else:
+            charge = job.customer_charges.order_by("-version").first()
+            charge_amount = charge.amount if charge else None
+            charge_version = charge.version if charge else 0
+            received = _garage_received(job)
+        with localcontext() as context:
+            context.prec = 80
+            outstanding = (
+                Decimal(charge_amount) - Decimal(received)
+                if charge_amount is not None
+                else None
+            )
+        data.update(
+            {
+                "customer_charge": format(charge_amount, ".2f") if charge_amount is not None else None,
+                "charge_version": charge_version,
+                "received": format(received, ".2f"),
+                "outstanding": format(outstanding, ".2f") if outstanding is not None else None,
+            }
+        )
+    else:
+        data.update(
+            {
+                "customer_charge": None,
+                "charge_version": 0,
+                "received": None,
+                "outstanding": None,
+            }
+        )
+    return data
 
 
 def labour_person_data(person):
@@ -61,6 +124,8 @@ def create_labour_person(*, actor, company_id, branch_id, name, phone, key, path
     body = {"branch_id": str(branch_id), "name": name, "phone": phone}
     def operation(company, branch, revisions, current):
         _require_job_action(current, "labour.person.create", company, branch)
+        if not branch.is_active:
+            raise DomainConflict("Selected Branch is inactive.", code="GARAGE_BRANCH_INACTIVE")
         person = LabourPerson.objects.create(tenant=company, branch=branch, name=name.strip(), phone=phone.strip(), created_by=current, module_revision=revisions[CompanyModuleCode.LABOUR])
         record_event(action="labour.person.create", actor=current, subject=current, company=company, branch=branch, resource=person, metadata={"labour_person_id": str(person.pk)})
         return DomainMutationResult(201, labour_person_data(person))
@@ -69,11 +134,12 @@ def create_labour_person(*, actor, company_id, branch_id, name, phone, key, path
         operation=operation, branch_id=branch_id, authorize_replay=lambda current, company, branch: _require_job_action(current, "labour.person.create", company, branch))
 
 
-def update_labour_person(*, actor, company_id, person_id, name, phone, expected_updated_at, key, path):
+def update_labour_person(*, actor, company_id, person_id, name, expected_updated_at, key, path, phone=None):
     preview = LabourPerson.objects.filter(tenant_id=company_id, pk=person_id).first()
     if preview is None:
         raise NotFound("Labour person not found.")
-    body = {"name": name.strip(), "phone": phone.strip(), "expected_updated_at": expected_updated_at.isoformat()}
+    clean_phone = None if phone is None else phone.strip()
+    body = {"name": name.strip(), "phone": clean_phone, "expected_updated_at": expected_updated_at.isoformat()}
 
     def operation(company, branch, revisions, current):
         person = LabourPerson.objects.select_for_update().filter(tenant=company, branch=branch, pk=person_id).first()
@@ -83,9 +149,10 @@ def update_labour_person(*, actor, company_id, person_id, name, phone, expected_
         if person.updated_at != expected_updated_at:
             raise DomainConflict("Labour details changed; reload and retry.", code="LABOUR_DETAILS_CONFLICT")
         old_name = person.name
-        phone_changed = person.phone != body["phone"]
+        new_phone = person.phone if clean_phone is None else clean_phone
+        phone_changed = person.phone != new_phone
         person.name = body["name"]
-        person.phone = body["phone"]
+        person.phone = new_phone
         person.save(update_fields=("name", "phone", "updated_at"))
         record_event(action="labour.person.update", actor=current, subject=current, company=company, branch=branch, resource=person,
                      metadata={"labour_person_id": str(person.pk), "old_name": old_name, "new_name": person.name, "phone_changed": phone_changed})
@@ -125,8 +192,18 @@ def labour_payment_data(payment):
     corrections = getattr(payment, "ordered_corrections", None)
     correction = (corrections[0] if corrections else None) if corrections is not None else payment.corrections.select_related("replacement_event", "previous_event").order_by("-version").first()
     event = correction.replacement_event if correction and correction.replacement_event_id else (None if correction else payment.event)
-    return {"id": str(payment.pk), "event_id": str(event.pk) if event else str(correction.previous_event_id), "amount": format(event.amount if event else Decimal("0.00"), ".2f"),
-            "effective_at": (event.effective_at if event else correction.previous_event.effective_at).isoformat(), "note": payment.note, "actor_id": str(payment.actor_id), "is_void": event is None}
+    account = _movement_account(event)
+    return {
+        "id": str(payment.pk),
+        "event_id": str(event.pk) if event else str(correction.previous_event_id),
+        "amount": format(event.amount if event else Decimal("0.00"), ".2f"),
+        "effective_at": (event.effective_at if event else correction.previous_event.effective_at).isoformat(),
+        "account_id": str(account.pk) if account else None,
+        "account_label": account.label if account else "",
+        "note": payment.note,
+        "actor_id": str(payment.actor_id),
+        "is_void": event is None,
+    }
 
 
 def correct_labour_payment(*, actor, company_id, person_id, payment_id, expected_event_id, outcome, reason, replacement, key, path):
@@ -229,21 +306,13 @@ def _garage_received(job):
 def job_detail(job):
     data = job_data(job)
     if job.context == GarageJob.Context.EXTERNAL_CUSTOMER:
-        charge = job.customer_charges.order_by("-version").first()
-        received = _garage_received(job)
         latest = GarageCustomerCostCorrection.objects.filter(cost_id=OuterRef("pk")).order_by("-version").values("amount")[:1]
-        cost_total = job.customer_costs.annotate(current_amount=Coalesce(Subquery(latest), "amount")).aggregate(total=Sum("current_amount"))["total"] or Decimal("0.00")
+        cost_total = job.customer_costs.filter(cancellation__isnull=True).annotate(current_amount=Coalesce(Subquery(latest), "amount")).aggregate(total=Sum("current_amount"))["total"] or Decimal("0.00")
         data["customer_cost_total"] = format(cost_total, ".2f")
-        data["customer_charge"] = format(charge.amount, ".2f") if charge else None
-        data["charge_version"] = charge.version if charge else 0
-        data["received"] = format(received, ".2f")
-        if charge:
-            with localcontext() as context:
-                context.prec = 80
-                outstanding = Decimal(charge.amount) - Decimal(received)
-            data["outstanding"] = format(outstanding, ".2f")
-        else:
-            data["outstanding"] = None
+    else:
+        resp = _vehicle_investor_responsibility_data(company=job.tenant, vehicle=job.vehicle)
+        data["vehicle_investor_id"] = resp["investor_id"] if resp["status"] == "ACTIVE" else None
+        data["vehicle_investor_name"] = resp["investor_name"] if resp["status"] == "ACTIVE" else None
     return data
 
 
@@ -255,37 +324,69 @@ def job_print_data(job):
     """
     data = job_detail(job)
     charges = list(job.customer_charges.order_by("version"))
-    costs = list(job.customer_costs.select_related("inventory_product").prefetch_related("corrections").order_by("created_at", "id"))
+    costs = list(job.customer_costs.filter(cancellation__isnull=True).select_related("inventory_product", "cancellation").prefetch_related("corrections").order_by("created_at", "id"))
     receipts = list(job.customer_receipts.select_related("event").prefetch_related(
-        Prefetch("corrections", queryset=GarageReceiptCorrection.objects.select_related("replacement_event", "previous_event").order_by("-version"), to_attr="ordered_corrections"),
+        Prefetch("event__movements", queryset=AccountMovement.objects.select_related("account"), to_attr="prefetched_movements"),
+        Prefetch(
+            "corrections",
+            queryset=GarageReceiptCorrection.objects.select_related("replacement_event", "previous_event").prefetch_related(
+                Prefetch("replacement_event__movements", queryset=AccountMovement.objects.select_related("account"), to_attr="prefetched_movements"),
+            ).order_by("-version"),
+            to_attr="ordered_corrections",
+        ),
     ).order_by("created_at", "id"))
-    movements = {
-        row.event_id: row.account
-        for row in AccountMovement.objects.filter(
-            event_id__in=[receipt.event_id for receipt in receipts],
-        ).select_related("account")
-    }
     data["company_name"] = job.tenant.name
     data["branch_name"] = job.branch.name
+    data["work_entries"] = [work_data(entry) for entry in job.work_entries.order_by("created_at", "id")]
     data["charges"] = [charge_data(charge) for charge in charges]
     data["costs"] = [customer_cost_data(cost) for cost in costs]
     data["receipts"] = []
     for receipt in receipts:
         row = receipt_data(receipt)
-        account = movements.get(receipt.event_id)
+        corrections = getattr(receipt, "ordered_corrections", None)
+        correction = corrections[0] if corrections else None
+        active_event = correction.replacement_event if correction and correction.replacement_event_id else (None if correction else receipt.event)
+        account = _movement_account(active_event)
         row["account_label"] = account.label if account else ""
         row["account_type"] = account.account_type if account else ""
         data["receipts"].append(row)
     return data
 
 
-def list_jobs(*, actor, company_id, branch_id=None, context=None):
+def list_jobs(*, actor, company_id, branch_id=None, context=None, status=None, search=""):
     company = Tenant.objects.filter(pk=company_id, is_active=True).first()
     if not company:
         raise NotFound("Company not found.")
     current = require_action(actor, "garage.job.read", company=company)
     scope = business_scope(actor=current, company=company)
-    rows = GarageJob.objects.filter(tenant=company).select_related("branch", "vehicle")
+    money = DecimalField(max_digits=38, decimal_places=2)
+    zero = Value(Decimal("0.00"), output_field=money)
+    latest_charge_amount = GarageCustomerCharge.objects.filter(
+        job_id=OuterRef("pk")
+    ).order_by("-version").values("amount")[:1]
+    latest_charge_version = GarageCustomerCharge.objects.filter(
+        job_id=OuterRef("pk")
+    ).order_by("-version").values("version")[:1]
+    receipts_original = GarageCustomerReceipt.objects.filter(
+        job_id=OuterRef("pk")
+    ).order_by().values("job_id").annotate(total=Sum("event__amount")).values("total")[:1]
+    receipts_adjustments = GarageReceiptCorrection.objects.filter(
+        receipt__job_id=OuterRef("pk")
+    ).order_by().values("receipt__job_id").annotate(
+        total=Sum(
+            Coalesce(F("replacement_event__amount"), zero, output_field=money)
+            - F("previous_event__amount")
+        )
+    ).values("total")[:1]
+    rows = GarageJob.objects.filter(tenant=company).select_related("branch", "vehicle").annotate(
+        annotated_charge_amount=Subquery(latest_charge_amount, output_field=money),
+        annotated_charge_version=Coalesce(Subquery(latest_charge_version), Value(0)),
+        annotated_received=ExpressionWrapper(
+            Coalesce(Subquery(receipts_original, output_field=money), zero, output_field=money)
+            + Coalesce(Subquery(receipts_adjustments, output_field=money), zero, output_field=money),
+            output_field=money,
+        ),
+    )
     if not scope.is_company_reader:
         rows = rows.filter(branch_id__in=scope.allowed_branch_ids)
     if branch_id is not None:
@@ -298,6 +399,17 @@ def list_jobs(*, actor, company_id, branch_id=None, context=None):
         rows = rows.filter(branch_id=branch_uuid)
     if context is not None:
         rows = rows.filter(context=context)
+    if status is not None:
+        rows = rows.filter(status=status)
+    if search:
+        from apps.vehicles.models import normalize_registration
+        cleaned = search.strip()
+        rows = rows.filter(
+            Q(vehicle__normalized_registration__icontains=normalize_registration(cleaned))
+            | Q(vehicle__model__icontains=cleaned)
+            | Q(contact_name__icontains=cleaned)
+            | Q(contact_phone__icontains=cleaned)
+        )
     return rows.order_by("-created_at", "-id")
 
 
@@ -354,14 +466,28 @@ def charge_data(charge):
 
 def customer_cost_data(cost):
     correction = max(cost.corrections.all(), key=lambda row: row.version, default=None)
-    amount = correction.amount if correction else cost.amount
+    raw_amount = correction.amount if correction else cost.amount
+    try:
+        cancellation = cost.cancellation
+    except ObjectDoesNotExist:
+        cancellation = None
     paid = _customer_cost_paid(cost)
     refunded = _customer_cost_refunded(cost)
-    with localcontext() as context:
-        context.prec = 80
-        payable = Decimal(amount) - Decimal(paid) + Decimal(refunded)
+    if cancellation is not None:
+        effective_amount = Decimal("0.00")
+        payable = Decimal("0.00")
+    else:
+        effective_amount = raw_amount
+        with localcontext() as context:
+            context.prec = 80
+            payable = Decimal(raw_amount) - Decimal(paid) + Decimal(refunded)
     product = cost.inventory_product
-    return {"id": str(cost.pk), "description": cost.description, "reference": cost.reference, "amount": format(amount, ".2f"),
+    return {"id": str(cost.pk), "description": cost.description, "reference": cost.reference,
+            "amount": format(effective_amount, ".2f"),
+            "original_amount": format(raw_amount, ".2f"),
+            "is_cancelled": cancellation is not None,
+            "cancellation_reason": cancellation.reason if cancellation else None,
+            "cancelled_at": cancellation.created_at.isoformat() if cancellation else None,
             "inventory_product_id": str(cost.inventory_product_id) if cost.inventory_product_id else None,
             "inventory_product_name": product.name if product else None,
             "inventory_product_unit": product.unit if product else None,
@@ -405,6 +531,28 @@ def write_customer_cost(*, actor, company_id, job_id, amount=None, key, path, de
             cost = GarageCustomerCost.objects.select_for_update().filter(job=job, pk=cost_id).first()
             if cost is None:
                 raise NotFound("Customer Job cost not found.")
+            if GarageCustomerCostCancellation.objects.filter(cost=cost).exists():
+                raise DomainConflict("Cancelled customer cost cannot be corrected.", code="GARAGE_COST_CANCELLED")
+            if cost.inventory_product_id:
+                if StockMovement.objects.filter(
+                    garage_cost=cost,
+                    movement_type=StockMovement.MovementType.RETURN_IN,
+                ).exists():
+                    raise DomainConflict(
+                        "Cannot correct a customer cost whose inventory stock has already been returned.",
+                        code="GARAGE_COST_STOCK_RETURNED",
+                    )
+                with localcontext() as context:
+                    context.prec = 80
+                    quoted_total = (
+                        (Decimal(cost.inventory_quantity) * Decimal(cost.inventory_unit_price))
+                        + Decimal(cost.fitting_charge)
+                    ).quantize(Decimal("0.01"))
+                if Decimal(amount) < quoted_total:
+                    raise DomainConflict(
+                        "Inventory-backed customer cost cannot be reduced below its quoted inventory total.",
+                        code="GARAGE_INVENTORY_COST_REDUCTION_FORBIDDEN",
+                    )
             previous = cost.corrections.order_by("-version").first()
             version = previous.version if previous else 0
             if expected_version != version:
@@ -482,14 +630,93 @@ def write_customer_cost(*, actor, company_id, job_id, amount=None, key, path, de
         operation=operation, branch_id=preview.branch_id, authorize_replay=lambda current, company, branch: _require_job_action(current, action, company, branch))
 
 
+def cancel_customer_cost(*, actor, company_id, job_id, cost_id, reason, key, path):
+    from apps.inventory.services import restore_stock_for_reversal
+
+    clean_reason = (reason or "").strip()
+    if not clean_reason:
+        raise ValidationError({"reason": "A cancellation reason is required."})
+    preview = GarageJob.objects.filter(tenant_id=company_id, pk=job_id).first()
+    if preview is None:
+        raise NotFound("Job not found.")
+    body = {"reason": clean_reason}
+
+    def operation(company, branch, revisions, current):
+        job = GarageJob.objects.select_for_update().filter(tenant=company, pk=job_id, branch=branch).first()
+        if job is None:
+            raise NotFound("Job not found.")
+        _require_job_action(current, "garage.customer_cost.correct", company, branch, job)
+        if job.status != GarageJob.Status.OPEN or job.context != GarageJob.Context.EXTERNAL_CUSTOMER:
+            raise DomainConflict("An open external customer Job is required.", code="GARAGE_CUSTOMER_JOB_REQUIRED")
+        cost = GarageCustomerCost.objects.select_for_update().filter(job=job, pk=cost_id).first()
+        if cost is None:
+            raise NotFound("Customer Job cost not found.")
+        if GarageCustomerCostCancellation.objects.filter(cost=cost).exists():
+            raise DomainConflict("This customer cost has already been cancelled.", code="GARAGE_COST_CANCELLED")
+        if _customer_cost_paid(cost) != Decimal("0.00") or cost.refunds.exists():
+            raise DomainConflict(
+                "Only an unpaid customer cost without refund history can be cancelled.",
+                code="GARAGE_COST_ALREADY_PAID",
+            )
+        GarageCustomerCostCancellation.objects.create(
+            cost=cost,
+            reason=clean_reason,
+            actor=current,
+            module_revision=revisions[CompanyModuleCode.GARAGE],
+        )
+        if cost.inventory_product_id:
+            restore_stock_for_reversal(
+                current,
+                product_id=cost.inventory_product_id,
+                quantity=cost.inventory_quantity,
+                reference=f"GARAGE-RETURN-{cost.pk}"[:200],
+                note=f"Cancelled unpaid garage customer cost {cost.pk}: {clean_reason}",
+                garage_cost=cost,
+            )
+        cost = GarageCustomerCost.objects.select_related("inventory_product", "cancellation").prefetch_related("corrections").get(pk=cost.pk)
+        record_event(
+            action="garage.customer_cost.cancel",
+            actor=current,
+            subject=current,
+            company=company,
+            branch=branch,
+            resource=job,
+            reason=clean_reason,
+            metadata={"job_id": str(job.pk), "cost_id": str(cost.pk), "amount": format(cost.amount, ".2f")},
+        )
+        return DomainMutationResult(200, customer_cost_data(cost))
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="garage.customer_cost.correct",
+        module_codes=(CompanyModuleCode.GARAGE,),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+        branch_id=preview.branch_id,
+        authorize_replay=lambda current, company, branch: _require_job_action(current, "garage.customer_cost.correct", company, branch),
+    )
+
+
 def customer_cost_payment_data(payment):
     corrections = getattr(payment, "ordered_corrections", None)
     correction = (corrections[0] if corrections else None) if corrections is not None else payment.corrections.select_related("replacement_event", "previous_event").order_by("-version").first()
     event = correction.replacement_event if correction and correction.replacement_event_id else (None if correction else payment.event)
-    return {"id": str(payment.pk), "event_id": str(event.pk) if event else str(correction.previous_event_id),
-            "amount": format(event.amount if event else Decimal("0.00"), ".2f"),
-            "effective_at": (event.effective_at if event else correction.previous_event.effective_at).isoformat(),
-            "actor_id": str(payment.actor_id), "is_void": event is None}
+    account = _movement_account(event)
+    return {
+        "id": str(payment.pk),
+        "event_id": str(event.pk) if event else str(correction.previous_event_id),
+        "amount": format(event.amount if event else Decimal("0.00"), ".2f"),
+        "effective_at": (event.effective_at if event else correction.previous_event.effective_at).isoformat(),
+        "account_id": str(account.pk) if account else None,
+        "account_label": account.label if account else "",
+        "actor_id": str(payment.actor_id),
+        "is_void": event is None,
+    }
 
 
 def _customer_cost_paid(cost):
@@ -524,6 +751,8 @@ def preview_customer_cost_refund(*, actor, company_id, job_id, cost_id, amount):
         cost = job.customer_costs.filter(pk=cost_id).first()
         if cost is None:
             raise NotFound("Customer Job cost not found.")
+        if GarageCustomerCostCancellation.objects.filter(cost=cost).exists():
+            raise DomainConflict("Cancelled customer cost cannot be refunded.", code="GARAGE_COST_CANCELLED")
         paid = _customer_cost_paid(cost)
         refunded = cost.refunds.aggregate(total=Sum("applied_amount"))["total"] or Decimal("0.00")
         applied, excess = split_customer_cost_refund(amount, paid, refunded)
@@ -549,6 +778,18 @@ def pay_customer_cost(*, actor, company_id, job_id, cost_id, account_id, amount,
         cost = GarageCustomerCost.objects.select_for_update().filter(job=job, pk=cost_id).first()
         if cost is None:
             raise NotFound("Customer Job cost not found.")
+        if GarageCustomerCostCancellation.objects.filter(cost=cost).exists():
+            raise DomainConflict("Cancelled customer cost cannot be paid.", code="GARAGE_COST_CANCELLED")
+        if cost.inventory_product_id:
+            from apps.inventory.models import StockMovement
+            if StockMovement.objects.filter(
+                garage_cost=cost,
+                movement_type=StockMovement.MovementType.RETURN_IN,
+            ).exists():
+                raise DomainConflict(
+                    "Cannot pay a customer cost whose inventory stock has already been returned.",
+                    code="GARAGE_COST_STOCK_RETURNED",
+                )
         latest = cost.corrections.order_by("-version").first()
         cost_amount = latest.amount if latest else cost.amount
         net_paid = _customer_cost_net_paid(cost)
@@ -625,6 +866,8 @@ def create_customer_cost_refund(*, actor, company_id, job_id, cost_id, account_i
         cost = GarageCustomerCost.objects.select_for_update().filter(job=job, pk=cost_id).first()
         if cost is None:
             raise NotFound("Customer Job cost not found.")
+        if GarageCustomerCostCancellation.objects.filter(cost=cost).exists():
+            raise DomainConflict("Cancelled customer cost cannot be refunded.", code="GARAGE_COST_CANCELLED")
         if amount <= 0 or when > timezone.now():
             raise ValidationError({"amount": "Refund must be positive and cannot be future-dated."})
 
@@ -668,7 +911,7 @@ def create_customer_cost_refund(*, actor, company_id, job_id, cost_id, account_i
         event = _event_row(
             tenant=company, branch=branch, event_type=AccountingEvent.EventType.GARAGE_COST_REFUND,
             amount=amount, actor=current, revision=revisions[CompanyModuleCode.ACCOUNTING],
-            description=f"Garage customer Job cost refund: {cost.description}",
+            description=f"Garage customer Job cost refund: {cost.description}"[:500],
             source_reference=f"GARAGE-COST-REFUND-{refund_id}", effective_at=when,
         )
         AccountMovement.objects.create(tenant=company, event=event, account=account, delta=amount)
@@ -686,14 +929,21 @@ def create_customer_cost_refund(*, actor, company_id, job_id, cost_id, account_i
             effective_cost_amount = (
                 latest_correction.amount if latest_correction else cost.amount
             )
-            if (Decimal(refunded) + Decimal(applied)) >= Decimal(effective_cost_amount):
+            with localcontext() as context:
+                context.prec = 80
+                total_refunded = Decimal(refunded) + Decimal(applied)
+                new_net_paid = Decimal(paid) - total_refunded
+            if (
+                new_net_paid == Decimal("0.00")
+                and total_refunded >= Decimal(effective_cost_amount)
+            ):
                 from apps.inventory.services import restore_stock_for_reversal
 
                 restore_stock_for_reversal(
                     current,
                     product_id=cost.inventory_product_id,
                     quantity=cost.inventory_quantity,
-                    reference=f"GARAGE-COST-REFUND-{refund.pk}",
+                    reference=f"GARAGE-COST-REFUND-{refund.pk}"[:200],
                     note=f"Full refund of garage customer cost {cost.pk}",
                     garage_cost=cost,
                 )
@@ -731,6 +981,8 @@ def correct_customer_cost_payment(*, actor, company_id, job_id, cost_id, payment
         cost = GarageCustomerCost.objects.select_for_update().filter(job=job, pk=cost_id).first()
         if cost is None:
             raise NotFound("Customer Job cost not found.")
+        if GarageCustomerCostCancellation.objects.filter(cost=cost).exists():
+            raise DomainConflict("Cancelled customer cost payment cannot be corrected.", code="GARAGE_COST_CANCELLED")
         payment = GarageCustomerCostPayment.objects.select_for_update().select_related("event").filter(cost=cost, pk=payment_id).first()
         if payment is None:
             raise NotFound("Customer Job cost payment not found.")
@@ -749,6 +1001,16 @@ def correct_customer_cost_payment(*, actor, company_id, job_id, cost_id, payment
             raise DomainConflict("Payment correction cannot reduce net payments below already applied refunds.", code="GARAGE_COST_PAYMENT_BELOW_REFUNDS")
         if new_net_paid > cost_amount:
             raise DomainConflict("Corrected payment exceeds the cost amount.", code="GARAGE_COST_PAYMENT_EXCEEDED")
+        if cost.inventory_product_id and outcome == "REVERSE_AND_REPLACE" and new_net_paid > 0:
+            from apps.inventory.models import StockMovement
+            if StockMovement.objects.filter(
+                garage_cost=cost,
+                movement_type=StockMovement.MovementType.RETURN_IN,
+            ).exists():
+                raise DomainConflict(
+                    "Cannot reinstate payment on a cost whose inventory stock has already been returned.",
+                    code="GARAGE_COST_STOCK_RETURNED",
+                )
         reversal, movements = _reverse_event(current_event, actor=current, revision=revisions[CompanyModuleCode.ACCOUNTING], reason=reason.strip())
         if len(movements) != 1:
             raise DomainConflict("Cost payment movement is invalid.", code="GARAGE_COST_PAYMENT_MOVEMENT_INVALID")
@@ -811,6 +1073,10 @@ def record_charge(*, actor, company_id, job_id, amount, expected_version, reason
         elif not voucher:
             # A correction keeps the voucher already attached to the charge.
             voucher = previous.reference
+        elif voucher != previous.reference:
+            _lock_voucher_scope(company)
+            if GarageCustomerCharge.objects.filter(job__tenant=company, reference=voucher).exclude(job=job).exists():
+                raise DomainConflict("This charge voucher reference already exists in this Company.", code="GARAGE_VOUCHER_REFERENCE_DUPLICATE")
         collected = _garage_received(job)
         if amount < collected:
             raise DomainConflict("Charge cannot be less than the amount already collected.", code="GARAGE_CHARGE_BELOW_RECEIPTS")
@@ -825,7 +1091,18 @@ def receipt_data(receipt):
     corrections = getattr(receipt, "ordered_corrections", None)
     correction = (corrections[0] if corrections else None) if corrections is not None else receipt.corrections.select_related("replacement_event", "previous_event").order_by("-version").first()
     event = correction.replacement_event if correction and correction.replacement_event_id else (None if correction else receipt.event)
-    return {"id": str(receipt.pk), "event_id": str(event.pk) if event else str(correction.previous_event_id), "amount": format(event.amount if event else Decimal("0.00"), ".2f"), "reference": receipt.reference, "effective_at": (event.effective_at if event else correction.previous_event.effective_at).isoformat(), "actor_id": str(receipt.actor_id), "is_void": event is None}
+    account = _movement_account(event)
+    return {
+        "id": str(receipt.pk),
+        "event_id": str(event.pk) if event else str(correction.previous_event_id),
+        "amount": format(event.amount if event else Decimal("0.00"), ".2f"),
+        "reference": receipt.reference,
+        "effective_at": (event.effective_at if event else correction.previous_event.effective_at).isoformat(),
+        "account_id": str(account.pk) if account else None,
+        "account_label": account.label if account else "",
+        "actor_id": str(receipt.actor_id),
+        "is_void": event is None,
+    }
 
 
 def record_receipt(*, actor, company_id, job_id, account_id, amount, reference, key, path, effective_at=None):
@@ -937,9 +1214,33 @@ def correct_receipt(*, actor, company_id, job_id, receipt_id, expected_event_id,
 
 
 def stock_cost_data(link):
-    correction = max(link.expense.corrections.all(), key=lambda row: row.version, default=None)
-    amount = correction.amount if correction else link.expense.amount
-    return {"id": str(link.pk), "expense_id": str(link.expense_id), "amount": format(amount, ".2f"), "description": link.expense.description, "created_at": link.created_at.isoformat()}
+    expense = link.expense
+    correction = max(expense.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
+    amount = correction.amount if correction else expense.amount
+    fund_amount = correction.investor_fund_amount if correction else expense.investor_fund_amount
+    running_amount = correction.running_capital_amount if correction else expense.running_capital_amount
+    paid, applied_refunds, _net_paid, payable = _expense_totals(expense)
+    product = expense.inventory_product
+    return {
+        "id": str(link.pk),
+        "expense_id": str(link.expense_id),
+        "amount": format(amount, ".2f"),
+        "description": expense.description,
+        "investor_id": str(expense.investor_id) if expense.investor_id else None,
+        "investor_name": expense.investor.name if expense.investor else None,
+        "investor_fund_amount": format(fund_amount, ".2f"),
+        "running_capital_amount": format(running_amount, ".2f"),
+        "paid_amount": format(paid, ".2f"),
+        "refunded_amount": format(applied_refunds, ".2f"),
+        "payable": format(payable, ".2f"),
+        "inventory_product_id": str(expense.inventory_product_id) if expense.inventory_product_id else None,
+        "inventory_product_name": product.name if product else None,
+        "inventory_product_unit": product.unit if product else None,
+        "inventory_quantity": format(expense.inventory_quantity, ".2f") if expense.inventory_quantity is not None else None,
+        "inventory_price_type": expense.inventory_price_type,
+        "fitting_charge": format(expense.fitting_charge, ".2f"),
+        "created_at": link.created_at.isoformat(),
+    }
 
 
 def link_stock_cost(*, actor, company_id, job_id, expense_id, key, path):
@@ -989,7 +1290,9 @@ def link_stock_cost(*, actor, company_id, job_id, expense_id, key, path):
     return execute_domain_mutation(actor=actor, company_id=company_id, method="POST", path=path, key=key, body={"expense_id": str(expense_id)}, action="garage.cost.link", module_codes=tuple(modules), idempotency_model=VehicleIdempotencyRecord, operation=operation, branch_id=preview.branch_id, authorize_replay=authorize)
 
 
-def create_stock_cost(*, actor, company_id, job_id, key, path, amount, description,
+def create_stock_cost(*, actor, company_id, job_id, key, path, amount=None, description="",
+                      inventory_product_id=None, inventory_quantity=None,
+                      inventory_price_type=None, fitting_charge=None,
                       investor_id=None, investor_fund_amount=None,
                       running_capital_amount=None, effective_at=None):
     preview = GarageJob.objects.filter(tenant_id=company_id, pk=job_id).first()
@@ -999,10 +1302,18 @@ def create_stock_cost(*, actor, company_id, job_id, key, path, amount, descripti
     modules = [CompanyModuleCode.GARAGE, CompanyModuleCode.VEHICLE_MANAGEMENT]
     if investor_linked:
         modules.append(CompanyModuleCode.INVESTMENT)
-    body = {"amount": str(amount), "description": description, "investor_id": str(investor_id) if investor_id else None,
-            "investor_fund_amount": str(investor_fund_amount) if investor_fund_amount is not None else None,
-            "running_capital_amount": str(running_capital_amount) if running_capital_amount is not None else None,
-            "effective_at": effective_at.isoformat() if effective_at else None}
+    body = {
+        "amount": str(amount) if amount is not None else None,
+        "description": description,
+        "inventory_product_id": str(inventory_product_id) if inventory_product_id else None,
+        "inventory_quantity": str(inventory_quantity) if inventory_quantity is not None else None,
+        "inventory_price_type": inventory_price_type,
+        "fitting_charge": str(fitting_charge) if fitting_charge is not None else None,
+        "investor_id": str(investor_id) if investor_id else None,
+        "investor_fund_amount": str(investor_fund_amount) if investor_fund_amount is not None else None,
+        "running_capital_amount": str(running_capital_amount) if running_capital_amount is not None else None,
+        "effective_at": effective_at.isoformat() if effective_at else None,
+    }
 
     def authorize(current, company, branch):
         _require_job_action(current, "garage.cost.link", company, branch)
@@ -1020,10 +1331,17 @@ def create_stock_cost(*, actor, company_id, job_id, key, path, amount, descripti
         vehicle = Vehicle.objects.select_for_update().filter(tenant=company, pk=job.vehicle_id, is_active=True).first()
         if vehicle is None or vehicle.current_branch_id != branch.pk:
             raise DomainConflict("Vehicle has moved; create the cost at its current Branch.", code="GARAGE_VEHICLE_BRANCH_CHANGED")
-        result = create_vehicle_expense(actor=current, company_id=company.pk, vehicle_id=vehicle.pk,
-            key=f"garage-internal-{uuid4()}", path=path + "#vehicle-cost", amount=amount, description=description,
+        result = create_vehicle_expense(
+            actor=current, company_id=company.pk, vehicle_id=vehicle.pk,
+            key=f"garage-internal-{uuid4()}", path=path + "#vehicle-cost",
+            amount=amount, description=description,
+            inventory_product_id=inventory_product_id,
+            inventory_quantity=inventory_quantity,
+            inventory_price_type=inventory_price_type,
+            fitting_charge=fitting_charge,
             investor_id=investor_id, investor_fund_amount=investor_fund_amount,
-            running_capital_amount=running_capital_amount, effective_at=effective_at)
+            running_capital_amount=running_capital_amount, effective_at=effective_at,
+        )
         expense = VehicleExpense.objects.get(tenant=company, pk=result.body["id"])
         link = GarageStockCostLink.objects.create(job=job, expense=expense, actor=current, module_revision=revisions[CompanyModuleCode.GARAGE])
         record_event(action="garage.cost.link", actor=current, subject=current, company=company, branch=branch, resource=job, metadata={"job_id": str(job.pk), "expense_id": str(expense.pk)})
@@ -1038,7 +1356,9 @@ def add_work(*, actor, company_id, job_id, description, key, path):
     preview = GarageJob.objects.filter(tenant_id=company_id, pk=job_id).first()
     if not preview:
         raise NotFound("Job not found.")
-    description = description.strip()
+    description = (description or "").strip()
+    if not description:
+        raise ValidationError({"description": "Work description is required."})
     body = {"description": description}
 
     def operation(company, branch, revisions, current):
@@ -1059,12 +1379,14 @@ def create_job(*, actor, company_id, branch_id, vehicle_id, context, contact_nam
     body = {"branch_id": str(branch_id), "vehicle_id": str(vehicle_id), "context": context, "contact_name": contact_name, "contact_phone": contact_phone}
     def operation(company, branch, revisions, current):
         _require_job_action(current, "garage.job.create", company, branch)
+        if not branch.is_active:
+            raise DomainConflict("Selected Branch is inactive.", code="GARAGE_BRANCH_INACTIVE")
         vehicle = Vehicle.objects.select_for_update().filter(tenant=company, pk=vehicle_id, is_active=True).first()
         if vehicle is None:
             raise NotFound("Vehicle not found.")
         if vehicle.current_branch_id != branch.pk:
             raise DomainConflict("Vehicle Branch changed. Reload and try again.", code="GARAGE_VEHICLE_BRANCH_CHANGED")
-        if context == GarageJob.Context.EXTERNAL_CUSTOMER and _vehicle_investor_ids(company=company, vehicle=vehicle):
+        if context == GarageJob.Context.EXTERNAL_CUSTOMER and _vehicle_has_active_investor_responsibility(company=company, vehicle=vehicle):
             raise DomainConflict("Investor responsibility must be resolved before an external customer Job can be created.", code="GARAGE_INVESTOR_RESPONSIBILITY_UNKNOWN")
         if context == GarageJob.Context.EXTERNAL_CUSTOMER and GarageJob.objects.filter(
             tenant=company,
@@ -1092,7 +1414,16 @@ def change_status(*, actor, company_id, job_id, status, expected_version, key, p
         if status == GarageJob.Status.OPEN and job.context == GarageJob.Context.EXTERNAL_CUSTOMER:
             # Serialize with customer Job creation so a Vehicle can never gain a
             # second open customer Job through a reopen.
-            Vehicle.objects.select_for_update().filter(pk=job.vehicle_id).exists()
+            vehicle = Vehicle.objects.select_for_update().filter(pk=job.vehicle_id, is_active=True).first()
+            if vehicle is None:
+                raise NotFound("Vehicle not found.")
+            if not branch.is_active:
+                raise DomainConflict("Cannot reopen a Job on an inactive Branch.", code="GARAGE_BRANCH_INACTIVE")
+            if _vehicle_has_active_investor_responsibility(company=company, vehicle=vehicle):
+                raise DomainConflict(
+                    "Investor responsibility must be resolved before an external customer Job can be reopened.",
+                    code="GARAGE_INVESTOR_RESPONSIBILITY_UNKNOWN",
+                )
             if GarageJob.objects.filter(
                 tenant=company,
                 vehicle_id=job.vehicle_id,

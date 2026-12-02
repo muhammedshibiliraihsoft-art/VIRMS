@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ApiError, normalizeApiError } from '../../api/apiError';
+import { authApi } from '../../api/authApi';
 import { AuthContextValue, useAuth } from '../AuthContext';
 import { LoginPage } from '../AuthPages';
 
 vi.mock('../AuthContext', () => ({ useAuth: vi.fn() }));
+vi.mock('../../api/authApi', () => ({
+  authApi: {
+    requestPasswordReset: vi.fn(),
+  },
+}));
 
 const errorCases = [
   {
@@ -93,5 +99,28 @@ describe('LoginPage API error feedback', () => {
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent('The request could not be completed. Try again.');
     expect(alert).not.toHaveTextContent('database password leaked');
+  });
+
+  it('submits a forgot-password request and displays the uniform confirmation message', async () => {
+    const confirmation =
+      'If this login ID exists, your reset request has been sent to your Company Accountant or Support.';
+    vi.mocked(useAuth).mockReturnValue({ login: vi.fn() } as unknown as AuthContextValue);
+    vi.mocked(authApi.requestPasswordReset).mockResolvedValue({ detail: confirmation });
+
+    render(<LoginPage />);
+    fireEvent.change(screen.getByLabelText('Login ID'), { target: { value: 'branch-user' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Forgot password?' }));
+
+    expect(screen.getByRole('heading', { name: 'Reset password' })).toBeInTheDocument();
+    expect(screen.getByLabelText('Login ID')).toHaveValue('branch-user');
+    fireEvent.change(screen.getByLabelText('Note (optional)'), { target: { value: 'Locked out on phone' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send reset request' }));
+
+    const status = await screen.findByRole('status');
+    expect(status).toHaveTextContent(confirmation);
+    expect(authApi.requestPasswordReset).toHaveBeenCalledWith('branch-user', 'Locked out on phone');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to sign in' }));
+    expect(screen.getByRole('heading', { name: 'Sign in' })).toBeInTheDocument();
   });
 });

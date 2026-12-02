@@ -11,13 +11,16 @@ from django.http import HttpResponseForbidden
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
 from django.urls import reverse
+from django.utils import timezone
+from django.utils.html import format_html
 
 from apps.tenants.admin_scope import is_platform_admin_actor, managed_companies
 from apps.tenants.models import Branch, Tenant
 
 from .admin_login import VIRMSAdminAuthenticationForm
+from .audit import record_event
 from .lifecycle import reset_account, revoke_account_sessions, set_account_status
-from .models import CompanyRoleGrant, User
+from .models import CompanyRoleGrant, PasswordResetRequest, User
 from .provisioning import provision_company_account
 
 django_admin.site.login_form = VIRMSAdminAuthenticationForm
@@ -297,3 +300,113 @@ class UserAdmin(BaseUserAdmin):
             revoke_account_sessions,
             "Sessions revoked for {count} accounts.",
         )
+
+
+@admin.register(PasswordResetRequest)
+class PasswordResetRequestAdmin(admin.ModelAdmin):
+    list_display = (
+        "requested_login_id",
+        "user",
+        "tenant",
+        "status",
+        "note",
+        "created_at",
+        "resolved_by",
+        "resolved_at",
+        "reset_password_action",
+    )
+    list_select_related = ("user", "tenant", "resolved_by")
+    list_filter = ("status", "tenant")
+    search_fields = ("requested_login_id", "user__login_id", "user__email")
+    ordering = ("-created_at", "id")
+    actions = ("dismiss_selected_requests",)
+
+    def has_module_permission(self, request):
+        return (
+            is_platform_admin_actor(request.user)
+            and managed_companies(request.user).exists()
+        )
+
+    def get_queryset(self, request):
+        queryset = super().get_queryset(request)
+        if not is_platform_admin_actor(request.user):
+            return queryset.none()
+        return queryset.filter(tenant__in=managed_companies(request.user))
+
+    def has_view_permission(self, request, obj=None):
+        if not is_platform_admin_actor(request.user):
+            return False
+        if obj is None:
+            return True
+        return self.get_queryset(request).filter(pk=obj.pk).exists()
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return self.has_view_permission(request, obj)
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    def get_readonly_fields(self, request, obj=None):
+        return tuple(field.name for field in self.model._meta.fields)
+
+    def save_model(self, request, obj, form, change):
+        raise PermissionDenied("Use an approved account command")
+
+    @admin.display(description="Action")
+    def reset_password_action(self, obj):
+        if obj.status != PasswordResetRequest.Status.PENDING:
+            return obj.get_status_display()
+        url = reverse("admin:auth_user_password_change", args=[obj.user_id])
+        return format_html('<a href="{}">Reset password</a>', url)
+
+    @admin.action(
+        description="Dismiss selected pending reset requests",
+        permissions=("change",),
+    )
+    def dismiss_selected_requests(self, request, queryset):
+        if not is_platform_admin_actor(request.user):
+            raise PermissionDenied
+        allowed_companies = set(
+            managed_companies(request.user).values_list("pk", flat=True)
+        )
+        now = timezone.now()
+        dismissed = 0
+        with transaction.atomic():
+            rows = list(
+                PasswordResetRequest.objects.select_for_update()
+                .filter(
+                    pk__in=queryset.values_list("pk", flat=True),
+                    status=PasswordResetRequest.Status.PENDING,
+                    tenant_id__in=allowed_companies,
+                )
+                .select_related("user", "tenant")
+                .order_by("pk")
+            )
+            for row in rows:
+                row.status = PasswordResetRequest.Status.DISMISSED
+                row.resolved_by = request.user
+                row.resolved_at = now
+                row.save(
+                    update_fields=[
+                        "status",
+                        "resolved_by",
+                        "resolved_at",
+                        "updated_at",
+                    ]
+                )
+                record_event(
+                    action="password_reset_dismiss",
+                    actor=request.user,
+                    subject=row.user,
+                    company=row.tenant,
+                    resource=row,
+                    metadata={
+                        "reset_request_id": str(row.pk),
+                        "status": row.status,
+                    },
+                )
+                dismissed += 1
+        messages.success(request, f"{dismissed} reset requests dismissed.")

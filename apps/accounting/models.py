@@ -195,6 +195,9 @@ class AccountingEvent(TimestampedUUIDModel):
         GARAGE_COST_REFUND = "GARAGE_COST_REFUND", "Garage Cost Refund"
         LABOUR_PAYMENT = "LABOUR_PAYMENT", "Labour Payment"
         OWNER_DISTRIBUTION_PAYMENT = "OWNER_DISTRIBUTION_PAYMENT", "Owner Distribution Payment"
+        EXIT_OVERPAY_REPAY = "EXIT_OVERPAY_REPAY", "Exit Overpayment Repayment"
+        EXIT_OVERPAY_REFUND = "EXIT_OVERPAY_REFUND", "Exit Overpayment Refund"
+        INVESTOR_INTERIM_REVERSAL = "INVESTOR_INTERIM_REVERSAL", "Investor Monthly Interim Reversal"
 
     tenant = models.ForeignKey(
         "tenants.Tenant", on_delete=models.PROTECT, related_name="accounting_events"
@@ -277,6 +280,9 @@ class AccountingEvent(TimestampedUUIDModel):
                         "GARAGE_COST_REFUND",
                         "LABOUR_PAYMENT",
                         "OWNER_DISTRIBUTION_PAYMENT",
+                        "EXIT_OVERPAY_REPAY",
+                        "EXIT_OVERPAY_REFUND",
+                        "INVESTOR_INTERIM_REVERSAL",
                     )
                 ),
                 name="acct_event_type_ck",
@@ -325,6 +331,9 @@ class AccountingEvent(TimestampedUUIDModel):
                             "GARAGE_COST_REFUND",
                             "LABOUR_PAYMENT",
                             "OWNER_DISTRIBUTION_PAYMENT",
+                            "EXIT_OVERPAY_REPAY",
+                            "EXIT_OVERPAY_REFUND",
+                            "INVESTOR_INTERIM_REVERSAL",
                         ),
                         category__isnull=True,
                     )

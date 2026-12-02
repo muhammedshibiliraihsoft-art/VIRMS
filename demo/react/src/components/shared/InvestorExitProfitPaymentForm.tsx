@@ -13,6 +13,8 @@ export function InvestorExitProfitPaymentForm({ companyId, userId, investorId, p
   const [amount, setAmount] = useState(''); const [reason, setReason] = useState('');
   const [effectiveAt, setEffectiveAt] = useState(() => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16));
   const payable = position.confirmed_positions.filter((item) => item.kind === 'PAYABLE' && item.is_current && Number(item.amount) > 0);
+  const [selectedPositionId, setSelectedPositionId] = useState(() => payable[0]?.id ?? '');
+  const selectedPosition = payable.find((item) => item.id === selectedPositionId) ?? payable[0];
   const options = useQuery({
     queryKey: ['companies', userId, companyId, 'phase8', 'exit-payment-inputs'],
     queryFn: async ({ signal }) => {
@@ -26,19 +28,24 @@ export function InvestorExitProfitPaymentForm({ companyId, userId, investorId, p
   });
   const mutation = useMutation({
     mutationFn: () => phase5Api.recordInvestorExitProfitPayment(companyId, userId, investorId, position.exit_request_id, {
-      position_id: payable[0].id, branch_id: branchId, account_id: accountId, amount,
+      position_id: selectedPosition.id, branch_id: branchId, account_id: accountId, amount,
       effective_at: new Date(effectiveAt).toISOString(), expected_source_version: position.source_version, reason: reason.trim(),
     }),
     onSuccess: async () => { await onSaved(); await client.invalidateQueries({ queryKey: queryKeys.accountingBase(userId, companyId) }); },
   });
   const control = 'h-9 min-w-0 rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950';
-  if (!payable.length) return null;
+  if (!payable.length || !selectedPosition) return null;
   return <form aria-label="Exit Profit payment" className="mt-2 rounded-lg border border-gray-200 p-2.5 dark:border-zinc-700"
     onSubmit={(event) => { event.preventDefault(); if (!mutation.isPending) mutation.mutate(); }}>
-    <p className="mb-2 text-[11px] font-bold">Pay current confirmed Profit · payable {payable[0].amount}</p>
+    <p className="mb-2 text-[11px] font-bold">Pay current confirmed Profit · payable {selectedPosition.amount}</p>
     {options.isPending ? <p role="status" className="text-xs">Loading payment accounts and Branches…</p> : options.isError ?
       <p role="alert" className="text-xs text-red-700">Could not load payment options. <button type="button" onClick={() => void options.refetch()}>Retry</button></p> :
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+        {payable.length > 1 && (
+          <select aria-label="Exit Profit period" className={control} value={selectedPosition.id} onChange={(e) => setSelectedPositionId(e.target.value)} required>
+            {payable.map((item) => <option key={item.id} value={item.id}>{item.period_start} – {item.period_end} ({item.amount})</option>)}
+          </select>
+        )}
         <select aria-label="Exit Profit payment Branch" className={control} value={branchId} onChange={(e) => setBranchId(e.target.value)} required>
           <option value="">Select Branch</option>{options.data?.branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
         </select>

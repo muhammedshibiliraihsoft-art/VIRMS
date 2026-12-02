@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowLeftRight, ArrowUpRight, Plus, X } from 'lucide-react';
 import type { AccountingAccount } from '../api/accountingApi';
 import { useCanPresentBusinessWriteActions } from '../auth/RolePresentationContext';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface PrimaryBalanceCardProps {
   accounts?: AccountingAccount[];
@@ -21,6 +22,7 @@ export const PrimaryBalanceCard: React.FC<PrimaryBalanceCardProps> = ({
   onOpenAccounts,
 }) => {
   const canPresentWriteActions = useCanPresentBusinessWriteActions();
+  const { t } = useLanguage();
   const [selectedAccount, setSelectedAccount] = useState<AccountingAccount | null>(null);
 
   useEffect(() => {
@@ -44,7 +46,7 @@ export const PrimaryBalanceCard: React.FC<PrimaryBalanceCardProps> = ({
       <div>
         <div className="flex items-center justify-between">
           <span className="text-[11px] font-bold text-gray-500 dark:text-gray-400">
-            Total Balance
+            {t('dash.totalBalance')}
           </span>
           <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-white dark:bg-zinc-800 border border-[#f0eae4] dark:border-zinc-700 text-[10px] font-bold text-gray-700 dark:text-gray-200 shadow-2xs">
             <span>🇮🇳</span>

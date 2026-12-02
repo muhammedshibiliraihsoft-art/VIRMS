@@ -10,4 +10,4 @@ class ProvisionSerializer(serializers.Serializer):
     last_name = serializers.CharField(max_length=30, required=False, allow_blank=True)
     role = serializers.ChoiceField(choices=CompanyRoleGrant.Role.choices)
     tenant_id = serializers.UUIDField()
-    branch_id = serializers.UUIDField(required=False)
+    branch_id = serializers.UUIDField(required=False, allow_null=True)

@@ -314,6 +314,7 @@ class EventListView(AccountingAPIView):
         "effective_after",
         "effective_before",
         "current_only",
+        "search",
     }
 
     def get(self, request, company_id):
@@ -356,6 +357,11 @@ class EventListView(AccountingAPIView):
                 effect_sign=1,
                 reversal_rows__isnull=True,
                 replacement_rows__isnull=True,
+            )
+        search = (filters.get("search") or "").strip()
+        if search:
+            queryset = queryset.filter(
+                Q(description__icontains=search) | Q(source_reference__icontains=search)
             )
         queryset = queryset.order_by("-effective_at", "-id")
         return self.paginate(queryset, _event_list_data)
@@ -634,34 +640,38 @@ class AccountingResultView(AccountingAPIView):
         elif not (scope.is_company_accountant or scope.is_company_wide_reader):
             raise ValidationError({"branch_id": "Branch scope is required."})
         amount_field = DecimalField(max_digits=38, decimal_places=2)
-        net_amount = ExpressionWrapper(
-            F("amount") * F("effect_sign"),
-            output_field=amount_field,
-        )
         from django.contrib.postgres.aggregates import ArrayAgg
+        from apps.accounting.company_periods import profit_event_expressions
+        income_expr, expense_expr = profit_event_expressions()
         aggregate_kwargs = {
-            "income": Sum(
-                Case(
-                    When(
+            "income": income_expr,
+            "expense": expense_expr,
+            "income_event_count": Count(
+                "id",
+                filter=(
+                    Q(
                         event_type__in=(
                             AccountingEvent.EventType.INCOME,
                             AccountingEvent.EventType.VEHICLE_COMPANY_SHARE,
-                        ),
-                        then=net_amount,
-                    ),
-                    default=Value(Decimal("0.00")),
-                    output_field=amount_field,
-                )
+                            AccountingEvent.EventType.GARAGE_RECEIPT,
+                        )
+                    )
+                    | Q(
+                        event_type=AccountingEvent.EventType.GARAGE_COST_REFUND,
+                        garage_customer_cost_refund__applied_amount__gt=0,
+                    )
+                ),
             ),
-            "expense": Sum(
-                Case(
-                    When(event_type=AccountingEvent.EventType.EXPENSE, then=net_amount),
-                    default=Value(Decimal("0.00")),
-                    output_field=amount_field,
-                )
+            "expense_event_count": Count(
+                "id",
+                filter=Q(
+                    event_type__in=(
+                        AccountingEvent.EventType.EXPENSE,
+                        AccountingEvent.EventType.GARAGE_COST_PAYMENT,
+                        AccountingEvent.EventType.LABOUR_PAYMENT,
+                    )
+                ),
             ),
-            "income_event_count": Count("id", filter=Q(event_type__in=(AccountingEvent.EventType.INCOME, AccountingEvent.EventType.VEHICLE_COMPANY_SHARE))),
-            "expense_event_count": Count("id", filter=Q(event_type=AccountingEvent.EventType.EXPENSE)),
             "corrected_event_count": Count("id", filter=Q(replaces_event__isnull=False)),
             "reversal_event_count": Count("id", filter=Q(reversal_of__isnull=False)),
         }
@@ -812,17 +822,11 @@ class AccountingMonthlyTrendView(AccountingAPIView):
         ).exclude(owner_distribution_payment__isnull=False)
         if branch_id is not None:
             events = events.filter(branch_id=branch_id)
-        amount_field = DecimalField(max_digits=38, decimal_places=2)
-        net_amount = ExpressionWrapper(F("amount") * F("effect_sign"), output_field=amount_field)
+        from apps.accounting.company_periods import profit_event_expressions
+        income_expr, expense_expr = profit_event_expressions()
         monthly = events.annotate(month=TruncMonth("effective_at", tzinfo=COMPANY_TIMEZONE)).values("month").annotate(
-            income=Sum(Case(
-                When(event_type__in=(AccountingEvent.EventType.INCOME, AccountingEvent.EventType.VEHICLE_COMPANY_SHARE), then=net_amount),
-                default=Value(Decimal("0.00")), output_field=amount_field,
-            )),
-            expense=Sum(Case(
-                When(event_type=AccountingEvent.EventType.EXPENSE, then=net_amount),
-                default=Value(Decimal("0.00")), output_field=amount_field,
-            )),
+            income=income_expr,
+            expense=expense_expr,
         ).order_by("month")
         values = {
             row["month"].strftime("%Y-%m"): row

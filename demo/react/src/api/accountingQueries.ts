@@ -72,12 +72,13 @@ export function useAccountingEvents(options: {
   eventType?: AccountingEventType;
   branchId?: string;
   currentOnly?: boolean;
+  search?: string;
   enabled?: boolean;
 }) {
   const { user, currentCompany, enabled } = useAccountingContext();
   return useQuery({
     queryKey: user && currentCompany
-      ? queryKeys.accountingEvents(user.id, currentCompany.id, options.page, options.eventType, options.branchId, options.currentOnly)
+      ? queryKeys.accountingEvents(user.id, currentCompany.id, options.page, options.eventType, options.branchId, options.currentOnly, options.search)
       : ['companies', 'unavailable', 'accounting', 'events', options.page] as const,
     queryFn: ({ signal }) => {
       if (!currentCompany) throw new Error('A single authorized Company context is required.');

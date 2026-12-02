@@ -338,4 +338,18 @@ describe('authentication route gate', () => {
     expect(await screen.findByRole('heading', { name: 'Change your temporary password' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { level: 1, name: 'Platform Back Office' })).not.toBeInTheDocument();
   });
+
+  it('renders NotFoundPage for an authenticated user visiting an unknown URL and links back to /', async () => {
+    vi.mocked(authApi.me).mockResolvedValue(user);
+
+    renderRoutes('/unknown-route');
+
+    expect(await screen.findByRole('heading', { name: '404 — Page Not Found' })).toBeInTheDocument();
+    expect(screen.queryByText('Protected application')).not.toBeInTheDocument();
+    const homeLink = screen.getByRole('link', { name: 'Go to Dashboard' });
+    expect(homeLink).toHaveAttribute('href', '/');
+
+    fireEvent.click(homeLink);
+    expect(await screen.findByText('Protected application')).toBeInTheDocument();
+  });
 });

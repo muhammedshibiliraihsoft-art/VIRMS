@@ -5,16 +5,25 @@
 .venv
 venv
 __pycache__
+**/__pycache__
 *.pyc
+**/*.pyc
+*.sqlite3
+*.db
 .local-media
 .devcontainer
 .vscode
 staticfiles
+docs/
 docs-final
+docs-final-v2/
 docs-legacy
 system-design
 architecture
 user_prompt.txt
+**/node_modules
+demo/react/
+demo/react/dist
 
 # Exclude local review worktrees and generated evidence from images.
 tmp/

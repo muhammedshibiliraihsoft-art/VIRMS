@@ -42,7 +42,14 @@ export const GarageCostPayments: React.FC<Props> = ({ companyId, userId, jobId, 
     mutationFn: () => garageApi.payCustomerCost(companyId, userId, jobId, cost.id, { account_id: accountId, amount, ...(effectiveAt ? { effective_at: new Date(effectiveAt).toISOString() } : {}) }),
     onMutate: () => onBusyChange(true),
     onSuccess: async () => {
-      await Promise.all([client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'cost-payments', jobId, cost.id] }), client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'customer-costs', jobId] }), client.invalidateQueries({ queryKey: queryKeys.accountingBase(userId, companyId) })]);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'cost-payments', jobId, cost.id] }),
+        client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'customer-costs', jobId] }),
+        client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'refund-preview', jobId, cost.id] }),
+        client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'print', jobId] }),
+        client.invalidateQueries({ queryKey: queryKeys.accountingBase(userId, companyId) }),
+        client.invalidateQueries({ queryKey: queryKeys.inventory.base(userId, companyId) }),
+      ]);
       setAdding(false); setAmount(''); setAccountId(''); setEffectiveAt('');
     },
     onSettled: () => onBusyChange(false),
@@ -58,7 +65,10 @@ export const GarageCostPayments: React.FC<Props> = ({ companyId, userId, jobId, 
       await Promise.all([
         client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'cost-refunds', jobId, cost.id] }),
         client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'customer-costs', jobId] }),
+        client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'refund-preview', jobId, cost.id] }),
+        client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'print', jobId] }),
         client.invalidateQueries({ queryKey: queryKeys.accountingBase(userId, companyId) }),
+        client.invalidateQueries({ queryKey: queryKeys.inventory.base(userId, companyId) }),
       ]);
       setRefundOpen(false); setRefundAmount(''); setRefundAccountId(''); setRefundEffectiveAt('');
       setIncomeCategoryId(''); setIncomeDescription(''); setRequestedAmount('');
@@ -80,8 +90,8 @@ export const GarageCostPayments: React.FC<Props> = ({ companyId, userId, jobId, 
     {refunds.isPending && <p role="status" className="text-xs">Loading refunds…</p>}
     {refunds.isError && <p role="alert" className="text-xs text-red-600">Refunds could not be loaded. <button type="button" onClick={() => void refunds.refetch()} className="underline">Retry</button></p>}
     {refunds.isSuccess && <><ul className="space-y-2 text-xs">{refunds.data.results.map(refund => <li key={refund.id} className="border-t border-gray-100 pt-2 dark:border-zinc-800"><p>Refund ₹{refund.amount} · applied to cost ₹{refund.applied_amount} · Income ₹{refund.excess_amount} · {new Date(refund.effective_at).toLocaleString()}</p></li>)}</ul>{refunds.data.results.length === 0 && <p className="text-xs text-gray-500">No refunds recorded.</p>}<div className="flex gap-3 text-xs"><button type="button" disabled={busy || !refunds.data.previous} onClick={() => setRefundPage(p => p - 1)} className="disabled:opacity-40">Previous refunds</button><span>Page {refundPage}</span><button type="button" disabled={busy || !refunds.data.next} onClick={() => setRefundPage(p => p + 1)} className="disabled:opacity-40">Next refunds</button></div></>}
-    {canWrite && accountingEnabled && !adding && <button type="button" disabled={busy || Number(cost.payable) <= 0} onClick={() => { paymentMutation.reset(); setAdding(true); }} className="rounded border border-gray-300 px-3 py-2 text-xs disabled:opacity-40">Record cost payment</button>}
-    {canWrite && accountingEnabled && !refundOpen && <button type="button" disabled={busy} onClick={() => { refundMutation.reset(); setRefundOpen(true); }} className="rounded border border-gray-300 px-3 py-2 text-xs disabled:opacity-40">Record actual refund</button>}
+    {canWrite && accountingEnabled && !adding && <button type="button" disabled={busy || Number(cost.payable) <= 0} onClick={() => { paymentMutation.reset(); setRefundOpen(false); setAdding(true); }} className="rounded border border-gray-300 px-3 py-2 text-xs disabled:opacity-40">Record cost payment</button>}
+    {canWrite && accountingEnabled && !refundOpen && <button type="button" disabled={busy || cost.is_cancelled} onClick={() => { refundMutation.reset(); setAdding(false); setRefundOpen(true); }} className="rounded border border-gray-300 px-3 py-2 text-xs disabled:opacity-40">Record actual refund</button>}
     {refundOpen && canWrite && accountingEnabled && <form onSubmit={event => { event.preventDefault(); if (!busy && hasCurrentPreview && refundAccountId && (!hasExcess || (incomeCategoryId && incomeDescription.trim()))) refundMutation.mutate(); }} className="space-y-2 rounded border border-gray-200 p-3 dark:border-zinc-800"><fieldset disabled={busy} className="space-y-2">
       <label htmlFor="garage-cost-refund-account" className="block text-xs">Cash / Bank account receiving the refund</label><select id="garage-cost-refund-account" className={input} required value={refundAccountId} onChange={event => setRefundAccountId(event.target.value)}><option value="">Select account</option>{accounts.data?.filter(account => account.is_active).map(account => <option key={account.id} value={account.id}>{account.label} · {account.account_type}</option>)}</select>
       {accounts.isPending && <p role="status" className="text-xs">Loading accounts…</p>}{accounts.isError && <p role="alert" className="text-xs text-red-600">Accounts could not be loaded.</p>}
@@ -100,7 +110,7 @@ export const GarageCostPayments: React.FC<Props> = ({ companyId, userId, jobId, 
         <p className="text-xs text-gray-500">The extra amount is recorded as a separate Income item only after you choose its category and explain it. No automatic Income classification.</p>
       </>}
       {refundMutation.isError && <p role="alert" className="text-xs text-red-600">{refundMutation.error instanceof Error ? refundMutation.error.message : 'Refund could not be saved.'}</p>}
-      <div className="flex gap-2"><button type="submit" disabled={busy || !hasCurrentPreview || !refundAccountId || (hasExcess && (!incomeCategoryId || !incomeDescription.trim() || !categories.isSuccess))} className="rounded bg-[var(--theme-primary)] px-3 py-2 text-xs text-white disabled:opacity-40">{refundMutation.isPending ? 'Saving…' : 'Save actual refund'}</button><button type="button" disabled={busy} onClick={() => { setRefundOpen(false); setRequestedAmount(''); }} className="rounded border border-gray-300 px-3 py-2 text-xs">Cancel</button></div>
+      <div className="flex gap-2"><button type="submit" disabled={busy || !hasCurrentPreview || !refundAccountId || (hasExcess && (!incomeCategoryId || !incomeDescription.trim() || !categories.isSuccess))} className="rounded bg-[var(--theme-primary)] px-3 py-2 text-xs text-white disabled:opacity-40">{refundMutation.isPending ? 'Saving…' : 'Save actual refund'}</button><button type="button" disabled={busy} onClick={() => { setRefundOpen(false); setRefundAmount(''); setRefundAccountId(''); setRefundEffectiveAt(''); setIncomeCategoryId(''); setIncomeDescription(''); setRequestedAmount(''); }} className="rounded border border-gray-300 px-3 py-2 text-xs">Cancel</button></div>
     </fieldset></form>}
     {adding && canWrite && accountingEnabled && <form onSubmit={event => { event.preventDefault(); if (!busy && accountId && amount) paymentMutation.mutate(); }} className="space-y-2 rounded border border-gray-200 p-3 dark:border-zinc-800"><fieldset disabled={busy} className="space-y-2">
       <label htmlFor="garage-cost-payment-account" className="block text-xs">Cash / Bank account</label><select id="garage-cost-payment-account" className={input} required value={accountId} onChange={event => setAccountId(event.target.value)}><option value="">Select account</option>{accounts.data?.filter(account => account.is_active).map(account => <option key={account.id} value={account.id}>{account.label} · {account.account_type}</option>)}</select>
@@ -109,7 +119,7 @@ export const GarageCostPayments: React.FC<Props> = ({ companyId, userId, jobId, 
       <label htmlFor="garage-cost-payment-date" className="block text-xs">Paid date and time (optional)</label><input id="garage-cost-payment-date" className={input} type="datetime-local" value={effectiveAt} onChange={event => setEffectiveAt(event.target.value)} />
       <p className="text-xs text-gray-500">Only record money actually paid. Current due ₹{cost.payable}.</p>
       {paymentMutation.isError && <p role="alert" className="text-xs text-red-600">{paymentMutation.error instanceof Error ? paymentMutation.error.message : 'Payment could not be saved.'}</p>}
-      <div className="flex gap-2"><button type="submit" disabled={!accountId || !accounts.isSuccess} className="rounded bg-[var(--theme-primary)] px-3 py-2 text-xs text-white disabled:opacity-40">{paymentMutation.isPending ? 'Saving…' : 'Save payment'}</button><button type="button" onClick={() => setAdding(false)} className="rounded border border-gray-300 px-3 py-2 text-xs">Cancel</button></div>
+      <div className="flex gap-2"><button type="submit" disabled={!accountId || !accounts.isSuccess} className="rounded bg-[var(--theme-primary)] px-3 py-2 text-xs text-white disabled:opacity-40">{paymentMutation.isPending ? 'Saving…' : 'Save payment'}</button><button type="button" onClick={() => { setAdding(false); setAmount(''); setAccountId(''); setEffectiveAt(''); }} className="rounded border border-gray-300 px-3 py-2 text-xs">Cancel</button></div>
     </fieldset></form>}
   </section>;
 };

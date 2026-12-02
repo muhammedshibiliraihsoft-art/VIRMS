@@ -1,4 +1,6 @@
+import os
 import re
+import uuid
 from decimal import Decimal
 
 from django.conf import settings
@@ -19,6 +21,13 @@ def normalize_external_reference(value):
     return (value or "").strip().lower()
 
 
+def vehicle_image_upload_path(instance, filename):
+    ext = os.path.splitext(filename or "")[1].lower() or ".webp"
+    if ext not in {".webp", ".jpg", ".jpeg", ".png"}:
+        ext = ".webp"
+    return f"tenants/{instance.tenant_id}/vehicles/{instance.pk}/{uuid.uuid4().hex}{ext}"
+
+
 class Vehicle(TimestampedUUIDModel):
     tenant = models.ForeignKey(
         "tenants.Tenant", on_delete=models.PROTECT, related_name="vehicles"
@@ -29,6 +38,12 @@ class Vehicle(TimestampedUUIDModel):
     registration = models.CharField(max_length=40)
     normalized_registration = models.CharField(max_length=40, editable=False)
     model = models.CharField(max_length=160)
+    image = models.FileField(
+        upload_to=vehicle_image_upload_path,
+        max_length=500,
+        null=True,
+        blank=True,
+    )
     is_active = models.BooleanField(default=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -643,6 +658,27 @@ class VehiclePurchaseCorrection(TimestampedUUIDModel):
     investor_fund_amount = models.DecimalField(max_digits=38, decimal_places=2)
     previous_running_capital_amount = models.DecimalField(max_digits=38, decimal_places=2)
     running_capital_amount = models.DecimalField(max_digits=38, decimal_places=2)
+    investor = models.ForeignKey(
+        "investment.Investor",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="vehicle_purchase_corrections",
+    )
+    has_investor_override = models.BooleanField(default=False)
+    investor_share_agreement = models.ForeignKey(
+        "investment.InvestorProfitShareAgreement",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="vehicle_purchase_corrections",
+    )
+    investor_share_percentage_snapshot = models.DecimalField(
+        max_digits=7, decimal_places=4, null=True, blank=True
+    )
+    seller_name = models.CharField(max_length=160, null=True, blank=True)
+    seller_phone = models.CharField(max_length=40, null=True, blank=True)
+    purchased_at = models.DateTimeField(null=True, blank=True)
     reason = models.CharField(max_length=500)
     effective_at = models.DateTimeField()
     actor = models.ForeignKey(
@@ -897,3 +933,69 @@ class VehicleIdempotencyRecord(TimestampedUUIDModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Vehicle idempotency results are retained.")
+
+
+class VehicleInvestorResponsibility(TimestampedUUIDModel):
+    """Explicit Vehicle-side Investor responsibility lifecycle (ACTIVE | ENDED)."""
+
+    class Status(models.TextChoices):
+        ACTIVE = "ACTIVE", "Active"
+        ENDED = "ENDED", "Ended"
+
+    tenant = models.ForeignKey(
+        "tenants.Tenant", on_delete=models.PROTECT, related_name="vehicle_investor_responsibilities"
+    )
+    vehicle = models.OneToOneField(
+        Vehicle, on_delete=models.PROTECT, related_name="investor_responsibility"
+    )
+    investor = models.ForeignKey(
+        "investment.Investor", on_delete=models.PROTECT, related_name="vehicle_responsibilities"
+    )
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.ACTIVE)
+    started_at = models.DateTimeField()
+    started_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="vehicle_responsibilities_started"
+    )
+    ended_at = models.DateTimeField(null=True, blank=True)
+    ended_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT,
+        related_name="vehicle_responsibilities_ended",
+    )
+    end_reason = models.CharField(max_length=500, blank=True, default="")
+    vehicle_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="vehicle_responsibilities"
+    )
+    end_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState", null=True, blank=True, on_delete=models.PROTECT,
+        related_name="vehicle_responsibilities_ended",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    (Q(status="ACTIVE") & Q(ended_at__isnull=True) & Q(ended_by__isnull=True) & Q(end_reason=""))
+                    | (Q(status="ENDED") & Q(ended_at__isnull=False) & Q(ended_by__isnull=False) & Q(end_reason__gt=""))
+                ),
+                name="vehicle_inv_resp_state_ck",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.end_reason = (self.end_reason or "").strip()
+        if not self._state.adding:
+            previous = type(self).objects.get(pk=self.pk)
+            if previous.status == self.Status.ENDED:
+                raise ValidationError("Ended Vehicle Investor responsibility is immutable.")
+            if (
+                previous.tenant_id != self.tenant_id
+                or previous.vehicle_id != self.vehicle_id
+                or previous.investor_id != self.investor_id
+                or previous.started_at != self.started_at
+                or previous.started_by_id != self.started_by_id
+            ):
+                raise ValidationError("Vehicle Investor responsibility identity fields cannot be changed.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Vehicle Investor responsibility history is retained.")

@@ -145,7 +145,7 @@ function receiptBody(data: GaragePrintData, receiptId: string | null): string {
     '<section class="gp-totals">',
     totalsRow('Amount received', formatMoney(receipt.amount), true),
     totalsRow('Total charge', formatMoney(data.customer_charge)),
-    totalsRow('Paid up to this receipt', fromCents(paidToDate)),
+    totalsRow('Paid up to this receipt', formatMoney(fromCents(paidToDate))),
     totalsRow('Balance after this receipt', balanceAfter === null ? '—' : formatMoney(balanceAfter)),
     `<p class="gp-badge gp-badge-${status.tone}">${escapeHtml(status.label)}</p>`,
     '</section>',
@@ -156,8 +156,9 @@ function receiptBody(data: GaragePrintData, receiptId: string | null): string {
 function costBody(data: GaragePrintData): string {
   const rows = data.costs.length === 0
     ? '<p class="gp-empty">No job cost has been recorded.</p>'
-    : `<table class="gp-table"><thead><tr><th>Cost</th><th>Voucher</th><th class="gp-num">Amount</th><th class="gp-num">Due</th></tr></thead><tbody>${data.costs.map((cost: GarageCustomerCost) => `<tr><td>${escapeHtml(cost.description)}</td><td>${escapeHtml(cost.reference || 'No voucher')}</td><td class="gp-num">${escapeHtml(formatMoney(cost.amount))}</td><td class="gp-num">${escapeHtml(formatMoney(cost.payable))}</td></tr>`).join('')}</tbody></table>`;
+    : `<table class="gp-table"><thead><tr><th>Cost</th><th>Voucher</th><th class="gp-num">Amount</th><th class="gp-num">Due</th></tr></thead><tbody>${data.costs.map((cost: GarageCustomerCost) => `<tr><td>${escapeHtml(cost.description || cost.inventory_product_name || 'Customer cost')}</td><td>${escapeHtml(cost.reference || 'No voucher')}</td><td class="gp-num">${escapeHtml(formatMoney(cost.amount))}</td><td class="gp-num">${escapeHtml(formatMoney(cost.payable))}</td></tr>`).join('')}</tbody></table>`;
   const paid = data.costs.reduce((total, cost) => total + cents(cost.paid), 0);
+  const refunded = data.costs.reduce((total, cost) => total + cents(cost.refunded), 0);
   const payable = data.costs.reduce((total, cost) => total + cents(cost.payable), 0);
   return [
     jobMeta(data),
@@ -167,8 +168,9 @@ function costBody(data: GaragePrintData): string {
     '</section>',
     '<section class="gp-totals">',
     totalsRow('Total recorded cost', formatMoney(data.customer_cost_total), true),
-    totalsRow('Paid to suppliers', fromCents(paid)),
-    totalsRow('Cost payable', fromCents(payable)),
+    totalsRow('Paid to suppliers', formatMoney(fromCents(paid))),
+    ...(refunded > 0 ? [totalsRow('Refunded by suppliers', formatMoney(fromCents(refunded)))] : []),
+    totalsRow('Cost payable', formatMoney(fromCents(payable))),
     '</section>',
     '<p class="gp-internal">INTERNAL DOCUMENT — not a customer bill. Do not hand this sheet to the customer.</p>',
     footer('Internal cost record.'),

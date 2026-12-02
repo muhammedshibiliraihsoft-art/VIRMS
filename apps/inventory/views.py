@@ -114,8 +114,20 @@ class InventoryProductListCreateView(InventoryAPIView):
         branch = services.resolve_authorized_branch(
             company, scope, data.pop("branch_id")
         )
-        product = services.create_product(actor, company, branch, **data)
-        return Response(services.product_data(product), status=201)
+        status_code, body = services.execute_inventory_idempotent_write(
+            actor=actor,
+            company=company,
+            branch=branch,
+            method="POST",
+            path=request.path,
+            key=request.headers.get("Idempotency-Key"),
+            body={"company_id": str(company.pk), "branch_id": str(branch.pk), **data},
+            operation=lambda: (
+                201,
+                services.product_data(services.create_product(actor, company, branch, **data)),
+            ),
+        )
+        return Response(body, status=status_code)
 
 
 class InventoryProductDetailView(InventoryAPIView):
@@ -148,11 +160,24 @@ class InventoryProductDetailView(InventoryAPIView):
         serializer.is_valid(raise_exception=True)
         data = dict(serializer.validated_data)
         explicit_company = data.pop("company_id", None)
-        actor, _company, _scope, product = self._get_product(
+        actor, company, scope, product = self._get_product(
             request, product_id, explicit_company_id=explicit_company
         )
-        updated = services.update_product(actor, product, data)
-        return Response(services.product_data(updated))
+        branch = services.resolve_authorized_branch(company, scope, product.branch_id)
+        status_code, body = services.execute_inventory_idempotent_write(
+            actor=actor,
+            company=company,
+            branch=branch,
+            method="PATCH",
+            path=request.path,
+            key=request.headers.get("Idempotency-Key"),
+            body={"product_id": str(product.pk), **data},
+            operation=lambda: (
+                200,
+                services.product_data(services.update_product(actor, product, data)),
+            ),
+        )
+        return Response(body, status=status_code)
 
 
 class InventoryProductStockInView(InventoryAPIView):
@@ -172,16 +197,25 @@ class InventoryProductStockInView(InventoryAPIView):
         branch = services.resolve_authorized_branch(
             company, scope, product_row.branch_id
         )
-        product, movement = services.record_stock_in(
-            actor, product_row.pk, company, branch, **data
+        status_code, body = services.execute_inventory_idempotent_write(
+            actor=actor,
+            company=company,
+            branch=branch,
+            method="POST",
+            path=request.path,
+            key=request.headers.get("Idempotency-Key"),
+            body={"product_id": str(product_row.pk), **data},
+            operation=lambda: (
+                lambda product, movement: (
+                    201,
+                    {
+                        "product": services.product_data(product),
+                        "movement": services.movement_data(movement),
+                    },
+                )
+            )(*services.record_stock_in(actor, product_row.pk, company, branch, **data)),
         )
-        return Response(
-            {
-                "product": services.product_data(product),
-                "movement": services.movement_data(movement),
-            },
-            status=201,
-        )
+        return Response(body, status=status_code)
 
 
 class InventoryMovementListView(InventoryAPIView):

@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { NavGroup } from '../data/navigationRegistry';
 import { SidebarFlyout } from './SidebarFlyout';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface SidebarRailProps {
   navigationGroups: NavGroup[];
@@ -36,6 +37,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
   onLogout,
 }) => {
   const [hoveredGroupId, setHoveredGroupId] = useState<string | null>(null);
+  const { trNav } = useLanguage();
   const [pinnedGroupId, setPinnedGroupId] = useState<string | null>(null);
   const [flyoutTop, setFlyoutTop] = useState<number>(60);
   const railRef = useRef<HTMLDivElement>(null);
@@ -216,7 +218,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
                 {/* Accessible Hover Tooltip when flyout is closed */}
                 {!currentOpenGroupId && (
                   <div className="absolute left-[48px] top-1/2 -translate-y-1/2 px-2.5 py-1 bg-black text-white text-[11px] font-semibold rounded-lg shadow-md whitespace-nowrap opacity-0 pointer-events-none group-hover/tooltip:opacity-100 transition-opacity z-50">
-                    {group.label}
+                    {trNav(group.label)}
                   </div>
                 )}
               </div>

@@ -219,3 +219,148 @@ class VehicleRegisterProjectionApiTests(TestCase):
         self.assertEqual(len(second.data["results"]), 1)
         self.assertIsNotNone(second.data["previous"])
 
+    def test_cancelled_customer_cost_excluded_from_register_projection(self):
+        from apps.garage.models import GarageCustomerCostCancellation
+
+        vehicle = self.create_vehicle("KL11CANC01")
+        job = GarageJob.objects.create(
+            tenant=self.company,
+            branch=self.branch_a,
+            vehicle=vehicle,
+            context=GarageJob.Context.EXTERNAL_CUSTOMER,
+            contact_name="Meera",
+            contact_phone="9847099999",
+            created_by=self.company_accountant,
+            module_revision=self.revisions["garage"],
+        )
+        kept = GarageCustomerCost.objects.create(
+            job=job, description="Kept filter", amount="400.00",
+            actor=self.company_accountant, module_revision=self.revisions["garage"],
+        )
+        cancelled = GarageCustomerCost.objects.create(
+            job=job, description="Cancelled oil", amount="600.00",
+            actor=self.company_accountant, module_revision=self.revisions["garage"],
+        )
+        GarageCustomerCostCancellation.objects.create(
+            cost=cancelled, reason="Entered in error",
+            actor=self.company_accountant, module_revision=self.revisions["garage"],
+        )
+        self.client.force_authenticate(user=self.company_accountant)
+        response = self.client.get(self.path("register-summary/?context=customer"))
+        self.assertEqual(response.status_code, 200, response.content)
+        row = response.data["results"][0]
+        self.assertEqual(row["customer_cost_total"], "400.00")
+        self.assertEqual(row["total_cost"], "400.00")
+        self.assertEqual(kept.amount, "400.00")
+
+    def test_loss_vehicle_is_settlement_eligible_and_can_end_investor_responsibility(self):
+        from datetime import timedelta
+        from apps.accounting.models import AccountingAccount
+
+        cash = AccountingAccount.objects.create(
+            tenant=self.company, label="Cash Main", account_type=AccountingAccount.AccountType.CASH,
+            is_active=True, created_by=self.company_accountant,
+        )
+        inv_base = f"/api/v1/tenants/{self.company.pk}/investment/"
+        self.client.force_authenticate(user=self.company_accountant)
+        inv_resp = self.client.post(
+            f"{inv_base}investors/",
+            {"name": "Loss Resp Investor"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="loss-resp-inv",
+        )
+        self.assertEqual(inv_resp.status_code, 201, inv_resp.content)
+        investor_id = inv_resp.data["id"]
+        ag_resp = self.client.post(
+            f"{inv_base}investors/{investor_id}/profit-share-agreements/",
+            {
+                "share_percentage": "50.0000",
+                "effective_at": (timezone.now() - timedelta(days=30)).isoformat(),
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="loss-resp-ag",
+        )
+        self.assertEqual(ag_resp.status_code, 201, ag_resp.content)
+        cred_resp = self.client.post(
+            f"{inv_base}fund/credits/",
+            {
+                "investor_id": investor_id,
+                "branch_id": str(self.branch_a.pk),
+                "account_id": str(cash.pk),
+                "amount": "10000.00",
+                "reference": "LOSS-CRED-1",
+                "effective_at": (timezone.now() - timedelta(days=20)).isoformat(),
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="loss-resp-cred",
+        )
+        self.assertEqual(cred_resp.status_code, 201, cred_resp.content)
+        vehicle = self.create_vehicle("KL11LOSS01")
+        purchase = self.post("purchases/", {
+            "vehicle_id": str(vehicle.pk), "branch_id": str(self.branch_a.pk),
+            "purchase_cost": "10000.00", "seller_name": "Seller Loss",
+            "investor_id": investor_id, "investor_fund_amount": "10000.00",
+            "running_capital_amount": "0.00",
+        }, "loss-resp-purchase")
+        self.assertEqual(purchase.status_code, 201, purchase.content)
+
+        sale = self.post("sales/", {
+            "vehicle_id": str(vehicle.pk), "branch_id": str(self.branch_a.pk),
+            "sale_price": "7000.00", "buyer_name": "Buyer Loss", "buyer_phone": "9000000099",
+        }, "loss-resp-sale")
+        self.assertEqual(sale.status_code, 201, sale.content)
+        rec = self.post(f"sales/{sale.data['id']}/receipts/", {
+            "account_id": str(cash.pk), "amount": "7000.00", "reference": "LOSS-REC-1",
+        }, "loss-resp-rec")
+        self.assertEqual(rec.status_code, 201, rec.content)
+
+        pos = self.client.get(self.path(f"vehicles/{vehicle.pk}/financial-position/"))
+        self.assertEqual(pos.status_code, 200, pos.content)
+        conf = self.post(f"vehicles/{vehicle.pk}/financial-position/confirm/", {
+            "expected_source_version": pos.data["source_version"],
+            "investor_loss_amount": "3000.00",
+            "company_loss_amount": "0.00",
+            "reason": "Confirmed total vehicle loss",
+        }, "loss-resp-conf")
+        self.assertEqual(conf.status_code, 201, conf.content)
+
+        pos_after = self.client.get(self.path(f"vehicles/{vehicle.pk}/financial-position/"))
+        self.assertEqual(pos_after.status_code, 200, pos_after.content)
+        self.assertFalse(pos_after.data["capital_recovery"]["is_complete"])
+        self.assertTrue(pos_after.data["settlement_eligible"])
+
+        end_resp = self.post(
+            f"vehicles/{vehicle.pk}/investor-responsibility/end/",
+            {"reason": "Settled loss vehicle ready to close"},
+            "loss-resp-end",
+        )
+        self.assertEqual(end_resp.status_code, 200, end_resp.content)
+        self.assertEqual(end_resp.data["status"], "ENDED")
+
+    def test_vehicle_list_and_register_filter_by_investor_id(self):
+        investor_a = self.create_investor("inv-filter-a")
+        investor_b = self.create_investor("inv-filter-b")
+        self.credit(investor_a, amount="10000.00", key="filter-cred-a")
+        self.credit(investor_b, amount="10000.00", key="filter-cred-b")
+        v_a = self.create_vehicle_with_purchase(
+            "KL01FA0001", "Model A", investor=investor_a,
+            purchase_cost="3000.00", investor_fund="3000.00", key="filter-veh-a",
+        )
+        v_b = self.create_vehicle_with_purchase(
+            "KL01FB0002", "Model B", investor=investor_b,
+            purchase_cost="3000.00", investor_fund="3000.00", key="filter-veh-b",
+        )
+
+        self.client.force_authenticate(self.accountant)
+        list_resp = self.client.get(self.path(f"vehicles/?investor_id={investor_a.pk}"))
+        self.assertEqual(list_resp.status_code, 200, list_resp.content)
+        list_ids = {row["id"] for row in list_resp.data["results"]}
+        self.assertIn(str(v_a.pk), list_ids)
+        self.assertNotIn(str(v_b.pk), list_ids)
+
+        reg_resp = self.client.get(self.path(f"vehicles/register/?investor_id={investor_a.pk}"))
+        self.assertEqual(reg_resp.status_code, 200, reg_resp.content)
+        reg_ids = {row["id"] for row in reg_resp.data["results"]}
+        self.assertIn(str(v_a.pk), reg_ids)
+        self.assertNotIn(str(v_b.pk), reg_ids)
+

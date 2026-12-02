@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { NavGroup } from '../data/navigationRegistry';
 import { DemoBadge } from './shared/DemoBadge';
+import { useLanguage } from '../i18n/LanguageContext';
 
 interface MobileDrawerProps {
   navigationGroups: NavGroup[];
@@ -37,6 +38,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
   onLogout,
 }) => {
   const [expandedGroups, setExpandedGroups] = useState<string[]>(['vehicles']);
+  const { trNav } = useLanguage();
   const drawerRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
 
@@ -199,7 +201,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
                       className="flex-1 flex items-center gap-3 px-3 py-2.5 text-left text-xs font-bold text-gray-800 dark:text-gray-200 cursor-pointer"
                     >
                       {getIcon(group.iconName)}
-                      <span>{group.label}</span>
+                      <span>{trNav(group.label)}</span>
                     </button>
                     {group.children.length > 0 && (
                       <button
@@ -235,7 +237,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
                             }`}
                           >
                             <div className="flex items-center justify-between">
-                              <span className="truncate">{child.label}</span>
+                              <span className="truncate">{trNav(child.label)}</span>
                               <span className="ml-2 flex shrink-0 items-center gap-1.5">
                                 {(child.dataSourceStatus ?? group.dataSourceStatus) === 'demo' && (
                                   <DemoBadge size="compact" />

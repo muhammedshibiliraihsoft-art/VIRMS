@@ -545,3 +545,21 @@ class VehicleExpenseApiTests(TransactionTestCase):
         )
         product.refresh_from_db()
         self.assertEqual(product.stock_qty, Decimal("4.00"))
+
+        # 5) After stock is restored (RETURN_IN), paying or correcting this expense is blocked (409)
+        pay_after_return = self.post(
+            f"expenses/{r1.data['id']}/installments/",
+            {
+                "account_id": str(self.cash.pk),
+                "amount": "100.00",
+                "reference": "VEXP-PAY-AFTER-RETURN",
+            },
+            "inv-exp-pay-after-return",
+        )
+        self.assertEqual(pay_after_return.status_code, 409, pay_after_return.content)
+        corr_after_return = self.post(
+            f"expenses/{r1.data['id']}/corrections/",
+            {"amount": "2200.00", "reason": "Attempt correction after return"},
+            "inv-exp-corr-after-return",
+        )
+        self.assertEqual(corr_after_return.status_code, 409, corr_after_return.content)

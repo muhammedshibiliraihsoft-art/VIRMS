@@ -29,6 +29,7 @@ from .serializers import (
     VehicleRegisterQuerySerializer,
     StockVehiclePurchaseWriteSerializer,
     VehicleWriteSerializer,
+    VehicleInvestorResponsibilityEndSerializer,
 )
 
 
@@ -57,7 +58,7 @@ class VehicleAPIView(APIView):
 
 class VehicleListCreateView(VehicleAPIView):
     def get(self, request, company_id):
-        if set(request.query_params) - {"page", "branch_id", "search", "is_sold"}:
+        if set(request.query_params) - {"page", "branch_id", "investor_id", "search", "is_sold"}:
             raise ValidationError({"query": "Unsupported query parameter."})
         filters = _query(request.query_params)
         rows = services.list_vehicles(
@@ -79,6 +80,7 @@ class VehicleListCreateView(VehicleAPIView):
             branch_id=data["branch_id"],
             registration=data["registration"],
             model=data["model"],
+            image=data.get("image"),
         )
         return Response(result.body, status=result.status)
 
@@ -106,6 +108,7 @@ class VehicleRegisterProjectionView(VehicleAPIView):
             actor=request.user,
             company_id=company_id,
             branch_id=filters.get("branch_id"),
+            investor_id=filters.get("investor_id"),
             search=filters.get("search", ""),
             context=filters["context"],
             status=filters["status"],
@@ -187,6 +190,21 @@ class VehicleFinancialPositionView(VehicleAPIView):
         result = investment_services.confirm_vehicle_result(
             actor=request.user, company_id=company_id, vehicle_id=vehicle_id,
             key=request.headers.get("Idempotency-Key"), path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class VehicleInvestorResponsibilityEndView(VehicleAPIView):
+    def post(self, request, company_id, vehicle_id):
+        serializer = VehicleInvestorResponsibilityEndSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.end_vehicle_investor_responsibility(
+            actor=request.user,
+            company_id=company_id,
+            vehicle_id=vehicle_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
             **serializer.validated_data,
         )
         return Response(result.body, status=result.status)
@@ -372,13 +390,22 @@ class VehicleExpenseCorrectionView(VehicleAPIView):
 
 class VehicleSaleListCreateView(VehicleAPIView):
     def get(self, request, company_id):
-        if set(request.query_params) - {"page", "branch_id"}:
+        if set(request.query_params) - {"page", "branch_id", "investor_id", "search"}:
             raise ValidationError({"query": "Unsupported query parameter."})
-        branch_id = request.query_params.get("branch_id")
-        if branch_id:
-            branch_id = _query({"branch_id": branch_id})["branch_id"]
+        filter_data = {
+            key: request.query_params[key]
+            for key in ("branch_id", "investor_id", "search")
+            if request.query_params.get(key)
+        }
+        filters = _query(filter_data) if filter_data else {}
         return self.paginate(
-            services.list_sales(actor=request.user, company_id=company_id, branch_id=branch_id),
+            services.list_sales(
+                actor=request.user,
+                company_id=company_id,
+                branch_id=filters.get("branch_id"),
+                investor_id=filters.get("investor_id"),
+                search=filters.get("search", ""),
+            ),
             services._sale_data,
         )
 

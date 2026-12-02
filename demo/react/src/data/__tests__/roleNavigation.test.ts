@@ -238,6 +238,16 @@ describe('role-based navigation presentation', () => {
     expect(isRoleRouteVisible(getRoleNavigation(['media']), 'Inventory')).toBe(false);
   });
 
+  it('exposes branch Garage, Inventory, and Accounting routes and write access to branch-scoped accountants', () => {
+    const navigation = getRoleNavigation([], ['accountant']);
+    for (const route of ['Customer Vehicles', 'Garage Jobs', 'Labour', 'Inventory', 'Garage Revenue', 'Company Income', 'Company Expenses', 'Transactions', 'Audit & Corrections']) {
+      expect(isRoleRouteVisible(navigation, route), `branch accountant should see ${route}`).toBe(true);
+    }
+    expect(isRoleRouteVisible(navigation, 'Stock / Investor')).toBe(false);
+    expect(isRoleRouteVisible(navigation, 'Investor Fund')).toBe(false);
+    expect(canPresentBusinessWriteActions([], ['accountant'])).toBe(true);
+  });
+
   it('returns filtered copies and leaves the shared navigation registry unchanged', () => {
     const before = JSON.stringify(navigationRegistry);
     const navigation = getRoleNavigation(['owner']);

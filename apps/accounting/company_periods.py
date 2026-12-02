@@ -5,6 +5,7 @@ from datetime import datetime, timezone as datetime_timezone
 from decimal import Decimal, localcontext
 
 from django.db.models import Case, DecimalField, ExpressionWrapper, F, Sum, Value, When
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 
@@ -27,14 +28,58 @@ def period_bounds(period_type, year):
     return start.replace(tzinfo=local_tz).date(), end.replace(tzinfo=local_tz).date(), start.replace(tzinfo=local_tz), end.replace(tzinfo=local_tz)
 
 
+def profit_event_expressions():
+    amount_field = DecimalField(max_digits=38, decimal_places=2)
+    zero = Value(Decimal("0.00"), output_field=amount_field)
+    net_amount = ExpressionWrapper(F("amount") * F("effect_sign"), output_field=amount_field)
+    refund_applied_net = ExpressionWrapper(
+        Coalesce(
+            F("garage_customer_cost_refund__applied_amount"),
+            zero,
+            output_field=amount_field,
+        )
+        * F("effect_sign"),
+        output_field=amount_field,
+    )
+    income_expr = Sum(
+        Case(
+            When(
+                event_type__in=(
+                    AccountingEvent.EventType.INCOME,
+                    AccountingEvent.EventType.VEHICLE_COMPANY_SHARE,
+                    AccountingEvent.EventType.GARAGE_RECEIPT,
+                ),
+                then=net_amount,
+            ),
+            When(
+                event_type=AccountingEvent.EventType.GARAGE_COST_REFUND,
+                then=refund_applied_net,
+            ),
+            default=zero,
+            output_field=amount_field,
+        )
+    )
+    expense_expr = Sum(
+        Case(
+            When(
+                event_type__in=(
+                    AccountingEvent.EventType.EXPENSE,
+                    AccountingEvent.EventType.GARAGE_COST_PAYMENT,
+                    AccountingEvent.EventType.LABOUR_PAYMENT,
+                ),
+                then=net_amount,
+            ),
+            default=zero,
+            output_field=amount_field,
+        )
+    )
+    return income_expr, expense_expr
+
+
 def source_result(*, company, starts_at, ends_at):
     qs = AccountingEvent.objects.filter(tenant=company, effective_at__gte=starts_at, effective_at__lt=ends_at).exclude(owner_distribution_payment__isnull=False)
-    amount_field = DecimalField(max_digits=38, decimal_places=2)
-    net_amount = ExpressionWrapper(F("amount") * F("effect_sign"), output_field=amount_field)
-    totals = qs.aggregate(
-        income=Sum(Case(When(event_type__in=(AccountingEvent.EventType.INCOME, AccountingEvent.EventType.VEHICLE_COMPANY_SHARE), then=net_amount), default=Value(Decimal("0.00")), output_field=amount_field)),
-        expense=Sum(Case(When(event_type=AccountingEvent.EventType.EXPENSE, then=net_amount), default=Value(Decimal("0.00")), output_field=amount_field)),
-    )
+    income_expr, expense_expr = profit_event_expressions()
+    totals = qs.aggregate(income=income_expr, expense=expense_expr)
     income, expense = totals["income"] or Decimal("0.00"), totals["expense"] or Decimal("0.00")
     from apps.investment.finance import exact_money_difference
     result = exact_money_difference(income, expense)

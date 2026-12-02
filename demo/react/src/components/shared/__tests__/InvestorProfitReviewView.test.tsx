@@ -23,7 +23,11 @@ const mocks = vi.hoisted(() => ({
   bindInvestorPortalAccount: vi.fn(),
   revokeInvestorPortalBinding: vi.fn(),
   investorExitRequests: vi.fn(),
+  companyExitRequests: vi.fn(),
   investorExitSettlementPosition: vi.fn(),
+  investorExitSettlementHistory: vi.fn(),
+  closeInvestorExitSettlement: vi.fn(),
+  recordExitOverpaymentDisposition: vi.fn(),
   extendInvestorExitNotice: vi.fn(),
   reviewInvestorExitCancellation: vi.fn(),
 }));
@@ -39,7 +43,11 @@ vi.mock('../../../api/phase5Api', () => ({
     bindInvestorPortalAccount: mocks.bindInvestorPortalAccount,
     revokeInvestorPortalBinding: mocks.revokeInvestorPortalBinding,
     investorExitRequests: mocks.investorExitRequests,
+    companyExitRequests: mocks.companyExitRequests,
     investorExitSettlementPosition: mocks.investorExitSettlementPosition,
+    investorExitSettlementHistory: mocks.investorExitSettlementHistory,
+    closeInvestorExitSettlement: mocks.closeInvestorExitSettlement,
+    recordExitOverpaymentDisposition: mocks.recordExitOverpaymentDisposition,
     extendInvestorExitNotice: mocks.extendInvestorExitNotice,
     reviewInvestorExitCancellation: mocks.reviewInvestorExitCancellation,
   },
@@ -115,6 +123,8 @@ beforeEach(() => {
   });
   mocks.investorPortalBinding.mockResolvedValue(null);
   mocks.investorExitRequests.mockResolvedValue({ count: 0, next: null, previous: null, results: [] });
+  mocks.companyExitRequests.mockResolvedValue({ count: 0, next: null, previous: null, results: [] });
+  mocks.investorExitSettlementHistory.mockResolvedValue(null);
   mocks.investorExitSettlementPosition.mockResolvedValue({
     investor_id: ids.investor, exit_request_id: '55555555-5555-4555-8555-555555555555',
     notice_deadline: '2027-02-19T00:00:00Z', principal_available: '9000.00',
@@ -367,5 +377,93 @@ describe('InvestorProfitReviewView', () => {
     await user.click(screen.getByRole('button', { name: 'Revoke access' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Permission denied');
     expect(screen.getByText('Active account: investor.login')).toBeInTheDocument();
+  });
+
+  it('displays Company Exit queue, vehicles, confirmed positions, early closure and overpayment disposition', async () => {
+    const user = userEvent.setup();
+    mocks.companyExitRequests.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{
+        id: '55555555-5555-4555-8555-555555555555',
+        investor_id: ids.investor,
+        investor_name: 'Nila',
+        status: 'REQUESTED',
+        requested_at: '2026-11-19T00:00:00Z',
+        notice_deadline: '2027-02-19T00:00:00Z',
+        cancellation_reason: null,
+      }],
+    });
+    mocks.investorExitRequests.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{
+        id: '55555555-5555-4555-8555-555555555555',
+        status: 'REQUESTED',
+        requested_at: '2026-11-19T00:00:00Z',
+        notice_deadline: '2027-02-19T00:00:00Z',
+        cancellation_reason: null,
+      }],
+    });
+    mocks.investorExitSettlementPosition.mockResolvedValue({
+      investor_id: ids.investor,
+      exit_request_id: '55555555-5555-4555-8555-555555555555',
+      notice_deadline: '2027-02-19T00:00:00Z',
+      principal_available: '0.00',
+      residual_confirmed_loss: '0.00',
+      vehicles: [{ vehicle_id: '99999999-9999-4999-8999-999999999999', label: 'KL 01 Z 100', source_version: 'a'.repeat(64), status: 'CONFIRMED_PROFIT' }],
+      confirmed_positions: [{
+        id: '88888888-8888-4888-8888-888888888888',
+        kind: 'RECOVERABLE',
+        amount: '500.00',
+        is_current: true,
+        source_version: 'a'.repeat(64),
+        period_start: '2026-01-15',
+        period_end: '2026-07-14',
+        eligible_for_overpayment_disposition: true,
+        overpayment_disposition: {
+          id: '12121212-1212-4121-8121-121212121212',
+          exit_request_id: '55555555-5555-4555-8555-555555555555',
+          position_id: '88888888-8888-4888-8888-888888888888',
+          branch_id: null,
+          disposition: 'KEEP_OPEN',
+          original_amount: '500.00',
+          total_repaid: '0.00',
+          remaining_open_amount: '500.00',
+          excess_amount: '0.00',
+          excess_choice: null,
+          excess_choice_reason: null,
+          total_refunded: '0.00',
+          excess_due_back_remaining: '0.00',
+          reason: 'Collect post-Exit',
+          created_at: '2026-11-19T12:00:00Z',
+          repayments: [],
+          refunds: [],
+        },
+      }],
+      confirmed_losses: [],
+      blockers: ['EXIT_NOTICE_NOT_EXPIRED'],
+      settlement_order: ['PRINCIPAL', 'RESIDUAL_LOSS', 'REMAINING_PROFIT', 'CLOSE'],
+      closure_implemented: false,
+      source_version: 'a'.repeat(64),
+    });
+    mocks.closeInvestorExitSettlement.mockResolvedValue({
+      id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      status: 'SETTLED',
+      is_early_closure: true,
+      source_version: 'a'.repeat(64),
+    });
+    renderView();
+    expect(await screen.findByText('Company Exit requests queue')).toBeInTheDocument();
+    expect(await screen.findByText('KL 01 Z 100')).toBeInTheDocument();
+    expect(screen.getByText(/Overpayment disposition: KEEP OPEN/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: /Approve exceptional early closure/i }));
+    await user.type(screen.getByLabelText('Final settlement reason'), 'Investor requested early closure');
+    await user.click(screen.getByRole('button', { name: 'Close settled Exit' }));
+    await waitFor(() => expect(mocks.closeInvestorExitSettlement).toHaveBeenCalledWith(
+      ids.company,
+      ids.user,
+      ids.investor,
+      '55555555-5555-4555-8555-555555555555',
+      { expected_source_version: 'a'.repeat(64), reason: 'Investor requested early closure', early_closure: true },
+    ));
   });
 });

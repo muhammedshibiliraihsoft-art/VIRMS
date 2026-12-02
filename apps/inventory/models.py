@@ -4,6 +4,7 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
+from django.utils import timezone
 
 from apps.common.models import TimestampedUUIDModel
 
@@ -131,7 +132,7 @@ class StockMovement(TimestampedUUIDModel):
     balance_after = models.DecimalField(max_digits=12, decimal_places=2)
     unit_purchase_price = models.DecimalField(max_digits=12, decimal_places=2)
     unit_retail_price = models.DecimalField(max_digits=12, decimal_places=2)
-    reference = models.CharField(max_length=120, blank=True, default="")
+    reference = models.CharField(max_length=200, blank=True, default="")
     note = models.TextField(blank=True, default="")
     vehicle_expense = models.ForeignKey(
         "vehicles.VehicleExpense",
@@ -215,3 +216,40 @@ class StockMovement(TimestampedUUIDModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Stock movements are retained.")
+
+
+class InventoryIdempotencyRecord(TimestampedUUIDModel):
+    tenant = models.ForeignKey(
+        "tenants.Tenant", on_delete=models.PROTECT, related_name="inventory_idempotency"
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="inventory_idempotency_records",
+    )
+    key = models.CharField(max_length=128)
+    method = models.CharField(max_length=8)
+    path = models.CharField(max_length=240)
+    request_hash = models.CharField(max_length=64)
+    response_status = models.PositiveSmallIntegerField()
+    response_body = models.JSONField()
+    completed_at = models.DateTimeField(default=timezone.now, editable=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("tenant", "actor", "key"), name="inventory_idem_scope_key_uq"
+            ),
+            models.CheckConstraint(
+                condition=Q(method__in=("POST", "PATCH")),
+                name="inventory_idem_method_ck",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Inventory idempotency records are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Inventory idempotency records are retained.")

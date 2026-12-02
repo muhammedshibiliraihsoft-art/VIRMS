@@ -145,7 +145,7 @@ class InvestorPortalBindingTests(TestCase):
         self.assertEqual(history.data["results"][0]["amount"], "400.00")
         self.assertEqual(
             set(history.data["results"][0]),
-            {"id", "period_month", "effective_at", "amount"},
+            {"id", "period_month", "effective_at", "amount", "is_reversed"},
         )
         self.assertNotIn("900.00", str(history.data))
         self.assertEqual(
@@ -714,3 +714,86 @@ class InvestorPortalBindingTests(TestCase):
             portal.data["profit_periods"][0]["interim_paid"],
             projection.data["periods"][0]["interim_paid"],
         )
+
+    def test_profit_period_projection_includes_expense_only_investor_vehicle_and_derives_status(self):
+        from datetime import datetime, timezone as dt_timezone
+
+        cash = AccountingAccount.objects.create(
+            tenant=self.company, account_type=AccountingAccount.AccountType.CASH,
+            label="Expense Only Cash", created_by=self.accountant,
+        )
+        first_credit_at = datetime(2026, 2, 1, 9, 0, tzinfo=dt_timezone.utc)
+        credit_resp = self.post(
+            "fund/credits/",
+            {
+                "investor_id": str(self.investor.pk),
+                "branch_id": str(self.branch.pk),
+                "account_id": str(cash.pk),
+                "amount": "20000.00",
+                "reference": "EXP-ONLY-CREDIT",
+                "effective_at": first_credit_at.isoformat(),
+            },
+        )
+        self.assertEqual(credit_resp.status_code, 201, credit_resp.content)
+
+        def vm_post(suffix, body):
+            self.client.force_authenticate(user=self.accountant)
+            return self.client.post(
+                f"/api/v1/tenants/{self.company.pk}/vehicle-management/{suffix}",
+                body,
+                format="json",
+                HTTP_IDEMPOTENCY_KEY=str(uuid4()),
+            )
+
+        vehicle_resp = vm_post(
+            "vehicles/",
+            {"registration": "KL 07 EXP 1001", "model": "Sedan", "branch_id": str(self.branch.pk)},
+        )
+        self.assertEqual(vehicle_resp.status_code, 201, vehicle_resp.content)
+        vehicle_id = vehicle_resp.data["id"]
+
+        purchase_resp = vm_post(
+            "purchases/",
+            {
+                "vehicle_id": vehicle_id,
+                "branch_id": str(self.branch.pk),
+                "purchase_cost": "10000.00",
+                "seller_name": "Seller",
+                "investor_id": None,
+                "investor_fund_amount": "0.00",
+                "running_capital_amount": "10000.00",
+                "initial_payment_amount": "0.00",
+            },
+        )
+        self.assertEqual(purchase_resp.status_code, 201, purchase_resp.content)
+
+        expense_resp = vm_post(
+            f"vehicles/{vehicle_id}/expenses/",
+            {
+                "amount": "2000.00",
+                "description": "Investor funded tyres",
+                "investor_id": str(self.investor.pk),
+                "investor_fund_amount": "2000.00",
+                "running_capital_amount": "0.00",
+            },
+        )
+        self.assertEqual(expense_resp.status_code, 201, expense_resp.content)
+
+        sale_resp = vm_post(
+            "sales/",
+            {
+                "vehicle_id": vehicle_id,
+                "branch_id": str(self.branch.pk),
+                "sale_price": "15000.00",
+                "buyer_name": "Buyer",
+                "buyer_phone": "9999999999",
+            },
+        )
+        self.assertEqual(sale_resp.status_code, 201, sale_resp.content)
+
+        self.client.force_authenticate(user=self.accountant)
+        projection = self.client.get(self.path(f"investors/{self.investor.pk}/profit-periods/"))
+        self.assertEqual(projection.status_code, 200, projection.content)
+        self.assertEqual(projection.data["unassigned_result_count"], 1)
+        self.assertEqual(projection.data["status"], "REVIEW_REQUIRED")
+        self.assertEqual(projection.data["settlement_status"], "NOT_STARTED")

@@ -172,6 +172,34 @@ def login_attempt(request, login_id):
         row.save(update_fields=["failures", "retry_after", "updated_at"])
 
 
+def admit_password_reset_request(request, login_id):
+    """Apply the login global/source/identifier rate budget to reset requests."""
+    allowed, retry = admit_login(request, login_id)
+    if not allowed:
+        return False, retry
+    try:
+        identity = canonical_login_id(login_id, allow_empty=True)
+    except ValidationError:
+        identity = ""
+    if not identity:
+        return True, 0
+    with transaction.atomic():
+        key = _key("reset_identifier", identity)
+        LoginAttempt.objects.get_or_create(key=key)
+        row = LoginAttempt.objects.select_for_update().get(key=key)
+        now = timezone.now()
+        if row.retry_after is None or row.retry_after <= now:
+            row.failures = 0
+        if row.failures >= settings.VIRMS_LOGIN_IDENTIFIER_LIMIT:
+            return False, max(1, int((row.retry_after - now).total_seconds()))
+        row.failures += 1
+        row.retry_after = now + timedelta(
+            seconds=settings.VIRMS_LOGIN_IDENTIFIER_WINDOW_SECONDS
+        )
+        row.save(update_fields=["failures", "retry_after", "updated_at"])
+    return True, 0
+
+
 def clear_identifier_budget(login_id):
     """Reset only the exact canonical identifier; preserve source/global state."""
     identity = canonical_login_id(login_id, allow_empty=True)

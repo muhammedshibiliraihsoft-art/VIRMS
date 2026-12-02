@@ -5,8 +5,11 @@ const BusinessWritePresentationContext = createContext(false);
 
 export const RolePresentationProvider: React.FC<React.PropsWithChildren<{
   companyWideRoles?: readonly string[];
-}>> = ({ companyWideRoles, children }) => (
-  <BusinessWritePresentationContext.Provider value={canPresentBusinessWriteActions(companyWideRoles)}>
+  branchScopedRoles?: readonly string[];
+}>> = ({ companyWideRoles, branchScopedRoles, children }) => (
+  <BusinessWritePresentationContext.Provider
+    value={canPresentBusinessWriteActions(companyWideRoles, branchScopedRoles)}
+  >
     {children}
   </BusinessWritePresentationContext.Provider>
 );

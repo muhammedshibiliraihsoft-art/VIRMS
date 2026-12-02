@@ -11,11 +11,11 @@ interface PageKpiRowProps {
 }
 
 export const PageKpiRow: React.FC<PageKpiRowProps> = ({ items, status }) => {
-  if (items.length < 3 || items.length > 4) {
-    throw new Error('A page KPI row requires three or four items.');
+  if (items.length !== 3 && items.length !== 4 && items.length !== 6) {
+    throw new Error('A page KPI row requires three, four, or six items.');
   }
 
-  const gridColumns = items.length === 3 ? 'lg:grid-cols-3' : 'lg:grid-cols-4';
+  const gridColumns = items.length === 3 || items.length === 6 ? 'lg:grid-cols-3' : 'lg:grid-cols-4';
   const valueFor = (value: string) => status === 'loading'
     ? 'Loading…'
     : status === 'unavailable'

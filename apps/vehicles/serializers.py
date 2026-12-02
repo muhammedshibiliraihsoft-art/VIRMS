@@ -1,24 +1,54 @@
+import os
 from decimal import Decimal, localcontext
 
 from rest_framework import serializers
+
+ALLOWED_VEHICLE_IMAGE_EXTENSIONS = {".webp", ".jpg", ".jpeg", ".png"}
+ALLOWED_VEHICLE_IMAGE_CONTENT_TYPES = {"image/webp", "image/jpeg", "image/png"}
+MAX_VEHICLE_IMAGE_BYTES = 5 * 1024 * 1024
+
+
+def validate_vehicle_image_file(file_obj):
+    if file_obj is None:
+        return None
+    if getattr(file_obj, "size", 0) > MAX_VEHICLE_IMAGE_BYTES:
+        raise serializers.ValidationError("Vehicle image must be 5 MB or smaller.")
+    ext = os.path.splitext(getattr(file_obj, "name", "") or "")[1].lower()
+    content_type = (getattr(file_obj, "content_type", "") or "").lower()
+    if ext and ext not in ALLOWED_VEHICLE_IMAGE_EXTENSIONS:
+        raise serializers.ValidationError("Vehicle image must be WebP, PNG, or JPEG.")
+    if content_type and content_type not in ALLOWED_VEHICLE_IMAGE_CONTENT_TYPES:
+        raise serializers.ValidationError("Vehicle image must be WebP, PNG, or JPEG.")
+    return file_obj
 
 
 class VehicleWriteSerializer(serializers.Serializer):
     registration = serializers.CharField(max_length=40, trim_whitespace=True)
     model = serializers.CharField(max_length=160, trim_whitespace=True)
     branch_id = serializers.UUIDField(required=False)
+    image = serializers.FileField(required=False, allow_null=True)
+    remove_image = serializers.BooleanField(required=False)
+
+    def validate_image(self, value):
+        return validate_vehicle_image_file(value)
 
     def validate(self, attrs):
-        if not attrs.get("registration", "").strip():
+        if "registration" in attrs and not attrs.get("registration", "").strip():
             raise serializers.ValidationError({"registration": "A registration number is required."})
-        if not attrs.get("model", "").strip():
+        if "model" in attrs and not attrs.get("model", "").strip():
             raise serializers.ValidationError({"model": "A model/description is required."})
+        if not self.partial:
+            if not attrs.get("registration", "").strip():
+                raise serializers.ValidationError({"registration": "A registration number is required."})
+            if not attrs.get("model", "").strip():
+                raise serializers.ValidationError({"model": "A model/description is required."})
         return attrs
 
 
 class VehicleListQuerySerializer(serializers.Serializer):
     branch_id = serializers.UUIDField(required=False)
     vehicle_id = serializers.UUIDField(required=False)
+    investor_id = serializers.UUIDField(required=False)
     search = serializers.CharField(max_length=80, required=False, allow_blank=False)
     is_sold = serializers.BooleanField(required=False, allow_null=True, default=None)
 
@@ -26,6 +56,7 @@ class VehicleListQuerySerializer(serializers.Serializer):
 class VehicleRegisterQuerySerializer(serializers.Serializer):
     page = serializers.IntegerField(required=False, min_value=1, default=1)
     branch_id = serializers.UUIDField(required=False)
+    investor_id = serializers.UUIDField(required=False)
     search = serializers.CharField(max_length=80, required=False, allow_blank=False)
     context = serializers.ChoiceField(choices=("all", "stock", "customer"), required=False, default="all")
     status = serializers.ChoiceField(
@@ -64,6 +95,10 @@ class VehiclePurchaseWriteSerializer(serializers.Serializer):
     )
     initial_payment_account_id = serializers.UUIDField(required=False, allow_null=True)
     initial_payment_effective_at = serializers.DateTimeField(required=False)
+    image = serializers.FileField(required=False, allow_null=True)
+
+    def validate_image(self, value):
+        return validate_vehicle_image_file(value)
 
     def validate(self, attrs):
         if not attrs.get("seller_name", "").strip():
@@ -99,6 +134,10 @@ class StockVehiclePurchaseWriteSerializer(serializers.Serializer):
     )
     initial_payment_account_id = serializers.UUIDField(required=False, allow_null=True)
     initial_payment_effective_at = serializers.DateTimeField(required=False)
+    image = serializers.FileField(required=False, allow_null=True)
+
+    def validate_image(self, value):
+        return validate_vehicle_image_file(value)
 
     def validate(self, attrs):
         if not attrs.get("registration", "").strip():
@@ -214,12 +253,28 @@ class VehiclePurchaseRefundSerializer(serializers.Serializer):
 
 class VehiclePurchaseCorrectionSerializer(serializers.Serializer):
     purchase_cost = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
+    investor_id = serializers.UUIDField(required=False, allow_null=True)
+    investor_fund_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False
+    )
+    seller_name = serializers.CharField(max_length=160, required=False, trim_whitespace=True)
+    seller_phone = serializers.CharField(max_length=40, required=False, allow_blank=True, trim_whitespace=True)
+    purchased_at = serializers.DateTimeField(required=False)
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
 
     def validate_reason(self, value):
         if not value.strip():
             raise serializers.ValidationError("A correction reason is required.")
         return value.strip()
+
+    def validate(self, attrs):
+        if "seller_name" in attrs and not attrs["seller_name"].strip():
+            raise serializers.ValidationError({"seller_name": "Seller name cannot be blank."})
+        if "investor_fund_amount" in attrs and attrs["investor_fund_amount"] > attrs["purchase_cost"]:
+            raise serializers.ValidationError(
+                {"investor_fund_amount": "Investor Fund allocation cannot exceed the Purchase cost."}
+            )
+        return attrs
 
 
 class VehicleSaleWriteSerializer(serializers.Serializer):
@@ -292,3 +347,13 @@ class VehicleExpenseCorrectionSerializer(serializers.Serializer):
         if not value.strip():
             raise serializers.ValidationError("A correction reason is required.")
         return value.strip()
+
+
+class VehicleInvestorResponsibilityEndSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=500, trim_whitespace=True)
+
+    def validate_reason(self, value):
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise serializers.ValidationError("A reason of at least 3 characters is required.")
+        return cleaned

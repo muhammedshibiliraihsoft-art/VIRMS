@@ -1,6 +1,8 @@
 import React, { FormEvent, useState } from 'react';
 import { ApiError } from '../api/apiError';
+import { authApi } from '../api/authApi';
 import { useAuth } from './AuthContext';
+import { useLanguage } from '../i18n/LanguageContext';
 
 function authErrorMessage(error: unknown, login = false): string {
   if (error instanceof Error && error.message === 'A single authorized Company context could not be verified.') {
@@ -61,6 +63,12 @@ export const LoginPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [forgotMode, setForgotMode] = useState(false);
+  const [resetLoginId, setResetLoginId] = useState('');
+  const [resetNote, setResetNote] = useState('');
+  const [resetError, setResetError] = useState('');
+  const [resetConfirmation, setResetConfirmation] = useState('');
+  const [resetSubmitting, setResetSubmitting] = useState(false);
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -77,6 +85,39 @@ export const LoginPage: React.FC = () => {
     }
   };
 
+  const handleOpenForgotPassword = () => {
+    setResetLoginId(loginId.trim());
+    setResetNote('');
+    setResetError('');
+    setResetConfirmation('');
+    setForgotMode(true);
+  };
+
+  const handleResetRequestSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (resetSubmitting) return;
+    const trimmedLogin = resetLoginId.trim();
+    if (!trimmedLogin) {
+      setResetError('Enter your Login ID to request a password reset.');
+      return;
+    }
+    setResetSubmitting(true);
+    setResetError('');
+    setResetConfirmation('');
+    try {
+      const result = await authApi.requestPasswordReset(trimmedLogin, resetNote.trim());
+      setResetConfirmation(
+        result.detail ||
+          'If this login ID exists, your reset request has been sent to your Company Accountant or Support.'
+      );
+      setResetNote('');
+    } catch (requestError) {
+      setResetError(authErrorMessage(requestError));
+    } finally {
+      setResetSubmitting(false);
+    }
+  };
+
   return (
     <AuthFrame>
       <div className="mb-5 flex items-center gap-2.5">
@@ -86,44 +127,130 @@ export const LoginPage: React.FC = () => {
           <p className="text-xs text-gray-500 dark:text-gray-400">Operations</p>
         </div>
       </div>
-      <h1 className="text-xl font-bold text-gray-950 dark:text-white">Sign in</h1>
-      <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">Use your Login ID and password.</p>
-      <form className="mt-5 space-y-4" onSubmit={handleSubmit} noValidate>
-        <div>
-          <label className="mb-1.5 block text-sm font-semibold text-gray-800 dark:text-gray-200" htmlFor="login-id">Login ID</label>
-          <input
-            id="login-id"
-            name="login_id"
-            type="text"
-            autoComplete="username"
-            required
-            value={loginId}
-            onChange={(event) => setLoginId(event.target.value)}
-            className={inputClass}
-            aria-invalid={Boolean(error)}
-            aria-describedby={error ? 'login-error' : undefined}
-          />
-        </div>
-        <div>
-          <label className="mb-1.5 block text-sm font-semibold text-gray-800 dark:text-gray-200" htmlFor="password">Password</label>
-          <input
-            id="password"
-            name="password"
-            type="password"
-            autoComplete="current-password"
-            required
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-            className={inputClass}
-            aria-invalid={Boolean(error)}
-            aria-describedby={error ? 'login-error' : undefined}
-          />
-        </div>
-        {error && <p id="login-error" className="text-sm text-rose-700 dark:text-rose-300" role="alert">{error}</p>}
-        <button className={primaryButtonClass} type="submit" disabled={submitting || !loginId || !password}>
-          {submitting ? 'Signing in…' : 'Sign in'}
-        </button>
-      </form>
+
+      {forgotMode ? (
+        <>
+          <h1 className="text-xl font-bold text-gray-950 dark:text-white">Reset password</h1>
+          <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">
+            Submit your Login ID. Your Company Accountant or Support will issue a one-time temporary password.
+          </p>
+          <form className="mt-5 space-y-4" onSubmit={handleResetRequestSubmit} noValidate>
+            <div>
+              <label className="mb-1.5 block text-sm font-semibold text-gray-800 dark:text-gray-200" htmlFor="reset-login-id">
+                Login ID
+              </label>
+              <input
+                id="reset-login-id"
+                name="reset_login_id"
+                type="text"
+                autoComplete="username"
+                required
+                value={resetLoginId}
+                onChange={(event) => setResetLoginId(event.target.value)}
+                className={inputClass}
+                aria-invalid={Boolean(resetError)}
+                aria-describedby={resetError ? 'reset-request-error' : undefined}
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-sm font-semibold text-gray-800 dark:text-gray-200" htmlFor="reset-note">
+                Note (optional)
+              </label>
+              <input
+                id="reset-note"
+                name="reset_note"
+                type="text"
+                maxLength={200}
+                value={resetNote}
+                onChange={(event) => setResetNote(event.target.value)}
+                placeholder="Short context for your accountant or support"
+                className={inputClass}
+              />
+            </div>
+            {resetError && (
+              <p id="reset-request-error" className="text-sm text-rose-700 dark:text-rose-300" role="alert">
+                {resetError}
+              </p>
+            )}
+            {resetConfirmation && (
+              <div
+                role="status"
+                className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200"
+              >
+                {resetConfirmation}
+              </div>
+            )}
+            <button
+              className={primaryButtonClass}
+              type="submit"
+              disabled={resetSubmitting || !resetLoginId.trim()}
+            >
+              {resetSubmitting ? 'Sending request…' : 'Send reset request'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setForgotMode(false);
+                setResetError('');
+                setResetConfirmation('');
+              }}
+              className="inline-flex min-h-10 w-full items-center justify-center rounded-xl border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-700 transition hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200 dark:hover:bg-zinc-700/60"
+            >
+              Back to sign in
+            </button>
+          </form>
+        </>
+      ) : (
+        <>
+          <h1 className="text-xl font-bold text-gray-950 dark:text-white">Sign in</h1>
+          <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">Use your Login ID and password.</p>
+          <form className="mt-5 space-y-4" onSubmit={handleSubmit} noValidate>
+            <div>
+              <label className="mb-1.5 block text-sm font-semibold text-gray-800 dark:text-gray-200" htmlFor="login-id">Login ID</label>
+              <input
+                id="login-id"
+                name="login_id"
+                type="text"
+                autoComplete="username"
+                required
+                value={loginId}
+                onChange={(event) => setLoginId(event.target.value)}
+                className={inputClass}
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? 'login-error' : undefined}
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-sm font-semibold text-gray-800 dark:text-gray-200" htmlFor="password">Password</label>
+              <input
+                id="password"
+                name="password"
+                type="password"
+                autoComplete="current-password"
+                required
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                className={inputClass}
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? 'login-error' : undefined}
+              />
+            </div>
+            {error && <p id="login-error" className="text-sm text-rose-700 dark:text-rose-300" role="alert">{error}</p>}
+            <button className={primaryButtonClass} type="submit" disabled={submitting || !loginId || !password}>
+              {submitting ? 'Signing in…' : 'Sign in'}
+            </button>
+            <div className="pt-1 text-center">
+              <button
+                type="button"
+                onClick={handleOpenForgotPassword}
+                className="text-xs font-semibold text-[var(--theme-primary)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-primary)] rounded cursor-pointer"
+              >
+                Forgot password?
+              </button>
+            </div>
+          </form>
+        </>
+      )}
     </AuthFrame>
   );
 };

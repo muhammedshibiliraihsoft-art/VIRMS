@@ -32,28 +32,38 @@ class AuditCorrectionTests(TestCase):
         self.membership = self.user.tenant_memberships.get()
         self.branch = Branch.objects.create(tenant=self.company, name="Branch")
 
-    def test_accountant_cannot_mutate_investor_or_media_lifecycle(self):
-        for role in ("investor", "media"):
-            target = make_user("denied-" + role, role=role, tenant=self.company)
+    def test_main_accountant_lifecycle_allows_non_company_accountants_only(self):
+        for role in ("investor", "media", "owner"):
+            target = make_user("allowed-" + role, role=role, tenant=self.company)
             for operation, extra in (
                 (reset_account, {}),
                 (set_account_status, {"active": False}),
                 (set_account_status, {"active": True}),
                 (revoke_account_sessions, {}),
             ):
+                operation(
+                    actor=self.user,
+                    user_id=target.pk,
+                    reason="Reviewed recovery",
+                    **extra,
+                )
+
+        other_main_accountant = make_user(
+            "other-main-accountant", role="accountant", tenant=self.company
+        )
+        for protected_target in (self.user, other_main_accountant, self.actor):
+            for operation, extra in (
+                (reset_account, {}),
+                (set_account_status, {"active": False}),
+                (revoke_account_sessions, {}),
+            ):
                 with self.assertRaises(PermissionDenied):
                     operation(
                         actor=self.user,
-                        user_id=target.pk,
+                        user_id=protected_target.pk,
                         reason="Reviewed recovery",
                         **extra,
                     )
-        self.target.refresh_from_db()
-        self.assertEqual(self.target.auth_epoch, 1)
-        self.assertTrue(self.target.is_active)
-        self.assertFalse(
-            AccountSecurityEvent.objects.filter(subject=self.target).exists()
-        )
 
     def test_reason_required_before_mutation_and_saved_for_platform(self):
         for reason in (None, "", " ", "x" * 501, "bad\nreason"):
@@ -168,14 +178,34 @@ class AuditCorrectionTests(TestCase):
                     **extra,
                 )
 
-    def test_accountant_api_lifecycle_is_hidden_even_with_scoped_grant(self):
+    def test_branch_accountant_api_lifecycle_is_hidden_even_with_scoped_grant(self):
         from django.urls import reverse
 
-        self.client.force_login(self.user)
+        branch_accountant = make_user("branch-acct", tenant=self.company)
+        branch_membership = branch_accountant.tenant_memberships.get()
+        BranchAssignment.objects.create(
+            membership=branch_membership, branch=self.branch, assigned_by=self.actor
+        )
+        CompanyRoleGrant.objects.create(
+            membership=branch_membership,
+            branch=self.branch,
+            role="accountant",
+            assigned_by=self.actor,
+        )
+        self.client.force_login(branch_accountant)
         for route in ("account-reset", "account-status", "account-revoke"):
             response = self.client.post(
                 reverse(route, args=[self.target.pk]),
                 data={"reason": "Verified recovery", "is_active": False},
+                content_type="application/json",
+            )
+            self.assertEqual(response.status_code, 404)
+
+        self.client.force_login(self.user)
+        for route in ("account-reset", "account-status", "account-revoke"):
+            response = self.client.post(
+                reverse(route, args=[self.user.pk]),
+                data={"reason": "Self target must fail", "is_active": False},
                 content_type="application/json",
             )
             self.assertEqual(response.status_code, 404)

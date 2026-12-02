@@ -3,7 +3,7 @@ import { useMutation, useQuery } from '@tanstack/react-query';
 import { garageApi, GarageJob } from '../../api/garageApi';
 import { phase5Api, VehicleRegisterRow } from '../../api/phase5Api';
 
-interface Props { companyId: string; userId: string; onCreated: (job: GarageJob) => void; onClose: () => void }
+interface Props { companyId: string; userId: string; onCreated: (job: GarageJob) => void; onClose: () => void; onBusyChange?: (busy: boolean) => void }
 
 const isCustomerOnly = (row: VehicleRegisterRow) => row.contexts.includes('EXTERNAL_CUSTOMER') && !row.contexts.includes('STOCK');
 const hasOpenCustomerJob = (row: VehicleRegisterRow) => row.customer_status === 'IN_SERVICE';
@@ -11,7 +11,7 @@ const previousCustomerName = (row: VehicleRegisterRow) => (row.customer_contact 
 const previousCustomerPhone = (row: VehicleRegisterRow) => row.customer_phone ?? '';
 const vehicleLabel = (row: VehicleRegisterRow) => isCustomerOnly(row) ? ' · Customer' : row.contexts.includes('STOCK') ? ' · Stock' : '';
 
-export const GarageNewJob: React.FC<Props> = ({ companyId, userId, onCreated, onClose }) => {
+export const GarageNewJob: React.FC<Props> = ({ companyId, userId, onCreated, onClose, onBusyChange }) => {
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -37,7 +37,7 @@ export const GarageNewJob: React.FC<Props> = ({ companyId, userId, onCreated, on
   const create = useMutation({ mutationFn: () => {
     if (!vehicle) throw new Error('Select a vehicle.');
     return garageApi.createJob(companyId, userId, { vehicle_id: vehicle.id, branch_id: vehicle.branch_id, context, contact_name: context === 'EXTERNAL_CUSTOMER' ? name.trim() : '', contact_phone: context === 'EXTERNAL_CUSTOMER' ? phone.trim() : '' });
-  }, onSuccess: (job) => onCreated(job) });
+  }, onMutate: () => onBusyChange?.(true), onSuccess: (job) => onCreated(job), onSettled: () => onBusyChange?.(false) });
   const openCustomerJobBlocked = context === 'EXTERNAL_CUSTOMER' && Boolean(vehicle && hasOpenCustomerJob(vehicle));
   const contactLocked = contactFromHistory && !contactEditing;
 

@@ -1,9 +1,10 @@
 """Company-scoped account binding and default-deny Investor self resolution."""
 
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from datetime import timezone as datetime_timezone
 from zoneinfo import ZoneInfo
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 from django.db.models import (
@@ -21,15 +22,23 @@ from apps.common.domain_mutations import (
 )
 from apps.investment.models import (
     InvestmentIdempotencyRecord, Investor, InvestorAccountBinding,
-    InvestorExitRequest, InvestorExitRequestHistory, InvestorExitNoticeExtension, InvestorFundCredit,
+    InvestorExitLossAllocation, InvestorExitLossApplication, InvestorExitProfitPayment,
+    InvestorExitRequest, InvestorExitRequestHistory, InvestorExitNoticeExtension,
+    InvestorExitSettlementClosure, InvestorFundCredit,
     InvestorFundCreditCorrection, InvestorFundUseAllocation,
     InvestorFundUse, InvestorFundUseAdjustment, InvestorInterimConfiguration,
     InvestorPrincipalReturn, InvestorPrincipalReturnAllocation,
     InvestorProfitCalendarConfiguration,
+    InvestorProfitFutureAdjustment,
     InvestorProfitLossOffset,
     InvestorInterimPayment,
+    InvestorProfitPeriodPosition,
     InvestorProfitPeriodReconciliation,
+    InvestorProfitRecoveryReceipt,
+    InvestorInterimScheduleAction,
     InvestorVehicleProfitPayment,
+    VehicleCapitalRecoveryCreditAllocation,
+    VehiclePrincipalRefundDebit,
     VehicleResultConfirmation,
 )
 from apps.investment.selectors import with_current_fund_credit_owner, with_fund_credit_available
@@ -223,9 +232,75 @@ def self_fund_history(*, actor, company_id):
         "id", "effective_at", "amount_delta", "branch_name", "activity_type", "vehicle_registration",
     )
 
+    recoveries = VehicleCapitalRecoveryCreditAllocation.objects.filter(
+        tenant=company, credit_id__in=credit_ids,
+    ).annotate(
+        activity_effective_at=F("recovery__created_at"),
+        activity_amount=F("amount"),
+        branch_name=F("credit__branch__name"),
+        activity_type=Value("CAPITAL_RECOVERY", output_field=CharField(max_length=32)),
+        vehicle_registration=F("recovery__sale__vehicle__registration"),
+    ).values(
+        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+    )
+
+    principal_refunds = VehiclePrincipalRefundDebit.objects.filter(
+        tenant=company, fund_credit_id__in=credit_ids,
+    ).annotate(
+        activity_effective_at=F("refund__effective_at"),
+        activity_amount=ExpressionWrapper(
+            -F("amount"), output_field=DecimalField(max_digits=38, decimal_places=2),
+        ),
+        branch_name=F("fund_credit__branch__name"),
+        activity_type=Value("PRINCIPAL_REFUND_DEBIT", output_field=CharField(max_length=32)),
+        vehicle_registration=F("refund__sale__vehicle__registration"),
+    ).values(
+        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+    )
+
+    exit_losses = InvestorExitLossAllocation.objects.filter(
+        tenant=company, credit_id__in=credit_ids,
+    ).annotate(
+        activity_effective_at=F("application__effective_at"),
+        activity_amount=ExpressionWrapper(
+            -F("amount"), output_field=DecimalField(max_digits=38, decimal_places=2),
+        ),
+        branch_name=F("application__branch__name"),
+        activity_type=Value("EXIT_LOSS_ALLOCATION", output_field=CharField(max_length=32)),
+        vehicle_registration=F("application__loss_result__vehicle__registration"),
+    ).values(
+        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+    )
+
+    credit_corrections_in = InvestorFundCreditCorrection.objects.filter(
+        tenant=company, to_investor=investor,
+    ).annotate(
+        branch_name=F("credit__branch__name"),
+        activity_type=Value("CREDIT_ATTRIBUTION_IN", output_field=CharField(max_length=32)),
+        vehicle_registration=Value("", output_field=CharField()),
+    ).values(
+        "id", "effective_at", "amount", "branch_name", "activity_type", "vehicle_registration",
+    )
+
+    credit_corrections_out = InvestorFundCreditCorrection.objects.filter(
+        tenant=company, from_investor=investor,
+    ).annotate(
+        activity_amount=ExpressionWrapper(
+            -F("amount"), output_field=DecimalField(max_digits=38, decimal_places=2),
+        ),
+        branch_name=F("credit__branch__name"),
+        activity_type=Value("CREDIT_ATTRIBUTION_OUT", output_field=CharField(max_length=32)),
+        vehicle_registration=Value("", output_field=CharField()),
+    ).values(
+        "id", "effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+    )
+
     # The first queryset defines the common output column names. Values are
     # source-owned records; the union stays in PostgreSQL and is paginated there.
-    return credits.union(returns, uses, adjustments, all=True).order_by(
+    return credits.union(
+        returns, uses, adjustments, recoveries, principal_refunds,
+        exit_losses, credit_corrections_in, credit_corrections_out, all=True,
+    ).order_by(
         "-effective_at", "-activity_type", "-id",
     )
 
@@ -235,15 +310,17 @@ def self_interim_payment_history(*, actor, company_id):
     company, binding = _self_portal_context(actor=actor, company_id=company_id)
     return InvestorInterimPayment.objects.filter(
         tenant=company, investor=binding.investor,
-    ).order_by("-effective_at", "-id")
+    ).select_related("reversal").order_by("-effective_at", "-id")
 
 
 def interim_payment_activity_data(payment):
+    reversal = getattr(payment, "reversal", None)
     return {
         "id": str(payment.pk),
         "period_month": payment.period_month.isoformat(),
         "effective_at": payment.effective_at.isoformat(),
         "amount": format(payment.amount, ".2f"),
+        "is_reversed": reversal is not None,
     }
 
 
@@ -284,8 +361,8 @@ def _self_binding(*, actor, company):
 
 def _investor_portal_snapshot(*, company, binding):
     from apps.investment.finance import exact_money_difference, summarize_investor_profit_periods
-    from apps.vehicles.models import VehiclePurchase
-    from apps.vehicles.services import get_vehicle_financial_position
+    from apps.vehicles.models import Vehicle
+    from apps.vehicles.services import get_vehicle_financial_position, get_vehicle_image_url
 
     investor = binding.investor
     credit_rows = with_fund_credit_available(with_current_fund_credit_owner(
@@ -323,20 +400,30 @@ def _investor_portal_snapshot(*, company, binding):
 
     vehicles = []
     latest_results = []
-    purchases = VehiclePurchase.objects.filter(
-        tenant=company, investor=investor, investor_fund_amount__gt=0,
-    ).select_related("vehicle", "vehicle__current_branch", "vehicle__confirmed_sale").order_by("purchased_at", "id")
-    for purchase in purchases:
+    portal_vehicles = Vehicle.objects.filter(
+        Q(purchase__investor=investor, purchase__investor_fund_amount__gt=0)
+        | Q(direct_expenses__investor=investor, direct_expenses__investor_fund_amount__gt=0),
+        tenant=company,
+    ).select_related("current_branch", "confirmed_sale").distinct().order_by("created_at", "id")
+    seen_vehicle_ids = set()
+    for vehicle_obj in portal_vehicles:
+        if vehicle_obj.pk in seen_vehicle_ids:
+            continue
+        seen_vehicle_ids.add(vehicle_obj.pk)
         position = get_vehicle_financial_position(
             actor=binding.account, company_id=company.pk,
-            vehicle_id=purchase.vehicle_id, authorized_investor_id=investor.pk,
+            vehicle_id=vehicle_obj.pk, authorized_investor_id=investor.pk,
         )
         confirmed = position["confirmed_result"]
+        from apps.vehicles.services import get_vehicle_image_url
+
         portal_vehicle = {
-            "vehicle_id": str(purchase.vehicle_id),
-            "registration": purchase.vehicle.registration,
-            "model": purchase.vehicle.model,
-            "branch_name": purchase.vehicle.current_branch.name,
+            "vehicle_id": str(vehicle_obj.pk),
+            "registration": vehicle_obj.registration,
+            "model": vehicle_obj.model,
+            "branch_name": vehicle_obj.current_branch.name,
+            "image_url": get_vehicle_image_url(vehicle_obj),
+            "image_url": get_vehicle_image_url(vehicle_obj),
             # The Investor may see their own Vehicle and confirmed result, but
             # internal cost, Buyer balances, sale price, and protected agreement
             # configuration are not part of the private portal projection.
@@ -357,7 +444,7 @@ def _investor_portal_snapshot(*, company, binding):
             }
             latest_results.append({
                 "id": str(confirmed["id"]),
-                "vehicle_id": str(purchase.vehicle_id),
+                "vehicle_id": str(vehicle_obj.pk),
                 "source_version": confirmed["source_version"],
                 "sale_id": position["sale_id"],
                 "investor_id": str(investor.pk),
@@ -447,7 +534,7 @@ def _investor_portal_snapshot(*, company, binding):
             "amount": format(row.amount, ".2f"),
         }
         for row in InvestorInterimPayment.objects.filter(
-            tenant=company, investor=investor,
+            tenant=company, investor=investor, reversal__isnull=True,
         ).order_by("effective_at", "id")
     ]
     current_results_by_sale = {
@@ -582,6 +669,85 @@ def _investor_portal_snapshot(*, company, binding):
             "confirmed_snapshot": confirmed_snapshot(latest),
         })
     display_profit_periods.sort(key=lambda row: (row["period_start"], row["period_end"]))
+
+    from apps.investment.period_positions import position_data
+
+    recovery_received_by_period = {
+        (row["position__reconciliation__period_start"].isoformat(), row["position__reconciliation__period_end"].isoformat()): row["total"]
+        for row in InvestorProfitRecoveryReceipt.objects.filter(
+            tenant=company, position__reconciliation__investor=investor,
+        ).values("position__reconciliation__period_start", "position__reconciliation__period_end").annotate(total=Sum("amount"))
+    }
+    profit_paid_by_period = {}
+    future_recovered, future_applied = {}, {}
+    with localcontext() as context:
+        context.prec = 80
+        for row in InvestorExitProfitPayment.objects.filter(
+            tenant=company, exit_request__investor=investor,
+        ).values("position__reconciliation__period_start", "position__reconciliation__period_end").annotate(total=Sum("amount")):
+            pkey = (row["position__reconciliation__period_start"].isoformat(), row["position__reconciliation__period_end"].isoformat())
+            profit_paid_by_period[pkey] = profit_paid_by_period.get(pkey, Decimal("0.00")) + Decimal(row["total"])
+        for adjustment in InvestorProfitFutureAdjustment.objects.filter(
+            tenant=company, recoverable_position__reconciliation__investor=investor,
+        ).select_related("recoverable_position__reconciliation", "profit_position__reconciliation"):
+            source = adjustment.recoverable_position.reconciliation
+            target = adjustment.profit_position.reconciliation
+            source_key = (source.period_start.isoformat(), source.period_end.isoformat())
+            target_key = (target.period_start.isoformat(), target.period_end.isoformat())
+            future_recovered[source_key] = future_recovered.get(source_key, Decimal("0.00")) + Decimal(adjustment.amount)
+            future_applied[target_key] = future_applied.get(target_key, Decimal("0.00")) + Decimal(adjustment.amount)
+    confirmed_positions = {}
+    if not has_manual_review:
+        for confirmed_position in InvestorProfitPeriodPosition.objects.filter(
+            tenant=company, reconciliation__investor=investor,
+        ).select_related("reconciliation").order_by("reconciliation__version"):
+            calculation = confirmed_position.reconciliation
+            confirmed_positions[(calculation.period_start.isoformat(), calculation.period_end.isoformat())] = confirmed_position
+    for period in display_profit_periods:
+        pkey = (period["period_start"], period["period_end"])
+        confirmed_position = confirmed_positions.get(pkey)
+        latest = latest_by_period.get(pkey)
+        if confirmed_position and latest:
+            pos_raw = position_data(
+                confirmed_position,
+                is_current=bool(
+                    not unassigned_result_count
+                    and period["reconciliation_status"] == "RECONCILED"
+                    and str(latest.pk) == str(confirmed_position.reconciliation_id)
+                ),
+                recovery_received=recovery_received_by_period.get(pkey, Decimal("0")),
+                profit_paid=profit_paid_by_period.get(pkey, Decimal("0")),
+                future_recovered=future_recovered.get(pkey, Decimal("0")),
+                future_applied=future_applied.get(pkey, Decimal("0")),
+            )
+            period["confirmed_position"] = {
+                "id": pos_raw["id"],
+                "kind": pos_raw["kind"],
+                "amount": pos_raw["amount"],
+                "repaid": pos_raw["repaid"],
+                "profit_paid": pos_raw["profit_paid"],
+                "recovery_received": pos_raw["recovery_received"],
+                "future_profit_recovered": pos_raw["future_profit_recovered"],
+                "future_profit_applied": pos_raw["future_profit_applied"],
+                "is_current": pos_raw["is_current"],
+                "confirmed_at": pos_raw["confirmed_at"],
+            }
+            if pos_raw["kind"] == "BALANCED":
+                period["paid_status"] = "PAID"
+            elif pos_raw["kind"] == "PAYABLE":
+                settled_after = Decimal(pos_raw["profit_paid"]) + Decimal(pos_raw["future_profit_applied"])
+                prior_paid = (
+                    Decimal(period["deal_profit_paid"])
+                    + Decimal(period["interim_paid"])
+                    + Decimal(period["loss_offset_applied"])
+                )
+                period["paid_status"] = "PARTIALLY_PAID" if (settled_after + prior_paid) > 0 else "NO_PAYMENT"
+            else:
+                recovered_after = Decimal(pos_raw["recovery_received"]) + Decimal(pos_raw["future_profit_recovered"])
+                period["paid_status"] = "PARTIALLY_PAID" if recovered_after > 0 else "NO_PAYMENT"
+        else:
+            period["confirmed_position"] = None
+
     if has_manual_review:
         profit_period_status = "MANUAL_REVIEW_REQUIRED"
     elif not calendar_start:
@@ -601,6 +767,173 @@ def _investor_portal_snapshot(*, company, binding):
         profit_period_status = "RECONCILED"
     else:
         profit_period_status = "CALCULATED_NOT_RECONCILED"
+
+    # Compute Investor Interim due summary (IST monthly schedule)
+    interim_due_items = []
+    interim_due_total = Decimal("0.00")
+    if configurations:
+        paid_month_map = {
+            row["period_month"]: row["total"] or Decimal("0.00")
+            for row in InvestorInterimPayment.objects.filter(
+                tenant=company, investor=investor, reversal__isnull=True,
+            ).values("period_month").annotate(total=Sum("amount"))
+        }
+        latest_schedule_actions = {}
+        for act in InvestorInterimScheduleAction.objects.filter(
+            tenant=company, investor=investor,
+        ).order_by("-created_at", "-id"):
+            if act.period_month not in latest_schedule_actions:
+                latest_schedule_actions[act.period_month] = act
+        current_month_idx = current_month_start.year * 12 + (current_month_start.month - 1)
+        first_month = configurations[0].effective_date.replace(day=1)
+        start_idx = max(
+            first_month.year * 12 + (first_month.month - 1),
+            current_month_idx - 23,
+        )
+        for idx in range(start_idx, current_month_idx + 1):
+            yr, m_zero = divmod(idx, 12)
+            month_date = first_month.replace(year=yr, month=m_zero + 1, day=1)
+            latest_act = latest_schedule_actions.get(month_date)
+            if latest_act and latest_act.action_type == InvestorInterimScheduleAction.ActionType.SKIP:
+                continue
+            active_cfg = None
+            for cfg in configurations:
+                if cfg.effective_date <= month_date:
+                    active_cfg = cfg
+                else:
+                    break
+            if active_cfg is None or active_cfg.amount <= 0:
+                continue
+            paid_m = paid_month_map.get(month_date, Decimal("0.00"))
+            remaining_m = exact_money_difference(active_cfg.amount, paid_m)
+            if remaining_m > 0:
+                interim_due_total += remaining_m
+                interim_due_items.append({
+                    "period_month": month_date.isoformat(),
+                    "period_label": month_date.strftime("%b %Y"),
+                    "configured_amount": format(active_cfg.amount, ".2f"),
+                    "paid_amount": format(paid_m, ".2f"),
+                    "remaining_amount": format(remaining_m, ".2f"),
+                })
+        interim_due_items.sort(key=lambda item: item["period_month"], reverse=True)
+    if not active_interim:
+        interim_payout_status = "NOT_CONFIGURED"
+    elif not interim_due_items:
+        interim_payout_status = "UP_TO_DATE"
+    elif any(Decimal(item["paid_amount"]) > 0 for item in interim_due_items):
+        interim_payout_status = "PARTIALLY_PAID"
+    else:
+        interim_payout_status = "DUE"
+
+    exit_list = list(exit_requests)
+    active_exit = next((r for r in exit_list if r.status in (InvestorExitRequest.Status.REQUESTED, InvestorExitRequest.Status.CANCELLATION_PENDING)), None)
+    latest_settled = next((r for r in exit_list if r.status == InvestorExitRequest.Status.SETTLED), None)
+    exit_focus = active_exit or latest_settled
+    exit_settlement_summary = None
+    exit_sources_ready = False
+    if exit_focus is not None and not has_manual_review:
+        offsets_by_loss = {
+            row["loss_result_id"]: row["total"]
+            for row in InvestorProfitLossOffset.objects.filter(
+                tenant=company, investor=investor,
+            ).values("loss_result_id").annotate(total=Sum("amount"))
+        }
+        applied_by_loss = {
+            row["loss_result_id"]: row["total"]
+            for row in InvestorExitLossApplication.objects.filter(
+                tenant=company, exit_request__investor=investor,
+            ).values("loss_result_id").annotate(total=Sum("amount"))
+        }
+        residual_loss = Decimal("0.00")
+        has_vehicle_blocker = False
+        for v_row in vehicles:
+            if v_row["sale_status"] in ("NOT_PURCHASED", "NOT_SOLD", "PROVISIONAL_COLLECTION", "REFUND_PENDING"):
+                has_vehicle_blocker = True
+            if v_row["confirmed_result_status"] != "CURRENT":
+                has_vehicle_blocker = True
+        for res_row in latest_results:
+            if res_row["status"] == "CURRENT" and res_row["result_kind"] == "LOSS":
+                from uuid import UUID
+                rid = UUID(res_row["id"])
+                outstanding = max(
+                    Decimal("0.00"),
+                    exact_money_difference(
+                        abs(Decimal(res_row["investor_share_amount"])),
+                        offsets_by_loss.get(rid, Decimal("0.00")),
+                        applied_by_loss.get(rid, Decimal("0.00")),
+                    ),
+                )
+                residual_loss += outstanding
+        positions_ready = bool(
+            not unassigned_result_count
+            and all(p.get("confirmed_position") and p["confirmed_position"]["is_current"] for p in display_profit_periods)
+        )
+        exit_sources_ready = bool(active_exit and not has_vehicle_blocker and positions_ready and residual_loss == 0)
+        try:
+            closure_obj = exit_focus.settlement_closure
+        except ObjectDoesNotExist:
+            closure_obj = None
+        overpayment_summaries = []
+        for disp in exit_focus.overpayment_dispositions.prefetch_related(
+            "repayments__corrections",
+            "refunds",
+            "excess_choices",
+        ).order_by("created_at", "id"):
+            repaid_sum = Decimal("0.00")
+            for rep in disp.repayments.all():
+                corrs = sorted(rep.corrections.all(), key=lambda c: (c.version, str(c.id)))
+                latest_corr = corrs[-1] if corrs else None
+                repaid_sum += Decimal(latest_corr.applied_amount if latest_corr else rep.amount)
+            if disp.disposition == "WAIVE":
+                remaining_open = Decimal("0.00")
+                excess_amt = repaid_sum
+            else:
+                remaining_open = max(Decimal("0.00"), disp.original_amount - repaid_sum)
+                excess_amt = max(Decimal("0.00"), repaid_sum - disp.original_amount)
+            refunded_sum = sum((Decimal(ref.amount) for ref in disp.refunds.all()), Decimal("0.00"))
+            choices = sorted(disp.excess_choices.all(), key=lambda c: (c.version, str(c.id)))
+            latest_choice = choices[-1] if choices else None
+            overpayment_summaries.append({
+                "id": str(disp.pk),
+                "disposition": disp.disposition,
+                "original_amount": format(disp.original_amount, ".2f"),
+                "repaid_total": format(repaid_sum, ".2f"),
+                "remaining_balance": format(remaining_open, ".2f"),
+                "excess_amount": format(excess_amt, ".2f"),
+                "excess_choice": latest_choice.choice if latest_choice else None,
+                "refunded_total": format(refunded_sum, ".2f"),
+                "due_back_remaining": format(max(Decimal("0.00"), excess_amt - refunded_sum), ".2f"),
+            })
+        exit_settlement_summary = {
+            "exit_request_id": str(exit_focus.pk),
+            "status": exit_focus.status,
+            "principal_available": format(available_ledger, ".2f"),
+            "residual_confirmed_loss": format(residual_loss, ".2f"),
+            "closure": {
+                "closed_at": closure_obj.closed_at.isoformat(),
+                "is_early_closure": closure_obj.is_early_closure,
+            } if closure_obj else None,
+            "overpayment_dispositions": overpayment_summaries,
+        }
+
+    if has_manual_review:
+        fund_status = "MANUAL_REVIEW_REQUIRED"
+        withdrawal_eligible = False
+    elif latest_settled and not active_exit:
+        fund_status = "EXIT_SETTLED"
+        withdrawal_eligible = False
+    elif active_exit:
+        fund_status = "EXIT_IN_PROGRESS"
+        withdrawal_eligible = bool(available_ledger > 0 and exit_sources_ready)
+    elif display_profit_periods and profit_period_status == "RECONCILED" and all(
+        p.get("confirmed_position") and p["confirmed_position"]["is_current"] for p in display_profit_periods
+    ):
+        fund_status = "RECONCILED"
+        withdrawal_eligible = False
+    else:
+        fund_status = "ACTIVE"
+        withdrawal_eligible = False
+
     return {
         "investor_id": str(investor.pk),
         "name": investor.name,
@@ -611,15 +944,18 @@ def _investor_portal_snapshot(*, company, binding):
             "committed_vehicle_total": None if has_manual_review else format(used_total, ".2f"),
             "use_adjustment_total": None if has_manual_review else format(use_adjustment_total, ".2f"),
             "ledger_available_amount": None if has_manual_review else format(available_ledger, ".2f"),
-            "withdrawal_eligible": False,
-            "status": "MANUAL_REVIEW_REQUIRED" if has_manual_review else "PHASE8_RECONCILIATION_REQUIRED",
+            "withdrawal_eligible": withdrawal_eligible,
+            "status": fund_status,
         },
         "vehicles": vehicles,
         "interim": {
             "status": "CONFIGURED" if active_interim else "NOT_CONFIGURED",
             "monthly_amount": format(active_interim.amount, ".2f") if active_interim else None,
             "effective_date": active_interim.effective_date.isoformat() if active_interim else None,
-            "payout_status": "NOT_RECONCILED",
+            "payout_status": interim_payout_status,
+            "due_count": len(interim_due_items),
+            "due_total": format(interim_due_total, ".2f"),
+            "due_items": interim_due_items,
         },
         "vehicle_results": latest_results,
         "profit_calendar": {
@@ -631,7 +967,8 @@ def _investor_portal_snapshot(*, company, binding):
         "profit_period_status": profit_period_status,
         "profit_periods": display_profit_periods,
         "unassigned_result_count": unassigned_result_count,
-        "exit_requests": [_exit_request_data(row) for row in exit_requests],
+        "exit_requests": [_exit_request_data(row) for row in exit_list],
+        "exit_settlement": exit_settlement_summary,
     }
 
 
@@ -644,6 +981,10 @@ def _exit_request_data(row):
     initial_date = _add_months(request_time.date(), 3)
     initial_deadline = request_time.replace(year=initial_date.year, month=initial_date.month, day=initial_date.day)
     extensions = list(row.notice_extensions.order_by("version", "id"))
+    try:
+        closure = row.settlement_closure
+    except ObjectDoesNotExist:
+        closure = None
     return {
         "id": str(row.pk),
         "status": row.status,
@@ -656,6 +997,10 @@ def _exit_request_data(row):
                                "previous_deadline": item.previous_deadline.isoformat(),
                                "deadline": item.deadline.isoformat(), "reason": item.reason,
                                "recorded_at": item.created_at.isoformat()} for item in extensions],
+        "closure": {
+            "closed_at": closure.closed_at.isoformat(),
+            "is_early_closure": closure.is_early_closure,
+        } if closure else None,
         "history": [
             {
                 "version": event.version,

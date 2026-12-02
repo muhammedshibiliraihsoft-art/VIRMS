@@ -1,7 +1,5 @@
 """Scoped account creation; the caller only receives the temporary secret once."""
 
-import secrets
-
 from django.core.exceptions import PermissionDenied, ValidationError
 
 from apps.tenants.models import Branch, Tenant, TenantMembership
@@ -11,6 +9,7 @@ from .locks import locked_users
 from .login_id import canonical_login_id
 from .models import CompanyRoleGrant, User
 from .policy import require_action
+from .temporary_password import generate_temporary_password
 
 
 def provision_company_account(
@@ -38,7 +37,7 @@ def provision_company_account(
         if branch_id is not None:
             branch = (
                 Branch.objects.select_for_update()
-                .filter(pk=branch_id, tenant=company)
+                .filter(pk=branch_id, tenant=company, is_active=True)
                 .first()
             )
             if branch is None:
@@ -46,7 +45,7 @@ def provision_company_account(
         current = require_action(
             current, f"account.provision.{role}", company=company, branch=branch
         )
-        temporary_password = secrets.token_urlsafe(24)
+        temporary_password = generate_temporary_password()
         user = User(
             login_id=login_id,
             email=email,

@@ -237,7 +237,7 @@ function isBranch(value: unknown): value is AccountingBranch {
 
 export async function accountingEvents(
   companyId: string,
-  options: { page?: number; eventType?: AccountingEventType; branchId?: string; currentOnly?: boolean },
+  options: { page?: number; eventType?: AccountingEventType; branchId?: string; currentOnly?: boolean; search?: string },
   signal?: AbortSignal,
 ): Promise<AccountingPage<AccountingEventRow>> {
   const params = new URLSearchParams();
@@ -245,6 +245,7 @@ export async function accountingEvents(
   if (options.eventType) params.set('event_type', options.eventType);
   if (options.branchId) params.set('branch_id', options.branchId);
   if (options.currentOnly) params.set('current_only', 'true');
+  if (options.search?.trim()) params.set('search', options.search.trim());
   const query = params.toString();
   const value = await requestApi<unknown>(`${companyPath(companyId, 'events/')}${query ? `?${query}` : ''}`, { signal });
   return parseAccountingEventsPage(value);

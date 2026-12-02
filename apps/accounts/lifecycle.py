@@ -1,16 +1,16 @@
 """Company-scoped account lifecycle operations on one immutable User UUID."""
 
-import secrets
-
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.utils import timezone
 
 from apps.tenants.models import Tenant, TenantMembership
 from apps.tenants.selectors import current_interval
 
 from .audit import record_event
 from .locks import locked_users
-from .models import CompanyRoleGrant, User
+from .models import CompanyRoleGrant, PasswordResetRequest, User
 from .policy import require_action
+from .temporary_password import generate_temporary_password
 
 
 def _target_company(target):
@@ -44,6 +44,8 @@ def _target_company(target):
 
 
 def _authorize(actor, target, verb):
+    if target.pk == actor.pk:
+        raise PermissionDenied("Cannot manage own account lifecycle")
     company, membership, roles = _target_company(target)
     for role in roles:
         require_action(
@@ -73,7 +75,7 @@ def reset_account(*, actor, user_id, reason=None):
         target = users[user_id]
         company = _authorize(users[actor.pk], target, "reset")
         reason = _safe_reason(reason)
-        temporary_password = secrets.token_urlsafe(24)
+        temporary_password = generate_temporary_password()
         target.set_password(temporary_password)
         target.must_change_password = True
         target.auth_epoch += 1
@@ -94,6 +96,16 @@ def reset_account(*, actor, user_id, reason=None):
             company=company,
             reason=reason,
             resource=target,
+        )
+        now = timezone.now()
+        PasswordResetRequest.objects.filter(
+            user=target,
+            status=PasswordResetRequest.Status.PENDING,
+        ).update(
+            status=PasswordResetRequest.Status.FULFILLED,
+            resolved_by=users[actor.pk],
+            resolved_at=now,
+            updated_at=now,
         )
         return temporary_password
 

@@ -1,0 +1,49 @@
+services:
+  db:
+    environment:
+      POSTGRES_DB: ${DB_NAME:-virms_local_8002}
+      POSTGRES_USER: ${DB_USER:-virms_local}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-virms_local} -d ${DB_NAME:-virms_local_8002}"]
+    volumes: !override
+      - virms-local-8002-pgdata:/var/lib/postgresql/data
+
+  web:
+    environment:
+      PORT: "8001"
+      DJANGO_ENV: local
+      DJANGO_DEBUG: "True"
+      DJANGO_ALLOWED_HOSTS: localhost,127.0.0.1,192.168.20.23,192.168.137.1,web,.trycloudflare.com,[2403:a080:84e:fb5d:891e:68b:e4c0:5d3c],[2403:a080:84e:fb5d:e9d5:6711:2cb6:902]
+      DJANGO_CSRF_TRUSTED_ORIGINS: http://localhost:5173,http://127.0.0.1:5173,http://192.168.20.23:5173,http://192.168.20.23:8001,http://192.168.137.1:5173,http://192.168.137.1:8001,https://*.trycloudflare.com,http://[2403:a080:84e:fb5d:891e:68b:e4c0:5d3c]:5173,http://[2403:a080:84e:fb5d:e9d5:6711:2cb6:902]:5173
+    ports: !override
+      - "8001:8001"
+    networks:
+      - virms_internal
+      - virms_egress
+
+  frontend:
+    build:
+      context: ./demo/react
+      dockerfile: Dockerfile.local
+    restart: unless-stopped
+    ports:
+      - "5173:80"
+    depends_on:
+      web:
+        condition: service_healthy
+    networks:
+      - virms_internal
+
+networks:
+  virms_egress:
+    driver: bridge
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: 172.30.240.0/24
+        - subnet: fd00:7669:726d::/64
+
+volumes:
+  virms-local-8002-pgdata:
+    external: true

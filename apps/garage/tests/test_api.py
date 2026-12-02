@@ -1163,3 +1163,275 @@ class GarageApiTests(GarageIntegrityTests):
         )
         product.refresh_from_db()
         self.assertEqual(product.stock_qty, Decimal("4.00"))
+
+    def test_stock_cost_inventory_issuance_enrichment_and_completed_job_guard(self):
+        from decimal import Decimal
+        from apps.inventory.models import InventoryProduct, StockMovement
+
+        for code in ("vehicle_management", "accounting", "investment"):
+            CompanyModuleState.objects.create(
+                tenant=self.company,
+                module_code=code,
+                state="enabled",
+                version=1,
+                effective_from=timezone.now(),
+                changed_by=self.actor,
+            )
+        cash = AccountingAccount.objects.create(
+            tenant=self.company,
+            account_type=AccountingAccount.AccountType.CASH,
+            label="Stock Till",
+            created_by=self.actor,
+        )
+        inv_resp = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/investment/investors/",
+            {"name": "Stock Partner"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="stock-inv-partner",
+        )
+        self.assertEqual(inv_resp.status_code, 201, inv_resp.content)
+        investor_id = inv_resp.data["id"]
+        credit_resp = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/investment/fund/credits/",
+            {
+                "investor_id": investor_id,
+                "branch_id": str(self.branch.pk),
+                "account_id": str(cash.pk),
+                "amount": "5000.00",
+                "reference": "STOCK-PARTNER-CR",
+                "effective_at": timezone.now().isoformat(),
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="stock-inv-credit",
+        )
+        self.assertEqual(credit_resp.status_code, 201, credit_resp.content)
+
+        product = InventoryProduct.objects.create(
+            company=self.company,
+            branch=self.branch,
+            name="Brake Pad",
+            sku="BP-1",
+            purchase_price=Decimal("800.00"),
+            retail_price=Decimal("1200.00"),
+            stock_qty=Decimal("5.00"),
+        )
+        job = self.job(context="STOCK")
+        create_url = f"{self.url}{job.pk}/stock-costs/create/"
+        created = self.client.post(
+            create_url,
+            {
+                "description": "Front brake job",
+                "inventory_product_id": str(product.pk),
+                "inventory_quantity": "2.00",
+                "inventory_price_type": "PURCHASE",
+                "fitting_charge": "400.00",
+                "investor_id": investor_id,
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="stock-cost-inv-1",
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.data["amount"], "2000.00")
+        self.assertEqual(created.data["investor_id"], investor_id)
+        self.assertEqual(created.data["investor_name"], "Stock Partner")
+        self.assertEqual(created.data["investor_fund_amount"], "2000.00")
+        self.assertEqual(created.data["running_capital_amount"], "0.00")
+        self.assertEqual(created.data["paid_amount"], "0.00")
+        self.assertEqual(created.data["payable"], "2000.00")
+        self.assertEqual(created.data["inventory_product_id"], str(product.pk))
+        self.assertTrue(
+            StockMovement.objects.filter(
+                vehicle_expense_id=created.data["expense_id"],
+                movement_type=StockMovement.MovementType.VEHICLE_OUT,
+            ).exists()
+        )
+        product.refresh_from_db()
+        self.assertEqual(product.stock_qty, Decimal("3.00"))
+
+        # Complete the GarageJob and verify VehicleExpense modifications are blocked
+        complete = self.client.post(
+            f"{self.url}{job.pk}/status/",
+            {"status": "COMPLETED", "expected_version": 0},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="stock-job-complete",
+        )
+        self.assertEqual(complete.status_code, 200, complete.content)
+        expense_id = created.data["expense_id"]
+        vm_base = f"/api/v1/tenants/{self.company.pk}/vehicle-management/"
+        pay_blocked = self.client.post(
+            f"{vm_base}expenses/{expense_id}/installments/",
+            {"account_id": str(cash.pk), "amount": "500.00", "reference": "PAY-BLOCKED"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="exp-pay-blocked",
+        )
+        self.assertEqual(pay_blocked.status_code, 409, pay_blocked.content)
+        self.assertEqual(pay_blocked.json()["code"], "GARAGE_JOB_COMPLETED")
+
+        correct_blocked = self.client.post(
+            f"{vm_base}expenses/{expense_id}/corrections/",
+            {"amount": "1800.00", "reason": "Wrong price"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="exp-corr-blocked",
+        )
+        self.assertEqual(correct_blocked.status_code, 409, correct_blocked.content)
+        self.assertEqual(correct_blocked.json()["code"], "GARAGE_JOB_COMPLETED")
+
+        # Reopen job allows payment
+        reopen = self.client.post(
+            f"{self.url}{job.pk}/status/",
+            {"status": "OPEN", "expected_version": 1},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="stock-job-reopen",
+        )
+        self.assertEqual(reopen.status_code, 200, reopen.content)
+        pay_ok = self.client.post(
+            f"{vm_base}expenses/{expense_id}/installments/",
+            {"account_id": str(cash.pk), "amount": "500.00", "reference": "PAY-OK"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="exp-pay-ok",
+        )
+        self.assertEqual(pay_ok.status_code, 201, pay_ok.content)
+        listed = self.client.get(f"{self.url}{job.pk}/stock-costs/")
+        self.assertEqual(listed.data["results"][0]["paid_amount"], "500.00")
+        self.assertEqual(listed.data["results"][0]["payable"], "1500.00")
+
+    def test_vehicle_investor_responsibility_end_permits_external_customer_job(self):
+        from datetime import timedelta
+        for code in ("vehicle_management", "accounting", "investment"):
+            CompanyModuleState.objects.create(
+                tenant=self.company,
+                module_code=code,
+                state="enabled",
+                version=1,
+                effective_from=timezone.now(),
+                changed_by=self.actor,
+            )
+        cash = AccountingAccount.objects.create(
+            tenant=self.company,
+            account_type=AccountingAccount.AccountType.CASH,
+            label="Resp Cash",
+            created_by=self.actor,
+        )
+        inv_resp = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/investment/investors/",
+            {"name": "Lifecycle Partner"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="resp-inv-create",
+        )
+        investor_id = inv_resp.data["id"]
+        self.assertEqual(
+            self.client.post(
+                f"/api/v1/tenants/{self.company.pk}/investment/fund/credits/",
+                {
+                    "investor_id": investor_id,
+                    "branch_id": str(self.branch.pk),
+                    "account_id": str(cash.pk),
+                    "amount": "10000.00",
+                    "reference": "RESP-CREDIT",
+                    "effective_at": timezone.now().isoformat(),
+                },
+                format="json",
+                HTTP_IDEMPOTENCY_KEY="resp-credit",
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/v1/tenants/{self.company.pk}/investment/investors/{investor_id}/profit-share-agreements/",
+                {
+                    "share_percentage": "40.0000",
+                    "effective_at": (timezone.now() - timedelta(days=1)).isoformat(),
+                },
+                format="json",
+                HTTP_IDEMPOTENCY_KEY="resp-agreement",
+            ).status_code,
+            201,
+        )
+        vm_base = f"/api/v1/tenants/{self.company.pk}/vehicle-management/"
+        purchase = self.client.post(
+            f"{vm_base}purchases/",
+            {
+                "vehicle_id": str(self.vehicle.pk),
+                "branch_id": str(self.branch.pk),
+                "purchase_cost": "8000.00",
+                "seller_name": "Seller",
+                "investor_id": investor_id,
+                "investor_fund_amount": "8000.00",
+                "running_capital_amount": "0.00",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="resp-purchase",
+        )
+        self.assertEqual(purchase.status_code, 201, purchase.content)
+
+        # Blocked while ACTIVE
+        ext_payload = {
+            "branch_id": str(self.branch.pk),
+            "vehicle_id": str(self.vehicle.pk),
+            "context": "EXTERNAL_CUSTOMER",
+            "contact_name": "Service Customer",
+        }
+        blocked_ext = self.client.post(self.url, ext_payload, format="json", HTTP_IDEMPOTENCY_KEY="resp-ext-blocked")
+        self.assertEqual(blocked_ext.status_code, 409, blocked_ext.content)
+        self.assertEqual(blocked_ext.json()["code"], "GARAGE_INVESTOR_RESPONSIBILITY_UNKNOWN")
+
+        # Cannot end before sale & settlement
+        end_url = f"{vm_base}vehicles/{self.vehicle.pk}/investor-responsibility/end/"
+        early_end = self.client.post(
+            end_url,
+            {"reason": "Too early"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="resp-end-early",
+        )
+        self.assertEqual(early_end.status_code, 409, early_end.content)
+        self.assertEqual(early_end.json()["code"], "INVESTOR_RESPONSIBILITY_NOT_SETTLED")
+
+        # Sell, collect receipt, confirm result, and recover capital
+        sale = self.client.post(
+            f"{vm_base}sales/",
+            {
+                "vehicle_id": str(self.vehicle.pk),
+                "branch_id": str(self.branch.pk),
+                "sale_price": "10000.00",
+                "buyer_name": "Buyer",
+                "buyer_phone": "9999999999",
+                "initial_receipt_amount": "10000.00",
+                "initial_receipt_account_id": str(cash.pk),
+                "initial_receipt_reference": "RESP-SALE-RCPT",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="resp-sale",
+        )
+        self.assertEqual(sale.status_code, 201, sale.content)
+        pos = self.client.get(f"{vm_base}vehicles/{self.vehicle.pk}/financial-position/").data
+        self.assertEqual(pos["investor_responsibility"]["status"], "ACTIVE")
+
+        confirm = self.client.post(
+            f"{vm_base}vehicles/{self.vehicle.pk}/financial-position/confirm/",
+            {"expected_source_version": pos["source_version"], "reason": "Confirmed sale"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="resp-confirm",
+        )
+        self.assertEqual(confirm.status_code, 201, confirm.content)
+        recovery = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/investment/sales/{sale.data['id']}/capital-recoveries/",
+            {"expected_source_version": pos["source_version"], "reason": "Recovered principal"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="resp-recovery",
+        )
+        self.assertEqual(recovery.status_code, 201, recovery.content)
+
+        ended = self.client.post(
+            end_url,
+            {"reason": "Sale and capital settled cleanly"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="resp-end-ok",
+        )
+        self.assertEqual(ended.status_code, 200, ended.content)
+        self.assertEqual(ended.data["status"], "ENDED")
+        self.assertEqual(ended.data["end_reason"], "Sale and capital settled cleanly")
+
+        # External customer job is now permitted on the same Vehicle UUID
+        allowed_ext = self.client.post(self.url, ext_payload, format="json", HTTP_IDEMPOTENCY_KEY="resp-ext-ok")
+        self.assertEqual(allowed_ext.status_code, 201, allowed_ext.content)
+        self.assertEqual(allowed_ext.data["context"], "EXTERNAL_CUSTOMER")

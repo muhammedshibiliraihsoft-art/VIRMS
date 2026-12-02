@@ -139,6 +139,7 @@ class InvestorInterimConfiguration(TimestampedUUIDModel):
     )
     amount = models.DecimalField(max_digits=16, decimal_places=2)
     effective_date = models.DateField()
+    cycle_day = models.PositiveSmallIntegerField(null=True, blank=True)
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -155,6 +156,10 @@ class InvestorInterimConfiguration(TimestampedUUIDModel):
             models.CheckConstraint(
                 condition=Q(amount__gte=Decimal("0.00")),
                 name="investor_interim_amount_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(cycle_day__isnull=True) | (Q(cycle_day__gte=1) & Q(cycle_day__lte=31)),
+                name="investor_interim_cycle_day_ck",
             ),
             models.UniqueConstraint(
                 fields=("investor", "effective_date"),
@@ -252,6 +257,130 @@ class InvestorInterimPayment(TimestampedUUIDModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Investor Interim payments are retained.")
+
+
+class InvestorInterimScheduleAction(TimestampedUUIDModel):
+    """Append-only skip, delay, or note metadata for one Investor Monthly Interim month."""
+
+    class ActionType(models.TextChoices):
+        SKIP = "SKIP", "Skip"
+        DELAY = "DELAY", "Delay"
+        NOTE = "NOTE", "Note"
+
+    tenant = models.ForeignKey(
+        "tenants.Tenant", on_delete=models.PROTECT,
+        related_name="investor_interim_schedule_actions",
+    )
+    investor = models.ForeignKey(
+        Investor, on_delete=models.PROTECT, related_name="interim_schedule_actions"
+    )
+    period_month = models.DateField()
+    action_type = models.CharField(max_length=16, choices=ActionType.choices)
+    note = models.CharField(max_length=500)
+    deferred_to_date = models.DateField(null=True, blank=True)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        related_name="investor_interim_schedule_actions_recorded",
+    )
+    module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState", on_delete=models.PROTECT,
+        related_name="investor_interim_schedule_actions",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(period_month__day=1),
+                name="invest_interim_sched_month_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(action_type__in=("SKIP", "DELAY", "NOTE")),
+                name="invest_interim_sched_type_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(note__gt=""),
+                name="invest_interim_sched_note_ck",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("tenant", "investor", "period_month", "created_at", "id"),
+                name="invest_interim_sched_idx",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.note = (self.note or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Investor Interim schedule actions are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Investor Interim schedule actions are retained.")
+
+
+class InvestorInterimPaymentReversal(TimestampedUUIDModel):
+    """Append-only audited reversal of an erroneous Monthly Interim payment."""
+
+    tenant = models.ForeignKey(
+        "tenants.Tenant", on_delete=models.PROTECT,
+        related_name="investor_interim_payment_reversals",
+    )
+    investor = models.ForeignKey(
+        Investor, on_delete=models.PROTECT, related_name="interim_payment_reversals"
+    )
+    payment = models.OneToOneField(
+        InvestorInterimPayment, on_delete=models.PROTECT,
+        related_name="reversal",
+    )
+    branch = models.ForeignKey(
+        "tenants.Branch", on_delete=models.PROTECT,
+        related_name="investor_interim_payment_reversals",
+    )
+    account = models.ForeignKey(
+        "accounting.AccountingAccount", on_delete=models.PROTECT,
+        related_name="investor_interim_payment_reversals",
+    )
+    accounting_event = models.OneToOneField(
+        "accounting.AccountingEvent", on_delete=models.PROTECT,
+        related_name="interim_payment_reversal",
+    )
+    amount = models.DecimalField(max_digits=38, decimal_places=2)
+    effective_at = models.DateTimeField()
+    reason = models.CharField(max_length=500)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        related_name="investor_interim_payment_reversals_recorded",
+    )
+    investment_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState", on_delete=models.PROTECT,
+        related_name="investor_interim_payment_reversals",
+    )
+    accounting_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState", on_delete=models.PROTECT,
+        related_name="investor_interim_payment_reversal_accounting_revisions",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=Decimal("0.00")),
+                name="invest_interim_rev_amount_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(reason__gt=""),
+                name="invest_interim_rev_reason_ck",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.reason = (self.reason or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Investor Interim payment reversals are immutable.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Investor Interim payment reversals are retained.")
 
 
 class InvestorProfitCalendarConfiguration(TimestampedUUIDModel):
@@ -1409,6 +1538,7 @@ class InvestorExitSettlementClosure(TimestampedUUIDModel):
     reason = models.CharField(max_length=500)
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="investor_exit_closures_recorded")
     accounting_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="investor_exit_closures")
+    is_early_closure = models.BooleanField(default=False)
     closed_at = models.DateTimeField()
 
     class Meta:
@@ -1422,6 +1552,164 @@ class InvestorExitSettlementClosure(TimestampedUUIDModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Investor Exit closure is retained.")
+
+
+class InvestorExitOverpaymentDisposition(TimestampedUUIDModel):
+    """Q73-Q75: Case-by-case disposition (KEEP_OPEN or WAIVE) of unoffset restatement overpayment."""
+
+    class Disposition(models.TextChoices):
+        KEEP_OPEN = "KEEP_OPEN", "Keep open for post-Exit collection"
+        WAIVE = "WAIVE", "Waive with reason"
+
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="exit_overpayment_dispositions")
+    exit_request = models.ForeignKey(InvestorExitRequest, on_delete=models.PROTECT, related_name="overpayment_dispositions")
+    position = models.ForeignKey("InvestorProfitPeriodPosition", on_delete=models.PROTECT, related_name="exit_overpayment_dispositions")
+    branch = models.ForeignKey("tenants.Branch", null=True, blank=True, on_delete=models.PROTECT, related_name="exit_overpayment_dispositions")
+    disposition = models.CharField(max_length=16, choices=Disposition.choices)
+    original_amount = models.DecimalField(max_digits=38, decimal_places=2)
+    reason = models.CharField(max_length=500)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="exit_overpayment_dispositions_recorded")
+    investment_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="exit_overpayment_dispositions_inv")
+    accounting_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="exit_overpayment_dispositions_acct")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(original_amount__gt=0), name="exit_overpay_disp_amount_ck"),
+            models.CheckConstraint(condition=Q(reason__gt=""), name="exit_overpay_disp_reason_ck"),
+            models.UniqueConstraint(fields=("exit_request", "position"), name="exit_overpay_disp_req_pos_uq"),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.reason = (self.reason or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Exit overpayment dispositions are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Exit overpayment disposition history is retained.")
+
+
+class InvestorExitOverpaymentRepayment(TimestampedUUIDModel):
+    """Q76-Q78: Actual post-Exit repayment Cash/Bank receipt against an open overpayment disposition."""
+
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="exit_overpayment_repayments")
+    disposition = models.ForeignKey(InvestorExitOverpaymentDisposition, on_delete=models.PROTECT, related_name="repayments")
+    branch = models.ForeignKey("tenants.Branch", on_delete=models.PROTECT, related_name="exit_overpayment_repayments")
+    account = models.ForeignKey("accounting.AccountingAccount", on_delete=models.PROTECT, related_name="exit_overpayment_repayments")
+    amount = models.DecimalField(max_digits=38, decimal_places=2)
+    effective_at = models.DateTimeField()
+    note = models.CharField(max_length=500)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="exit_overpayment_repayments_recorded")
+    accounting_event = models.OneToOneField("accounting.AccountingEvent", on_delete=models.PROTECT, related_name="exit_overpayment_repayment")
+    accounting_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="exit_overpayment_repayments")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0), name="exit_overpay_repay_amount_ck"),
+            models.CheckConstraint(condition=Q(note__gt=""), name="exit_overpay_repay_note_ck"),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.note = (self.note or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Exit overpayment repayments are immutable.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Exit overpayment repayment history is retained.")
+
+
+class InvestorExitOverpaymentRepaymentCorrection(TimestampedUUIDModel):
+    """Q79: Audited edit to a saved post-Exit repayment entry without mutating the Accounting cash receipt."""
+
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="exit_overpayment_repayment_corrections")
+    repayment = models.ForeignKey(InvestorExitOverpaymentRepayment, on_delete=models.PROTECT, related_name="corrections")
+    version = models.PositiveIntegerField()
+    applied_amount = models.DecimalField(max_digits=38, decimal_places=2)
+    note = models.CharField(max_length=500)
+    reason = models.CharField(max_length=500)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="exit_overpayment_repayment_corrections_recorded")
+    accounting_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="exit_overpayment_repayment_corrections")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(version__gt=0), name="exit_overpay_corr_version_ck"),
+            models.CheckConstraint(condition=Q(applied_amount__gte=0), name="exit_overpay_corr_amount_ck"),
+            models.CheckConstraint(condition=Q(reason__gt=""), name="exit_overpay_corr_reason_ck"),
+            models.UniqueConstraint(fields=("repayment", "version"), name="exit_overpay_corr_ver_uq"),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.note = (self.note or "").strip()
+        self.reason = (self.reason or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Exit overpayment repayment corrections are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Exit overpayment repayment correction history is retained.")
+
+
+class InvestorExitOverpaymentExcessChoice(TimestampedUUIDModel):
+    """Q80: Accountant case-by-case disposition for repayment above the open overpayment balance."""
+
+    class Choice(models.TextChoices):
+        KEEP_DUE_BACK = "KEEP_DUE_BACK", "Keep excess open as due back to Investor"
+        REFUND = "REFUND", "Refund excess separately"
+
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="exit_overpayment_excess_choices")
+    disposition = models.ForeignKey(InvestorExitOverpaymentDisposition, on_delete=models.PROTECT, related_name="excess_choices")
+    version = models.PositiveIntegerField()
+    choice = models.CharField(max_length=24, choices=Choice.choices)
+    reason = models.CharField(max_length=500)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="exit_overpayment_excess_choices_recorded")
+    accounting_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="exit_overpayment_excess_choices")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(version__gt=0), name="exit_overpay_excess_ver_ck"),
+            models.CheckConstraint(condition=Q(reason__gt=""), name="exit_overpay_excess_reason_ck"),
+            models.UniqueConstraint(fields=("disposition", "version"), name="exit_overpay_excess_ver_uq"),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.reason = (self.reason or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Excess repayment choices are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Excess repayment choice history is retained.")
+
+
+class InvestorExitOverpaymentRefund(TimestampedUUIDModel):
+    """Q80-Q81: Partial or full actual Cash/Bank refund of excess repayment back to the Investor."""
+
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="exit_overpayment_refunds")
+    disposition = models.ForeignKey(InvestorExitOverpaymentDisposition, on_delete=models.PROTECT, related_name="refunds")
+    branch = models.ForeignKey("tenants.Branch", on_delete=models.PROTECT, related_name="exit_overpayment_refunds")
+    account = models.ForeignKey("accounting.AccountingAccount", on_delete=models.PROTECT, related_name="exit_overpayment_refunds")
+    amount = models.DecimalField(max_digits=38, decimal_places=2)
+    effective_at = models.DateTimeField()
+    reason = models.CharField(max_length=500)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="exit_overpayment_refunds_recorded")
+    accounting_event = models.OneToOneField("accounting.AccountingEvent", on_delete=models.PROTECT, related_name="exit_overpayment_refund")
+    accounting_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="exit_overpayment_refunds")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(amount__gt=0), name="exit_overpay_refund_amount_ck"),
+            models.CheckConstraint(condition=Q(reason__gt=""), name="exit_overpay_refund_reason_ck"),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.reason = (self.reason or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Excess repayment refunds are immutable.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Excess repayment refund history is retained.")
 
 
 class InvestorProfitPeriodPosition(TimestampedUUIDModel):

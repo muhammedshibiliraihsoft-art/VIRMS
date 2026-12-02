@@ -188,3 +188,125 @@ export function parseBranchPage(value: unknown): BranchPage {
   }
   return row as unknown as BranchPage;
 }
+
+export interface CompanyAccountSummary {
+  id: string;
+  login_id: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  roles: string[];
+  company_wide_roles: string[];
+  branches: BranchSummary[];
+  is_active: boolean;
+  must_change_password: boolean;
+  created_at: string;
+}
+
+export interface CompanyAccountsResponse {
+  results: CompanyAccountSummary[];
+}
+
+export interface ProvisionAccountInput {
+  tenant_id: string;
+  role: 'owner' | 'accountant' | 'investor' | 'media';
+  login_id: string;
+  email: string;
+  first_name?: string;
+  last_name?: string;
+  branch_id?: string | null;
+}
+
+export interface ProvisionAccountResponse {
+  id: string;
+  temporary_password: string;
+}
+
+export interface ResetAccountPasswordResponse {
+  temporary_password: string;
+}
+
+export interface SetAccountStatusResponse {
+  is_active: boolean;
+}
+
+export interface RevokeAccountSessionsResponse {
+  revoked: boolean;
+  auth_epoch: number;
+}
+
+export interface PasswordResetRequestItem {
+  id: string;
+  user_id: string;
+  login_id: string;
+  requested_login_id: string;
+  email: string;
+  first_name: string;
+  last_name: string;
+  note: string;
+  status: 'PENDING' | 'FULFILLED' | 'DISMISSED';
+  created_at: string;
+}
+
+export interface PasswordResetRequestsResponse {
+  results: PasswordResetRequestItem[];
+}
+
+export interface DismissPasswordResetRequestResponse {
+  id: string;
+  status: string;
+}
+
+function isCompanyAccountSummary(value: unknown): value is CompanyAccountSummary {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Record<string, unknown>;
+  return (
+    isString(row.id) &&
+    isString(row.login_id) &&
+    isString(row.email) &&
+    isString(row.first_name) &&
+    isString(row.last_name) &&
+    isStringArray(row.roles) &&
+    isStringArray(row.company_wide_roles) &&
+    Array.isArray(row.branches) &&
+    row.branches.every(isBranch) &&
+    typeof row.is_active === 'boolean' &&
+    typeof row.must_change_password === 'boolean' &&
+    isString(row.created_at)
+  );
+}
+
+export function parseCompanyAccounts(value: unknown): CompanyAccountsResponse {
+  if (!value || typeof value !== 'object') throw new Error('Invalid accounts response.');
+  const row = value as Record<string, unknown>;
+  if (!Array.isArray(row.results) || !row.results.every(isCompanyAccountSummary)) {
+    throw new Error('Invalid accounts response.');
+  }
+  return row as unknown as CompanyAccountsResponse;
+}
+
+function isPasswordResetRequestItem(value: unknown): value is PasswordResetRequestItem {
+  if (!value || typeof value !== 'object') return false;
+  const row = value as Record<string, unknown>;
+  return (
+    isString(row.id) &&
+    isString(row.user_id) &&
+    isString(row.login_id) &&
+    isString(row.requested_login_id) &&
+    isString(row.email) &&
+    isString(row.first_name) &&
+    isString(row.last_name) &&
+    isString(row.note) &&
+    (row.status === 'PENDING' || row.status === 'FULFILLED' || row.status === 'DISMISSED') &&
+    isString(row.created_at)
+  );
+}
+
+export function parsePasswordResetRequests(value: unknown): PasswordResetRequestsResponse {
+  if (!value || typeof value !== 'object') throw new Error('Invalid password reset requests response.');
+  const row = value as Record<string, unknown>;
+  if (!Array.isArray(row.results) || !row.results.every(isPasswordResetRequestItem)) {
+    throw new Error('Invalid password reset requests response.');
+  }
+  return row as unknown as PasswordResetRequestsResponse;
+}

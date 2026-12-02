@@ -215,6 +215,7 @@ class EventFilterSerializer(serializers.Serializer):
     effective_after = serializers.DateTimeField(required=False)
     effective_before = serializers.DateTimeField(required=False)
     current_only = serializers.BooleanField(required=False, default=False)
+    search = serializers.CharField(max_length=80, required=False, allow_blank=False)
 
     def validate(self, attrs):
         if (

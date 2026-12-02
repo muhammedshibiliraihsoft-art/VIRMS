@@ -30,6 +30,7 @@ export interface AppShellProps {
   onOpenHelp?: () => void;
   onLogout?: () => void;
   loginId?: string;
+  companyId?: string;
   companyName?: string;
   companyWideRoles?: string[];
   branchContexts?: BranchSummary[];
@@ -55,6 +56,7 @@ export const AppShell: React.FC<AppShellProps> = ({
   onOpenHelp,
   onLogout,
   loginId,
+  companyId,
   companyName,
   companyWideRoles,
   branchContexts,
@@ -74,9 +76,9 @@ export const AppShell: React.FC<AppShellProps> = ({
         <div
           className="w-full flex-1 flex items-stretch relative"
           style={{
-            paddingInline: 'clamp(16px, 2vw, 32px)',
-            paddingBlock: 'clamp(16px, 1.5vw, 24px)',
-            gap: 'clamp(14px, 1.8vw, 28px)',
+            paddingInline: 'clamp(14px, 1.6vw, 24px)',
+            paddingBlock: 'clamp(10px, 1vw, 16px)',
+            gap: 'clamp(12px, 1.5vw, 22px)',
           }}
         >
           {/* 1. Layout spacer to reserve sidebar width in normal flow so main does not move under it */}
@@ -121,6 +123,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               onOpenSearch={onOpenSearch}
               onOpenMobileMenu={() => setMobileDrawerOpen(true)}
               loginId={loginId}
+              companyId={companyId}
               companyName={companyName}
               companyWideRoles={companyWideRoles}
               navigationGroups={navigationGroups}

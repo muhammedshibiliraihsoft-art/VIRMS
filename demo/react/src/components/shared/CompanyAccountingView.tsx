@@ -115,6 +115,8 @@ export const CompanyAccountingView: React.FC<{
   const writeStateKnown = moduleStatesQuery.isSuccess && moduleState !== 'unknown';
   const [selectedBranch, setSelectedBranch] = useState('all');
   const [eventPage, setEventPage] = useState(1);
+  const [eventSearchInput, setEventSearchInput] = useState('');
+  const [eventSearch, setEventSearch] = useState('');
   const eventType: AccountingEventType | undefined = routeKey === 'Company Income' ? 'INCOME'
     : routeKey === 'Company Expenses' ? 'EXPENSE'
       : undefined;
@@ -129,6 +131,13 @@ export const CompanyAccountingView: React.FC<{
   const [toolsEventType, setToolsEventType] = useState<AccountingEventType | undefined>();
   const [toolsPage, setToolsPage] = useState(1);
   const [targetPage, setTargetPage] = useState(1);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setEventSearch(eventSearchInput.trim());
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [eventSearchInput]);
 
   useEffect(() => {
     setEventPage(1);
@@ -146,7 +155,7 @@ export const CompanyAccountingView: React.FC<{
     : branchId ?? (branches.length === 1 ? branches[0].id : undefined);
   const reportReady = isCompanyAccountant || Boolean(reportBranchId);
 
-  const eventQuery = useAccountingEvents({ page: eventPage, eventType, branchId });
+  const eventQuery = useAccountingEvents({ page: eventPage, eventType, branchId, search: eventSearch || undefined });
   const isAccountingKpiRoute = routeKey === 'Accounting' || Boolean(registerKpiLabels[routeKey]);
   const reportQuery = useAccountingResult({ period, year, month: period === 'monthly' ? month : undefined, branchId: reportBranchId, enabled: isAccountingKpiRoute });
   const selectedEventQuery = useAccountingEvent(selectedEventId);
@@ -561,7 +570,20 @@ export const CompanyAccountingView: React.FC<{
               <FileText className="h-4 w-4 text-gray-500" />
               <h2 className="text-xs font-bold text-gray-900 dark:text-white">{eventType ? `${eventType[0]}${eventType.slice(1).toLowerCase()} register` : 'Accounting event register'}</h2>
             </div>
-            <div className="text-xs font-semibold text-gray-500 dark:text-gray-400">{pageLabel} · page {eventPage}</div>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="search"
+                aria-label="Search accounting events"
+                placeholder="Search description or reference..."
+                value={eventSearchInput}
+                onChange={(event) => {
+                  setEventSearchInput(event.target.value);
+                  setEventPage(1);
+                }}
+                className="w-56 rounded-lg border border-[#e2d8ce] bg-white px-2.5 py-1 text-xs text-gray-900 placeholder:text-gray-400 focus:border-[var(--theme-primary)] focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+              />
+              <div className="text-xs font-semibold text-gray-500 dark:text-gray-400">{pageLabel} · page {eventPage}</div>
+            </div>
           </div>
         }
         footer={

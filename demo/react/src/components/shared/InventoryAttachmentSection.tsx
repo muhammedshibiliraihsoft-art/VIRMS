@@ -8,6 +8,7 @@ export interface InventoryAttachmentState {
   quantity: string;
   priceType: InventoryPriceType;
   fittingCharge: string;
+  selectedProduct?: InventoryProduct | null;
 }
 
 export const EMPTY_INVENTORY_ATTACHMENT: InventoryAttachmentState = {
@@ -15,6 +16,7 @@ export const EMPTY_INVENTORY_ATTACHMENT: InventoryAttachmentState = {
   quantity: '1',
   priceType: 'PURCHASE',
   fittingCharge: '0.00',
+  selectedProduct: null,
 };
 
 export function computeInventoryTotal(
@@ -90,6 +92,9 @@ export const InventoryAttachmentSection: React.FC<Props> = ({
 }) => {
   const [search, setSearch] = useState('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [cachedProduct, setCachedProduct] = useState<InventoryProduct | null>(
+    value.selectedProduct ?? null,
+  );
   const containerRef = useRef<HTMLDivElement>(null);
 
   const productsQuery = useInventoryProducts(
@@ -110,8 +115,11 @@ export const InventoryAttachmentSection: React.FC<Props> = ({
   );
 
   const selectedProduct = useMemo(
-    () => products.find((item) => item.id === value.productId),
-    [products, value.productId],
+    () =>
+      products.find((item) => item.id === value.productId) ??
+      (cachedProduct?.id === value.productId ? cachedProduct : undefined) ??
+      (value.selectedProduct?.id === value.productId ? value.selectedProduct : undefined),
+    [products, value.productId, cachedProduct, value.selectedProduct],
   );
 
   const calc = useMemo(
@@ -141,11 +149,13 @@ export const InventoryAttachmentSection: React.FC<Props> = ({
   const handleSelectProduct = (product: InventoryProduct) => {
     setDropdownOpen(false);
     setSearch('');
+    setCachedProduct(product);
     onChange({
       productId: product.id,
       quantity: '1',
       priceType: 'PURCHASE',
       fittingCharge: product.default_fitting_charge ?? '0.00',
+      selectedProduct: product,
     });
   };
 
@@ -165,6 +175,7 @@ export const InventoryAttachmentSection: React.FC<Props> = ({
             disabled={disabled}
             onClick={() => {
               setSearch('');
+              setCachedProduct(null);
               onChange(EMPTY_INVENTORY_ATTACHMENT);
             }}
             className="inline-flex items-center gap-1 rounded-lg border border-[#e2d8ce] px-2 py-1 text-[11px] font-bold text-gray-700 hover:bg-gray-50 disabled:opacity-40 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-900"

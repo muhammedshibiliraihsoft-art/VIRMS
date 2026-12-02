@@ -221,18 +221,19 @@ class ProvisioningTests(TestCase):
         )
         self.owner = make_user("owner1", role="owner", tenant=self.tenant)
 
-    def provision(self, actor, role, tenant, login_id="newuser"):
+    def provision(self, actor, role, tenant, login_id="newuser", branch_id=None):
         self.client.force_login(actor)
+        payload = {
+            "login_id": login_id,
+            "email": f"{login_id}@example.invalid",
+            "role": role,
+            "tenant_id": str(tenant.pk),
+        }
+        if branch_id is not None:
+            payload["branch_id"] = str(branch_id)
         return self.client.post(
             reverse("account-provision"),
-            data=json.dumps(
-                {
-                    "login_id": login_id,
-                    "email": f"{login_id}@example.invalid",
-                    "role": role,
-                    "tenant_id": str(tenant.pk),
-                }
-            ),
+            data=json.dumps(payload),
             content_type="application/json",
         )
 
@@ -242,7 +243,9 @@ class ProvisioningTests(TestCase):
         self.assertIn("no-store", response["Cache-Control"])
         user = User.objects.get(login_id="newuser")
         self.assertTrue(user.must_change_password)
-        self.assertTrue(user.check_password(response.json()["temporary_password"]))
+        temporary_password = response.json()["temporary_password"]
+        self.assertRegex(temporary_password, r"^\d{6}$")
+        self.assertTrue(user.check_password(temporary_password))
         from apps.accounts.models import CompanyRoleGrant
 
         self.assertFalse(user.role_assignments.exists())
@@ -257,13 +260,31 @@ class ProvisioningTests(TestCase):
             ).exists()
         )
 
-    def test_accountant_can_provision_investor_but_not_owner(self):
+    def test_accountant_can_provision_company_roles_and_branch_accountant_only(self):
+        from apps.tenants.models import Branch
+
+        branch = Branch.objects.create(tenant=self.tenant, name="Kochi")
         self.assertEqual(
-            self.provision(self.accountant, "investor", self.tenant).status_code, 201
+            self.provision(self.accountant, "investor", self.tenant, "inv1").status_code,
+            201,
+        )
+        self.assertEqual(
+            self.provision(self.accountant, "media", self.tenant, "med1").status_code,
+            201,
+        )
+        self.assertEqual(
+            self.provision(self.accountant, "owner", self.tenant, "own1").status_code,
+            201,
         )
         self.assertEqual(
             self.provision(
-                self.accountant, "owner", self.tenant, "noowner"
+                self.accountant, "accountant", self.tenant, "branchacc1", branch_id=branch.pk
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self.provision(
+                self.accountant, "accountant", self.tenant, "mainacc-denied"
             ).status_code,
             403,
         )
@@ -367,7 +388,10 @@ class ProvisioningTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertIn("no-store", response["Cache-Control"])
+        temporary_password = response.json()["temporary_password"]
+        self.assertRegex(temporary_password, r"^\d{6}$")
         target.refresh_from_db()
+        self.assertTrue(target.check_password(temporary_password))
         self.assertTrue(target.must_change_password)
         self.assertEqual(target.auth_epoch, 2)
         event = AccountSecurityEvent.objects.get(
@@ -527,3 +551,22 @@ class AdminFoundationTests(TestCase):
         )
         self.assertEqual(response.status_code, 403)
         self.assertFalse(User.objects.filter(login_id="admincreated").exists())
+
+
+class TemporaryPasswordGeneratorTests(TestCase):
+    def test_generates_six_digits_and_skips_trivial_or_common_codes(self):
+        from unittest.mock import patch
+
+        from apps.accounts.temporary_password import generate_temporary_password
+
+        with patch(
+            "apps.accounts.temporary_password.secrets.randbelow",
+            side_effect=[0, 111111, 123456, 482915],
+        ):
+            generated = generate_temporary_password()
+        self.assertEqual(generated, "482915")
+
+        for _ in range(10):
+            sample = generate_temporary_password()
+            self.assertRegex(sample, r"^\d{6}$")
+            self.assertGreater(len(set(sample)), 1)

@@ -1,6 +1,7 @@
 """VIRMS backend settings. Business policy remains in the canonical documents."""
 
 import os
+import sys
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -46,6 +47,9 @@ DEBUG = DJANGO_ENV == "local" and os.getenv("DJANGO_DEBUG", "False") == "True"
 ALLOWED_HOSTS = csv_setting("DJANGO_ALLOWED_HOSTS")
 if not ALLOWED_HOSTS or "*" in ALLOWED_HOSTS:
     raise ImproperlyConfigured("DJANGO_ALLOWED_HOSTS must list explicit hosts")
+for _health_host in ("localhost", "127.0.0.1"):
+    if _health_host not in ALLOWED_HOSTS:
+        ALLOWED_HOSTS.append(_health_host)
 CSRF_TRUSTED_ORIGINS = csv_setting("DJANGO_CSRF_TRUSTED_ORIGINS")
 try:
     import ipaddress
@@ -191,18 +195,22 @@ STORAGES = {
         )
     },
 }
-if DJANGO_ENV == "local":
+_object_storage_keys = (
+    "OBJECT_STORAGE_ENDPOINT",
+    "OBJECT_STORAGE_BUCKET",
+    "OBJECT_STORAGE_ACCESS_KEY",
+    "OBJECT_STORAGE_SECRET_KEY",
+)
+if DJANGO_ENV == "local" and (
+    "test" in sys.argv or not all(os.getenv(name) for name in _object_storage_keys)
+):
+    MEDIA_URL = "/media/"
     STORAGES["default"] = {
         "BACKEND": "django.core.files.storage.FileSystemStorage",
         "OPTIONS": {"location": BASE_DIR / ".local-media"},
     }
 else:
-    for name in (
-        "OBJECT_STORAGE_ENDPOINT",
-        "OBJECT_STORAGE_BUCKET",
-        "OBJECT_STORAGE_ACCESS_KEY",
-        "OBJECT_STORAGE_SECRET_KEY",
-    ):
+    for name in _object_storage_keys:
         required(name)
     STORAGES["default"] = {"BACKEND": "core.storage.PrivateObjectStorage"}
 
@@ -216,6 +224,7 @@ X_FRAME_OPTIONS = "DENY"
 if DJANGO_ENV != "local":
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     SECURE_SSL_REDIRECT = True
+    SECURE_REDIRECT_EXEMPT = [r"^health/live/$", r"^health/ready/$"]
     SECURE_HSTS_SECONDS = 31536000
     SECURE_HSTS_INCLUDE_SUBDOMAINS = True
 

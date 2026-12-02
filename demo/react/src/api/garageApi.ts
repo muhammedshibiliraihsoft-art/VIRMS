@@ -8,6 +8,7 @@ export interface GarageJob {
   status: 'OPEN' | 'COMPLETED'; status_version: number; created_at: string;
   customer_charge?: string | null; charge_version?: number; received?: string;
   outstanding?: string | null; customer_cost_total?: string;
+  vehicle_investor_id?: string | null; vehicle_investor_name?: string | null;
 }
 export interface GarageJobSummary {
   company_id: string;
@@ -41,6 +42,10 @@ export interface GarageCustomerCost {
   inventory_price_type?: 'PURCHASE' | 'RETAIL' | null;
   inventory_unit_price?: string | null;
   fitting_charge?: string;
+  is_cancelled?: boolean;
+  original_amount?: string;
+  cancellation_reason?: string | null;
+  cancelled_at?: string | null;
   actor_id: string;
   created_at: string;
 }
@@ -60,7 +65,26 @@ export interface GaragePrintData extends Omit<GarageJob, 'customer_charge' | 're
   receipts: GarageReceipt[];
 }
 export interface GarageCostCorrection { id: string; version: number; amount: string; reason: string; actor_id: string; created_at: string }
-export interface GarageStockCost { id: string; expense_id: string; amount: string; description: string; created_at: string }
+export interface GarageStockCost {
+  id: string;
+  expense_id: string;
+  amount: string;
+  description: string;
+  investor_id?: string | null;
+  investor_name?: string | null;
+  investor_fund_amount?: string;
+  running_capital_amount?: string;
+  paid_amount?: string;
+  refunded_amount?: string;
+  payable?: string;
+  inventory_product_id?: string | null;
+  inventory_product_name?: string | null;
+  inventory_product_unit?: string | null;
+  inventory_quantity?: string | null;
+  inventory_price_type?: 'PURCHASE' | 'RETAIL' | null;
+  fitting_charge?: string;
+  created_at: string;
+}
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const money = /^\d+\.\d{2}$/;
@@ -178,6 +202,11 @@ function parseStockCost(value: unknown): GarageStockCost {
   if (!isObject(value)) throw new Error('Invalid Garage stock cost response.');
   requireId(value.id); requireId(value.expense_id);
   if (typeof value.amount !== 'string' || !money.test(value.amount) || typeof value.description !== 'string' || typeof value.created_at !== 'string') throw new Error('Invalid Garage stock cost response.');
+  for (const field of ['investor_fund_amount', 'running_capital_amount', 'paid_amount', 'refunded_amount', 'payable', 'fitting_charge']) {
+    if (value[field] !== undefined && (typeof value[field] !== 'string' || !money.test(value[field] as string))) {
+      throw new Error(`Invalid Garage stock cost ${field}.`);
+    }
+  }
   return value as unknown as GarageStockCost;
 }
 function parseCostCorrection(value: unknown): GarageCostCorrection {
@@ -203,7 +232,7 @@ export const garageApi = {
     companyId: string,
     page = 1,
     signal?: AbortSignal,
-    filters?: { branchId?: string; context?: GarageJob['context'] },
+    filters?: { branchId?: string; context?: GarageJob['context']; status?: GarageJob['status']; search?: string },
   ): Promise<ApiPage<GarageJob>> {
     const query = new URLSearchParams({ page: String(page) });
     if (filters?.branchId) {
@@ -211,6 +240,8 @@ export const garageApi = {
       query.set('branch_id', filters.branchId);
     }
     if (filters?.context) query.set('context', filters.context);
+    if (filters?.status) query.set('status', filters.status);
+    if (filters?.search?.trim()) query.set('search', filters.search.trim());
     return parsePage(await requestApi(path(companyId, 'garage', `jobs/?${query}`), { signal }), parseJob);
   },
   async job(companyId: string, jobId: string, signal?: AbortSignal): Promise<GarageJob> {
@@ -229,7 +260,20 @@ export const garageApi = {
     requireId(jobId);
     return parsePage(await requestApi(path(companyId, 'garage', `jobs/${encodeURIComponent(jobId)}/stock-costs/?page=${page}`), { signal }), parseStockCost);
   },
-  async createStockCost(companyId: string, userId: string, jobId: string, body: { amount: string; description: string; investor_id: string | null }): Promise<GarageStockCost> {
+  async createStockCost(
+    companyId: string,
+    userId: string,
+    jobId: string,
+    body: {
+      amount?: string | null;
+      description: string;
+      investor_id: string | null;
+      inventory_product_id?: string | null;
+      inventory_quantity?: string | null;
+      inventory_price_type?: 'PURCHASE' | 'RETAIL' | null;
+      fitting_charge?: string | null;
+    },
+  ): Promise<GarageStockCost> {
     requireId(jobId);
     return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/stock-costs/create/`, body, 'POST', parseStockCost);
   },
@@ -361,6 +405,10 @@ export const garageApi = {
   async correctCustomerCost(companyId: string, userId: string, jobId: string, costId: string, body: { amount: string; expected_version: number; reason: string }): Promise<GarageCustomerCost> {
     requireId(jobId); requireId(costId);
     return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/customer-costs/${encodeURIComponent(costId)}/corrections/`, body, 'POST', parseCost);
+  },
+  async cancelCustomerCost(companyId: string, userId: string, jobId: string, costId: string, body: { reason: string }): Promise<GarageCustomerCost> {
+    requireId(jobId); requireId(costId);
+    return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/customer-costs/${encodeURIComponent(costId)}/cancel/`, body, 'POST', parseCost);
   },
   async receipt(companyId: string, userId: string, jobId: string, body: { account_id: string; amount: string; reference: string; effective_at?: string }): Promise<GarageReceipt> {
     requireId(jobId);

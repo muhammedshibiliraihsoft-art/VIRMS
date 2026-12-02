@@ -37,11 +37,76 @@ export interface InvestorPortalBinding {
   effective_until: string | null;
 }
 
+export interface ExitOverpaymentRepaymentCorrection {
+  id: string;
+  version: number;
+  applied_amount: string;
+  note: string;
+  reason: string;
+  created_at: string;
+}
+
+export interface ExitOverpaymentRepayment {
+  id: string;
+  branch_id: string;
+  branch_name: string | null;
+  account_id: string;
+  account_label: string | null;
+  accounting_event_id: string;
+  receipt_amount: string;
+  applied_amount: string;
+  note: string;
+  effective_at: string;
+  created_at: string;
+  has_corrections: boolean;
+  correction_history: ExitOverpaymentRepaymentCorrection[];
+}
+
+export interface ExitOverpaymentRefund {
+  id: string;
+  branch_id: string;
+  branch_name: string | null;
+  account_id: string;
+  account_label: string | null;
+  accounting_event_id: string;
+  amount: string;
+  effective_at: string;
+  reason: string;
+  created_at: string;
+}
+
+export interface ExitOverpaymentDisposition {
+  id: string;
+  exit_request_id: string;
+  position_id: string;
+  branch_id: string | null;
+  disposition: 'KEEP_OPEN' | 'WAIVE';
+  original_amount: string;
+  total_repaid: string;
+  remaining_open_amount: string;
+  excess_amount: string;
+  excess_choice: 'KEEP_DUE_BACK' | 'REFUND' | null;
+  excess_choice_reason: string | null;
+  total_refunded: string;
+  excess_due_back_remaining: string;
+  reason: string;
+  created_at: string;
+  repayments: ExitOverpaymentRepayment[];
+  refunds: ExitOverpaymentRefund[];
+}
+
 export interface InvestorExitNotice {
   id: string;
+  investor_id?: string;
+  investor_name?: string;
   status: 'REQUESTED' | 'CANCELLATION_PENDING' | 'CANCELLED' | 'SETTLED';
   requested_at: string;
+  initial_notice_deadline?: string;
   notice_deadline: string;
+  notice_extensions?: Array<{ id: string; version: number; previous_deadline: string; deadline: string; reason: string; recorded_at: string }>;
+  history?: Array<{ version: number; action: string; previous_status?: string | null; new_status?: string; reason: string; recorded_at?: string }>;
+  closure?: { closed_at: string; is_early_closure: boolean } | null;
+  closure_reason?: string | null;
   cancellation_reason: string | null;
 }
 
@@ -52,13 +117,36 @@ export interface InvestorExitSettlementPosition {
   principal_available: string | null;
   residual_confirmed_loss: string;
   vehicles: Array<{ vehicle_id: string; label: string; source_version: string; status: string }>;
-  confirmed_positions: Array<{ id: string; kind: 'PAYABLE' | 'RECOVERABLE' | 'BALANCED'; amount: string; source_version: string; is_current: boolean; period_start: string; period_end: string }>;
+  confirmed_positions: Array<{
+    id: string;
+    kind: 'PAYABLE' | 'RECOVERABLE' | 'BALANCED';
+    amount: string;
+    source_version: string;
+    is_current: boolean;
+    period_start: string;
+    period_end: string;
+    eligible_for_overpayment_disposition?: boolean;
+    overpayment_disposition?: ExitOverpaymentDisposition | null;
+  }>;
   confirmed_losses: Array<{ loss_result_id: string; vehicle_id: string; label: string; amount: string }>;
   blockers: string[];
   settlement_order: string[];
   closure_implemented: boolean;
+  closure?: { closed_at: string; is_early_closure: boolean; reason: string } | null;
+  overpayment_dispositions?: ExitOverpaymentDisposition[];
   settlement_status?: string;
   source_version: string;
+}
+
+export interface InvestorExitSettlementHistory {
+  exit_request_id: string;
+  investor_id: string;
+  settlement_status: string;
+  principal_payments: Array<{ id: string; branch_name: string; account_label: string; amount: string; reference: string; effective_at: string; reason: string }>;
+  loss_applications: Array<{ id: string; vehicle_label: string; branch_name: string; account_label: string | null; source: string; amount: string; effective_at: string; reason: string }>;
+  profit_payments: Array<{ id: string; position_id: string; branch_name: string; account_label: string; amount: string; effective_at: string; reason: string }>;
+  overpayment_dispositions: ExitOverpaymentDisposition[];
+  closure: { id: string; closed_at: string; is_early_closure: boolean; reason: string; source_version: string } | null;
 }
 
 function parseInvestorExitSettlementPosition(value: unknown): InvestorExitSettlementPosition {
@@ -99,9 +187,21 @@ function parseInvestorExitSettlementPosition(value: unknown): InvestorExitSettle
         typeof position.is_current !== 'boolean' || typeof position.period_start !== 'string' ||
         typeof position.period_end !== 'string') throw new Error('Invalid Investor Exit confirmed Profit position.');
     requireMoney(position.amount, 'Confirmed Profit position amount');
-    return { id: position.id as string, kind: position.kind as 'PAYABLE' | 'RECOVERABLE' | 'BALANCED',
-      amount: position.amount as string, source_version: position.source_version, is_current: position.is_current,
-      period_start: position.period_start, period_end: position.period_end };
+    return {
+      id: position.id as string,
+      kind: position.kind as 'PAYABLE' | 'RECOVERABLE' | 'BALANCED',
+      amount: position.amount as string,
+      source_version: position.source_version,
+      is_current: position.is_current,
+      period_start: position.period_start,
+      period_end: position.period_end,
+      ...(typeof position.eligible_for_overpayment_disposition === 'boolean'
+        ? { eligible_for_overpayment_disposition: position.eligible_for_overpayment_disposition }
+        : {}),
+      ...(position.overpayment_disposition !== undefined
+        ? { overpayment_disposition: position.overpayment_disposition as ExitOverpaymentDisposition | null }
+        : {}),
+    };
   });
   return {
     investor_id: row.investor_id as string, exit_request_id: row.exit_request_id as string,
@@ -109,6 +209,10 @@ function parseInvestorExitSettlementPosition(value: unknown): InvestorExitSettle
     residual_confirmed_loss: row.residual_confirmed_loss, vehicles,
     confirmed_positions: confirmedPositions, confirmed_losses: confirmedLosses, blockers: row.blockers as string[],
     settlement_order: row.settlement_order as string[], closure_implemented: row.closure_implemented,
+    ...(row.closure !== undefined ? { closure: row.closure as InvestorExitSettlementPosition['closure'] } : {}),
+    ...(Array.isArray(row.overpayment_dispositions)
+      ? { overpayment_dispositions: row.overpayment_dispositions as ExitOverpaymentDisposition[] }
+      : {}),
     settlement_status: row.settlement_status as string,
     source_version: row.source_version,
   };
@@ -128,16 +232,34 @@ function parseInvestorExitNotice(value: unknown): InvestorExitNotice {
     if (!Number.isInteger(entry.version) || typeof entry.action !== 'string' || typeof entry.reason !== 'string') {
       throw new Error('Invalid Investor Exit history.');
     }
-    return { version: entry.version as number, action: entry.action, reason: entry.reason };
+    return {
+      version: entry.version as number,
+      action: entry.action,
+      previous_status: (entry.previous_status as string | null | undefined) ?? null,
+      new_status: entry.new_status as string | undefined,
+      reason: entry.reason,
+      recorded_at: entry.recorded_at as string | undefined,
+    };
   });
   const latestCancellation = history.filter((entry) => entry.action === 'CANCELLATION_REQUESTED')
     .sort((a, b) => b.version - a.version)[0];
   if (row.status === 'CANCELLATION_PENDING' && !latestCancellation) {
     throw new Error('Pending Exit cancellation has no request history.');
   }
-  return { id: row.id as string, status: row.status as InvestorExitNotice['status'],
-    requested_at: row.requested_at, notice_deadline: row.notice_deadline,
-    cancellation_reason: row.status === 'CANCELLATION_PENDING' ? (latestCancellation?.reason ?? null) : null };
+  return {
+    id: row.id as string,
+    ...(typeof row.investor_id === 'string' ? { investor_id: row.investor_id } : {}),
+    ...(typeof row.investor_name === 'string' ? { investor_name: row.investor_name } : {}),
+    status: row.status as InvestorExitNotice['status'],
+    requested_at: row.requested_at,
+    ...(typeof row.initial_notice_deadline === 'string' ? { initial_notice_deadline: row.initial_notice_deadline } : {}),
+    notice_deadline: row.notice_deadline,
+    ...(Array.isArray(row.notice_extensions) ? { notice_extensions: row.notice_extensions as InvestorExitNotice['notice_extensions'] } : {}),
+    history,
+    ...(row.closure !== undefined ? { closure: row.closure as InvestorExitNotice['closure'] } : {}),
+    ...(row.closure_reason !== undefined ? { closure_reason: row.closure_reason as string | null } : {}),
+    cancellation_reason: row.status === 'CANCELLATION_PENDING' ? (latestCancellation?.reason ?? null) : null,
+  };
 }
 
 export interface InvestorProfitPosition {
@@ -184,7 +306,7 @@ export interface InvestorProfitPeriodProjection {
     loss_offset_applied: string;
     result_count: number;
     status: 'CALCULATED_NOT_RECONCILED' | 'SOURCE_REVIEW_REQUIRED';
-    paid_status: 'NOT_RECONCILED';
+    paid_status: 'NOT_RECONCILED' | 'NO_PAYMENT' | 'PARTIALLY_PAID' | 'PAID' | 'OVERPAID_REVIEW_REQUIRED';
     source_version: string | null;
     reconciliation_status: 'NOT_RECONCILED' | 'RECONCILED' | 'RESTATEMENT_REQUIRED' | 'SOURCE_REVIEW_REQUIRED';
     reconciliation_id: string | null;
@@ -194,7 +316,7 @@ export interface InvestorProfitPeriodProjection {
     pending_restatement_adjustment: string | null;
   }>;
   unassigned_result_count: number;
-  settlement_status: 'NOT_IMPLEMENTED';
+  settlement_status: 'NOT_STARTED' | 'OPEN_OBLIGATIONS' | 'BALANCED' | 'EXIT_IN_PROGRESS' | 'SETTLED' | 'NOT_IMPLEMENTED';
   notice: string;
 }
 
@@ -263,14 +385,15 @@ export interface InvestorPortalSnapshot {
     committed_vehicle_total: string | null;
     use_adjustment_total: string | null;
     ledger_available_amount: string | null;
-    withdrawal_eligible: false;
-    status: 'PHASE8_RECONCILIATION_REQUIRED' | 'MANUAL_REVIEW_REQUIRED';
+    withdrawal_eligible: boolean;
+    status: 'ACTIVE' | 'RECONCILED' | 'EXIT_IN_PROGRESS' | 'EXIT_SETTLED' | 'PHASE8_RECONCILIATION_REQUIRED' | 'MANUAL_REVIEW_REQUIRED';
   };
   vehicles: Array<{
     vehicle_id: string;
     registration: string;
     model: string;
     branch_name: string;
+    image_url?: string | null;
     sale_status: string;
     confirmed_result_status: 'CURRENT' | 'STALE_REVIEW_REQUIRED' | 'NOT_CONFIRMED';
     confirmed_result?: {
@@ -286,7 +409,10 @@ export interface InvestorPortalSnapshot {
     status: 'CONFIGURED' | 'NOT_CONFIGURED';
     monthly_amount: string | null;
     effective_date: string | null;
-    payout_status: 'NOT_RECONCILED';
+    payout_status: 'NOT_CONFIGURED' | 'UP_TO_DATE' | 'DUE' | 'PARTIALLY_PAID' | 'NOT_RECONCILED';
+    due_count?: number;
+    due_total?: string;
+    due_items?: Array<{ period_month: string; period_label: string; configured_amount: string; paid_amount: string; remaining_amount: string }>;
   };
   profit_calendar: {
     status: 'DEFAULT_FROM_FIRST_FUND_CREDIT' | 'CONFIGURED' | 'SCHEDULED' | 'NOT_AVAILABLE';
@@ -307,7 +433,7 @@ export interface InvestorPortalSnapshot {
     loss_offset_applied: string;
     result_count: number;
     status: 'CALCULATED_NOT_RECONCILED' | 'SOURCE_REVIEW_REQUIRED';
-    paid_status: 'NOT_RECONCILED';
+    paid_status: 'NOT_RECONCILED' | 'NO_PAYMENT' | 'PARTIALLY_PAID' | 'PAID' | 'OVERPAID_REVIEW_REQUIRED';
     reconciliation_status: 'NOT_RECONCILED' | 'RECONCILED' | 'RESTATEMENT_REQUIRED' | 'SOURCE_REVIEW_REQUIRED';
     confirmed_snapshot: {
       version: number;
@@ -321,6 +447,15 @@ export interface InvestorPortalSnapshot {
       restatement_adjustment: string;
       pending_restatement_adjustment: string | null;
       notice: string;
+    } | null;
+    confirmed_position?: {
+      kind: 'PAYABLE' | 'RECOVERABLE' | 'BALANCED';
+      amount: string;
+      profit_paid: string;
+      recovery_received: string;
+      future_profit_recovered: string;
+      future_profit_applied: string;
+      is_current: boolean;
     } | null;
   }>;
   vehicle_results: Array<{
@@ -337,7 +472,7 @@ export interface InvestorPortalSnapshot {
   }>;
   exit_requests: Array<{
     id: string;
-    status: 'REQUESTED' | 'CANCELLATION_PENDING' | 'CANCELLED';
+    status: 'REQUESTED' | 'CANCELLATION_PENDING' | 'CANCELLED' | 'SETTLED';
     terms_version: string;
     terms_accepted_at: string;
     requested_at: string;
@@ -345,14 +480,42 @@ export interface InvestorPortalSnapshot {
     notice_deadline?: string;
     notice_extensions?: Array<{ id: string; version: number; previous_deadline: string; deadline: string; reason: string; recorded_at: string }>;
     history: Array<{ version: number; action: string; previous_status: string | null; new_status: string; reason: string; recorded_at: string }>;
+    closure?: { closed_at: string; is_early_closure: boolean } | null;
   }>;
+  exit_settlement?: {
+    exit_request_id: string;
+    status: string;
+    principal_available: string;
+    residual_confirmed_loss: string;
+    closure?: { closed_at: string; is_early_closure: boolean } | null;
+    overpayment_dispositions?: Array<{
+      id: string;
+      disposition: 'KEEP_OPEN' | 'WAIVE';
+      original_amount: string;
+      repaid_total: string;
+      remaining_balance: string;
+      excess_amount: string;
+      excess_choice: 'KEEP_DUE_BACK' | 'REFUND' | null;
+      refunded_total: string;
+      due_back_remaining: string;
+    }>;
+  } | null;
 }
 
 export interface InvestorFundActivity {
   id: string;
   effective_at: string;
   amount: string;
-  activity_type: 'FUND_CREDIT' | 'PRINCIPAL_RETURN' | 'VEHICLE_COMMITMENT' | 'COMMITMENT_ADJUSTMENT';
+  activity_type:
+    | 'FUND_CREDIT'
+    | 'PRINCIPAL_RETURN'
+    | 'VEHICLE_COMMITMENT'
+    | 'COMMITMENT_ADJUSTMENT'
+    | 'CAPITAL_RECOVERY'
+    | 'PRINCIPAL_REFUND_DEBIT'
+    | 'EXIT_LOSS_ALLOCATION'
+    | 'CREDIT_ATTRIBUTION_IN'
+    | 'CREDIT_ATTRIBUTION_OUT';
   branch_name: string;
   vehicle_registration: string | null;
 }
@@ -362,6 +525,7 @@ export interface InvestorInterimPaymentActivity {
   period_month: string;
   effective_at: string;
   amount: string;
+  is_reversed?: boolean;
 }
 
 export type SalePaymentStatus = 'PAID' | 'PARTIAL' | 'UNPAID';
@@ -373,6 +537,7 @@ export interface Phase5Vehicle {
   branch_name: string;
   registration: string;
   model: string;
+  image_url?: string | null;
   is_active: boolean;
   is_sold: boolean;
   sale_id: string | null;
@@ -433,6 +598,8 @@ export interface Phase5Expense {
   net_paid: string;
   payable: string;
   effective_at: string;
+  garage_job_id?: string | null;
+  garage_job_status?: 'OPEN' | 'COMPLETED' | null;
   payments: Phase5Payment[];
   refunds: Array<Phase5Refund & { applied_amount: string; excess_amount: string }>;
 }
@@ -443,6 +610,7 @@ export interface Phase5Sale {
   vehicle_id: string;
   vehicle_registration: string;
   vehicle_model: string;
+  vehicle_image_url?: string | null;
   branch_id: string;
   branch_name: string;
   sale_price: string;
@@ -505,8 +673,19 @@ export interface VehicleConfirmedResult {
   reason: string;
 }
 
+export interface VehicleInvestorResponsibility {
+  status: 'ACTIVE' | 'ENDED' | 'NONE';
+  investor_id: string | null;
+  investor_name: string | null;
+  started_at: string | null;
+  ended_at: string | null;
+  ended_by_id: string | null;
+  end_reason: string | null;
+}
+
 export interface VehicleFinancialPosition {
   capital_recovery?: { investor_principal: string; running_capital: string; is_current: boolean; is_complete: boolean };
+  investor_responsibility?: VehicleInvestorResponsibility;
   vehicle_id: string;
   company_id: string;
   branch_id: string;
@@ -528,7 +707,7 @@ export interface VehicleFinancialPosition {
   calculated_result: string | null;
   suggested_loss_split?: { investor_loss: string; company_loss: string } | null;
   status: VehicleFinancialPositionStatus;
-  settlement_eligible: false;
+  settlement_eligible: boolean;
   source_version: string;
   confirmed_result: VehicleConfirmedResult | null;
   purchase_correction_version: number;
@@ -568,6 +747,77 @@ export interface Phase5FundSummary {
   used_total: string;
   reserved_amount: string;
   available_amount: string;
+  investor_share_total?: string;
+  investor_profit_payable?: string;
+}
+
+export interface Phase5InterimDueItem {
+  investor_id: string;
+  investor_name: string;
+  period_month: string;
+  period_label: string;
+  configured_amount: string;
+  paid_amount: string;
+  remaining_amount: string;
+  effective_date: string;
+  cycle_day?: number | null;
+  due_date?: string | null;
+  schedule_status?: 'SKIP' | 'DELAY' | 'NOTE' | null;
+  schedule_note?: string | null;
+  deferred_to_date?: string | null;
+}
+
+export interface Phase5InterimConfiguration {
+  id: string;
+  investor_id: string;
+  investor_name?: string;
+  amount: string;
+  effective_date: string;
+  cycle_day?: number | null;
+  recorded_at?: string;
+  actor_id?: string;
+}
+
+export interface Phase5InterimPayment {
+  id?: string;
+  payment_id?: string;
+  investor_id: string;
+  investor_name?: string;
+  branch_id: string;
+  branch_name?: string;
+  account_id: string;
+  account_name?: string;
+  amount: string;
+  period_month: string;
+  effective_at: string;
+  recorded_at?: string;
+  description?: string;
+  is_reversed?: boolean;
+  reversed_at?: string | null;
+  reversal_reason?: string | null;
+}
+
+export interface Phase5InterimScheduleAction {
+  id: string;
+  investor_id: string;
+  investor_name?: string;
+  period_month: string;
+  action_type: 'SKIP' | 'DELAY' | 'NOTE';
+  note: string;
+  deferred_to_date?: string | null;
+  created_at: string;
+}
+
+export interface Phase5InterimOverview {
+  company_id: string;
+  current_month: string;
+  due_count: number;
+  due_total: string;
+  due_items: Phase5InterimDueItem[];
+  skipped_items?: Phase5InterimDueItem[];
+  schedule_actions?: Phase5InterimScheduleAction[];
+  configurations: Phase5InterimConfiguration[];
+  payments: Phase5InterimPayment[];
 }
 
 export interface VehicleOperationalSummary {
@@ -738,6 +988,7 @@ function parseInvestorProfitPeriodProjection(value: unknown): InvestorProfitPeri
     throw new Error('Invalid Investor Profit calendar projection.');
   }
   const periodStatuses = ['CALCULATED_NOT_RECONCILED', 'SOURCE_REVIEW_REQUIRED'];
+  const paidStatuses = ['NOT_RECONCILED', 'NO_PAYMENT', 'PARTIALLY_PAID', 'PAID', 'OVERPAID_REVIEW_REQUIRED'];
   const reconciliationStatuses = ['NOT_RECONCILED', 'RECONCILED', 'RESTATEMENT_REQUIRED', 'SOURCE_REVIEW_REQUIRED'];
   const periods = Array.isArray(row.periods) ? row.periods.map((rawPeriod) => {
     const period = requireRecord(rawPeriod, 'Investor Profit period');
@@ -748,7 +999,7 @@ function parseInvestorProfitPeriodProjection(value: unknown): InvestorProfitPeri
     }
     if (!Number.isInteger(period.duration_months) || (period.duration_months as number) < 1 ||
         !Number.isInteger(period.result_count) || (period.result_count as number) < 0 ||
-        !periodStatuses.includes(period.status as string) || period.paid_status !== 'NOT_RECONCILED' ||
+        !periodStatuses.includes(period.status as string) || !paidStatuses.includes(period.paid_status as string) ||
         !(period.source_version === null || (typeof period.source_version === 'string' && /^[0-9a-f]{64}$/.test(period.source_version))) ||
         !reconciliationStatuses.includes(period.reconciliation_status as string) ||
         !(period.reconciliation_id === null || (typeof period.reconciliation_id === 'string' && uuid.test(period.reconciliation_id))) ||
@@ -789,10 +1040,11 @@ function parseInvestorProfitPeriodProjection(value: unknown): InvestorProfitPeri
       confirmed_position: period.confirmed_position == null ? null : parseInvestorProfitPosition(period.confirmed_position),
     } as unknown as InvestorProfitPeriodProjection['periods'][number];
   }) : null;
+  const settlementStatuses = ['NOT_STARTED', 'OPEN_OBLIGATIONS', 'BALANCED', 'EXIT_IN_PROGRESS', 'SETTLED', 'NOT_IMPLEMENTED'];
   if (!periods || !Array.isArray(calendar.versions) ||
       !['CALENDAR_NOT_AVAILABLE', 'REVIEW_REQUIRED', 'CALCULATED_NOT_RECONCILED', 'RECONCILED'].includes(row.status as string) ||
       !Number.isInteger(row.unassigned_result_count) || (row.unassigned_result_count as number) < 0 ||
-      row.settlement_status !== 'NOT_IMPLEMENTED' || typeof row.notice !== 'string') {
+      !settlementStatuses.includes(row.settlement_status as string) || typeof row.notice !== 'string') {
     throw new Error('Invalid Investor Profit period projection.');
   }
   const versions = calendar.versions.map(parseProfitCalendarConfiguration);
@@ -808,7 +1060,7 @@ function parseInvestorProfitPeriodProjection(value: unknown): InvestorProfitPeri
     status: row.status as InvestorProfitPeriodProjection['status'],
     periods,
     unassigned_result_count: row.unassigned_result_count as number,
-    settlement_status: 'NOT_IMPLEMENTED',
+    settlement_status: row.settlement_status as InvestorProfitPeriodProjection['settlement_status'],
     notice: row.notice,
   };
 }
@@ -970,6 +1222,7 @@ function parseSale(value: unknown): Phase5Sale {
   ) throw new Error('Invalid Vehicle Sale response.');
   return {
     ...row,
+    vehicle_image_url: typeof row.vehicle_image_url === 'string' && row.vehicle_image_url ? row.vehicle_image_url : null,
     refund_payable: refundPayable,
     corrections: (row.corrections ?? []).map(parseSaleCorrection),
     receipts: row.receipts.map(parsePayment),
@@ -1075,7 +1328,7 @@ function parseVehicleFinancialPosition(value: unknown): VehicleFinancialPosition
     }
   }
   const statuses: VehicleFinancialPositionStatus[] = ['NOT_PURCHASED', 'NOT_SOLD', 'PROVISIONAL_COLLECTION', 'REFUND_PENDING', 'LOSS_REVIEW_REQUIRED', 'READY_FOR_REVIEW'];
-  if (!statuses.includes(row.status as VehicleFinancialPositionStatus) || row.settlement_eligible !== false ||
+  if (!statuses.includes(row.status as VehicleFinancialPositionStatus) || typeof row.settlement_eligible !== 'boolean' ||
       !Number.isInteger(row.purchase_correction_version) || !Number.isInteger(row.sale_correction_version) ||
       !Array.isArray(row.expense_correction_versions)) {
     throw new Error('Invalid Vehicle financial position response.');
@@ -1119,7 +1372,8 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
   requireUuid(row.binding_id, 'Investor binding id');
   if (typeof row.name !== 'string' || !row.name.trim()) throw new Error('Invalid Investor portal name.');
   const fund = requireRecord(row.fund_position, 'Investor fund position');
-  if (fund.withdrawal_eligible !== false || !['PHASE8_RECONCILIATION_REQUIRED', 'MANUAL_REVIEW_REQUIRED'].includes(String(fund.status))) {
+  if (typeof fund.withdrawal_eligible !== 'boolean' ||
+      !['ACTIVE', 'RECONCILED', 'EXIT_IN_PROGRESS', 'EXIT_SETTLED', 'PHASE8_RECONCILIATION_REQUIRED', 'MANUAL_REVIEW_REQUIRED'].includes(String(fund.status))) {
     throw new Error('Invalid Investor fund position status.');
   }
   const fundFields = ['credit_total', 'principal_return_total', 'committed_vehicle_total', 'use_adjustment_total', 'ledger_available_amount'] as const;
@@ -1134,17 +1388,33 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
   }));
   const fundPosition = {
     ...fundAmounts,
-    withdrawal_eligible: false as const,
+    withdrawal_eligible: fund.withdrawal_eligible,
     status: fund.status as InvestorPortalSnapshot['fund_position']['status'],
   } as InvestorPortalSnapshot['fund_position'];
   if (!Array.isArray(row.vehicles) || !Array.isArray(row.vehicle_results) || !Array.isArray(row.exit_requests)) {
     throw new Error('Invalid Investor portal collections.');
   }
   const interim = requireRecord(row.interim, 'Investor interim position');
-  if (!['CONFIGURED', 'NOT_CONFIGURED'].includes(String(interim.status)) || interim.payout_status !== 'NOT_RECONCILED') {
+  if (!['CONFIGURED', 'NOT_CONFIGURED'].includes(String(interim.status)) ||
+      !['NOT_CONFIGURED', 'UP_TO_DATE', 'DUE', 'PARTIALLY_PAID', 'NOT_RECONCILED'].includes(String(interim.payout_status))) {
     throw new Error('Invalid Investor interim status.');
   }
   if (interim.monthly_amount !== null) requireMoney(interim.monthly_amount, 'Investor monthly interim amount');
+  const interimDueItems = Array.isArray(interim.due_items)
+    ? interim.due_items.map((item) => {
+        const entry = requireRecord(item, 'Investor interim due item');
+        requireMoney(entry.configured_amount, 'Investor interim due configured amount');
+        requireMoney(entry.paid_amount, 'Investor interim due paid amount');
+        requireMoney(entry.remaining_amount, 'Investor interim due remaining amount');
+        return {
+          period_month: String(entry.period_month),
+          period_label: String(entry.period_label),
+          configured_amount: String(entry.configured_amount),
+          paid_amount: String(entry.paid_amount),
+          remaining_amount: String(entry.remaining_amount),
+        };
+      })
+    : undefined;
   const calendar = requireRecord(row.profit_calendar, 'Investor profit calendar');
   if (!['DEFAULT_FROM_FIRST_FUND_CREDIT', 'CONFIGURED', 'SCHEDULED', 'NOT_AVAILABLE'].includes(String(calendar.status)) ||
       !['DEFAULT_SIX_MONTHS', 'ACCOUNTANT_CONFIGURED', null].includes(calendar.source as string | null) ||
@@ -1165,7 +1435,7 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
         !Number.isInteger(period.duration_months) || (period.duration_months as number) < 1 ||
         !Number.isInteger(period.result_count) || (period.result_count as number) < 0 ||
         !['CALCULATED_NOT_RECONCILED', 'SOURCE_REVIEW_REQUIRED'].includes(String(period.status)) ||
-        period.paid_status !== 'NOT_RECONCILED' ||
+        !['NOT_RECONCILED', 'NO_PAYMENT', 'PARTIALLY_PAID', 'PAID', 'OVERPAID_REVIEW_REQUIRED'].includes(String(period.paid_status)) ||
         !['NOT_RECONCILED', 'RECONCILED', 'RESTATEMENT_REQUIRED', 'SOURCE_REVIEW_REQUIRED'].includes(String(period.reconciliation_status))) {
       throw new Error('Invalid Investor profit period.');
     }
@@ -1217,9 +1487,12 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
       loss_offset_applied: period.loss_offset_applied as string,
       result_count: period.result_count as number,
       status: period.status as InvestorPortalSnapshot['profit_periods'][number]['status'],
-      paid_status: 'NOT_RECONCILED' as const,
+      paid_status: period.paid_status as InvestorPortalSnapshot['profit_periods'][number]['paid_status'],
       reconciliation_status: period.reconciliation_status as InvestorPortalSnapshot['profit_periods'][number]['reconciliation_status'],
       confirmed_snapshot: confirmedSnapshot,
+      ...(period.confirmed_position !== undefined
+        ? { confirmed_position: period.confirmed_position as InvestorPortalSnapshot['profit_periods'][number]['confirmed_position'] }
+        : {}),
     };
   });
   const vehicles = row.vehicles.map((item) => {
@@ -1251,6 +1524,7 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
       registration: vehicle.registration as string,
       model: vehicle.model as string,
       branch_name: vehicle.branch_name as string,
+      image_url: typeof vehicle.image_url === 'string' && vehicle.image_url ? vehicle.image_url : null,
       sale_status: vehicle.sale_status as string,
       confirmed_result_status: vehicle.confirmed_result_status as InvestorPortalSnapshot['vehicles'][number]['confirmed_result_status'],
       ...(confirmedResult ? { confirmed_result: confirmedResult } : {}),
@@ -1259,7 +1533,7 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
   const exitRequests = row.exit_requests.map((item) => {
     const request = requireRecord(item, 'Investor Exit request');
     requireUuid(request.id, 'Investor Exit request id');
-    if (!['REQUESTED', 'CANCELLATION_PENDING', 'CANCELLED'].includes(String(request.status)) ||
+    if (!['REQUESTED', 'CANCELLATION_PENDING', 'CANCELLED', 'SETTLED'].includes(String(request.status)) ||
         typeof request.terms_version !== 'string' || typeof request.terms_accepted_at !== 'string' ||
         typeof request.requested_at !== 'string' || !Array.isArray(request.history)) {
       throw new Error('Invalid Investor Exit request.');
@@ -1312,6 +1586,7 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
       notice_deadline: request.notice_deadline as string | undefined,
       notice_extensions: extensions,
       history,
+      ...(request.closure !== undefined ? { closure: request.closure as InvestorPortalSnapshot['exit_requests'][number]['closure'] } : {}),
     };
   });
   const vehicleResults = row.vehicle_results.map((item) => {
@@ -1337,7 +1612,10 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
       status: interim.status as InvestorPortalSnapshot['interim']['status'],
       monthly_amount: interim.monthly_amount as string | null,
       effective_date: interim.effective_date as string | null,
-      payout_status: 'NOT_RECONCILED',
+      payout_status: interim.payout_status as InvestorPortalSnapshot['interim']['payout_status'],
+      ...(typeof interim.due_count === 'number' ? { due_count: interim.due_count } : {}),
+      ...(typeof interim.due_total === 'string' ? { due_total: interim.due_total } : {}),
+      ...(interimDueItems ? { due_items: interimDueItems } : {}),
     },
     profit_calendar: {
       status: calendar.status as InvestorPortalSnapshot['profit_calendar']['status'],
@@ -1361,6 +1639,7 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
       current: result.current,
     })),
     exit_requests: exitRequests,
+    ...(row.exit_settlement !== undefined ? { exit_settlement: row.exit_settlement as InvestorPortalSnapshot['exit_settlement'] } : {}),
   };
 }
 
@@ -1370,7 +1649,17 @@ function parseInvestorFundActivity(value: unknown): InvestorFundActivity {
   if (typeof row.effective_at !== 'string' || Number.isNaN(Date.parse(row.effective_at)) ||
       typeof row.branch_name !== 'string' ||
       !(row.vehicle_registration === null || typeof row.vehicle_registration === 'string') ||
-      !['FUND_CREDIT', 'PRINCIPAL_RETURN', 'VEHICLE_COMMITMENT', 'COMMITMENT_ADJUSTMENT'].includes(String(row.activity_type))) {
+      ![
+        'FUND_CREDIT',
+        'PRINCIPAL_RETURN',
+        'VEHICLE_COMMITMENT',
+        'COMMITMENT_ADJUSTMENT',
+        'CAPITAL_RECOVERY',
+        'PRINCIPAL_REFUND_DEBIT',
+        'EXIT_LOSS_ALLOCATION',
+        'CREDIT_ATTRIBUTION_IN',
+        'CREDIT_ATTRIBUTION_OUT',
+      ].includes(String(row.activity_type))) {
     throw new Error('Invalid Investor Fund activity response.');
   }
   requireMoney(row.amount, 'Investor Fund activity amount');
@@ -1392,11 +1681,15 @@ function parseInvestorInterimPaymentActivity(value: unknown): InvestorInterimPay
     throw new Error('Invalid Investor Interim payment response.');
   }
   requireMoney(row.amount, 'Investor Interim payment amount');
+  if (row.is_reversed !== undefined && typeof row.is_reversed !== 'boolean') {
+    throw new Error('Invalid Investor Interim payment response.');
+  }
   return {
     id: row.id as string,
     period_month: row.period_month,
     effective_at: row.effective_at,
     amount: row.amount as string,
+    is_reversed: Boolean(row.is_reversed),
   };
 }
 
@@ -1430,6 +1723,21 @@ async function bodySignature(value: string): Promise<string> {
   return (hash >>> 0).toString(16);
 }
 
+function serializeBodyForSignature(body: unknown): string {
+  if (body instanceof FormData) {
+    const entries: Array<[string, unknown]> = [];
+    body.forEach((value, key) => {
+      if (value instanceof File) {
+        entries.push([key, { name: value.name, size: value.size, type: value.type }]);
+      } else {
+        entries.push([key, value]);
+      }
+    });
+    return JSON.stringify(entries);
+  }
+  return JSON.stringify(body);
+}
+
 export async function phase5Mutation<T>(
   companyId: string,
   userId: string,
@@ -1442,7 +1750,7 @@ export async function phase5Mutation<T>(
   requireUuid(userId, 'User id');
   const base = apiBase(companyId, module);
   const path = `${base}${suffix.replace(/^\/+/, '')}`;
-  const stableBody = JSON.stringify(body);
+  const stableBody = serializeBodyForSignature(body);
   const signature = await bodySignature(`${companyId}\n${userId}\n${method}\n${path}\n${stableBody}`);
   const storageKey = `virms.phase5.intent.${companyId}.${userId}.${signature}`;
   let key: string;
@@ -1474,30 +1782,41 @@ export const phase5Api = {
   createVehicle(
     companyId: string,
     userId: string,
-    input: { branch_id: string; registration: string; model: string },
+    input: { branch_id: string; registration: string; model: string; image?: File | null },
   ) {
     requireUuid(input.branch_id, 'Branch id');
+    let body: unknown;
+    if (input.image) {
+      const formData = new FormData();
+      formData.append('branch_id', input.branch_id);
+      formData.append('registration', input.registration.trim().toUpperCase());
+      formData.append('model', input.model.trim());
+      formData.append('image', input.image);
+      body = formData;
+    } else {
+      body = {
+        branch_id: input.branch_id,
+        registration: input.registration.trim().toUpperCase(),
+        model: input.model.trim(),
+      };
+    }
     return phase5Mutation(
       companyId,
       userId,
       'vehicle-management',
       'vehicles/',
-      {
-        branch_id: input.branch_id,
-        registration: input.registration.trim().toUpperCase(),
-        model: input.model.trim(),
-      },
+      body,
       'POST',
       parseVehicle,
     );
   },
   vehicleRegister(companyId: string, options: {
-    page?: number; branchId?: string; search?: string;
+    page?: number; branchId?: string; investorId?: string; search?: string;
     context?: 'all' | 'stock' | 'customer';
     status?: 'all' | 'in_work' | 'sold' | 'purchased' | 'customer_vehicles';
   } = {}, signal?: AbortSignal): Promise<VehicleRegisterPage> {
     const path = queryPath(apiBase(companyId, 'vehicle-management'), 'register-summary/', {
-      page: options.page, branch_id: options.branchId, search: options.search,
+      page: options.page, branch_id: options.branchId, investor_id: options.investorId, search: options.search,
       context: options.context, status: options.status,
     });
     return requestApi<unknown>(path, { signal }).then((value) => {
@@ -1549,6 +1868,14 @@ export const phase5Api = {
     return requestApi<unknown>(`${apiBase(companyId, 'investment')}investors/${investorId}/portal-binding/`, { signal })
       .then(parseInvestorPortalBinding);
   },
+  companyExitRequests(companyId: string, options?: { page?: number; status?: string }, signal?: AbortSignal) {
+    const path = queryPath(apiBase(companyId, 'investment'), 'exit-requests/', {
+      page: options?.page,
+      status: options?.status,
+    });
+    return requestApi<unknown>(path, { signal })
+      .then((value) => parsePage(value, 'Company Exit requests', parseInvestorExitNotice));
+  },
   investorExitRequests(companyId: string, investorId: string, signal?: AbortSignal) {
     requireUuid(investorId, 'Investor id');
     return requestApi<unknown>(`${apiBase(companyId, 'investment')}investors/${investorId}/exit-requests/`, { signal })
@@ -1560,7 +1887,21 @@ export const phase5Api = {
     return requestApi<unknown>(`${apiBase(companyId, 'investment')}investors/${investorId}/exit-requests/${exitRequestId}/settlement/`, { signal })
       .then(parseInvestorExitSettlementPosition);
   },
-  closeInvestorExitSettlement(companyId: string, userId: string, investorId: string, exitRequestId: string, input: { expected_source_version: string; reason: string }) {
+  investorExitSettlementHistory(companyId: string, investorId: string, exitRequestId: string, signal?: AbortSignal) {
+    requireUuid(investorId, 'Investor id');
+    requireUuid(exitRequestId, 'Investor Exit request id');
+    return requestApi<InvestorExitSettlementHistory>(
+      `${apiBase(companyId, 'investment')}investors/${investorId}/exit-requests/${exitRequestId}/settlement/history/`,
+      { signal },
+    );
+  },
+  closeInvestorExitSettlement(
+    companyId: string,
+    userId: string,
+    investorId: string,
+    exitRequestId: string,
+    input: { expected_source_version: string; reason: string; early_closure?: boolean; overpayment_disposition?: 'KEEP_OPEN' | 'WAIVE' },
+  ) {
     requireUuid(investorId, 'Investor id'); requireUuid(exitRequestId, 'Investor Exit request id');
     return phase5Mutation(companyId, userId, 'investment',
       `investors/${investorId}/exit-requests/${exitRequestId}/settlement/close/`,
@@ -1568,8 +1909,107 @@ export const phase5Api = {
         const row = requireRecord(value, 'Investor Exit settlement closure');
         requireUuid(row.id, 'Exit settlement closure id');
         if (row.status !== 'SETTLED' || row.source_version !== input.expected_source_version) throw new Error('Invalid Investor Exit settlement closure response.');
-        return row as { id: string; status: 'SETTLED'; source_version: string };
+        return row as { id: string; status: 'SETTLED'; is_early_closure?: boolean; source_version: string };
       });
+  },
+  recordExitOverpaymentDisposition(
+    companyId: string,
+    userId: string,
+    investorId: string,
+    exitRequestId: string,
+    input: { position_id: string; branch_id?: string | null; disposition: 'KEEP_OPEN' | 'WAIVE'; reason: string },
+  ) {
+    requireUuid(investorId, 'Investor id');
+    requireUuid(exitRequestId, 'Investor Exit request id');
+    requireUuid(input.position_id, 'Confirmed position id');
+    return phase5Mutation<ExitOverpaymentDisposition>(
+      companyId,
+      userId,
+      'investment',
+      `investors/${investorId}/exit-requests/${exitRequestId}/overpayment-dispositions/`,
+      { ...input, reason: input.reason.trim() },
+      'POST',
+    );
+  },
+  recordExitOverpaymentRepayment(
+    companyId: string,
+    userId: string,
+    investorId: string,
+    exitRequestId: string,
+    dispositionId: string,
+    input: { branch_id: string; account_id: string; amount: string; effective_at: string; note: string },
+  ) {
+    requireUuid(investorId, 'Investor id');
+    requireUuid(exitRequestId, 'Investor Exit request id');
+    requireUuid(dispositionId, 'Overpayment disposition id');
+    return phase5Mutation<ExitOverpaymentDisposition>(
+      companyId,
+      userId,
+      'investment',
+      `investors/${investorId}/exit-requests/${exitRequestId}/overpayment-dispositions/${dispositionId}/repayments/`,
+      { ...input, note: input.note.trim() },
+      'POST',
+    );
+  },
+  editExitOverpaymentRepayment(
+    companyId: string,
+    userId: string,
+    investorId: string,
+    exitRequestId: string,
+    repaymentId: string,
+    input: { applied_amount: string; note?: string; reason: string },
+  ) {
+    requireUuid(investorId, 'Investor id');
+    requireUuid(exitRequestId, 'Investor Exit request id');
+    requireUuid(repaymentId, 'Repayment id');
+    return phase5Mutation<ExitOverpaymentDisposition>(
+      companyId,
+      userId,
+      'investment',
+      `investors/${investorId}/exit-requests/${exitRequestId}/overpayment-repayments/${repaymentId}/edit/`,
+      { ...input, note: input.note?.trim() ?? '', reason: input.reason.trim() },
+      'POST',
+    );
+  },
+  recordExitOverpaymentExcessChoice(
+    companyId: string,
+    userId: string,
+    investorId: string,
+    exitRequestId: string,
+    dispositionId: string,
+    input: { choice: 'KEEP_DUE_BACK' | 'REFUND'; reason: string },
+  ) {
+    requireUuid(investorId, 'Investor id');
+    requireUuid(exitRequestId, 'Investor Exit request id');
+    requireUuid(dispositionId, 'Overpayment disposition id');
+    return phase5Mutation<ExitOverpaymentDisposition>(
+      companyId,
+      userId,
+      'investment',
+      `investors/${investorId}/exit-requests/${exitRequestId}/overpayment-dispositions/${dispositionId}/excess-choice/`,
+      { ...input, reason: input.reason.trim() },
+      'POST',
+    );
+  },
+  recordExitOverpaymentRefund(
+    companyId: string,
+    userId: string,
+    investorId: string,
+    exitRequestId: string,
+    dispositionId: string,
+    input: { branch_id: string; account_id: string; amount: string; effective_at: string; reason: string },
+  ) {
+    requireUuid(investorId, 'Investor id');
+    requireUuid(exitRequestId, 'Investor Exit request id');
+    requireUuid(dispositionId, 'Overpayment disposition id');
+    return phase5Mutation<ExitOverpaymentDisposition>(
+      companyId,
+      userId,
+      'investment',
+      `investors/${investorId}/exit-requests/${exitRequestId}/overpayment-dispositions/${dispositionId}/refunds/`,
+      { ...input, reason: input.reason.trim() },
+      'POST',
+    );
   },
   recordInvestorExitPrincipalPayment(companyId: string, userId: string, investorId: string, exitRequestId: string, input: {
     branch_id: string; account_id: string; amount: string; reference: string; effective_at: string;
@@ -1770,10 +2210,11 @@ export const phase5Api = {
       parseInvestorProfitPeriodReconciliation,
     );
   },
-  vehicles(companyId: string, options: { page?: number; branchId?: string; search?: string; isSold?: boolean }, signal?: AbortSignal) {
+  vehicles(companyId: string, options: { page?: number; branchId?: string; investorId?: string; search?: string; isSold?: boolean }, signal?: AbortSignal) {
     const path = queryPath(apiBase(companyId, 'vehicle-management'), 'vehicles/', {
       page: options.page,
       branch_id: options.branchId,
+      investor_id: options.investorId,
       search: options.search,
       is_sold: options.isSold === undefined ? undefined : String(options.isSold),
     });
@@ -1786,6 +2227,24 @@ export const phase5Api = {
   vehicleFinancialPosition(companyId: string, vehicleId: string, signal?: AbortSignal) {
     requireUuid(vehicleId, 'Vehicle id');
     return requestApi<unknown>(`${apiBase(companyId, 'vehicle-management')}vehicles/${vehicleId}/financial-position/`, { signal }).then(parseVehicleFinancialPosition);
+  },
+  endVehicleInvestorResponsibility(companyId: string, userId: string, vehicleId: string, reason: string) {
+    requireUuid(vehicleId, 'Vehicle id');
+    return phase5Mutation(
+      companyId,
+      userId,
+      'vehicle-management',
+      `vehicles/${vehicleId}/investor-responsibility/end/`,
+      { reason },
+      'POST',
+      (value) => {
+        const row = requireRecord(value, 'Vehicle Investor responsibility');
+        if (!['ACTIVE', 'ENDED', 'NONE'].includes(String(row.status))) {
+          throw new Error('Invalid Vehicle Investor responsibility status.');
+        }
+        return row as unknown as VehicleInvestorResponsibility;
+      },
+    );
   },
   confirmVehicleResult(companyId: string, userId: string, vehicleId: string, body: { expected_source_version: string; reason: string; investor_loss_amount?: string; company_loss_amount?: string }) {
     requireUuid(vehicleId, 'Vehicle id');
@@ -1872,9 +2331,9 @@ export const phase5Api = {
     requireUuid(expenseId, 'Expense id');
     return requestApi<unknown>(`${apiBase(companyId, 'vehicle-management')}expenses/${expenseId}/`, { signal }).then(parseExpense);
   },
-  sales(companyId: string, options: { page?: number; branchId?: string }, signal?: AbortSignal) {
+  sales(companyId: string, options: { page?: number; branchId?: string; investorId?: string; search?: string }, signal?: AbortSignal) {
     const path = queryPath(apiBase(companyId, 'vehicle-management'), 'sales/', {
-      page: options.page, branch_id: options.branchId,
+      page: options.page, branch_id: options.branchId, investor_id: options.investorId, search: options.search,
     });
     return requestApi<unknown>(path, { signal }).then((value) => parsePage(value, 'Sale list', parseSale));
   },
@@ -1922,6 +2381,112 @@ export const phase5Api = {
       for (const field of ['credit_total', 'principal_return_total', 'used_total', 'reserved_amount', 'available_amount']) requireMoney(row[field], `Fund summary ${field}`);
       return row as unknown as Phase5FundSummary;
     });
+  },
+  investor(companyId: string, investorId: string, signal?: AbortSignal) {
+    requireUuid(investorId, 'Investor id');
+    return requestApi<unknown>(`${apiBase(companyId, 'investment')}investors/${investorId}/`, { signal }).then(parseInvestor);
+  },
+  interimOverview(companyId: string, options: { branchId?: string; investorId?: string }, signal?: AbortSignal) {
+    const path = queryPath(apiBase(companyId, 'investment'), 'interim/overview/', {
+      branch_id: options.branchId, investor_id: options.investorId,
+    });
+    return requestApi<Phase5InterimOverview>(path, { signal });
+  },
+  interimConfigurations(companyId: string, investorId: string, page = 1, signal?: AbortSignal) {
+    requireUuid(investorId, 'Investor id');
+    const path = queryPath(apiBase(companyId, 'investment'), `investors/${investorId}/interim-configurations/`, { page });
+    return requestApi<ApiPage<Phase5InterimConfiguration>>(path, { signal });
+  },
+  configureInterim(
+    companyId: string,
+    userId: string,
+    investorId: string,
+    input: { amount: string; effective_date: string; cycle_day?: number | null },
+  ) {
+    requireUuid(investorId, 'Investor id');
+    return phase5Mutation(
+      companyId, userId, 'investment', `investors/${investorId}/interim-configurations/`, input,
+      'POST', (value) => value as Phase5InterimConfiguration,
+    );
+  },
+  interimPayments(
+    companyId: string,
+    investorId: string,
+    periodMonth: string,
+    options?: { branchId?: string; page?: number },
+    signal?: AbortSignal,
+  ) {
+    requireUuid(investorId, 'Investor id');
+    const path = queryPath(apiBase(companyId, 'investment'), `investors/${investorId}/interim-payments/`, {
+      period_month: periodMonth, branch_id: options?.branchId, page: options?.page ?? 1,
+    });
+    return requestApi<ApiPage<Phase5InterimPayment>>(path, { signal });
+  },
+  createInterimPayment(
+    companyId: string,
+    userId: string,
+    investorId: string,
+    input: { branch_id: string; account_id: string; amount: string; effective_at: string },
+  ) {
+    requireUuid(investorId, 'Investor id');
+    return phase5Mutation(
+      companyId, userId, 'investment', `investors/${investorId}/interim-payments/`, input,
+      'POST', (value) => value as Phase5InterimPayment,
+    );
+  },
+  interimScheduleActions(companyId: string, investorId: string, page = 1, signal?: AbortSignal) {
+    requireUuid(investorId, 'Investor id');
+    const path = queryPath(apiBase(companyId, 'investment'), `investors/${investorId}/interim-schedule-actions/`, { page });
+    return requestApi<ApiPage<Phase5InterimScheduleAction>>(path, { signal });
+  },
+  createInterimScheduleAction(
+    companyId: string,
+    userId: string,
+    investorId: string,
+    input: { period_month: string; action_type: 'SKIP' | 'DELAY' | 'NOTE'; note: string; deferred_to_date?: string | null },
+  ) {
+    requireUuid(investorId, 'Investor id');
+    return phase5Mutation(
+      companyId, userId, 'investment', `investors/${investorId}/interim-schedule-actions/`, input,
+      'POST', (value) => value as Phase5InterimScheduleAction,
+    );
+  },
+  reverseInterimPayment(
+    companyId: string,
+    userId: string,
+    investorId: string,
+    paymentId: string,
+    input: { branch_id: string; account_id: string; reason: string; effective_at?: string },
+  ) {
+    requireUuid(investorId, 'Investor id');
+    requireUuid(paymentId, 'Payment id');
+    return phase5Mutation(
+      companyId, userId, 'investment', `investors/${investorId}/interim-payments/${paymentId}/reversal/`, input,
+      'POST', (value) => value as Record<string, unknown>,
+    );
+  },
+  profitPeriodReconciliations(companyId: string, investorId: string, page = 1, signal?: AbortSignal) {
+    requireUuid(investorId, 'Investor id');
+    const path = queryPath(apiBase(companyId, 'investment'), `investors/${investorId}/profit-period-reconciliations/`, { page });
+    return requestApi<ApiPage<InvestorProfitPeriodReconciliation>>(path, { signal });
+  },
+  profitPositions(companyId: string, investorId: string, signal?: AbortSignal) {
+    requireUuid(investorId, 'Investor id');
+    return requestApi<{ results: InvestorProfitPosition[] }>(
+      `${apiBase(companyId, 'investment')}investors/${investorId}/profit-positions/`, { signal },
+    );
+  },
+  profitFutureAdjustments(companyId: string, investorId: string, signal?: AbortSignal) {
+    requireUuid(investorId, 'Investor id');
+    return requestApi<{ results: Array<Record<string, unknown>> }>(
+      `${apiBase(companyId, 'investment')}investors/${investorId}/future-adjustments/`, { signal },
+    );
+  },
+  profitRecoveryReceipts(companyId: string, investorId: string, signal?: AbortSignal) {
+    requireUuid(investorId, 'Investor id');
+    return requestApi<{ results: Array<Record<string, unknown>> }>(
+      `${apiBase(companyId, 'investment')}investors/${investorId}/repayments/`, { signal },
+    );
   },
   principalReturns(companyId: string, options: { page?: number; branchId?: string; investorId?: string }, signal?: AbortSignal) {
     const path = queryPath(apiBase(companyId, 'investment'), 'fund/principal-returns/', {

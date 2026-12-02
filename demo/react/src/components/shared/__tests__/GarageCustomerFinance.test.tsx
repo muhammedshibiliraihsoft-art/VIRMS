@@ -6,7 +6,7 @@ import { GarageCustomerFinance } from '../GarageCustomerFinance';
 import { garageApi } from '../../../api/garageApi';
 import { accountingAccounts } from '../../../api/accountingApi';
 
-vi.mock('../../../api/garageApi', () => ({ garageApi: { charge: vi.fn(), customerCost: vi.fn(), customerCosts: vi.fn(), correctCustomerCost: vi.fn(), receipt: vi.fn(), charges: vi.fn(), printJob: vi.fn() } }));
+vi.mock('../../../api/garageApi', () => ({ garageApi: { charge: vi.fn(), customerCost: vi.fn(), customerCosts: vi.fn(), correctCustomerCost: vi.fn(), cancelCustomerCost: vi.fn(), receipt: vi.fn(), charges: vi.fn(), printJob: vi.fn() } }));
 vi.mock('../../../api/accountingApi', () => ({ accountingAccounts: vi.fn() }));
 const job = { id: 'job', context: 'EXTERNAL_CUSTOMER', status: 'OPEN', charge_version: 1, customer_charge: '100.00', customer_cost_total: '10.00', outstanding: '80.00' };
 const newJob = { ...job, charge_version: 0, customer_charge: null, outstanding: null };
@@ -79,7 +79,7 @@ describe('Garage customer amounts', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(garageApi.correctCustomerCost).toHaveBeenCalledWith('company', 'user', 'job', 'cost', { amount: '40', expected_version: 2, reason: 'Invoice correction' }));
   });
-  it('requires a voucher when a new charge is first set and suggests earlier references', async () => {
+  it('requires a voucher when a new charge is first set and does not suggest duplicate references', async () => {
     vi.mocked(garageApi.charges).mockResolvedValue({ count: 0, previous: null, next: null, results: [] } as never);
     vi.mocked(garageApi.customerCosts).mockResolvedValue({ count: 1, previous: null, next: null, results: [{ id: 'cost', description: 'Parts', amount: '10.00', paid: '0.00', refunded: '0.00', payable: '10.00', reference: 'VCH-OLD', version: 0, actor_id: 'user', created_at: '2026-12-01T00:00:00Z' }] } as never);
     vi.mocked(garageApi.charge).mockResolvedValue({ id: 'charge' } as never);
@@ -87,7 +87,7 @@ describe('Garage customer amounts', () => {
     render(<QueryClientProvider client={client}><GarageCustomerFinance companyId="company" userId="user" job={newJob as never} accountingEnabled /></QueryClientProvider>);
     fireEvent.click(screen.getByRole('button', { name: 'Set charge' }));
     expect(screen.getByLabelText('Voucher / bill number')).toBeRequired();
-    await waitFor(() => expect(document.querySelectorAll('#garage-voucher-references option').length).toBe(1));
+    expect(document.querySelector('#garage-voucher-references')).toBeNull();
     fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '100' } });
     fireEvent.change(screen.getByLabelText('Voucher / bill number'), { target: { value: 'BILL-9' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
@@ -125,5 +125,14 @@ describe('Garage customer amounts', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save & print' }));
     await waitFor(() => expect(garageApi.receipt).toHaveBeenCalled());
     expect(await screen.findByRole('dialog', { name: 'Payment Receipt' })).toBeInTheDocument();
+  });
+  it('cancels an unpaid customer cost with a trimmed reason', async () => {
+    vi.mocked(garageApi.customerCosts).mockResolvedValue({ count: 1, previous: null, next: null, results: [{ id: 'cost-1', description: 'Oil filter', amount: '50.00', paid: '0.00', refunded: '0.00', payable: '50.00', reference: 'VCH-5', version: 1, actor_id: 'user', created_at: '2026-12-01T00:00:00Z' }] } as never);
+    vi.mocked(garageApi.cancelCustomerCost).mockResolvedValue({ id: 'cost-1', is_cancelled: true } as never);
+    renderForm();
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel cost' }));
+    fireEvent.change(screen.getByLabelText('Reason for cancellation'), { target: { value: '  Entered on wrong job  ' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm cancel' }));
+    await waitFor(() => expect(garageApi.cancelCustomerCost).toHaveBeenCalledWith('company', 'user', 'job', 'cost-1', { reason: 'Entered on wrong job' }));
   });
 });

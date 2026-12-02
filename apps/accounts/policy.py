@@ -40,6 +40,15 @@ PLATFORM_SCOPED_LIFECYCLE_ACTIONS = {
     for verb in ("reset", "status", "revoke")
     for role in ("investor", "media")
 }
+COMPANY_ACCOUNTANT_PROVISION_ACTIONS = {
+    f"account.provision.{role}"
+    for role in ("investor", "media", "owner", "accountant")
+}
+COMPANY_ACCOUNTANT_LIFECYCLE_ACTIONS = {
+    f"account.{verb}.{role}"
+    for verb in ("reset", "status", "revoke")
+    for role in ("investor", "media", "owner", "accountant")
+}
 READ_ACTIONS = {"core.company.read", "core.branch.read"}
 SELF_ACTIONS = {
     "self.password", "self.me", "self.logout", "investment.portal.exit.request",
@@ -166,6 +175,19 @@ BUSINESS_COMPANY_ONLY_ACTIONS = {
 BUSINESS_ACTIONS = BUSINESS_READ_ACTIONS | BUSINESS_WRITE_ACTIONS
 
 
+def _is_main_company_accountant(current, membership, *, at=None):
+    return (
+        current.account_kind == User.AccountKind.COMPANY
+        and CompanyRoleGrant.objects.filter(
+            membership=membership,
+            role=CompanyRoleGrant.Role.ACCOUNTANT,
+            branch__isnull=True,
+        )
+        .filter(current_interval(at))
+        .exists()
+    )
+
+
 def require_action(
     actor, action, *, company=None, branch=None, resource=None, module=None, fields=None
 ):
@@ -245,36 +267,63 @@ def require_action(
             action=action,
             branch=branch,
         )
-    if action in PLATFORM_ACTIONS:
-        if platform:
-            return current
-        if action in (
-            "branch.create",
-            "branch.delete",
-            "investor.agreement.configure",
-        ) and current.account_kind == User.AccountKind.COMPANY:
-            has_company_admin_grant = CompanyRoleGrant.objects.filter(
-                membership=membership,
-                branch__isnull=True,
-                role__in=(CompanyRoleGrant.Role.OWNER, CompanyRoleGrant.Role.ACCOUNTANT),
-            ).filter(current_interval()).exists()
-            if has_company_admin_grant:
-                return current
-        deny()
-    if action in PLATFORM_SCOPED_LIFECYCLE_ACTIONS and platform:
+    if platform and action in (PLATFORM_ACTIONS | PLATFORM_SCOPED_LIFECYCLE_ACTIONS):
         # Back Office lifecycle authority remains constrained to the single
         # current Company membership and exact target resolved by the caller.
         return current
-    if action not in READ_ACTIONS | {
-        "account.provision.investor",
-        "account.provision.media",
-    }:
+    if action in (
+        "branch.create",
+        "branch.delete",
+        "investor.agreement.configure",
+    ) and current.account_kind == User.AccountKind.COMPANY:
+        has_company_admin_grant = CompanyRoleGrant.objects.filter(
+            membership=membership,
+            branch__isnull=True,
+            role__in=(CompanyRoleGrant.Role.OWNER, CompanyRoleGrant.Role.ACCOUNTANT),
+        ).filter(current_interval()).exists()
+        if has_company_admin_grant:
+            return current
+    if action in COMPANY_ACCOUNTANT_PROVISION_ACTIONS:
+        if not _is_main_company_accountant(current, membership):
+            deny()
+        if action == "account.provision.accountant" and branch is None:
+            deny()
+        return current
+    if action in COMPANY_ACCOUNTANT_LIFECYCLE_ACTIONS:
+        if not _is_main_company_accountant(current, membership):
+            deny()
+        if resource is not None:
+            target_membership = (
+                resource
+                if isinstance(resource, TenantMembership)
+                else getattr(resource, "membership", None)
+            )
+            if target_membership is None:
+                deny()
+            target_user = target_membership.user
+            if (
+                target_user.pk == current.pk
+                or target_user.account_kind != User.AccountKind.COMPANY
+            ):
+                deny()
+            if (
+                CompanyRoleGrant.objects.filter(
+                    membership=target_membership,
+                    role=CompanyRoleGrant.Role.ACCOUNTANT,
+                    branch__isnull=True,
+                )
+                .filter(current_interval())
+                .exists()
+            ):
+                deny()
+        elif action.endswith(".accountant") and branch is None:
+            deny()
+        return current
+    if action not in READ_ACTIONS:
         deny()
     if platform and action == "core.company.read":
         return current  # Only minimal Company context, never business/financial data.
-    roles = (
-        {"owner", "accountant", "media"} if action in READ_ACTIONS else {"accountant"}
-    )
+    roles = {"owner", "accountant", "media"}
     grants = CompanyRoleGrant.objects.filter(
         membership=membership, role__in=roles
     ).filter(current_interval())

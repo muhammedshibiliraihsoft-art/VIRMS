@@ -170,7 +170,7 @@ describe('AppShell role-filtered navigation', () => {
     expect(screen.getByRole('navigation', { name: 'Quick section navigation' }).children).toHaveLength(0);
   });
 
-  it('shows Branch Accountant only the supported Accounting navigation', () => {
+  it('shows Branch Accountant the supported branch Garage, Inventory, and Accounting navigation', () => {
     renderShell([], [{ id: 'd4c80f18-2255-4f68-b835-83b6a08103a1', name: 'North Branch', roles: ['accountant'] }]);
 
     fireEvent.click(screen.getByRole('button', { name: /All Branches/ }));
@@ -179,7 +179,7 @@ describe('AppShell role-filtered navigation', () => {
 
     const rail = screen.getByRole('navigation', { name: 'Main Navigation Rail' });
     expect(within(rail).getByRole('button', { name: 'Company Accounting' })).toBeInTheDocument();
-    expect(within(rail).queryByRole('button', { name: 'Vehicles' })).not.toBeInTheDocument();
+    expect(within(rail).getByRole('button', { name: 'Vehicles' })).toBeInTheDocument();
     expect(within(rail).queryByRole('button', { name: 'Investment Management' })).not.toBeInTheDocument();
 
     fireEvent.click(within(rail).getByRole('button', { name: 'Company Accounting' }));
