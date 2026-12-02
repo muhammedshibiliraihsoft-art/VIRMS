@@ -107,7 +107,7 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
-if DJANGO_ENV != "local":
+if DJANGO_ENV != "local" or (BASE_DIR / "staticfiles").exists():
     MIDDLEWARE.insert(2, "whitenoise.middleware.WhiteNoiseMiddleware")
 
 ROOT_URLCONF = "core.urls"
@@ -156,7 +156,14 @@ else:
     }
 if database_config["PASSWORD"].startswith("<"):
     raise ImproperlyConfigured("Database password placeholder cannot be used")
-DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql", **database_config}}
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.postgresql",
+        "CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "60")),
+        "CONN_HEALTH_CHECKS": True,
+        **database_config,
+    }
+}
 
 AUTH_USER_MODEL = "accounts.User"
 AUTH_PASSWORD_VALIDATORS = [

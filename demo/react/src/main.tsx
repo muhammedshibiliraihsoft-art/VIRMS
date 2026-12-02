@@ -5,7 +5,12 @@ import { BrowserRouter } from 'react-router-dom';
 import { AuthenticatedApplication } from './auth/AppRoutes';
 import { createVirmsQueryClient } from './api/queryClient';
 import { LanguageProvider } from './i18n/LanguageContext';
+import { initBeforeInstallPromptCapture } from './pwa/installPromptStore';
+import { registerPwaServiceWorker } from './pwa/registerPwa';
 import './index.css';
+
+initBeforeInstallPromptCapture();
+registerPwaServiceWorker();
 
 const queryClient = createVirmsQueryClient();
 

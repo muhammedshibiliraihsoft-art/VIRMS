@@ -5,7 +5,7 @@ function shouldRetryRead(failureCount: number, error: unknown): boolean {
   if (failureCount >= 1) return false;
   if (!(error instanceof ApiError)) return false;
   if (error.status === 0) return error.code === 'network_error';
-  return [429, 500, 502, 503, 504].includes(error.status);
+  return [500, 502, 503, 504].includes(error.status);
 }
 
 function retryDelay(failureCount: number, error: unknown): number {
@@ -19,8 +19,8 @@ export function createVirmsQueryClient(): QueryClient {
   return new QueryClient({
     defaultOptions: {
       queries: {
-        staleTime: 5 * 60_000,
-        gcTime: 30 * 60_000,
+        staleTime: 120_000,
+        gcTime: 600_000,
         retry: shouldRetryRead,
         retryDelay,
         refetchOnWindowFocus: false,

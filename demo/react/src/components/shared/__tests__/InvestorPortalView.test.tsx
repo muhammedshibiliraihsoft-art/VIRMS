@@ -353,4 +353,19 @@ describe('Investor portal', () => {
     expect(screen.queryByText(/NaN/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Submit Exit request' })).not.toBeInTheDocument();
   });
+
+  it('renders both tablet/desktop segmented section nav and mobile floating nav when navigation handler is provided', async () => {
+    const user = userEvent.setup();
+    const onNavigateRoute = vi.fn();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <InvestorPortalView routeKey="Dashboard" onNavigateRoute={onNavigateRoute} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole('navigation', { name: 'Investor portal sections' })).toBeInTheDocument();
+    const mobileNav = screen.getByRole('navigation', { name: 'Mobile floating navigation' });
+    await user.click(mobileNav.querySelector('button:nth-child(3)')!);
+    expect(onNavigateRoute).toHaveBeenCalledWith('Investor Fund');
+  });
 });

@@ -7,10 +7,13 @@ export default defineConfig({
   files: [
     'src/api/**/*.{ts,tsx}',
     'src/auth/**/*.{ts,tsx}',
+    'src/pwa/**/*.{ts,tsx}',
     'src/main.tsx',
     'src/components/AppShell.tsx',
     'src/components/TopBar.tsx',
     'src/components/dashboard/DashboardHeader.tsx',
+    'src/components/shared/PwaPrompts.tsx',
+    'src/components/shared/__tests__/PwaPrompts.test.tsx',
     'src/components/shared/Phase5WorkspaceView.tsx',
     'src/components/shared/CompanyResultView.tsx',
     'src/components/shared/InvestorProfitReviewView.tsx',

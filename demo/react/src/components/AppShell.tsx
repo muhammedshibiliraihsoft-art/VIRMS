@@ -10,6 +10,7 @@ import { getRouteDataSourceStatus } from '../data/navigationRegistry';
 import type { BranchSummary } from '../api/types';
 import { DemoBadge } from './shared/DemoBadge';
 import { BackendBadge } from './shared/BackendBadge';
+import { PwaPrompts } from './shared/PwaPrompts';
 
 export interface AppShellProps {
   children: React.ReactNode;
@@ -157,6 +158,9 @@ export const AppShell: React.FC<AppShellProps> = ({
           messages={statusMessages}
           onDismiss={onDismissStatus}
         />
+
+        {/* 7. Post-Login PWA Update Notice & Install Prompt */}
+        <PwaPrompts />
       </div>
     </div>
   );

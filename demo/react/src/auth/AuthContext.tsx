@@ -5,6 +5,7 @@ import { authApi } from '../api/authApi';
 import { SESSION_EXPIRED_EVENT } from '../api/client';
 import { queryKeys } from '../api/queryKeys';
 import { AuthMe, CompanySummary } from '../api/types';
+import { invalidateDashboardCache } from '../services/dashboardCacheService';
 
 export type AuthStatus = 'loading' | 'anonymous' | 'authenticated' | 'password_change_required' | 'error';
 
@@ -66,6 +67,7 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
       previousScope.current = null;
       void queryClient.cancelQueries();
       queryClient.clear();
+      invalidateDashboardCache();
     };
     window.addEventListener(SESSION_EXPIRED_EVENT, handleExpired);
     return () => window.removeEventListener(SESSION_EXPIRED_EVENT, handleExpired);
@@ -77,6 +79,7 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
     if (previousScope.current && previousScope.current !== currentScope) {
       void queryClient.cancelQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
       queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== 'auth' });
+      invalidateDashboardCache();
     }
     previousUserId.current = meQuery.data.id;
     previousScope.current = currentScope;
@@ -94,6 +97,7 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
   const login = async (loginId: string, password: string) => {
     await queryClient.cancelQueries();
     queryClient.clear();
+    invalidateDashboardCache();
     previousUserId.current = null;
     previousScope.current = null;
     setForcedAnonymous(true);
@@ -108,6 +112,7 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
       });
     } catch (error) {
       queryClient.clear();
+      invalidateDashboardCache();
       previousUserId.current = null;
       previousScope.current = null;
       setForcedAnonymous(true);
