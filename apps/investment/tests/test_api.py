@@ -211,9 +211,15 @@ class InvestmentApiTests(TestCase):
 
     def test_interim_payment_uses_cycle_configuration_and_midmonth_change_starts_next_month(self):
         investor_id = self.create_interim_investor()
-        changed = self.post(
+        midmonth_rejected = self.post(
             f"investors/{investor_id}/interim-configurations/",
             {"amount": "500.00", "effective_date": "2026-10-15"},
+            "interim-midmonth-rejected",
+        )
+        self.assertEqual(midmonth_rejected.status_code, 400, midmonth_rejected.content)
+        changed = self.post(
+            f"investors/{investor_id}/interim-configurations/",
+            {"amount": "500.00", "effective_date": "2026-11-01"},
             "interim-midmonth-change",
         )
         self.assertEqual(changed.status_code, 201, changed.content)

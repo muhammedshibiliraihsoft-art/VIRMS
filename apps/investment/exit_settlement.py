@@ -17,8 +17,8 @@ def exit_settlement_position(*, actor, company_id, investor_id, exit_request_id)
     from apps.investment.fund_position import investor_fund_position, FundPositionReviewRequired
     from apps.investment.services import list_investor_profit_period_projection, read_scope
     from apps.investment.portal import _exit_request_data
-    from apps.vehicles.models import VehiclePurchase
-    from apps.vehicles.services import get_vehicle_financial_position
+    from apps.vehicles.models import VehicleExpense, VehiclePurchase
+    from apps.vehicles.services import _purchase_effective_state, get_vehicle_financial_position
 
     company, _scope, _branch = read_scope(actor=actor, company_id=company_id,
                                          action="investment.exit.settlement.read")
@@ -53,11 +53,19 @@ def exit_settlement_position(*, actor, company_id, investor_id, exit_request_id)
         ).values("loss_result_id").annotate(total=Sum("amount"))
     }
     purchases = VehiclePurchase.objects.filter(tenant=company).filter(
-        Q(investor=investor) | Q(vehicle__direct_expenses__investor=investor),
-    ).distinct().select_related("vehicle")
+        Q(investor=investor)
+        | Q(corrections__has_investor_override=True, corrections__investor=investor)
+        | Q(vehicle__direct_expenses__investor=investor),
+    ).distinct().select_related("vehicle").prefetch_related("corrections", "corrections__investor")
+    expense_vehicle_ids = set(
+        VehicleExpense.objects.filter(tenant=company, investor=investor).values_list("vehicle_id", flat=True)
+    )
     for purchase in purchases:
+        effective_investor_id = _purchase_effective_state(purchase)["investor_id"]
+        if effective_investor_id != investor.pk and purchase.vehicle_id not in expense_vehicle_ids:
+            continue
         position = get_vehicle_financial_position(actor=actor, company_id=company.pk, vehicle_id=purchase.vehicle_id)
-        if purchase.investor_id != investor.pk:
+        if effective_investor_id != investor.pk:
             blockers.append("VEHICLE_INVESTOR_ATTRIBUTION_REVIEW_REQUIRED")
         confirmed = position.get("confirmed_result")
         if not position["sale_id"]:
@@ -1438,13 +1446,18 @@ def close_exit_settlement(*, actor, company_id, investor_id, exit_request_id,
                      metadata={"exit_request_id": str(request.pk), "status": "SETTLED",
                                "closure_id": str(closure.pk), "source_version": expected_source_version,
                                "is_early_closure": early_flag})
+        previous_status = request.status
+        InvestorExitRequest.objects.filter(pk=request.pk).update(
+            status=InvestorExitRequest.Status.SETTLED,
+            updated_at=timezone.now(),
+        )
+        request.status = InvestorExitRequest.Status.SETTLED
         InvestorExitRequestHistory.objects.create(
             tenant=company, exit_request=request, version=version,
             action=InvestorExitRequestHistory.Action.SETTLEMENT_CLOSED,
-            previous_status=request.status, new_status=InvestorExitRequest.Status.SETTLED,
+            previous_status=previous_status, new_status=InvestorExitRequest.Status.SETTLED,
             actor=locked_actor, reason=reason,
         )
-        InvestorExitRequest.objects.filter(pk=request.pk).update(status=InvestorExitRequest.Status.SETTLED)
         return DomainMutationResult(201, {
             "id": str(closure.pk),
             "status": "SETTLED",

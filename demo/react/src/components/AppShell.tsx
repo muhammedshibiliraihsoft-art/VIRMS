@@ -140,7 +140,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             {/* 5. Minimal Subtle Footer: mt-auto ensures it sits at bottom on short pages, follows content on long pages */}
             <footer className="mt-auto pt-8 pb-2 border-t border-gray-200/50 dark:border-zinc-800/60 flex flex-col sm:flex-row items-center justify-between text-[11px] text-gray-400 dark:text-gray-500 gap-2 select-none">
               <div className="flex items-center gap-1.5 font-medium">
-                <span className="font-bold text-gray-700 dark:text-gray-300">VIRMS</span>
+                <span className="font-bold text-gray-700 dark:text-gray-300">Mullas Garage</span>
                 <span>Operations Suite · v2.4</span>
                 <span>·</span>
                 <span>Prototype Workspace</span>

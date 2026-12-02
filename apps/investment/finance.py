@@ -387,11 +387,11 @@ def _summarize_investor_profit_periods(
         ).hexdigest()
         group["calculated_unpaid_profit"] = max(Decimal("0.00"), gross - settled)
         group["historical_overpayment"] = max(Decimal("0.00"), settled - gross)
-        if total_paid <= 0:
+        if settled <= 0:
             group["paid_status"] = "NO_PAYMENT"
-        elif total_paid < gross:
+        elif settled < gross:
             group["paid_status"] = "PARTIALLY_PAID"
-        elif total_paid == gross:
+        elif settled == gross:
             group["paid_status"] = "PAID"
         else:
             group["paid_status"] = "OVERPAID_REVIEW_REQUIRED"

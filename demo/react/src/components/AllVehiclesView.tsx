@@ -187,6 +187,12 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
     mutationFn: async () => {
       if (!currentCompany || !user) throw new Error('Company and user session are required.');
       if (!garageModuleOn) throw new Error('Garage module must be enabled to register Customer Vehicles.');
+      if (!regNumber.trim() || !regModel.trim() || !regBranchId) {
+        throw new Error('Registration number, model, and branch are required.');
+      }
+      if (!customerName.trim() || !customerPhone.trim()) {
+        throw new Error('Customer name and phone are required.');
+      }
       const targetVehicle =
         partialCreatedVehicle ??
         (await phase5Api.createVehicle(currentCompany.id, user.id, {
@@ -209,6 +215,10 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
           branch_id: targetVehicle.branch_id,
           registration: targetVehicle.registration,
         });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'vehicle-management'] }),
+          queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'phase5'] }),
+        ]);
         const msg = jobErr instanceof Error ? jobErr.message : 'Garage job could not be created.';
         throw new Error(`Vehicle ${targetVehicle.registration} was registered, but creating the garage job failed: ${msg}`);
       }
@@ -239,6 +249,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   const handleOpenRegister = () => {
     if (mode === 'customer') {
       setPartialCreatedVehicle(null);
+      setRegisterSuccess(null);
       setRegBranchId(branches[0]?.id ?? '');
       setRegNumber('');
       setRegModel('');
@@ -746,6 +757,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                   setSearchQuery('');
                   setTypeFilter(mode === 'stock-investor' ? 'Stock / Investor' : mode === 'customer' ? 'Customer' : 'All');
                   setStatusFilter('All');
+                  setInvestorFilterId('');
                   setPage(1);
                 }}
                 className="mt-2 text-xs font-bold text-[var(--theme-primary)] hover:underline cursor-pointer"

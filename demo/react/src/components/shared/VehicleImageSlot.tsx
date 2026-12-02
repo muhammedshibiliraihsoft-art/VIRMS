@@ -64,7 +64,7 @@ export const VehicleImageSlot: React.FC<VehicleImageSlotProps> = ({
           loading="lazy"
           decoding="async"
           onError={() => setHasError(true)}
-          className={`h-full w-full object-cover ${
+          className={`absolute inset-0 h-full w-full object-cover object-center ${
             interactive ? 'transition-transform duration-300 group-hover:scale-105' : ''
           }`}
         />

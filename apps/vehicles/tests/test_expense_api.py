@@ -379,6 +379,13 @@ class VehicleExpenseApiTests(TransactionTestCase):
 
     def test_excess_refund_requires_explicit_income_classification_and_rolls_back(self):
         expense = self.create_expense()
+        pay = self.post(
+            f"expenses/{expense.data['id']}/installments/",
+            {"account_id": str(self.cash.pk), "amount": "50.00", "reference": "PAY-EXP-EXCESS-ROLLBACK"},
+            "expense-refund-needs-class-pay",
+            self.branch_accountant,
+        )
+        self.assertEqual(pay.status_code, 201, pay.content)
         result = self.post(
             f"expenses/{expense.data['id']}/refunds/",
             {"account_id": str(self.bank.pk), "amount": "100.00"},
@@ -387,20 +394,49 @@ class VehicleExpenseApiTests(TransactionTestCase):
         )
         self.assertEqual(result.status_code, 400, result.content)
         self.assertFalse(VehicleExpenseRefund.objects.exists())
-        self.assertFalse(AccountingEvent.objects.exists())
-        self.assertFalse(AccountMovement.objects.exists())
+        self.assertEqual(AccountingEvent.objects.count(), 1)
+        self.assertEqual(AccountMovement.objects.count(), 1)
 
-    def test_refund_requires_all_three_modules_on(self):
-        expense = self.create_expense()
+    def test_refund_requires_investment_only_when_investor_involved(self):
+        # 1) 100% Company-funded paid expense refund succeeds when Investment is OFF
+        company_expense = self.create_expense()
+        pay_co = self.post(
+            f"expenses/{company_expense.data['id']}/installments/",
+            {"account_id": str(self.cash.pk), "amount": "100.00", "reference": "PAY-CO-REF"},
+            "expense-refund-co-pay",
+        )
+        self.assertEqual(pay_co.status_code, 201, pay_co.content)
+
+        # 2) Investor-funded paid expense refund is blocked when Investment is OFF
+        investor_id = self.create_investor_with_credit("5000.00")
+        inv_expense = self.post(
+            f"vehicles/{self.vehicle.pk}/expenses/",
+            {"amount": "1000.00", "description": "Investor expense", "investor_id": investor_id},
+            "expense-refund-inv-create",
+        )
+        self.assertEqual(inv_expense.status_code, 201, inv_expense.content)
+        pay_inv = self.post(
+            f"expenses/{inv_expense.data['id']}/installments/",
+            {"account_id": str(self.cash.pk), "amount": "200.00", "reference": "PAY-INV-REF"},
+            "expense-refund-inv-pay",
+        )
+        self.assertEqual(pay_inv.status_code, 201, pay_inv.content)
+
         self.add_revision("investment", 2, CompanyModuleState.State.DISABLED)
-        result = self.post(
-            f"expenses/{expense.data['id']}/refunds/",
+        inv_refund = self.post(
+            f"expenses/{inv_expense.data['id']}/refunds/",
             {"account_id": str(self.bank.pk), "amount": "100.00"},
             "expense-refund-investment-off",
         )
-        self.assertEqual(result.status_code, 403, result.content)
-        self.assertFalse(VehicleExpenseRefund.objects.exists())
-        self.assertFalse(AccountMovement.objects.exists())
+        self.assertEqual(inv_refund.status_code, 403, inv_refund.content)
+
+        co_refund = self.post(
+            f"expenses/{company_expense.data['id']}/refunds/",
+            {"account_id": str(self.bank.pk), "amount": "100.00"},
+            "expense-refund-company-only-investment-off",
+        )
+        self.assertEqual(co_refund.status_code, 201, co_refund.content)
+        self.assertEqual(VehicleExpenseRefund.objects.count(), 1)
 
     def test_inventory_purchase_and_retail_auto_price_and_refund_restoration(self):
         from apps.inventory.models import InventoryProduct, StockMovement

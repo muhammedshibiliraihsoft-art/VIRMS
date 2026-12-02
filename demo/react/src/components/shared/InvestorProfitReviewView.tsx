@@ -33,7 +33,11 @@ function date(value: string | null) {
 export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement' }> = ({ mode = 'profit' }) => {
   const { user, currentCompany } = useAuth();
   const queryClient = useQueryClient();
-  const canReadConsolidated = Boolean(currentCompany?.company_wide_roles.includes('accountant'));
+  const canWrite = Boolean(currentCompany?.company_wide_roles.includes('accountant'));
+  const canReadConsolidated = Boolean(
+    currentCompany?.company_wide_roles.includes('accountant') ||
+    currentCompany?.company_wide_roles.includes('owner'),
+  );
   const [investorId, setInvestorId] = useState('');
   const [portalLoginId, setPortalLoginId] = useState('');
   const [revokeReason, setRevokeReason] = useState('');
@@ -201,7 +205,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
       }
       return rows;
     },
-    enabled: Boolean(user && currentCompany && canReadConsolidated && hasDispositions),
+    enabled: Boolean(user && currentCompany && canReadConsolidated && canWrite && hasDispositions),
     retry: false,
   });
   const accountsQuery = useQuery({
@@ -209,7 +213,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
     queryFn: ({ signal }) => currentCompany
       ? accountingAccounts(currentCompany.id, signal).then((rows) => rows.filter((a) => a.is_active))
       : Promise.resolve([]),
-    enabled: Boolean(user && currentCompany && canReadConsolidated && hasDispositions),
+    enabled: Boolean(user && currentCompany && canReadConsolidated && canWrite && hasDispositions),
     retry: false,
   });
   const extendNoticeMutation = useMutation({
@@ -355,7 +359,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
     queryFn: ({ signal }) => currentCompany && investorId
       ? phase5Api.investorPortalBinding(currentCompany.id, investorId, signal)
       : Promise.reject(new Error('Select an Investor.')),
-    enabled: Boolean(user && currentCompany && canReadConsolidated && investorId),
+    enabled: Boolean(user && currentCompany && canWrite && investorId),
     retry: false,
   });
   const bindMutation = useMutation({
@@ -380,7 +384,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
   const refresh = () => {
     void investorsQuery.refetch();
     if (investorId) void projectionQuery.refetch();
-    if (investorId) void bindingQuery.refetch();
+    if (investorId && canWrite) void bindingQuery.refetch();
     if (investorId) void exitQuery.refetch();
     if (activeExit) void settlementQuery.refetch();
   };
@@ -454,7 +458,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
       ]} />
 
       {!canReadConsolidated ? (
-        <Notice>This consolidated Investor calculation covers every Branch and is available only to a Company-level Accountant in this Company.</Notice>
+        <Notice>This consolidated Investor calculation covers every Branch and is available only to a Company-level Accountant or Owner in this Company.</Notice>
       ) : investorsQuery.isPending ? (
         <p role="status" className="rounded-xl border border-gray-200 bg-white p-4 text-xs text-gray-500 dark:border-zinc-800 dark:bg-zinc-900">Loading Investor records…</p>
       ) : investorsQuery.isError ? (
@@ -507,6 +511,10 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
             </select>
           </label>
 
+          {!canWrite && (
+            <Notice>Read-only view (Company Owner). Recording reconciliations, confirmations, portal bindings, and Exit settlements requires a Company-level Accountant.</Notice>
+          )}
+
           {mode === 'profit' && user && currentCompany && investorId && (
             <ProfitCalendarSettings
               key={investorId}
@@ -515,9 +523,11 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
               investorId={investorId}
               investorName={(investorsQuery.data ?? []).find((row) => row.id === investorId)?.name ?? 'Investor'}
               enabled
+              canWrite={canWrite}
             />
           )}
 
+          {canWrite && (
           <section className="rounded-xl border border-gray-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900" aria-label="Investor portal access">
             <div className="mb-2"><h2 className="text-sm font-extrabold text-gray-950 dark:text-white">Investor Portal access</h2><p className="mt-1 text-[11px] text-gray-500">Link one verified Company login to this Investor. Passwords are never requested or shown.</p></div>
             {bindingQuery.isPending ? <p role="status" className="text-xs text-gray-500">Checking current access…</p> : bindingQuery.isError ? <p role="alert" className="text-xs text-red-700 dark:text-red-300">Portal access could not be checked. Refresh before changing it.</p> : bindingQuery.data ? (
@@ -536,6 +546,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
             )}
             {(bindMutation.error || revokeMutation.error) && <p role="alert" className="mt-2 text-xs text-red-700 dark:text-red-300">{(bindMutation.error || revokeMutation.error) instanceof Error ? (bindMutation.error || revokeMutation.error as Error).message : 'Portal access could not be changed.'}</p>}
           </section>
+          )}
 
           <section className="rounded-xl border border-gray-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900" aria-label="Investor Exit notice">
             <h2 className="text-sm font-extrabold text-gray-950 dark:text-white">Investor Exit notice</h2>
@@ -551,17 +562,23 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
               {activeExit.status === 'CANCELLATION_PENDING' && <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 dark:border-amber-900 dark:bg-amber-950/30">
                 <p className="text-xs font-bold text-amber-900 dark:text-amber-100">Investor requested cancellation</p>
                 <p className="mt-1 text-[11px] text-amber-900 dark:text-amber-100">Investor's reason: {activeExit.cancellation_reason || 'Not provided'}</p>
-                <label className="mt-2 block text-[10px] font-bold">Review note (optional)<input value={cancellationReviewReason} onChange={(event) => setCancellationReviewReason(event.target.value)} maxLength={500} className="mt-1 block h-9 w-full rounded-lg border border-amber-200 bg-white px-2 text-xs dark:border-amber-900 dark:bg-zinc-900" /></label>
-                <div className="mt-2 flex flex-wrap gap-2"><button type="button" disabled={cancellationReviewMutation.isPending || extendNoticeMutation.isPending} onClick={() => cancellationReviewMutation.mutate(true)} className="h-9 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black">Approve cancellation</button><button type="button" disabled={cancellationReviewMutation.isPending || extendNoticeMutation.isPending} onClick={() => cancellationReviewMutation.mutate(false)} className="h-9 rounded-lg border border-gray-300 px-3 text-xs font-bold disabled:opacity-50 dark:border-zinc-700">Keep Exit open</button></div>
-                <p className="mt-1 text-[10px] text-amber-900 dark:text-amber-100">Approval cancels the Exit request. Neither option moves money.</p>
+                {canWrite && <>
+                  <label className="mt-2 block text-[10px] font-bold">Review note (optional)<input value={cancellationReviewReason} onChange={(event) => setCancellationReviewReason(event.target.value)} maxLength={500} className="mt-1 block h-9 w-full rounded-lg border border-amber-200 bg-white px-2 text-xs dark:border-amber-900 dark:bg-zinc-900" /></label>
+                  <div className="mt-2 flex flex-wrap gap-2"><button type="button" disabled={cancellationReviewMutation.isPending || extendNoticeMutation.isPending} onClick={() => cancellationReviewMutation.mutate(true)} className="h-9 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black">Approve cancellation</button><button type="button" disabled={cancellationReviewMutation.isPending || extendNoticeMutation.isPending} onClick={() => cancellationReviewMutation.mutate(false)} className="h-9 rounded-lg border border-gray-300 px-3 text-xs font-bold disabled:opacity-50 dark:border-zinc-700">Keep Exit open</button></div>
+                  <p className="mt-1 text-[10px] text-amber-900 dark:text-amber-100">Approval cancels the Exit request. Neither option moves money.</p>
+                </>}
                 {cancellationReviewMutation.error && <p role="alert" className="mt-1 text-xs text-red-700 dark:text-red-300">{cancellationReviewMutation.error instanceof Error ? cancellationReviewMutation.error.message : 'Cancellation review failed.'}</p>}
               </div>}
-              <form className="mt-2 flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); if (noticeDeadline && noticeReason.trim().length >= 3) extendNoticeMutation.mutate(); }}>
-                <label className="text-[10px] font-bold">New deadline<input type="datetime-local" required value={noticeDeadline} onChange={(event) => setNoticeDeadline(event.target.value)} className="mt-1 block h-9 rounded-lg border border-gray-200 px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900" /></label>
-                <label className="min-w-40 flex-1 text-[10px] font-bold">Reason<input required minLength={3} maxLength={500} value={noticeReason} onChange={(event) => setNoticeReason(event.target.value)} className="mt-1 block h-9 w-full rounded-lg border border-gray-200 px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900" /></label>
-                <button type="submit" disabled={extendNoticeMutation.isPending || cancellationReviewMutation.isPending} className="h-9 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black">{extendNoticeMutation.isPending ? 'Saving…' : 'Extend notice'}</button>
-              </form>
-              <p className="mt-1 text-[10px] text-gray-500">This records an extension; it does not settle the Exit or move money.</p>
+              {canWrite && (
+                <>
+                  <form className="mt-2 flex flex-wrap items-end gap-2" onSubmit={(event) => { event.preventDefault(); if (noticeDeadline && noticeReason.trim().length >= 3) extendNoticeMutation.mutate(); }}>
+                    <label className="text-[10px] font-bold">New deadline<input type="datetime-local" required value={noticeDeadline} onChange={(event) => setNoticeDeadline(event.target.value)} className="mt-1 block h-9 rounded-lg border border-gray-200 px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900" /></label>
+                    <label className="min-w-40 flex-1 text-[10px] font-bold">Reason<input required minLength={3} maxLength={500} value={noticeReason} onChange={(event) => setNoticeReason(event.target.value)} className="mt-1 block h-9 w-full rounded-lg border border-gray-200 px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900" /></label>
+                    <button type="submit" disabled={extendNoticeMutation.isPending || cancellationReviewMutation.isPending} className="h-9 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black">{extendNoticeMutation.isPending ? 'Saving…' : 'Extend notice'}</button>
+                  </form>
+                  <p className="mt-1 text-[10px] text-gray-500">This records an extension; it does not settle the Exit or move money.</p>
+                </>
+              )}
               {extendNoticeMutation.error && <p role="alert" className="mt-1 text-xs text-red-700 dark:text-red-300">{extendNoticeMutation.error instanceof Error ? extendNoticeMutation.error.message : 'Notice extension failed.'}</p>}
               <div className="mt-3 rounded-lg border border-gray-200 p-2.5 dark:border-zinc-700" aria-label="Current Exit settlement review">
                 <h3 className="text-xs font-extrabold">Current settlement review</h3>
@@ -606,7 +623,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
                                 <p className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
                                   Overpayment disposition: {pos.overpayment_disposition.disposition.replaceAll('_', ' ')} · {pos.overpayment_disposition.reason}
                                 </p>
-                              ) : pos.eligible_for_overpayment_disposition && (
+                              ) : canWrite && pos.eligible_for_overpayment_disposition && (
                                 <div className="flex flex-wrap items-end gap-2 rounded bg-amber-50 p-2 text-[10px] dark:bg-amber-950/30">
                                   <label className="font-bold">
                                     Overpayment action
@@ -653,22 +670,22 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
                       <p className="font-bold">Settlement is blocked until these positions are resolved:</p>
                       <ul className="mt-1 list-disc pl-4">{s.blockers.map((blocker) => <li key={blocker}>{blocker.replaceAll('_', ' ')}</li>)}</ul>
                     </div> : <p className="mt-2 text-[10px] font-bold text-emerald-700 dark:text-emerald-300">Current sources are ready for authorized settlement review.</p>}
-                    {s.principal_available && Number(s.principal_available) > 0 &&
+                    {canWrite && s.principal_available && Number(s.principal_available) > 0 &&
                       nonNoticeBlockers.length === 0 && currentCompany && user &&
                       <InvestorExitPrincipalPaymentForm companyId={currentCompany.id} userId={user.id} investorId={investorId} position={s}
                         onSaved={async () => { await settlementQuery.refetch(); await settlementHistoryQuery.refetch(); }} />}
-                    {s.confirmed_losses.length > 0 && nonNoticeBlockers.length === 0 && currentCompany && user &&
+                    {canWrite && s.confirmed_losses.length > 0 && nonNoticeBlockers.length === 0 && currentCompany && user &&
                       <InvestorExitLossApplicationForm companyId={currentCompany.id} userId={user.id} investorId={investorId} position={s}
                         onSaved={async () => { await settlementQuery.refetch(); await settlementHistoryQuery.refetch(); }} />}
                     {s.confirmed_positions.some((item) => item.kind === 'PAYABLE' && item.is_current && item.amount !== '0.00') &&
                       (s.principal_available !== '0.00' || s.residual_confirmed_loss !== '0.00') &&
                       <p className="mt-2 text-[10px] text-amber-800 dark:text-amber-200">Settle Principal and confirmed Loss first.</p>}
-                    {s.confirmed_positions.some((item) => item.kind === 'PAYABLE' && item.is_current && item.amount !== '0.00') &&
+                    {canWrite && s.confirmed_positions.some((item) => item.kind === 'PAYABLE' && item.is_current && item.amount !== '0.00') &&
                       s.principal_available === '0.00' && s.residual_confirmed_loss === '0.00' &&
                       nonNoticeBlockers.length === 0 && currentCompany && user &&
                       <InvestorExitProfitPaymentForm companyId={currentCompany.id} userId={user.id} investorId={investorId} position={s}
                         onSaved={async () => { await settlementQuery.refetch(); await settlementHistoryQuery.refetch(); }} />}
-                    {!nonNoticeBlockers.length && s.principal_available === '0.00' && Number(s.residual_confirmed_loss) === 0 && allConfirmedZeroOrDisposed && currentCompany && user && (
+                    {canWrite && !nonNoticeBlockers.length && s.principal_available === '0.00' && Number(s.residual_confirmed_loss) === 0 && allConfirmedZeroOrDisposed && currentCompany && user && (
                       <form className="mt-2 space-y-2 border-t border-gray-200 pt-2 dark:border-zinc-700" onSubmit={(event) => { event.preventDefault(); if (canCloseNow && exitCloseReason.trim().length >= 3) exitCloseMutation.mutate(); }}>
                         {noticeNotExpired && (
                           <label className="flex items-center gap-2 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
@@ -750,14 +767,16 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
                               <li key={rep.id} className="space-y-1 rounded bg-gray-50 p-2 dark:bg-zinc-950">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="tabular-nums">Applied {money(rep.applied_amount)} (Receipt {money(rep.receipt_amount)}) · {rep.note}</span>
-                                  <button type="button" onClick={() => setEditForms((prev) => ({ ...prev, [rep.id]: { ...edit, open: !edit.open } }))} className="h-7 rounded border border-gray-200 px-2 text-[10px] font-bold dark:border-zinc-700">
-                                    {edit.open ? 'Cancel edit' : 'Edit entry'}
-                                  </button>
+                                  {canWrite && (
+                                    <button type="button" onClick={() => setEditForms((prev) => ({ ...prev, [rep.id]: { ...edit, open: !edit.open } }))} className="h-7 rounded border border-gray-200 px-2 text-[10px] font-bold dark:border-zinc-700">
+                                      {edit.open ? 'Cancel edit' : 'Edit entry'}
+                                    </button>
+                                  )}
                                 </div>
                                 {rep.has_corrections && (
                                   <p className="text-[10px] text-amber-700 dark:text-amber-300">Edited ({rep.correction_history.length} revision(s)); Accounting cash receipt stays immutable.</p>
                                 )}
-                                {edit.open && (
+                                {canWrite && edit.open && (
                                   <form className="flex flex-wrap items-end gap-2 pt-1" onSubmit={(e) => {
                                     e.preventDefault();
                                     editRepaymentMutation.mutate({ exitId: disp.exit_request_id, repaymentId: rep.id, appliedAmount: edit.appliedAmount, note: edit.note, reason: edit.reason });
@@ -773,7 +792,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
                           })}
                         </ul>
                       )}
-                      {disp.disposition === 'KEEP_OPEN' && (
+                      {canWrite && disp.disposition === 'KEEP_OPEN' && (
                         <form className="flex flex-wrap items-end gap-2 border-t border-gray-100 pt-2 dark:border-zinc-800" onSubmit={(e) => {
                           e.preventDefault();
                           repayOverpaymentMutation.mutate({
@@ -805,6 +824,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
                       {Number(disp.excess_amount) > 0 && (
                         <div className="space-y-2 border-t border-amber-200 bg-amber-50 p-2 dark:border-amber-900 dark:bg-amber-950/30">
                           <p className="font-bold">Excess repayment detected: {money(disp.excess_amount)} · Refunded {money(disp.total_refunded)} · Due back remaining {money(disp.excess_due_back_remaining)}</p>
+                          {canWrite && (
                           <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => {
                             e.preventDefault();
                             excessChoiceMutation.mutate({ exitId: disp.exit_request_id, dispositionId: disp.id, choice: exChoice.choice, reason: exChoice.reason });
@@ -818,7 +838,8 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
                             <label className="min-w-36 flex-1 text-[10px] font-bold">Reason<input required minLength={3} value={exChoice.reason} onChange={(e) => setExcessChoiceForms((p) => ({ ...p, [disp.id]: { ...exChoice, reason: e.target.value } }))} className="mt-0.5 block h-8 w-full rounded border px-2 text-[11px]" /></label>
                             <button type="submit" disabled={excessChoiceMutation.isPending} className="h-8 rounded border border-gray-300 bg-white px-2.5 text-[10px] font-bold dark:border-zinc-700 dark:bg-zinc-900">Set excess choice</button>
                           </form>
-                          {disp.excess_choice === 'REFUND' && Number(disp.excess_due_back_remaining) > 0 && (
+                          )}
+                          {canWrite && disp.excess_choice === 'REFUND' && Number(disp.excess_due_back_remaining) > 0 && (
                             <form className="flex flex-wrap items-end gap-2" onSubmit={(e) => {
                               e.preventDefault();
                               refundExcessMutation.mutate({
@@ -936,19 +957,19 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
                                 {period.confirmed_position?.is_current ? (
                                   <div className="mt-1">
                                     <p>Confirmed {period.confirmed_position.kind.toLowerCase()}: {money(period.confirmed_position.amount)}</p>
-                                    {period.confirmed_position.kind === 'RECOVERABLE' && <button type="button"
+                                    {canWrite && period.confirmed_position.kind === 'RECOVERABLE' && <button type="button"
                                       onClick={() => setRepayment({ companyId: currentCompany!.id, investorId, position: period.confirmed_position! })}
                                       className="mt-1 h-8 rounded-lg border border-gray-200 px-2.5 text-[10px] dark:border-zinc-700">
                                       Record Investor repayment
                                     </button>}
-                                    {period.confirmed_position.kind === 'RECOVERABLE' && <button type="button"
+                                    {canWrite && period.confirmed_position.kind === 'RECOVERABLE' && <button type="button"
                                       onClick={() => setFutureAdjustment({ companyId: currentCompany!.id, investorId,
                                         position: period.confirmed_position!, periodEnd: period.period_end })}
                                       className="ml-1 mt-1 h-8 rounded-lg border border-gray-200 px-2.5 text-[10px] dark:border-zinc-700">
                                       Adjust against future Profit
                                     </button>}
                                   </div>
-                                ) : (
+                                ) : canWrite ? (
                                   <form className="mt-2 flex flex-col gap-1.5" onSubmit={(event) => {
                                     event.preventDefault();
                                     if (period.reconciliation_id && period.source_version) positionMutation.mutate({
@@ -967,11 +988,13 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
                                       Confirm payable / recoverable
                                     </button>
                                   </form>
+                                ) : (
+                                  <p className="mt-1 font-normal text-gray-500">Position confirmation pending Accountant review.</p>
                                 )}
                               </div>
                             ) : period.reconciliation_status === 'SOURCE_REVIEW_REQUIRED' ? (
                               <span className="font-bold text-amber-700 dark:text-amber-300">SOURCE REVIEW REQUIRED</span>
-                            ) : (
+                            ) : canWrite ? (
                               <form onSubmit={(event) => submitReconciliation(event, period.period_start, period.source_version)}>
                                 {period.reconciliation_status === 'RESTATEMENT_REQUIRED' && (
                                   <p className="mb-1 font-bold text-amber-700 dark:text-amber-300">
@@ -1007,6 +1030,10 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
                                   <p className="mt-1 text-amber-700 dark:text-amber-300">Review unassigned results before confirming.</p>
                                 )}
                               </form>
+                            ) : (
+                              <span className="font-bold text-amber-700 dark:text-amber-300">
+                                {period.reconciliation_status === 'RESTATEMENT_REQUIRED' ? 'RESTATEMENT REQUIRED' : 'NOT RECONCILED'}
+                              </span>
                             )}
                           </td>
                         </tr>;

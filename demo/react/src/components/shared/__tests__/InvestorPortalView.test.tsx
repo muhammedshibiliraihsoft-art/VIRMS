@@ -331,4 +331,26 @@ describe('Investor portal', () => {
     renderView('Investor Profit & Interim');
     expect(await screen.findByText('Reversed')).toBeInTheDocument();
   });
+
+  it('hides Submit Exit request after settled Exit and calculates exact BigInt utilization percentage without NaN', async () => {
+    mocks.investorPortalSelf.mockResolvedValue({
+      ...snapshot(),
+      fund_position: {
+        credit_total: '50000.00', principal_return_total: '10000.00', committed_vehicle_total: '30000.00',
+        use_adjustment_total: '2000.00', ledger_available_amount: '10000.00', withdrawal_eligible: true,
+        status: 'ACTIVE',
+      },
+      exit_requests: [{
+        id: ids.exit,
+        status: 'SETTLED',
+        terms_version: 'investor-exit-request-v1',
+        terms_accepted_at: '2026-11-19T00:00:00Z',
+        requested_at: '2026-11-19T00:00:00Z',
+      }],
+    });
+    renderView('Dashboard');
+    expect(await screen.findByText('60%')).toBeInTheDocument();
+    expect(screen.queryByText(/NaN/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Submit Exit request' })).not.toBeInTheDocument();
+  });
 });

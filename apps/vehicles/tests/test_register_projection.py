@@ -338,27 +338,72 @@ class VehicleRegisterProjectionApiTests(TestCase):
         self.assertEqual(end_resp.data["status"], "ENDED")
 
     def test_vehicle_list_and_register_filter_by_investor_id(self):
-        investor_a = self.create_investor("inv-filter-a")
-        investor_b = self.create_investor("inv-filter-b")
-        self.credit(investor_a, amount="10000.00", key="filter-cred-a")
-        self.credit(investor_b, amount="10000.00", key="filter-cred-b")
-        v_a = self.create_vehicle_with_purchase(
-            "KL01FA0001", "Model A", investor=investor_a,
-            purchase_cost="3000.00", investor_fund="3000.00", key="filter-veh-a",
-        )
-        v_b = self.create_vehicle_with_purchase(
-            "KL01FB0002", "Model B", investor=investor_b,
-            purchase_cost="3000.00", investor_fund="3000.00", key="filter-veh-b",
-        )
+        from datetime import timedelta
+        from apps.accounting.models import AccountingAccount
 
-        self.client.force_authenticate(self.accountant)
-        list_resp = self.client.get(self.path(f"vehicles/?investor_id={investor_a.pk}"))
+        cash = AccountingAccount.objects.create(
+            tenant=self.company, label="Cash Filter", account_type=AccountingAccount.AccountType.CASH,
+            is_active=True, created_by=self.company_accountant,
+        )
+        inv_base = f"/api/v1/tenants/{self.company.pk}/investment/"
+        self.client.force_authenticate(user=self.company_accountant)
+        inv_a_resp = self.client.post(
+            f"{inv_base}investors/",
+            {"name": "inv-filter-a"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="filter-inv-a",
+        )
+        self.assertEqual(inv_a_resp.status_code, 201, inv_a_resp.content)
+        inv_b_resp = self.client.post(
+            f"{inv_base}investors/",
+            {"name": "inv-filter-b"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="filter-inv-b",
+        )
+        self.assertEqual(inv_b_resp.status_code, 201, inv_b_resp.content)
+        investor_a_id = inv_a_resp.data["id"]
+        investor_b_id = inv_b_resp.data["id"]
+        for suffix, inv_id in (("a", investor_a_id), ("b", investor_b_id)):
+            self.client.post(
+                f"{inv_base}investors/{inv_id}/profit-share-agreements/",
+                {"share_percentage": "50.0000", "effective_at": (timezone.now() - timedelta(days=30)).isoformat()},
+                format="json",
+                HTTP_IDEMPOTENCY_KEY=f"filter-ag-{suffix}",
+            )
+            self.client.post(
+                f"{inv_base}fund/credits/",
+                {
+                    "investor_id": inv_id, "branch_id": str(self.branch_a.pk),
+                    "account_id": str(cash.pk), "amount": "10000.00",
+                    "reference": f"FILT-{suffix}",
+                    "effective_at": (timezone.now() - timedelta(days=10)).isoformat(),
+                },
+                format="json",
+                HTTP_IDEMPOTENCY_KEY=f"filter-cred-{suffix}",
+            )
+        v_a = self.create_vehicle("KL01FA0001")
+        v_b = self.create_vehicle("KL01FB0002")
+        p_a = self.post("purchases/", {
+            "vehicle_id": str(v_a.pk), "branch_id": str(self.branch_a.pk),
+            "purchase_cost": "3000.00", "seller_name": "Seller A",
+            "investor_id": investor_a_id, "investor_fund_amount": "3000.00", "running_capital_amount": "0.00",
+        }, "filter-veh-a")
+        self.assertEqual(p_a.status_code, 201, p_a.content)
+        p_b = self.post("purchases/", {
+            "vehicle_id": str(v_b.pk), "branch_id": str(self.branch_a.pk),
+            "purchase_cost": "3000.00", "seller_name": "Seller B",
+            "investor_id": investor_b_id, "investor_fund_amount": "3000.00", "running_capital_amount": "0.00",
+        }, "filter-veh-b")
+        self.assertEqual(p_b.status_code, 201, p_b.content)
+
+        self.client.force_authenticate(self.company_accountant)
+        list_resp = self.client.get(self.path(f"vehicles/?investor_id={investor_a_id}"))
         self.assertEqual(list_resp.status_code, 200, list_resp.content)
         list_ids = {row["id"] for row in list_resp.data["results"]}
         self.assertIn(str(v_a.pk), list_ids)
         self.assertNotIn(str(v_b.pk), list_ids)
 
-        reg_resp = self.client.get(self.path(f"vehicles/register/?investor_id={investor_a.pk}"))
+        reg_resp = self.client.get(self.path(f"register-summary/?investor_id={investor_a_id}"))
         self.assertEqual(reg_resp.status_code, 200, reg_resp.content)
         reg_ids = {row["id"] for row in reg_resp.data["results"]}
         self.assertIn(str(v_a.pk), reg_ids)

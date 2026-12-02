@@ -30,9 +30,13 @@ export function InvestorExitLossApplicationForm({ companyId, userId, investorId,
       return { accounts: accounts.filter((item) => item.is_active), branches };
     }, retry: false,
   });
+  const currentLoss =
+    position.confirmed_losses.find((item) => item.loss_result_id === lossResultId) ??
+    position.confirmed_losses[0];
+  const effectiveLossResultId = currentLoss?.loss_result_id ?? '';
   const mutation = useMutation({
     mutationFn: () => phase5Api.recordInvestorExitLossApplication(companyId, userId, investorId, position.exit_request_id, {
-      loss_result_id: lossResultId, branch_id: branchId, ...(source === 'DIRECT_RECEIPT' ? { account_id: accountId } : {}),
+      loss_result_id: effectiveLossResultId, branch_id: branchId, ...(source === 'DIRECT_RECEIPT' ? { account_id: accountId } : {}),
       source, amount, effective_at: new Date().toISOString(), expected_source_version: position.source_version, reason: reason.trim(),
     }),
     onSuccess: async () => {
@@ -43,7 +47,6 @@ export function InvestorExitLossApplicationForm({ companyId, userId, investorId,
     },
   });
   const control = 'h-9 min-w-0 rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950';
-  const currentLoss = position.confirmed_losses.find((item) => item.loss_result_id === lossResultId);
   return <form aria-label="Exit residual Loss application" className="mt-2 rounded-lg border border-gray-200 p-2.5 dark:border-zinc-700"
     onSubmit={(event) => { event.preventDefault(); if (!mutation.isPending) mutation.mutate(); }}>
     <p className="mb-2 text-[11px] font-bold">Apply confirmed Investor Loss · outstanding {currentLoss?.amount ?? '—'}</p>
@@ -53,7 +56,7 @@ export function InvestorExitLossApplicationForm({ companyId, userId, investorId,
         <select aria-label="Exit Loss source" className={control} value={source} onChange={(event) => setSource(event.target.value as typeof source)}>
           <option value="AVAILABLE_FUND">Apply Available Fund</option><option value="DIRECT_RECEIPT">Record actual Investor receipt</option>
         </select>
-        <select aria-label="Exit Loss Vehicle" className={control} value={lossResultId} onChange={(event) => setLossResultId(event.target.value)} required>
+        <select aria-label="Exit Loss Vehicle" className={control} value={effectiveLossResultId} onChange={(event) => setLossResultId(event.target.value)} required>
           {position.confirmed_losses.map((item) => <option key={item.loss_result_id} value={item.loss_result_id}>Vehicle {item.label} · {item.amount}</option>)}
         </select>
         <select aria-label="Exit Loss Branch" className={control} value={branchId} onChange={(event) => setBranchId(event.target.value)} required>

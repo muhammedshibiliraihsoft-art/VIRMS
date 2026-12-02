@@ -4,12 +4,16 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AllVehiclesView } from '../AllVehiclesView';
 import { phase5Api } from '../../api/phase5Api';
+import { garageApi } from '../../api/garageApi';
 
 const mocks = vi.hoisted(() => ({
   useAuth: vi.fn(),
   useCompanyModuleStates: vi.fn(),
   canWrite: vi.fn(),
   vehicleRegister: vi.fn(),
+  createVehicle: vi.fn(),
+  investors: vi.fn(),
+  createJob: vi.fn(),
 }));
 
 vi.mock('../../auth/AuthContext', () => ({ useAuth: mocks.useAuth }));
@@ -17,7 +21,18 @@ vi.mock('../../api/queries', () => ({
   hasCompanyBranchReadRole: () => true,
   useCompanyModuleStates: mocks.useCompanyModuleStates,
 }));
-vi.mock('../../api/phase5Api', () => ({ phase5Api: { vehicleRegister: mocks.vehicleRegister } }));
+vi.mock('../../api/phase5Api', () => ({
+  phase5Api: {
+    vehicleRegister: mocks.vehicleRegister,
+    createVehicle: mocks.createVehicle,
+    investors: mocks.investors,
+  },
+}));
+vi.mock('../../api/garageApi', () => ({
+  garageApi: {
+    createJob: mocks.createJob,
+  },
+}));
 vi.mock('../../auth/RolePresentationContext', () => ({ useCanPresentBusinessWriteActions: mocks.canWrite }));
 
 const ids = {
@@ -93,10 +108,16 @@ function renderView(mode: 'all' | 'customer' = 'all') {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.canWrite.mockReturnValue(false);
+  mocks.investors.mockResolvedValue({ count: 0, next: null, previous: null, results: [] });
   mocks.useAuth.mockReturnValue({
     status: 'authenticated',
     user: { id: ids.user, companies: [{ id: ids.company, roles: ['accountant'] }] },
-    currentCompany: { id: ids.company, company_wide_roles: ['accountant'], roles: ['accountant'] },
+    currentCompany: {
+      id: ids.company,
+      branches: [{ id: ids.branch, tenant_id: ids.company, name: 'West Branch' }],
+      company_wide_roles: ['accountant'],
+      roles: ['accountant'],
+    },
   });
   mocks.useCompanyModuleStates.mockReturnValue({
     isLoading: false,
@@ -203,5 +224,86 @@ describe('AllVehiclesView live Vehicle register', () => {
     const regInput = screen.getByLabelText('Registration *') as HTMLInputElement;
     fireEvent.change(regInput, { target: { value: 'kl10ab1234' } });
     expect(regInput.value).toBe('KL10AB1234');
+  });
+
+  it('invalidates vehicle queries and switches to Retry creating job when Customer Step 2 fails', async () => {
+    mocks.canWrite.mockReturnValue(true);
+    mocks.useCompanyModuleStates.mockReturnValue({
+      isLoading: false,
+      isSuccess: true,
+      isError: false,
+      data: {
+        modules: [
+          { code: 'vehicle_management', state: 'enabled' },
+          { code: 'garage', state: 'enabled' },
+        ],
+      },
+    });
+    mocks.createVehicle.mockResolvedValueOnce({
+      id: ids.vehicle,
+      company_id: ids.company,
+      branch_id: ids.branch,
+      branch_name: 'West Branch',
+      registration: 'KL10ZZ9999',
+      model: 'Swift',
+      is_active: true,
+      is_sold: false,
+      sale_id: null,
+    });
+    mocks.createJob.mockRejectedValueOnce(new Error('Garage service down'));
+    renderView('customer');
+
+    fireEvent.click(await screen.findByRole('button', { name: /Register Vehicle/i }));
+    fireEvent.change(await screen.findByLabelText('Registration *'), { target: { value: 'KL10ZZ9999' } });
+    fireEvent.change(screen.getByLabelText('Model / description *'), { target: { value: 'Swift' } });
+    fireEvent.change(screen.getByLabelText('Customer name *'), { target: { value: 'Nikhil' } });
+    fireEvent.change(screen.getByLabelText('Customer phone'), { target: { value: '9847000001' } });
+    const initialCalls = vi.mocked(phase5Api.vehicleRegister).mock.calls.length;
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Garage service down/);
+    expect(screen.getByRole('button', { name: 'Retry creating job' })).toBeInTheDocument();
+    await waitFor(() => expect(vi.mocked(phase5Api.vehicleRegister).mock.calls.length).toBeGreaterThan(initialCalls));
+    expect(vi.mocked(garageApi.createJob)).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears investorFilterId when Reset filters is clicked', async () => {
+    const investorId = '77777777-7777-4777-8777-777777777777';
+    mocks.useCompanyModuleStates.mockReturnValue({
+      isLoading: false,
+      isSuccess: true,
+      isError: false,
+      data: {
+        modules: [
+          { code: 'vehicle_management', state: 'enabled' },
+          { code: 'investment', state: 'enabled' },
+        ],
+      },
+    });
+    mocks.investors.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{ id: investorId, company_id: ids.company, name: 'Arun', is_active: true }],
+    });
+    vi.mocked(phase5Api.vehicleRegister)
+      .mockResolvedValueOnce(response(1, 1) as never)
+      .mockResolvedValueOnce({ ...response(1, 0), results: [] } as never)
+      .mockResolvedValueOnce(response(1, 1) as never);
+
+    renderView('all');
+
+    const investorSelect = await screen.findByLabelText('Filter by Investor');
+    fireEvent.change(investorSelect, { target: { value: investorId } });
+
+    expect(await screen.findByText('No vehicles found')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset filters' }));
+
+    expect(await screen.findByText('KL 11 API 9001')).toBeInTheDocument();
+    expect((screen.getByLabelText('Filter by Investor') as HTMLSelectElement).value).toBe('');
+    expect(vi.mocked(phase5Api.vehicleRegister)).toHaveBeenLastCalledWith(
+      ids.company,
+      { page: 1, search: undefined, context: 'all', status: 'all' },
+      expect.any(AbortSignal),
+    );
   });
 });

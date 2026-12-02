@@ -14,13 +14,57 @@ from apps.investment.models import (
 from apps.tenants.models import CompanyModuleCode
 
 
+def compute_exit_overpayment_settled_by_period(*, tenant_id, investor_id):
+    """Return period -> settled amount (waived + net post-Exit repayments - excess refunds)."""
+    from decimal import localcontext
+    from apps.investment.models import (
+        InvestorExitOverpaymentDisposition,
+        InvestorExitOverpaymentRefund,
+    )
+
+    settled = {}
+    dispositions = InvestorExitOverpaymentDisposition.objects.filter(
+        tenant_id=tenant_id,
+        position__reconciliation__investor_id=investor_id,
+    ).select_related("position__reconciliation").prefetch_related("repayments__corrections")
+    refunds = {
+        row["disposition_id"]: Decimal(row["total"] or Decimal("0.00"))
+        for row in InvestorExitOverpaymentRefund.objects.filter(
+            tenant_id=tenant_id,
+            disposition__position__reconciliation__investor_id=investor_id,
+        ).values("disposition_id").annotate(total=Sum("amount"))
+    }
+    with localcontext() as context:
+        context.prec = 80
+        for disp in dispositions:
+            rec = disp.position.reconciliation
+            pkey = (rec.period_start.isoformat(), rec.period_end.isoformat())
+            repaid_sum = Decimal("0.00")
+            for rep in disp.repayments.all():
+                corrections = sorted(rep.corrections.all(), key=lambda c: (c.version, str(c.id)))
+                latest_corr = corrections[-1] if corrections else None
+                repaid_sum += Decimal(latest_corr.applied_amount if latest_corr else rep.amount)
+            refunded_sum = refunds.get(disp.pk, Decimal("0.00"))
+            waived_sum = (
+                Decimal(disp.original_amount)
+                if disp.disposition == InvestorExitOverpaymentDisposition.Disposition.WAIVE
+                else Decimal("0.00")
+            )
+            settled[pkey] = settled.get(pkey, Decimal("0.00")) + waived_sum + repaid_sum - refunded_sum
+    return settled
+
+
 def position_data(position, *, is_current, repaid=None, profit_paid=None, recovery_received=None,
-                  future_recovered=None, future_applied=None):
+                  future_recovered=None, future_applied=None, exit_overpayment_settled=None):
     calculation = position.reconciliation
     from apps.investment.models import InvestorProfitRecoveryReceipt
     from apps.investment.models import InvestorExitProfitPayment
     from apps.investment.models import InvestorProfitFutureAdjustment
     from apps.investment.finance import exact_money_difference
+    all_supplied = all(
+        arg is not None
+        for arg in (recovery_received, profit_paid, future_recovered, future_applied)
+    )
     if recovery_received is None:
         recovery_received = InvestorProfitRecoveryReceipt.objects.filter(
             tenant_id=position.tenant_id, position__reconciliation__investor_id=calculation.investor_id,
@@ -33,8 +77,6 @@ def position_data(position, *, is_current, repaid=None, profit_paid=None, recove
             position__reconciliation__period_start=calculation.period_start,
             position__reconciliation__period_end=calculation.period_end,
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
-    if repaid is None:
-        repaid = exact_money_difference(recovery_received, -profit_paid)
     period_filter = {
         "reconciliation__investor_id": calculation.investor_id,
         "reconciliation__period_start": calculation.period_start,
@@ -48,13 +90,23 @@ def position_data(position, *, is_current, repaid=None, profit_paid=None, recove
         future_applied = InvestorProfitFutureAdjustment.objects.filter(
             tenant_id=position.tenant_id, **{"profit_position__" + key: value for key, value in period_filter.items()},
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    if exit_overpayment_settled is None:
+        if all_supplied:
+            exit_overpayment_settled = Decimal("0.00")
+        else:
+            pkey = (calculation.period_start.isoformat(), calculation.period_end.isoformat())
+            exit_overpayment_settled = compute_exit_overpayment_settled_by_period(
+                tenant_id=position.tenant_id, investor_id=calculation.investor_id,
+            ).get(pkey, Decimal("0.00"))
+    if repaid is None:
+        repaid = exact_money_difference(recovery_received, -profit_paid, -exit_overpayment_settled)
     # Keep Investor-to-company receipts and company-to-Investor payments signed.
     # A payment reduces a payable and increases a recoverable; a receipt does
     # the opposite. Future adjustments move the signed position in their named
     # direction and may cross zero after a restatement.
     net = exact_money_difference(
         calculation.net_position, profit_paid, future_applied,
-        -recovery_received, -future_recovered,
+        -recovery_received, -future_recovered, -exit_overpayment_settled,
     )
     return {
         "id": str(position.pk), "reconciliation_id": str(calculation.pk),
@@ -257,6 +309,16 @@ def receive_period_repayment(*, actor, company_id, investor_id, position_id,
         if not current or not current["is_current"] or current["source_version"] != expected_source_version:
             raise DomainConflict("Confirm the current Investor position before repayment.",
                                  code="INVESTOR_POSITION_SOURCE_STALE")
+        from apps.investment.models import InvestorExitOverpaymentDisposition
+        if InvestorExitOverpaymentDisposition.objects.filter(
+            tenant=company,
+            position__reconciliation__investor=investor,
+            position__reconciliation__period_start=position.reconciliation.period_start,
+            position__reconciliation__period_end=position.reconciliation.period_end,
+            disposition=InvestorExitOverpaymentDisposition.Disposition.WAIVE,
+        ).exists():
+            raise DomainConflict("This overpayment has been waived at Exit.",
+                                 code="INVESTOR_REPAYMENT_EXCEEDS_BALANCE")
         if current["kind"] != "RECOVERABLE" or amount > Decimal(current["amount"]):
             raise DomainConflict("Repayment exceeds the current confirmed recoverable.",
                                  code="INVESTOR_REPAYMENT_EXCEEDS_BALANCE")

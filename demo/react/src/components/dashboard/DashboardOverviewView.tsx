@@ -232,7 +232,7 @@ export const DashboardOverviewView: React.FC<DashboardOverviewViewProps> = ({
 
       {recentModalOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 sm:p-6 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-6 backdrop-blur-[2px]"
           role="presentation"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) setRecentModalOpen(false);
@@ -242,27 +242,28 @@ export const DashboardOverviewView: React.FC<DashboardOverviewViewProps> = ({
             role="dialog"
             aria-modal="true"
             aria-label={t('dash.recent40Title')}
-            className="virms-glass-card w-full max-w-5xl max-h-[85vh] flex flex-col rounded-[24px] p-4 sm:p-5 shadow-2xl overflow-hidden"
+            className="w-full max-w-5xl max-h-[85vh] flex flex-col rounded-xl border border-gray-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-2xl overflow-hidden"
           >
-            <div className="flex items-center justify-between gap-2 pb-3 mb-2 border-b border-[#efe7df]/70 dark:border-zinc-800/70">
-              <h2 className="text-base font-extrabold text-gray-950 dark:text-white">
+            <div className="flex items-center justify-between gap-2 px-5 py-3.5 border-b border-gray-200 dark:border-zinc-800 bg-gray-50/70 dark:bg-zinc-900/90">
+              <h2 className="text-sm sm:text-base font-bold tracking-tight text-gray-950 dark:text-white">
                 {t('dash.recent40Title')}
               </h2>
               <button
                 type="button"
                 aria-label={t('common.close')}
                 onClick={() => setRecentModalOpen(false)}
-                className="rounded-full p-1.5 text-gray-500 hover:bg-gray-100/80 dark:hover:bg-zinc-800 cursor-pointer"
+                className="rounded-lg p-1.5 text-gray-500 hover:bg-gray-200/70 hover:text-gray-900 dark:hover:bg-zinc-800 dark:hover:text-white transition cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="overflow-y-auto pr-1">
+            <div className="flex-1 overflow-y-auto hide-scrollbar">
               <RecentActivityTable
                 activities={recent40Activities}
                 onSelectActivity={onSelectActivity}
                 isLoading={accountingEventsQuery.isLoading || accountingEventsPage2Query.isLoading}
                 hasError={accountingEventsQuery.isError}
+                embedded
               />
             </div>
           </div>

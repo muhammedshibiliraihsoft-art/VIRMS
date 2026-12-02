@@ -168,7 +168,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
           {hasDashboard ? (
             <button
               type="button"
-              title="VIRMS Operations"
+              title="Mullas Garage Operations"
               aria-label="Open Dashboard"
               className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/15 flex items-center justify-center transition cursor-pointer"
               onClick={() => onSelectRoute('Dashboard')}
@@ -177,7 +177,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
             </button>
           ) : (
             <div
-              title="VIRMS Operations"
+              title="Mullas Garage Operations"
               aria-hidden="true"
               className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center"
             >

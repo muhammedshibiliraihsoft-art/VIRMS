@@ -144,7 +144,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
             <div className="flex items-center gap-2">
               <span className="text-[var(--theme-primary)] font-black tracking-tighter text-lg">//</span>
               <span className="font-extrabold text-base tracking-tight text-gray-950 dark:text-white">
-                VIRMS
+                Mullas Garage
               </span>
             </div>
             <button

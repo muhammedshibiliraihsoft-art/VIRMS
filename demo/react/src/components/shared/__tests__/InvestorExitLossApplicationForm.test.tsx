@@ -50,4 +50,44 @@ describe('InvestorExitLossApplicationForm', () => {
     }));
     expect(onSaved).toHaveBeenCalledOnce();
   });
+
+  it('falls back to the remaining confirmed Loss when the initial selection disappears on rerender', async () => {
+    const user = userEvent.setup();
+    const secondLoss = '88888888-8888-4888-8888-888888888888';
+    const onSaved = vi.fn().mockResolvedValue(undefined);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const basePosition = {
+      investor_id: investor, exit_request_id: exit, notice_deadline: '2027-02-19T00:00:00Z',
+      principal_available: '500.00', residual_confirmed_loss: '200.00', vehicles: [], confirmed_positions: [],
+      confirmed_losses: [
+        { loss_result_id: loss, vehicle_id: loss, label: 'KL 11 P 5050', amount: '100.00' },
+        { loss_result_id: secondLoss, vehicle_id: secondLoss, label: 'KL 11 P 6060', amount: '100.00' },
+      ],
+      blockers: [], settlement_order: ['PRINCIPAL', 'RESIDUAL_LOSS'], closure_implemented: false, source_version: 'a'.repeat(64),
+    };
+    const { rerender } = render(<QueryClientProvider client={queryClient}><InvestorExitLossApplicationForm
+      companyId={company} userId="11111111-1111-4111-8111-111111111111" investorId={investor} onSaved={onSaved}
+      position={basePosition}
+    /></QueryClientProvider>);
+
+    rerender(<QueryClientProvider client={queryClient}><InvestorExitLossApplicationForm
+      companyId={company} userId="11111111-1111-4111-8111-111111111111" investorId={investor} onSaved={onSaved}
+      position={{
+        ...basePosition,
+        confirmed_losses: [{ loss_result_id: secondLoss, vehicle_id: secondLoss, label: 'KL 11 P 6060', amount: '100.00' }],
+      }}
+    /></QueryClientProvider>);
+
+    await user.selectOptions(await screen.findByLabelText('Exit Loss source'), 'DIRECT_RECEIPT');
+    await user.selectOptions(await screen.findByLabelText('Exit Loss Branch'), branch);
+    await user.selectOptions(await screen.findByLabelText('Exit Loss Cash / Bank account'), account);
+    await user.type(screen.getByLabelText('Exit Loss amount'), '100.00');
+    await user.type(screen.getByLabelText('Exit Loss reason'), 'Remaining loss settled');
+    await user.click(screen.getByRole('button', { name: 'Record Loss application' }));
+
+    await waitFor(() => expect(mocks.apply).toHaveBeenCalledWith(company, '11111111-1111-4111-8111-111111111111', investor, exit, {
+      loss_result_id: secondLoss, branch_id: branch, account_id: account, source: 'DIRECT_RECEIPT', amount: '100.00',
+      effective_at: expect.any(String), expected_source_version: 'a'.repeat(64), reason: 'Remaining loss settled',
+    }));
+  });
 });

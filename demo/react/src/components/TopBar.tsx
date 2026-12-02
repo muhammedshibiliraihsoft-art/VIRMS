@@ -98,16 +98,16 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         {/* Brand Icon Badge */}
         <div
-          title="VIRMS"
+          title="Mullas Garage"
           className="w-8 h-8 rounded-full bg-[var(--theme-primary)] flex items-center justify-center shadow-xs text-white font-extrabold text-sm tracking-tight shrink-0 transition-colors"
         >
-          V
+          M
         </div>
 
         {/* Company Identity Label */}
         <div className="hidden min-[380px]:flex items-baseline gap-1">
           <span className="font-extrabold text-base tracking-tight text-gray-950 dark:text-white">
-            VIRMS
+            Mullas Garage
           </span>
           <span className="hidden 2xl:inline text-[10px] font-semibold tracking-wider text-gray-400 uppercase">
             Operations

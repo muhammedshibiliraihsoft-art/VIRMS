@@ -466,4 +466,18 @@ describe('InvestorProfitReviewView', () => {
       { expected_source_version: 'a'.repeat(64), reason: 'Investor requested early closure', early_closure: true },
     ));
   });
+
+  it('gives a Company Owner read-only consolidated visibility while hiding write actions', async () => {
+    mocks.useAuth.mockReturnValue({
+      user: { id: ids.user },
+      currentCompany: { id: ids.company, company_wide_roles: ['owner'], branches: [] },
+    });
+    renderView();
+    expect(await screen.findByText(/Read-only view \(Company Owner\)/i)).toBeInTheDocument();
+    expect(await screen.findByText('Nila')).toBeInTheDocument();
+    expect(await screen.findByText('₹1,00,000.00')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Confirm period' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Link Investor login' })).not.toBeInTheDocument();
+    expect(mocks.investorPortalBinding).not.toHaveBeenCalled();
+  });
 });

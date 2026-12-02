@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, ChevronLeft, ChevronRight, Plus, RefreshCw, X } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
@@ -92,6 +92,33 @@ function moneyFromCents(value: bigint): string {
 
 function isPositiveMoney(value: string): boolean {
   try { return moneyCents(value) > 0n; } catch { return false; }
+}
+
+function validatePurchaseFundingInputs(
+  purchaseCostRaw: string,
+  investorFundRaw: string,
+  investorId: string,
+  checkInvestor: boolean,
+): { cost: string; fund: string; investorId: string | null } {
+  const costCents = moneyCents(purchaseCostRaw);
+  if (costCents <= 0n) throw new Error('Purchase cost must be greater than zero.');
+  const cost = moneyFromCents(costCents);
+  if (!checkInvestor) {
+    return { cost, fund: '0.00', investorId: null };
+  }
+  const fundCents = moneyCents(investorFundRaw || '0.00');
+  if (fundCents > costCents) {
+    throw new Error('Investor Fund allocation cannot exceed the Purchase cost.');
+  }
+  const cleanInvestorId = investorId.trim();
+  if ((fundCents > 0n) !== Boolean(cleanInvestorId)) {
+    throw new Error('Select one Investor exactly when Investor Fund is used.');
+  }
+  return {
+    cost,
+    fund: moneyFromCents(fundCents),
+    investorId: fundCents > 0n ? cleanInvestorId : null,
+  };
 }
 
 function PageControls({ page, hasPrevious, hasNext, onChange }: { page: number; hasPrevious: boolean; hasNext: boolean; onChange: (page: number) => void }) {
@@ -404,7 +431,12 @@ function VehicleFinancialPositionCard({ position, canConfirm, isConfirming, conf
   );
 }
 
-export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleId?: string | null; openRegistration?: boolean }> = ({ routeKey, initialVehicleId = null, openRegistration = false }) => {
+export const Phase5WorkspaceView: React.FC<{
+  routeKey: RouteKey;
+  initialVehicleId?: string | null;
+  openRegistration?: boolean;
+  onRegistrationClose?: () => void;
+}> = ({ routeKey, initialVehicleId = null, openRegistration = false, onRegistrationClose }) => {
   const { status, user, currentCompany } = useAuth();
   const queryClient = useQueryClient();
   const moduleQuery = useCompanyModuleStates();
@@ -418,7 +450,7 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedVehicleId, setSelectedVehicleId] = useState<string | null>(initialVehicleId);
   const [investorFilterId, setInvestorFilterId] = useState('');
-  const [formAction, setFormAction] = useState<FormAction | null>(() => openRegistration && routeKey === 'Stock / Investor' ? { kind: 'vehicle' } : null);
+  const [formAction, setFormAction] = useState<FormAction | null>(null);
   const [formValues, setFormValues] = useState<Record<string, string>>({});
   const [expenseInventory, setExpenseInventory] = useState<InventoryAttachmentState>(
     EMPTY_INVENTORY_ATTACHMENT,
@@ -429,6 +461,9 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
   const [removeVehicleImage, setRemoveVehicleImage] = useState(false);
   const [soldEditWarning, setSoldEditWarning] = useState<{ kind: FormKind; targetId?: string } | null>(null);
   const [soldCountdown, setSoldCountdown] = useState(5);
+  const committedVehiclePatchRef = useRef<{ vehicleId: string; registration: string; model: string } | null>(null);
+  const prevRouteKeyRef = useRef<RouteKey>(routeKey);
+  const handledOpenRegRef = useRef(false);
 
   useEffect(() => {
     if (!soldEditWarning) return;
@@ -508,7 +543,7 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
       }
       return investors;
     },
-    enabled: canRead && (isFundRoute || ((isVehicleRoute || isSalesRoute) && investmentOn) || Boolean(formAction && ['vehicle', 'vehicleEdit', 'purchase', 'purchaseCorrection', 'expense', 'fundCredit', 'fundCreditCorrection', 'principalReturn'].includes(formAction.kind))),
+    enabled: canRead && (isFundRoute || (investmentOn && (isVehicleRoute || isSalesRoute || Boolean(formAction && ['vehicle', 'vehicleEdit', 'purchase', 'purchaseCorrection', 'expense', 'fundCredit', 'fundCreditCorrection', 'principalReturn'].includes(formAction.kind))))),
     retry: false,
   });
   const vehicleIsSoldFilter = routeKey === 'Sold Vehicles' ? true : routeKey === 'Stock / Investor' ? false : undefined;
@@ -554,17 +589,17 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
   });
   const selectedListVehicle = vehiclesQuery.data?.results.find((vehicle) => vehicle.id === selectedVehicleId);
   const requestedVehicleQuery = useQuery({
-    queryKey: currentCompany && user && initialVehicleId
-      ? queryKeys.phase5.vehicle(user.id, currentCompany.id, initialVehicleId)
+    queryKey: currentCompany && user && selectedVehicleId
+      ? queryKeys.phase5.vehicle(user.id, currentCompany.id, selectedVehicleId)
       : ['companies', 'unavailable', ...PHASE5_ROOT, 'vehicle-detail'],
-    queryFn: ({ signal }) => currentCompany && initialVehicleId
-      ? phase5Api.vehicle(currentCompany.id, initialVehicleId, signal)
+    queryFn: ({ signal }) => currentCompany && selectedVehicleId
+      ? phase5Api.vehicle(currentCompany.id, selectedVehicleId, signal)
       : Promise.reject(new Error('A Company and Vehicle are required.')),
-    enabled: canRead && isVehicleRoute && Boolean(initialVehicleId && selectedVehicleId === initialVehicleId) && !selectedListVehicle,
+    enabled: canRead && isVehicleRoute && Boolean(selectedVehicleId) && !selectedListVehicle,
     retry: false,
   });
   const selectedVehicle = selectedListVehicle ?? (
-    initialVehicleId && initialVehicleId === selectedVehicleId ? requestedVehicleQuery.data ?? null : null
+    selectedVehicleId ? requestedVehicleQuery.data ?? null : null
   );
   const selectedSaleId = selectedVehicle?.sale_id ?? null;
   const saleDetailQuery = useQuery({
@@ -650,9 +685,16 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
 
   const startForm = (kind: FormKind, targetId?: string) => {
     setMessage(null);
-    setFundAllocationEdited(false);
+    const isPartialSplitPurchase = Boolean(
+      (kind === 'vehicleEdit' || kind === 'purchaseCorrection')
+      && purchase
+      && purchase.investor_id
+      && moneyCents(purchase.investor_fund_amount || '0.00') < moneyCents(purchase.purchase_cost),
+    );
+    setFundAllocationEdited(isPartialSplitPurchase);
     setVehicleImageFile(null);
     setRemoveVehicleImage(false);
+    committedVehiclePatchRef.current = null;
     setFormAction({ kind, targetId });
     mutation.reset();
     const defaults: Record<string, string> = { effective_at: localDateTime(), sold_at: localDateTime(), amount: '', purchase_cost: '', sale_price: '', investor_fund_amount: '', initial_payment_amount: '', initial_receipt_amount: '', initial_receipt_reference: '' };
@@ -717,12 +759,37 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
     startForm(kind, targetId);
   };
   const closeForm = () => {
+    const wasVehicleRegistration = formAction?.kind === 'vehicle';
     setFormAction(null);
     setFormValues({});
     setFundAllocationEdited(false);
+    setVehicleImageFile(null);
+    setRemoveVehicleImage(false);
+    committedVehiclePatchRef.current = null;
     setExpenseInventory(EMPTY_INVENTORY_ATTACHMENT);
     mutation.reset();
+    if (wasVehicleRegistration) {
+      onRegistrationClose?.();
+    }
   };
+
+  useEffect(() => {
+    if (!openRegistration) {
+      handledOpenRegRef.current = false;
+      return;
+    }
+    if (routeKey === 'Stock / Investor' && !handledOpenRegRef.current) {
+      handledOpenRegRef.current = true;
+      startForm('vehicle');
+    }
+  }, [openRegistration, routeKey]);
+
+  useEffect(() => {
+    if (!formAction || !['vehicle', 'fundCredit', 'principalReturn'].includes(formAction.kind)) return;
+    const defaultBranchId = branchId || branches[0]?.id || '';
+    if (!defaultBranchId) return;
+    setFormValues((previous) => previous.branch_id ? previous : { ...previous, branch_id: defaultBranchId });
+  }, [formAction, branchId, branches]);
 
   const refundDestinationBlocked = formAction?.kind === 'expenseRefund' && refundHasExcess && (
     categoriesQuery.isLoading || Boolean(categoriesQuery.error) || incomeCategories.length === 0 ||
@@ -752,15 +819,64 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
       }
       if (action.kind === 'vehicleEdit') {
         if (!selectedVehicle || !action.targetId) throw new Error('Reload the Vehicle before editing.');
-        const regChanged = (values.registration ?? '').trim().toUpperCase() !== selectedVehicle.registration.trim().toUpperCase();
-        const modelChanged = (values.model ?? '').trim() !== selectedVehicle.model.trim();
+        const committed = committedVehiclePatchRef.current?.vehicleId === action.targetId
+          ? committedVehiclePatchRef.current
+          : null;
+        const baselineReg = (committed?.registration ?? selectedVehicle.registration).trim().toUpperCase();
+        const baselineModel = (committed?.model ?? selectedVehicle.model).trim();
+        const nextReg = (values.registration ?? selectedVehicle.registration).trim().toUpperCase();
+        const nextModel = (values.model ?? selectedVehicle.model).trim();
+        if (!nextReg || !nextModel) {
+          throw new Error('Registration number and vehicle model are required.');
+        }
+
+        const prevDate = purchase?.purchased_at
+          ? (() => { const d = new Date(purchase.purchased_at); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); })()
+          : '';
+        let purchasePatchPayload: Record<string, unknown> | null = null;
+        if (purchase) {
+          const checkInvestor = companyAccountant && investmentOn;
+          const validated = validatePurchaseFundingInputs(
+            values.purchase_cost || purchase.purchase_cost,
+            values.investor_fund_amount || '0.00',
+            values.investor_id ?? '',
+            checkInvestor,
+          );
+          const nextSeller = (values.seller_name ?? '').trim();
+          if (!nextSeller) throw new Error('Seller name is required.');
+          const nextPhone = (values.seller_phone ?? '').trim();
+          const purchaseChanged =
+            validated.cost !== purchase.purchase_cost ||
+            nextSeller !== purchase.seller_name ||
+            nextPhone !== (purchase.seller_phone ?? '') ||
+            (checkInvestor && (validated.fund !== (purchase.investor_fund_amount ?? '0.00') || validated.investorId !== (purchase.investor_id ?? null))) ||
+            ((values.purchased_at ?? '') !== '' && values.purchased_at !== prevDate);
+          if (purchaseChanged) {
+            const reason = (values.reason ?? '').trim() || 'Vehicle purchase details updated';
+            purchasePatchPayload = {
+              purchase_cost: validated.cost,
+              ...(checkInvestor ? {
+                investor_id: validated.investorId,
+                investor_fund_amount: validated.fund,
+              } : {}),
+              seller_name: nextSeller,
+              seller_phone: nextPhone,
+              ...(values.purchased_at && values.purchased_at !== prevDate ? { purchased_at: toIso(values.purchased_at) } : {}),
+              reason,
+            };
+          }
+        }
+
+        const regChanged = nextReg !== baselineReg;
+        const modelChanged = nextModel !== baselineModel;
         const imageChanged = Boolean(vehicleImageFile) || removeVehicleImage;
+        let vehiclePatchedNow = false;
         if (regChanged || modelChanged || imageChanged) {
           let patchBody: unknown;
           if (vehicleImageFile) {
             const formData = new FormData();
-            formData.append('registration', (values.registration ?? selectedVehicle.registration).trim().toUpperCase());
-            formData.append('model', (values.model ?? selectedVehicle.model).trim());
+            formData.append('registration', nextReg);
+            formData.append('model', nextModel);
             formData.append('image', vehicleImageFile);
             patchBody = formData;
           } else {
@@ -771,33 +887,28 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
             };
           }
           await phase5Mutation<unknown>(currentCompany.id, user.id, 'vehicle-management', `vehicles/${action.targetId}/`, patchBody, 'PATCH');
+          vehiclePatchedNow = true;
+          committedVehiclePatchRef.current = {
+            vehicleId: action.targetId,
+            registration: nextReg,
+            model: nextModel,
+          };
+          setVehicleImageFile(null);
+          setRemoveVehicleImage(false);
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'phase5'] }),
+            queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'vehicle-management', 'register-summary'] }),
+          ]);
         }
-        if (purchase) {
-          const nextCost = moneyFromCents(moneyCents(values.purchase_cost || purchase.purchase_cost));
-          const nextFund = moneyFromCents(moneyCents(values.investor_fund_amount || '0.00'));
-          const nextInvestorId = moneyCents(nextFund) > 0n ? (values.investor_id || null) : null;
-          const nextSeller = (values.seller_name ?? '').trim();
-          const nextPhone = (values.seller_phone ?? '').trim();
-          const prevDate = purchase.purchased_at ? (() => { const d = new Date(purchase.purchased_at); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); })() : '';
-          const purchaseChanged =
-            nextCost !== purchase.purchase_cost ||
-            nextSeller !== purchase.seller_name ||
-            nextPhone !== (purchase.seller_phone ?? '') ||
-            (companyAccountant && investmentOn && (nextFund !== (purchase.investor_fund_amount ?? '0.00') || nextInvestorId !== (purchase.investor_id ?? null))) ||
-            ((values.purchased_at ?? '') !== '' && values.purchased_at !== prevDate);
-          if (purchaseChanged) {
-            const reason = (values.reason ?? '').trim() || 'Vehicle purchase details updated';
-            await phase5Mutation<unknown>(currentCompany.id, user.id, 'vehicle-management', `purchases/${purchase.id}/corrections/`, {
-              purchase_cost: nextCost,
-              ...(companyAccountant && investmentOn ? {
-                investor_id: nextInvestorId,
-                investor_fund_amount: nextFund,
-              } : {}),
-              seller_name: nextSeller,
-              seller_phone: nextPhone,
-              ...(values.purchased_at && values.purchased_at !== prevDate ? { purchased_at: toIso(values.purchased_at) } : {}),
-              reason,
-            }, 'POST');
+        if (purchase && purchasePatchPayload) {
+          try {
+            await phase5Mutation<unknown>(currentCompany.id, user.id, 'vehicle-management', `purchases/${purchase.id}/corrections/`, purchasePatchPayload, 'POST');
+          } catch (purchaseErr) {
+            if (vehiclePatchedNow) {
+              const detail = purchaseErr instanceof Error ? purchaseErr.message : 'Purchase update failed.';
+              throw new Error(`Vehicle details were saved, but updating the purchase failed: ${detail}`, { cause: purchaseErr });
+            }
+            throw purchaseErr;
           }
         }
         return null;
@@ -887,6 +998,34 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
       setMessage('Vehicle Investor responsibility ended. Financial history remains preserved.');
     },
   });
+
+  useEffect(() => {
+    resultConfirmationMutation.reset();
+    profitLossOffsetMutation.reset();
+    endResponsibilityMutation.reset();
+  }, [selectedVehicleId]);
+
+  useEffect(() => {
+    if (prevRouteKeyRef.current === routeKey) return;
+    prevRouteKeyRef.current = routeKey;
+    setPage(1);
+    setReturnsPage(1);
+    setDetailPage(1);
+    setSelectedVehicleId(initialVehicleId);
+    setFormAction(null);
+    setFormValues({});
+    setFundAllocationEdited(false);
+    setVehicleImageFile(null);
+    setRemoveVehicleImage(false);
+    committedVehiclePatchRef.current = null;
+    setExpenseInventory(EMPTY_INVENTORY_ATTACHMENT);
+    setSoldEditWarning(null);
+    setMessage(null);
+    mutation.reset();
+    resultConfirmationMutation.reset();
+    profitLossOffsetMutation.reset();
+    endResponsibilityMutation.reset();
+  }, [routeKey, initialVehicleId]);
 
   const expenseBranchProducts = useInventoryProducts(
     user?.id ?? '',
@@ -1176,8 +1315,9 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
                         ) {
                           if (nextValue && !fundAllocationEdited && previous.purchase_cost) {
                             updated.investor_fund_amount = previous.purchase_cost;
-                          } else if (!nextValue && !fundAllocationEdited) {
+                          } else if (!nextValue) {
                             updated.investor_fund_amount = '';
+                            setFundAllocationEdited(false);
                           }
                         }
                         return updated;
@@ -1373,7 +1513,7 @@ export const Phase5WorkspaceView: React.FC<{ routeKey: RouteKey; initialVehicleI
           search={search}
           onSearch={(value) => { setSearch(value); setPage(1); setSelectedVehicleId(null); }}
           onBranch={(value) => { setBranchId(value); setPage(1); setDetailPage(1); setSelectedVehicleId(null); }}
-          onSelectVehicle={(vehicle) => { setSelectedVehicleId((current) => current === vehicle.id ? null : vehicle.id); setDetailPage(1); setPage(1); }}
+          onSelectVehicle={(vehicle) => { setSelectedVehicleId((current) => current === vehicle.id ? null : vehicle.id); setDetailPage(1); }}
           onAddVehicle={() => startForm('vehicle')}
           onEditVehicle={(vehicle) => startEditWithSoldGuard('vehicleEdit', vehicle.id)}
           onPurchase={(vehicle) => { setSelectedVehicleId(vehicle.id); startForm('purchase', vehicle.id); }}
@@ -1564,18 +1704,25 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
     case 'purchasePayment': return { module: 'vehicle-management', suffix: `purchases/${action.targetId}/installments/`, body: { account_id: values.account_id, amount, reference: values.reference ?? '', effective_at: toIso(values.effective_at) } };
     case 'purchaseRefund': return { module: 'vehicle-management', suffix: `purchases/${action.targetId}/refunds/`, body: { account_id: values.account_id, amount, effective_at: toIso(values.effective_at) } };
     case 'purchaseCorrection': {
-      const fundUsed = moneyCents(investorFund) > 0n;
+      const checkInvestor = context.companyAccountant && context.investmentOn;
+      const validated = validatePurchaseFundingInputs(
+        values.purchase_cost,
+        investorFund,
+        values.investor_id ?? '',
+        checkInvestor,
+      );
+      if (!(values.seller_name ?? '').trim()) throw new Error('Seller name is required.');
       return {
         module: 'vehicle-management',
         suffix: `purchases/${action.targetId}/corrections/`,
         body: {
-          purchase_cost: values.purchase_cost,
-          ...(context.companyAccountant && context.investmentOn ? {
-            investor_id: fundUsed ? values.investor_id : null,
-            investor_fund_amount: investorFund,
+          purchase_cost: validated.cost,
+          ...(checkInvestor ? {
+            investor_id: validated.investorId,
+            investor_fund_amount: validated.fund,
           } : {}),
-          seller_name: values.seller_name,
-          seller_phone: values.seller_phone ?? '',
+          seller_name: values.seller_name.trim(),
+          seller_phone: (values.seller_phone ?? '').trim(),
           purchased_at: values.purchased_at ? toIso(values.purchased_at) : undefined,
           reason: values.reason,
         },
@@ -1686,7 +1833,7 @@ function InvestorFilter({ investors, value, onChange }: { investors: Phase5Inves
 }
 
 export function ProfitCalendarSettings(props: {
-  companyId: string; userId: string; investorId: string; investorName: string; enabled: boolean;
+  companyId: string; userId: string; investorId: string; investorName: string; enabled: boolean; canWrite?: boolean;
 }) {
   const queryClient = useQueryClient();
   const queryKey = queryKeys.phase5.profitCalendarConfigurations(
@@ -1733,6 +1880,7 @@ export function ProfitCalendarSettings(props: {
       {calendars.isPending && <p role="status" className="mt-2 text-[11px] text-gray-500">Loading saved calendar…</p>}
       {calendars.isError && <p role="alert" className="mt-2 text-[11px] text-red-600">Saved calendar could not be loaded.</p>}
       {calendars.data?.length ? <ol className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-gray-600 dark:text-gray-300">{calendars.data.map((row) => <li key={row.id}>v{row.version} · from {row.effective_start} · {row.duration_months} months</li>)}</ol> : <p className="mt-1 text-[11px] text-gray-500">No custom calendar yet. The Investor view uses the six-month default from the first Fund credit until configured.</p>}
+      {props.canWrite !== false && (
       <form className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_110px_auto] sm:items-end" onSubmit={(event) => { event.preventDefault(); if (!mutation.isPending) mutation.mutate(); }}>
         <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Period start date
           <input type="date" required value={effectiveStart} onChange={(event) => setEffectiveStart(event.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900" />
@@ -1742,11 +1890,34 @@ export function ProfitCalendarSettings(props: {
         </label>
         <button type="submit" disabled={mutation.isPending || calendars.isPending || calendars.isError || !effectiveStart || !/^\d+$/.test(durationMonths)} className="h-9 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black">{mutation.isPending ? 'Saving…' : 'Save calendar'}</button>
       </form>
+      )}
       <p className="mt-2 text-[10px] text-gray-500">Updates begin at the open period boundary. The server rejects dates that would overlap a completed period; each saved version remains in history.</p>
       {mutation.isError && <p role="alert" className="mt-2 text-[11px] text-red-600">{mutation.error instanceof Error ? mutation.error.message : 'Calendar update failed.'}</p>}
       {mutation.isSuccess && <p role="status" className="mt-2 text-[11px] text-emerald-700 dark:text-emerald-300">Calendar version {mutation.data.version} saved.</p>}
     </section>
   );
+}
+
+function nextCycleMonth(): string {
+  const now = new Date();
+  const next = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function currentIsoMonth(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function parseSharePercentage4dp(raw: string): string | null {
+  const match = raw.trim().match(/^(\d{1,3})(?:\.(\d+))?$/);
+  if (!match) return null;
+  const [, whole, frac = ''] = match;
+  if (frac.length > 4) return null;
+  const padded = frac.padEnd(4, '0');
+  const scaled = BigInt(whole) * 10000n + BigInt(padded);
+  if (scaled < 0n || scaled > 1000000n) return null;
+  return `${BigInt(whole)}.${padded}`;
 }
 
 function FundPanel(props: {
@@ -1767,7 +1938,7 @@ function FundPanel(props: {
   const [cfgOpen, setCfgOpen] = useState(false);
   const [cfgInvestorId, setCfgInvestorId] = useState('');
   const [cfgAmount, setCfgAmount] = useState('');
-  const [cfgMonth, setCfgMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [cfgMonth, setCfgMonth] = useState(nextCycleMonth);
   const [cfgCycleDay, setCfgCycleDay] = useState('');
   const [payTarget, setPayTarget] = useState<Phase5InterimDueItem | null>(null);
   const [payBranchId, setPayBranchId] = useState('');
@@ -1859,6 +2030,7 @@ function FundPanel(props: {
   });
 
   const openPayForm = (item: Phase5InterimDueItem) => {
+    payInterimMutation.reset();
     setPayTarget(item);
     setPayBranchId(props.branchId || props.branches[0]?.id || '');
     setPayAccountId(props.accounts[0]?.id || '');
@@ -1869,6 +2041,13 @@ function FundPanel(props: {
         ? nowLocal
         : `${item.period_month}T12:00`,
     );
+  };
+
+  const resetInterimModalMutations = () => {
+    configureInterimMutation.reset();
+    payInterimMutation.reset();
+    scheduleActionMutation.reset();
+    reverseInterimMutation.reset();
   };
 
   const dueCount = props.interimOverview?.due_count ?? 0;
@@ -1935,7 +2114,7 @@ function FundPanel(props: {
               <strong>{dueCount} Monthly Interim payout{dueCount > 1 ? 's' : ''} due</strong> ({formatMoney(props.interimOverview?.due_total ?? '0.00')} pending confirmation)
             </span>
           </div>
-          <button type="button" onClick={() => { setActivePage('interim'); setInterimModal('due'); }} className="h-7 rounded-md bg-[#18181b] px-2.5 text-[11px] font-bold text-white dark:bg-white dark:text-black cursor-pointer">
+          <button type="button" onClick={() => { resetInterimModalMutations(); setPayTarget(null); setScheduleTarget(null); setActivePage('interim'); setInterimModal('due'); }} className="h-7 rounded-md bg-[#18181b] px-2.5 text-[11px] font-bold text-white dark:bg-white dark:text-black cursor-pointer">
             Review &amp; Pay
           </button>
         </div>
@@ -2117,7 +2296,7 @@ function FundPanel(props: {
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <button
               type="button"
-              onClick={() => setInterimModal('due')}
+              onClick={() => { resetInterimModalMutations(); setPayTarget(null); setScheduleTarget(null); setInterimModal('due'); }}
               className={`flex items-center justify-between gap-3 rounded-2xl border p-3.5 text-left transition hover:shadow-sm cursor-pointer ${
                 dueCount > 0
                   ? 'border-amber-300 bg-amber-50/70 hover:bg-amber-50 dark:border-amber-800 dark:bg-amber-950/25'
@@ -2140,7 +2319,7 @@ function FundPanel(props: {
 
             <button
               type="button"
-              onClick={() => { setCfgOpen(false); setInterimModal('plans'); }}
+              onClick={() => { resetInterimModalMutations(); setCfgOpen(false); setInterimModal('plans'); }}
               className="flex items-center justify-between gap-3 rounded-2xl border border-[#e5ddd4] bg-white p-3.5 text-left transition hover:bg-[#faf8f6] hover:shadow-sm dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800/70 cursor-pointer"
             >
               <div>
@@ -2157,7 +2336,7 @@ function FundPanel(props: {
 
             <button
               type="button"
-              onClick={() => setInterimModal('history')}
+              onClick={() => { resetInterimModalMutations(); setReverseTargetId(null); setReverseReason(''); setInterimModal('history'); }}
               className="flex items-center justify-between gap-3 rounded-2xl border border-[#e5ddd4] bg-white p-3.5 text-left transition hover:bg-[#faf8f6] hover:shadow-sm dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800/70 cursor-pointer"
             >
               <div>
@@ -2204,7 +2383,7 @@ function FundPanel(props: {
                     {interimModal === 'plans' && props.companyAccountant && props.canProfileWrite && (
                       <button
                         type="button"
-                        onClick={() => setCfgOpen((open) => !open)}
+                        onClick={() => { configureInterimMutation.reset(); setCfgOpen((open) => !open); }}
                         className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white dark:bg-white dark:text-black cursor-pointer"
                       >
                         <Plus className="h-3.5 w-3.5" /> {cfgOpen ? 'Close Form' : 'Set Monthly Amount'}
@@ -2213,7 +2392,15 @@ function FundPanel(props: {
                     <button
                       type="button"
                       aria-label="Close modal"
-                      onClick={() => { setInterimModal(null); setPayTarget(null); setCfgOpen(false); }}
+                      onClick={() => {
+                        resetInterimModalMutations();
+                        setInterimModal(null);
+                        setPayTarget(null);
+                        setScheduleTarget(null);
+                        setCfgOpen(false);
+                        setReverseTargetId(null);
+                        setReverseReason('');
+                      }}
                       className="flex h-8 w-8 items-center justify-center rounded-full border border-[#e2d8ce] text-gray-600 hover:bg-gray-100 dark:border-zinc-700 dark:text-gray-300 dark:hover:bg-zinc-800 cursor-pointer"
                     >
                       <X className="h-4 w-4" />
@@ -2231,7 +2418,7 @@ function FundPanel(props: {
                         >
                           <div className="sm:col-span-5 flex items-center justify-between text-xs font-bold text-gray-900 dark:text-white">
                             <span>Pay Monthly Interim · {payTarget.investor_name} · {payTarget.period_label} (Due: {formatMoney(payTarget.remaining_amount)})</span>
-                            <button type="button" onClick={() => setPayTarget(null)} className="text-[11px] text-gray-500 hover:text-gray-800 cursor-pointer">Cancel</button>
+                            <button type="button" onClick={() => { payInterimMutation.reset(); setPayTarget(null); }} className="text-[11px] text-gray-500 hover:text-gray-800 cursor-pointer">Cancel</button>
                           </div>
                           <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Branch
                             <select value={payBranchId} onChange={(event) => setPayBranchId(event.target.value)} required className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900">
@@ -2262,7 +2449,7 @@ function FundPanel(props: {
                         >
                           <div className="sm:col-span-4 flex items-center justify-between text-xs font-bold text-gray-900 dark:text-white">
                             <span>Schedule Action · {scheduleTarget.investor_name} · {scheduleTarget.period_label}</span>
-                            <button type="button" onClick={() => setScheduleTarget(null)} className="text-[11px] text-gray-500 hover:text-gray-800 cursor-pointer">Cancel</button>
+                            <button type="button" onClick={() => { scheduleActionMutation.reset(); setScheduleTarget(null); }} className="text-[11px] text-gray-500 hover:text-gray-800 cursor-pointer">Cancel</button>
                           </div>
                           <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Action
                             <select value={scheduleActionType} onChange={(e) => setScheduleActionType(e.target.value as 'SKIP' | 'DELAY' | 'NOTE')} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950">
@@ -2309,7 +2496,7 @@ function FundPanel(props: {
                                   {props.companyAccountant && props.canProfileWrite && (
                                     <button
                                       type="button"
-                                      onClick={() => { setScheduleTarget(item); setScheduleActionType('SKIP'); setScheduleNote(''); setScheduleDeferredDate(''); }}
+                                      onClick={() => { scheduleActionMutation.reset(); setScheduleTarget(item); setScheduleActionType('SKIP'); setScheduleNote(''); setScheduleDeferredDate(''); }}
                                       className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold text-gray-700 dark:border-zinc-700 dark:text-gray-300 cursor-pointer"
                                     >
                                       Skip / Note
@@ -2376,7 +2563,7 @@ function FundPanel(props: {
                                 {props.companyAccountant && props.canProfileWrite && (
                                   <button
                                     type="button"
-                                    onClick={() => { setCfgInvestorId(inv.id); setCfgAmount(cfg?.amount ?? ''); setCfgCycleDay(cfg?.cycle_day ? String(cfg.cycle_day) : ''); setCfgOpen(true); }}
+                                    onClick={() => { configureInterimMutation.reset(); setCfgInvestorId(inv.id); setCfgAmount(cfg?.amount ?? ''); setCfgMonth(cfg ? nextCycleMonth() : currentIsoMonth()); setCfgCycleDay(cfg?.cycle_day ? String(cfg.cycle_day) : ''); setCfgOpen(true); }}
                                     className="shrink-0 rounded-lg border border-[#e2d8ce] px-2.5 py-1 text-[10px] font-bold text-gray-700 hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-300 dark:hover:bg-zinc-800 cursor-pointer"
                                   >
                                     {cfg ? 'Edit' : 'Set Amount'}
@@ -2421,7 +2608,7 @@ function FundPanel(props: {
                                       ) : props.canFundWrite && paymentId ? (
                                         <button
                                           type="button"
-                                          onClick={() => { setReverseTargetId(paymentId); setReverseReason(''); }}
+                                          onClick={() => { reverseInterimMutation.reset(); setReverseTargetId(paymentId); setReverseReason(''); }}
                                           className="rounded border border-red-200 px-2 py-0.5 text-[10px] font-bold text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 cursor-pointer"
                                         >
                                           Reverse
@@ -2449,7 +2636,7 @@ function FundPanel(props: {
                               <button type="submit" disabled={reverseInterimMutation.isPending || reverseReason.trim().length < 3} className="h-8 rounded-lg bg-red-700 px-3 text-xs font-bold text-white disabled:opacity-50 cursor-pointer">
                                 {reverseInterimMutation.isPending ? 'Reversing…' : 'Confirm Reversal'}
                               </button>
-                              <button type="button" onClick={() => setReverseTargetId(null)} className="h-8 rounded-lg border border-gray-300 px-2.5 text-xs font-bold cursor-pointer">Cancel</button>
+                              <button type="button" onClick={() => { reverseInterimMutation.reset(); setReverseTargetId(null); }} className="h-8 rounded-lg border border-gray-300 px-2.5 text-xs font-bold cursor-pointer">Cancel</button>
                               {reverseInterimMutation.isError && <p role="alert" className="w-full text-[11px] text-red-600">{reverseInterimMutation.error instanceof Error ? reverseInterimMutation.error.message : 'Reversal failed.'}</p>}
                             </form>
                           );
@@ -2747,7 +2934,7 @@ function VehiclePanel(props: {
                             </button>
                           )}
                           <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(props.purchase.seller_paid) <= 0n} onClick={() => props.onPurchaseRefund(props.purchase!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Refund</button>
-                          <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || !props.canInvestmentWrite} onClick={() => props.onPurchaseCorrection(props.purchase!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Edit Purchase & Funding</button>
+                          <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (Boolean(props.purchase.investor_id) && !props.canInvestmentWrite)} onClick={() => props.onPurchaseCorrection(props.purchase!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Edit Purchase & Funding</button>
                         </div>
                       </div>
                     </div>
@@ -2768,8 +2955,11 @@ function VehiclePanel(props: {
                       </thead>
                       <tbody className={LOCKED_TABLE_TBODY_CLASS}>
                         {props.expenses.map((expense) => {
+                          const stockReturned = Boolean(expense.stock_returned);
                           const isPaid = moneyCents(expense.payable) <= 0n;
                           const jobCompleted = expense.garage_job_status === 'COMPLETED';
+                          const requiresInvestment = Boolean(expense.investor_id);
+                          const cannotRefund = moneyCents(expense.paid_total) <= 0n || moneyCents(expense.net_paid) <= 0n;
                           return (
                             <tr key={expense.id} className="hover:bg-[var(--theme-primary-subtle)]">
                               <td className="px-3 py-2">
@@ -2778,6 +2968,11 @@ function VehiclePanel(props: {
                                   {expense.garage_job_id && (
                                     <span className="rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-orange-700 dark:border-orange-900 dark:bg-orange-950/40 dark:text-orange-300">
                                       Garage Job{jobCompleted ? ' · Completed' : ''}
+                                    </span>
+                                  )}
+                                  {stockReturned && (
+                                    <span className="rounded-full border border-gray-200 bg-gray-100 px-2 py-0.5 text-[9px] font-extrabold uppercase text-gray-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-300">
+                                      Stock Returned
                                     </span>
                                   )}
                                 </div>
@@ -2793,12 +2988,12 @@ function VehiclePanel(props: {
                               </td>
                               <td className="whitespace-nowrap px-3 py-2">
                                 <span className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold uppercase ${isPaid ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-[#18181b] text-white dark:bg-white dark:text-black'}`}>
-                                  {isPaid ? 'Paid' : 'Unpaid'}
+                                  {stockReturned ? 'Returned' : isPaid ? 'Paid' : 'Unpaid'}
                                 </span>
                               </td>
                               <td className="whitespace-nowrap px-3 py-2 text-right">
                                 <div className="inline-flex flex-wrap justify-end gap-1">
-                                  {!isPaid && (
+                                  {!isPaid && !stockReturned && (
                                     <button
                                       type="button"
                                       disabled={!props.canAccountingWrite || jobCompleted}
@@ -2809,8 +3004,8 @@ function VehiclePanel(props: {
                                       Pay
                                     </button>
                                   )}
-                                  <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || !props.canInvestmentWrite || jobCompleted} title={jobCompleted ? 'Reopen the linked Garage Job before modifying this cost' : undefined} onClick={() => props.onExpenseRefund(expense)} className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Refund</button>
-                                  <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || !props.canInvestmentWrite || jobCompleted} title={jobCompleted ? 'Reopen the linked Garage Job before modifying this cost' : undefined} onClick={() => props.onExpenseCorrection(expense)} className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct</button>
+                                  <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (requiresInvestment && !props.canInvestmentWrite) || jobCompleted || stockReturned || cannotRefund} title={jobCompleted ? 'Reopen the linked Garage Job before modifying this cost' : undefined} onClick={() => props.onExpenseRefund(expense)} className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Refund</button>
+                                  <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (requiresInvestment && !props.canInvestmentWrite) || jobCompleted || stockReturned} title={jobCompleted ? 'Reopen the linked Garage Job before modifying this cost' : undefined} onClick={() => props.onExpenseCorrection(expense)} className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct</button>
                                 </div>
                               </td>
                             </tr>
@@ -3010,12 +3205,12 @@ function ShareAgreementModal({
 
   const createMutation = useMutation({
     mutationFn: () => {
-      const pct = Number(sharePercentage);
-      if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
-        throw new Error('Share percentage must be between 0 and 100.');
+      const formattedPct = parseSharePercentage4dp(sharePercentage);
+      if (!formattedPct) {
+        throw new Error('Share percentage must be between 0 and 100 with up to 4 decimal places.');
       }
       return phase5Api.createProfitShareAgreement(companyId, userId, investor.id, {
-        share_percentage: pct.toFixed(4),
+        share_percentage: formattedPct,
         effective_at: toIso(effectiveAt),
       });
     },
@@ -3090,9 +3285,9 @@ function ShareAgreementModal({
                 type="number"
                 min="0"
                 max="100"
-                step="0.01"
+                step="0.0001"
                 required
-                placeholder="e.g. 50"
+                placeholder="e.g. 50.0000"
                 value={sharePercentage}
                 onChange={(event) => setSharePercentage(event.target.value)}
                 className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"

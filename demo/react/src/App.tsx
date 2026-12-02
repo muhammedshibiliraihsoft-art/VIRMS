@@ -565,6 +565,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
             routeKey={activeRoute === 'Sold Vehicles' ? 'Sold Vehicles' : 'Stock / Investor'}
             initialVehicleId={registerVehicleId}
             openRegistration={openVehicleRegistration}
+            onRegistrationClose={() => setOpenVehicleRegistration(false)}
           />
         </React.Suspense>
       ) : isVehiclesView && investorOnly ? (

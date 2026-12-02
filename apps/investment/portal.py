@@ -22,9 +22,9 @@ from apps.common.domain_mutations import (
 )
 from apps.investment.models import (
     InvestmentIdempotencyRecord, Investor, InvestorAccountBinding,
-    InvestorExitLossAllocation, InvestorExitLossApplication, InvestorExitProfitPayment,
-    InvestorExitRequest, InvestorExitRequestHistory, InvestorExitNoticeExtension,
-    InvestorExitSettlementClosure, InvestorFundCredit,
+    InvestorExitLossAllocation, InvestorExitLossApplication, InvestorExitOverpaymentDisposition,
+    InvestorExitProfitPayment, InvestorExitRequest, InvestorExitRequestHistory,
+    InvestorExitNoticeExtension, InvestorExitSettlementClosure, InvestorFundCredit,
     InvestorFundCreditCorrection, InvestorFundUseAllocation,
     InvestorFundUse, InvestorFundUseAdjustment, InvestorInterimConfiguration,
     InvestorPrincipalReturn, InvestorPrincipalReturnAllocation,
@@ -187,7 +187,9 @@ def self_fund_history(*, actor, company_id):
     ).filter(current_investor_id=investor.pk)
     credit_ids = current_credits.values("id")
 
-    credits = current_credits.annotate(
+    credits = InvestorFundCredit.objects.filter(
+        tenant=company, investor=investor,
+    ).annotate(
         branch_name=F("branch__name"),
         activity_type=Value("FUND_CREDIT", output_field=CharField(max_length=32)),
         vehicle_registration=Value("", output_field=CharField()),
@@ -196,10 +198,13 @@ def self_fund_history(*, actor, company_id):
     returns = InvestorPrincipalReturn.objects.filter(
         tenant=company, investor=investor,
     ).annotate(
+        activity_amount=ExpressionWrapper(
+            -F("amount"), output_field=DecimalField(max_digits=38, decimal_places=2),
+        ),
         branch_name=F("branch__name"),
         activity_type=Value("PRINCIPAL_RETURN", output_field=CharField(max_length=32)),
         vehicle_registration=Value("", output_field=CharField()),
-    ).values("id", "effective_at", "amount", "branch_name", "activity_type", "vehicle_registration")
+    ).values("id", "effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration")
 
     uses = InvestorFundUse.objects.filter(
         tenant=company, investor=investor,
@@ -221,6 +226,9 @@ def self_fund_history(*, actor, company_id):
     adjustments = InvestorFundUseAdjustment.objects.filter(
         tenant=company, credit_id__in=credit_ids,
     ).annotate(
+        activity_amount=ExpressionWrapper(
+            -F("amount_delta"), output_field=DecimalField(max_digits=38, decimal_places=2),
+        ),
         branch_name=F("credit__branch__name"),
         activity_type=Value("COMMITMENT_ADJUSTMENT", output_field=CharField(max_length=32)),
         vehicle_registration=Coalesce(
@@ -229,7 +237,7 @@ def self_fund_history(*, actor, company_id):
             Value("", output_field=CharField()),
         ),
     ).values(
-        "id", "effective_at", "amount_delta", "branch_name", "activity_type", "vehicle_registration",
+        "id", "effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
     )
 
     recoveries = VehicleCapitalRecoveryCreditAllocation.objects.filter(
@@ -362,7 +370,12 @@ def _self_binding(*, actor, company):
 def _investor_portal_snapshot(*, company, binding):
     from apps.investment.finance import exact_money_difference, summarize_investor_profit_periods
     from apps.vehicles.models import Vehicle
-    from apps.vehicles.services import get_vehicle_financial_position, get_vehicle_image_url
+    from apps.vehicles.services import (
+        _is_expense_stock_returned,
+        _purchase_effective_state,
+        get_vehicle_financial_position,
+        get_vehicle_image_url,
+    )
 
     investor = binding.investor
     credit_rows = with_fund_credit_available(with_current_fund_credit_owner(
@@ -386,8 +399,26 @@ def _investor_portal_snapshot(*, company, binding):
     use_adjustments = InvestorFundUseAdjustment.objects.filter(
         tenant=company, credit_id__in=credit_ids,
     )
-    used_total = use_allocations.aggregate(total=Sum("amount"))["total"] or 0
-    use_adjustment_total = use_adjustments.aggregate(total=Sum("amount_delta"))["total"] or 0
+    used_total = use_allocations.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    use_adjustment_total = use_adjustments.aggregate(total=Sum("amount_delta"))["total"] or Decimal("0.00")
+    recovered_total = VehicleCapitalRecoveryCreditAllocation.objects.filter(
+        tenant=company, credit_id__in=credit_ids,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    principal_refund_debit_total = VehiclePrincipalRefundDebit.objects.filter(
+        tenant=company, fund_credit_id__in=credit_ids,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    exit_loss_alloc_total = InvestorExitLossAllocation.objects.filter(
+        tenant=company, credit_id__in=credit_ids,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    with localcontext() as context:
+        context.prec = 80
+        committed_vehicle_total = (
+            Decimal(used_total)
+            + Decimal(use_adjustment_total)
+            - Decimal(recovered_total)
+            + Decimal(principal_refund_debit_total)
+            + Decimal(exit_loss_alloc_total)
+        )
     has_manual_review = InvestorFundCreditCorrection.objects.filter(
         tenant=company,
     ).filter(
@@ -400,29 +431,61 @@ def _investor_portal_snapshot(*, company, binding):
 
     vehicles = []
     latest_results = []
+    has_incomplete_capital_recovery = False
     portal_vehicles = Vehicle.objects.filter(
-        Q(purchase__investor=investor, purchase__investor_fund_amount__gt=0)
-        | Q(direct_expenses__investor=investor, direct_expenses__investor_fund_amount__gt=0),
+        Q(purchase__investor=investor)
+        | Q(purchase__corrections__has_investor_override=True, purchase__corrections__investor=investor)
+        | Q(direct_expenses__investor=investor),
         tenant=company,
-    ).select_related("current_branch", "confirmed_sale").distinct().order_by("created_at", "id")
+    ).select_related("current_branch", "confirmed_sale", "purchase").prefetch_related(
+        "purchase__corrections",
+        "direct_expenses__corrections",
+        "direct_expenses__stock_movements",
+    ).distinct().order_by("created_at", "id")
     seen_vehicle_ids = set()
     for vehicle_obj in portal_vehicles:
         if vehicle_obj.pk in seen_vehicle_ids:
             continue
         seen_vehicle_ids.add(vehicle_obj.pk)
+        purchase_obj = getattr(vehicle_obj, "purchase", None)
+        purchase_state = _purchase_effective_state(purchase_obj) if purchase_obj else None
+        owns_effective_purchase = bool(
+            purchase_state
+            and purchase_state["investor_id"] == investor.pk
+            and Decimal(purchase_state["investor_fund_amount"] or "0") > 0
+        )
+        owns_active_expense = any(
+            row.investor_id == investor.pk
+            and not _is_expense_stock_returned(row)
+            and Decimal(
+                (
+                    max(row.corrections.all(), key=lambda c: (c.version, str(c.pk)), default=None)
+                    or row
+                ).investor_fund_amount or "0"
+            ) > 0
+            for row in vehicle_obj.direct_expenses.all()
+        )
+        if not owns_effective_purchase and not owns_active_expense:
+            continue
         position = get_vehicle_financial_position(
             actor=binding.account, company_id=company.pk,
             vehicle_id=vehicle_obj.pk, authorized_investor_id=investor.pk,
         )
         confirmed = position["confirmed_result"]
-        from apps.vehicles.services import get_vehicle_image_url
+        if (
+            confirmed
+            and confirmed["is_current"]
+            and confirmed["result_kind"] != VehicleResultConfirmation.ResultKind.LOSS
+            and Decimal(position["investor_fund_cost"] or "0") > 0
+            and not (position.get("capital_recovery") or {}).get("is_complete")
+        ):
+            has_incomplete_capital_recovery = True
 
         portal_vehicle = {
             "vehicle_id": str(vehicle_obj.pk),
             "registration": vehicle_obj.registration,
             "model": vehicle_obj.model,
             "branch_name": vehicle_obj.current_branch.name,
-            "image_url": get_vehicle_image_url(vehicle_obj),
             "image_url": get_vehicle_image_url(vehicle_obj),
             # The Investor may see their own Vehicle and confirmed result, but
             # internal cost, Buyer balances, sale price, and protected agreement
@@ -670,7 +733,10 @@ def _investor_portal_snapshot(*, company, binding):
         })
     display_profit_periods.sort(key=lambda row: (row["period_start"], row["period_end"]))
 
-    from apps.investment.period_positions import position_data
+    from apps.investment.period_positions import (
+        compute_exit_overpayment_settled_by_period,
+        position_data,
+    )
 
     recovery_received_by_period = {
         (row["position__reconciliation__period_start"].isoformat(), row["position__reconciliation__period_end"].isoformat()): row["total"]
@@ -678,6 +744,9 @@ def _investor_portal_snapshot(*, company, binding):
             tenant=company, position__reconciliation__investor=investor,
         ).values("position__reconciliation__period_start", "position__reconciliation__period_end").annotate(total=Sum("amount"))
     }
+    exit_overpayment_settled_by_period = compute_exit_overpayment_settled_by_period(
+        tenant_id=company.pk, investor_id=investor.pk,
+    )
     profit_paid_by_period = {}
     future_recovered, future_applied = {}, {}
     with localcontext() as context:
@@ -719,6 +788,7 @@ def _investor_portal_snapshot(*, company, binding):
                 profit_paid=profit_paid_by_period.get(pkey, Decimal("0")),
                 future_recovered=future_recovered.get(pkey, Decimal("0")),
                 future_applied=future_applied.get(pkey, Decimal("0")),
+                exit_overpayment_settled=exit_overpayment_settled_by_period.get(pkey, Decimal("0")),
             )
             period["confirmed_position"] = {
                 "id": pos_raw["id"],
@@ -768,10 +838,22 @@ def _investor_portal_snapshot(*, company, binding):
     else:
         profit_period_status = "CALCULATED_NOT_RECONCILED"
 
+    exit_list = list(exit_requests)
+    active_exit = next((r for r in exit_list if r.status in (InvestorExitRequest.Status.REQUESTED, InvestorExitRequest.Status.CANCELLATION_PENDING)), None)
+    latest_settled = next((r for r in exit_list if r.status == InvestorExitRequest.Status.SETTLED), None)
+    if latest_settled is None:
+        latest_settled_closure = InvestorExitSettlementClosure.objects.filter(
+            tenant=company, exit_request__investor=investor,
+        ).select_related("exit_request").first()
+        if latest_settled_closure is not None:
+            latest_settled = latest_settled_closure.exit_request
+    has_stale_result = any(row.get("status") == "STALE_REVIEW_REQUIRED" for row in latest_results)
+
     # Compute Investor Interim due summary (IST monthly schedule)
     interim_due_items = []
     interim_due_total = Decimal("0.00")
-    if configurations:
+    interim_accrual_blocked = bool(active_exit or latest_settled or has_stale_result)
+    if configurations and not interim_accrual_blocked:
         paid_month_map = {
             row["period_month"]: row["total"] or Decimal("0.00")
             for row in InvestorInterimPayment.objects.filter(
@@ -818,6 +900,8 @@ def _investor_portal_snapshot(*, company, binding):
         interim_due_items.sort(key=lambda item: item["period_month"], reverse=True)
     if not active_interim:
         interim_payout_status = "NOT_CONFIGURED"
+    elif interim_accrual_blocked:
+        interim_payout_status = "NOT_RECONCILED"
     elif not interim_due_items:
         interim_payout_status = "UP_TO_DATE"
     elif any(Decimal(item["paid_amount"]) > 0 for item in interim_due_items):
@@ -825,9 +909,6 @@ def _investor_portal_snapshot(*, company, binding):
     else:
         interim_payout_status = "DUE"
 
-    exit_list = list(exit_requests)
-    active_exit = next((r for r in exit_list if r.status in (InvestorExitRequest.Status.REQUESTED, InvestorExitRequest.Status.CANCELLATION_PENDING)), None)
-    latest_settled = next((r for r in exit_list if r.status == InvestorExitRequest.Status.SETTLED), None)
     exit_focus = active_exit or latest_settled
     exit_settlement_summary = None
     exit_sources_ready = False
@@ -868,7 +949,13 @@ def _investor_portal_snapshot(*, company, binding):
             not unassigned_result_count
             and all(p.get("confirmed_position") and p["confirmed_position"]["is_current"] for p in display_profit_periods)
         )
-        exit_sources_ready = bool(active_exit and not has_vehicle_blocker and positions_ready and residual_loss == 0)
+        exit_sources_ready = bool(
+            active_exit
+            and not has_vehicle_blocker
+            and not has_incomplete_capital_recovery
+            and positions_ready
+            and residual_loss == 0
+        )
         try:
             closure_obj = exit_focus.settlement_closure
         except ObjectDoesNotExist:
@@ -941,7 +1028,7 @@ def _investor_portal_snapshot(*, company, binding):
         "fund_position": {
             "credit_total": None if has_manual_review else format(credit_total, ".2f"),
             "principal_return_total": None if has_manual_review else format(return_total, ".2f"),
-            "committed_vehicle_total": None if has_manual_review else format(used_total, ".2f"),
+            "committed_vehicle_total": None if has_manual_review else format(committed_vehicle_total, ".2f"),
             "use_adjustment_total": None if has_manual_review else format(use_adjustment_total, ".2f"),
             "ledger_available_amount": None if has_manual_review else format(available_ledger, ".2f"),
             "withdrawal_eligible": withdrawal_eligible,
@@ -1056,6 +1143,21 @@ def extend_exit_notice(*, actor, company_id, investor_id, exit_request_id, deadl
     )
 
 
+def _assert_exit_cancellable(*, company, exit_request):
+    has_settlement_records = (
+        InvestorPrincipalReturn.objects.filter(tenant=company, exit_request=exit_request).exists()
+        or InvestorExitLossApplication.objects.filter(tenant=company, exit_request=exit_request).exists()
+        or InvestorExitProfitPayment.objects.filter(tenant=company, exit_request=exit_request).exists()
+        or InvestorExitOverpaymentDisposition.objects.filter(tenant=company, exit_request=exit_request).exists()
+        or InvestorExitSettlementClosure.objects.filter(tenant=company, exit_request=exit_request).exists()
+    )
+    if has_settlement_records:
+        raise DomainConflict(
+            "Exit cancellation is unavailable once Exit settlement records exist.",
+            code="EXIT_SETTLEMENT_ALREADY_STARTED",
+        )
+
+
 def submit_exit_request(*, actor, company_id, key, path):
     body = {"terms_accepted": True, "terms_version": EXIT_TERMS_VERSION}
 
@@ -1064,6 +1166,16 @@ def submit_exit_request(*, actor, company_id, key, path):
         investor = Investor.objects.select_for_update().get(
             tenant=company, pk=binding.investor_id, is_active=True,
         )
+        if InvestorExitRequest.objects.filter(
+            tenant=company, investor=investor,
+            status=InvestorExitRequest.Status.SETTLED,
+        ).exists() or InvestorExitSettlementClosure.objects.filter(
+            tenant=company, exit_request__investor=investor,
+        ).exists():
+            raise DomainConflict(
+                "Exit settlement has already been completed for this Investor.",
+                code="INVESTOR_EXIT_SETTLED",
+            )
         if InvestorExitRequest.objects.filter(
             tenant=company, investor=investor,
             status__in=(InvestorExitRequest.Status.REQUESTED,
@@ -1117,6 +1229,7 @@ def request_exit_cancellation(*, actor, company_id, exit_request_id, reason="", 
         ).first()
         if request is None:
             raise NotFound("Open Exit request not found.")
+        _assert_exit_cancellable(company=company, exit_request=request)
         version = request.history.aggregate(max_version=Max("version"))["max_version"] or 0
         InvestorExitRequest.objects.filter(pk=request.pk, tenant=company).update(
             status=InvestorExitRequest.Status.CANCELLATION_PENDING,
@@ -1165,6 +1278,7 @@ def review_exit_cancellation(
         ).first()
         if request is None:
             raise NotFound("Pending cancellation request not found.")
+        _assert_exit_cancellable(company=company, exit_request=request)
         previous = request.status
         new_status = (
             InvestorExitRequest.Status.CANCELLED if approve

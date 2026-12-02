@@ -45,10 +45,28 @@ function money(value: string | null | undefined, hidden = false) {
   return `${negative ? '-' : ''}₹${grouped}.${fraction}`;
 }
 
-function moneyNum(value: string | null | undefined): number {
-  if (!value) return 0;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : 0;
+function moneyPaise(value: string | null | undefined): bigint {
+  if (!value) return 0n;
+  const match = value.trim().match(/^(-?)(\d+)(?:\.(\d{1,2}))?$/);
+  if (!match) return 0n;
+  const [, sign, whole, frac = ''] = match;
+  const paise = BigInt(whole) * 100n + BigInt(frac.padEnd(2, '0'));
+  return sign === '-' ? -paise : paise;
+}
+
+function paiseToMoneyString(paise: bigint): string {
+  const negative = paise < 0n;
+  const abs = negative ? -paise : paise;
+  return `${negative ? '-' : ''}${abs / 100n}.${String(abs % 100n).padStart(2, '0')}`;
+}
+
+function clampNonNegBigInt(value: bigint): bigint {
+  return value > 0n ? value : 0n;
+}
+
+function percentOfTotal(numerator: bigint, denominator: bigint): number {
+  if (numerator <= 0n || denominator <= 0n) return 0;
+  return Math.min(100, Number((numerator * 100n + denominator / 2n) / denominator));
 }
 
 function formatDate(value: string | null | undefined) {
@@ -137,6 +155,11 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
   const activeRequest = profileQuery.data?.exit_requests.find(
     (request) => request.status === 'REQUESTED' || request.status === 'CANCELLATION_PENDING'
   );
+  const hasSettledExit = Boolean(
+    profileQuery.data?.exit_requests.some((request) => request.status === 'SETTLED')
+    || profileQuery.data?.fund_position.status === 'EXIT_SETTLED'
+    || profileQuery.data?.exit_settlement?.status === 'SETTLED'
+  );
 
   const cancellationMutation = useMutation({
     mutationFn: () => currentCompany && user && activeRequest
@@ -158,49 +181,49 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
     const profile = profileQuery.data;
     if (!profile) {
       return {
-        grossProfit: 0,
-        dealProfitPaid: 0,
-        interimPaid: 0,
-        lossShare: 0,
+        grossProfitText: '0.00',
+        dealProfitPaidText: '0.00',
+        interimPaidText: '0.00',
+        lossSharePaise: 0n,
         utilizationPct: 0,
-        monthlyBars: [] as Array<{ key: string; label: string; total: number }>,
+        monthlyBars: [] as Array<{ key: string; label: string; totalPaise: bigint }>,
       };
     }
-    const grossProfit = profile.profit_periods.reduce((acc, p) => acc + moneyNum(p.gross_investor_profit), 0);
-    const dealProfitPaid = profile.profit_periods.reduce((acc, p) => acc + moneyNum(p.deal_profit_paid), 0);
-    const interimPaid = profile.profit_periods.reduce((acc, p) => acc + moneyNum(p.interim_paid), 0);
-    const lossShare = profile.profit_periods.reduce((acc, p) => acc + moneyNum(p.investor_loss_share), 0);
+    const grossProfitPaise = profile.profit_periods.reduce((acc, p) => acc + moneyPaise(p.gross_investor_profit), 0n);
+    const dealProfitPaidPaise = profile.profit_periods.reduce((acc, p) => acc + moneyPaise(p.deal_profit_paid), 0n);
+    const interimPaidPaise = profile.profit_periods.reduce((acc, p) => acc + moneyPaise(p.interim_paid), 0n);
+    const lossSharePaise = profile.profit_periods.reduce((acc, p) => acc + moneyPaise(p.investor_loss_share), 0n);
 
-    const creditTotal = moneyNum(profile.fund_position.credit_total);
-    const committedTotal = moneyNum(profile.fund_position.committed_vehicle_total);
-    const utilizationPct = creditTotal > 0 ? Math.min(100, Math.round((committedTotal / creditTotal) * 100)) : 0;
+    const creditTotalPaise = moneyPaise(profile.fund_position.credit_total);
+    const committedTotalPaise = moneyPaise(profile.fund_position.committed_vehicle_total);
+    const utilizationPct = percentOfTotal(clampNonNegBigInt(committedTotalPaise), clampNonNegBigInt(creditTotalPaise));
 
     // Group last 6 months from interimHistory + vehicle_results
     const now = new Date();
-    const months: Array<{ key: string; label: string; total: number }> = [];
+    const months: Array<{ key: string; label: string; totalPaise: bigint }> = [];
     for (let i = 5; i >= 0; i -= 1) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       const label = d.toLocaleDateString('en-US', { month: 'short' }).toUpperCase();
-      months.push({ key, label, total: 0 });
+      months.push({ key, label, totalPaise: 0n });
     }
     for (const p of interimHistory) {
       if (p.is_reversed) continue;
       const monthKey = (p.period_month || p.effective_at || '').slice(0, 7);
       const target = months.find((m) => m.key === monthKey);
-      if (target) target.total += moneyNum(p.amount);
+      if (target) target.totalPaise += moneyPaise(p.amount);
     }
     for (const r of profile.vehicle_results) {
       const monthKey = (r.effective_sale_date || r.confirmed_at || '').slice(0, 7);
       const target = months.find((m) => m.key === monthKey);
-      if (target) target.total += moneyNum(r.deal_profit_paid);
+      if (target) target.totalPaise += moneyPaise(r.deal_profit_paid);
     }
 
     return {
-      grossProfit,
-      dealProfitPaid,
-      interimPaid,
-      lossShare,
+      grossProfitText: paiseToMoneyString(grossProfitPaise),
+      dealProfitPaidText: paiseToMoneyString(dealProfitPaidPaise),
+      interimPaidText: paiseToMoneyString(interimPaidPaise),
+      lossSharePaise,
       utilizationPct,
       monthlyBars: months,
     };
@@ -237,12 +260,15 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
     if (onNavigateRoute) onNavigateRoute(targetRoute);
   };
 
-  const maxBar = Math.max(1, ...aggregates.monthlyBars.map((b) => b.total));
+  const maxBarPaise = aggregates.monthlyBars.reduce((mx, b) => (b.totalPaise > mx ? b.totalPaise : mx), 1n);
   const soldCount = profile.vehicles.filter((v) => v.sale_status !== 'NOT_SOLD').length;
   const inStockCount = profile.vehicles.length - soldCount;
-  const totalCapital = Math.max(1, moneyNum(fund.committed_vehicle_total) + moneyNum(fund.principal_return_total) + aggregates.lossShare + moneyNum(fund.use_adjustment_total));
-  const committedPct = Math.round((moneyNum(fund.committed_vehicle_total) / totalCapital) * 100);
-  const returnedPct = Math.round((moneyNum(fund.principal_return_total) / totalCapital) * 100);
+  const committedNonNegPaise = clampNonNegBigInt(moneyPaise(fund.committed_vehicle_total));
+  const returnedNonNegPaise = clampNonNegBigInt(moneyPaise(fund.principal_return_total));
+  const lossShareNonNegPaise = clampNonNegBigInt(aggregates.lossSharePaise);
+  const totalCapitalPaise = clampNonNegBigInt(committedNonNegPaise + returnedNonNegPaise + lossShareNonNegPaise);
+  const committedPct = percentOfTotal(committedNonNegPaise, totalCapitalPaise);
+  const returnedPct = percentOfTotal(returnedNonNegPaise, totalCapitalPaise);
 
   return (
     <main className="mx-auto flex w-full max-w-6xl flex-col gap-2 sm:gap-2.5 pb-20 lg:pb-6" aria-label="Investor portal">
@@ -342,7 +368,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 </div>
                 <div className="my-1.5 sm:my-2.5">
                   <p className="text-lg sm:text-2xl font-extrabold tabular-nums text-gray-950 dark:text-white">
-                    {money(aggregates.grossProfit.toFixed(2))}
+                    {money(aggregates.grossProfitText)}
                   </p>
                   <span className="mt-0.5 inline-block rounded-full bg-emerald-100 px-2 py-0.5 text-[9px] font-bold text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300">
                     {profile.profit_periods.length} Periods
@@ -351,11 +377,11 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 <div className="grid grid-cols-2 gap-1.5 border-t border-gray-200/70 pt-2 text-[10px] dark:border-zinc-800/70">
                   <div className="min-w-0">
                     <div className="truncate text-[9px] text-gray-500">{t('inv.dealProfitPaid')}</div>
-                    <div className="font-bold tabular-nums text-gray-900 dark:text-white">{money(aggregates.dealProfitPaid.toFixed(2))}</div>
+                    <div className="font-bold tabular-nums text-gray-900 dark:text-white">{money(aggregates.dealProfitPaidText)}</div>
                   </div>
                   <div className="min-w-0">
                     <div className="truncate text-[9px] text-gray-500">{t('inv.interimPaid')}</div>
-                    <div className="font-bold tabular-nums text-gray-900 dark:text-white">{money(aggregates.interimPaid.toFixed(2))}</div>
+                    <div className="font-bold tabular-nums text-gray-900 dark:text-white">{money(aggregates.interimPaidText)}</div>
                   </div>
                 </div>
               </section>
@@ -462,7 +488,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 </div>
                 <div className="mt-1.5 flex items-center justify-between text-[10px] text-zinc-400">
                   <span>{profile.interim.payout_status.replaceAll('_', ' ')}</span>
-                  {profile.interim.due_total && Number(profile.interim.due_total) > 0 && (
+                  {profile.interim.due_total && moneyPaise(profile.interim.due_total) > 0n && (
                     <span className="font-bold text-lime-400">Due {money(profile.interim.due_total)}</span>
                   )}
                 </div>
@@ -479,13 +505,13 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
               </div>
               <div className="flex h-40 items-end justify-between gap-2 pt-4">
                 {aggregates.monthlyBars.map((bar) => {
-                  const pct = Math.max(10, Math.round((bar.total / maxBar) * 100));
-                  const hasValue = bar.total > 0;
+                  const pct = Math.max(10, percentOfTotal(bar.totalPaise, maxBarPaise));
+                  const hasValue = bar.totalPaise > 0n;
                   return (
                     <div key={bar.key} className="flex flex-1 flex-col items-center gap-1.5 h-full justify-end">
                       <div className="w-full max-w-[38px] flex-1 flex items-end">
                         <div
-                          title={`${bar.label}: ${money(bar.total.toFixed(2))}`}
+                          title={`${bar.label}: ${money(paiseToMoneyString(bar.totalPaise))}`}
                           className={`w-full rounded-t-xl transition-all ${
                             hasValue
                               ? 'bg-blue-600 shadow-xs'
@@ -709,7 +735,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
               <p className="mt-1 text-[10px] text-gray-500">{profile.interim.status === 'CONFIGURED' ? `Effective ${formatDate(profile.interim.effective_date)}` : 'No current configuration'}</p>
               <p className="mt-1 text-[10px] text-gray-500">
                 Payout: {profile.interim.payout_status.toLowerCase().replaceAll('_', ' ')}
-                {profile.interim.due_total && Number(profile.interim.due_total) > 0 ? ` · Due ${money(profile.interim.due_total)}` : ''}
+                {profile.interim.due_total && moneyPaise(profile.interim.due_total) > 0n ? ` · Due ${money(profile.interim.due_total)}` : ''}
               </p>
               {profile.interim.due_items && profile.interim.due_items.length > 0 && (
                 <ul className="mt-2 space-y-1 border-t border-gray-200 pt-1.5 text-[10px] dark:border-zinc-800">
@@ -795,7 +821,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                   {profile.exit_settlement.overpayment_dispositions.map((disp) => (
                     <li key={disp.id}>
                       Restatement overpayment ({disp.disposition.replaceAll('_', ' ').toLowerCase()}): {money(disp.original_amount)} · Repaid {money(disp.repaid_total)} · Remaining open {money(disp.remaining_balance)}
-                      {Number(disp.excess_amount) > 0 ? ` · Excess ${money(disp.excess_amount)} (refunded ${money(disp.refunded_total)}, due back ${money(disp.due_back_remaining)})` : ''}
+                      {moneyPaise(disp.excess_amount) > 0n ? ` · Excess ${money(disp.excess_amount)} (refunded ${money(disp.refunded_total)}, due back ${money(disp.due_back_remaining)})` : ''}
                     </li>
                   ))}
                 </ul>
@@ -832,7 +858,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
               ))}
             </ul>
           )}
-          {!activeRequest && (
+          {!activeRequest && !hasSettledExit && (
             <div className="mt-3 rounded-xl bg-gray-50 p-3 dark:bg-zinc-950">
               <label className="flex items-start gap-2 text-xs">
                 <input type="checkbox" checked={termsAccepted} onChange={(event) => setTermsAccepted(event.target.checked)} className="mt-0.5 h-4 w-4 rounded border-gray-300" />
@@ -842,6 +868,11 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 <ShieldCheck className="h-3.5 w-3.5" />{exitMutation.isPending ? 'Submitting…' : 'Submit Exit request'}
               </button>
             </div>
+          )}
+          {hasSettledExit && !activeRequest && (
+            <p className="mt-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[11px] text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-100">
+              Exit settlement is complete; new Exit requests cannot be submitted.
+            </p>
           )}
           {activeRequest?.status === 'REQUESTED' && (
             <div className="mt-3 flex flex-col gap-2 rounded-xl bg-gray-50 p-3 dark:bg-zinc-950 sm:flex-row sm:items-end">

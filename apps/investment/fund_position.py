@@ -183,9 +183,11 @@ def investor_fund_position(*, company, investor):
     unclassified_refund_sales = set(VehicleSaleRefund.objects.filter(
         tenant=company, sale_id__in=sale_ids, principal_classification__isnull=True,
     ).values_list("sale_id", flat=True))
+    from apps.vehicles.services import _purchase_effective_state
+
     purchases = {row.vehicle_id: row for row in VehiclePurchase.objects.filter(
         tenant=company, vehicle_id__in=vehicle_ids,
-    ).prefetch_related("corrections")}
+    ).prefetch_related("corrections", "corrections__investor")}
     expenses = list(VehicleExpense.objects.filter(
         tenant=company, vehicle_id__in=vehicle_ids,
     ).prefetch_related("corrections"))
@@ -216,7 +218,10 @@ def investor_fund_position(*, company, investor):
         for sale_id, group in grouped.items():
             sale = group["sale"]
             purchase = purchases.get(sale.vehicle_id)
-            if purchase is None or purchase.investor_id != investor.pk:
+            effective_purchase_investor_id = (
+                _purchase_effective_state(purchase)["investor_id"] if purchase else None
+            )
+            if purchase is None or effective_purchase_investor_id != investor.pk:
                 raise FundPositionReviewRequired("Vehicle funding ownership requires review.")
             first_recovery = group["rows"][0].created_at
             purchase_corrections = list(purchase.corrections.all())

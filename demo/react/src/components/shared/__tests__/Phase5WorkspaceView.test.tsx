@@ -40,6 +40,10 @@ const mocks = vi.hoisted(() => ({
     recordInvestorVehicleProfitPayment: vi.fn(),
     investorProfitLossOffsetOptions: vi.fn(),
     recordInvestorProfitLossOffset: vi.fn(),
+    interimOverview: vi.fn(),
+    configureInterim: vi.fn(),
+    profitShareAgreements: vi.fn(),
+    createProfitShareAgreement: vi.fn(),
   },
   phase5Mutation: vi.fn(),
   accountingAccounts: vi.fn(),
@@ -492,32 +496,61 @@ describe('Phase 5 Vehicle API workspace', () => {
     expect(screen.getByText(/Recorded/)).toBeInTheDocument();
   });
 
-  it('allows a no-prior-payment refund after explicitly classifying its excess as new Income', async () => {
+  it('disables Refund on unpaid expenses and classifies excess refund over paid amount as new Income', async () => {
     const user = userEvent.setup();
-    const expenseId = '55555555-5555-4555-8555-555555555555';
+    const unpaidExpenseId = '44444444-4444-4444-8444-444444444445';
+    const paidExpenseId = '55555555-5555-4555-8555-555555555555';
     const incomeCategoryId = '77777777-7777-4777-8777-777777777777';
     mocks.phase5Api.expenses.mockResolvedValue({
-      count: 1,
+      count: 2,
       next: null,
       previous: null,
-      results: [{
-        id: expenseId,
-        vehicle_id: ids.vehicle,
-        company_id: ids.company,
-        branch_id: ids.branch,
-        amount: '5000.00',
-        description: 'Brake repair',
-        investor_id: null,
-        investor_fund_amount: '0.00',
-        running_capital_amount: '5000.00',
-        paid_total: '0.00',
-        applied_refund_total: '0.00',
-        net_paid: '0.00',
-        payable: '5000.00',
-        effective_at: '2026-11-01T00:00:00Z',
-        payments: [],
-        refunds: [],
-      }],
+      results: [
+        {
+          id: unpaidExpenseId,
+          vehicle_id: ids.vehicle,
+          company_id: ids.company,
+          branch_id: ids.branch,
+          amount: '5000.00',
+          description: 'Unpaid inspection',
+          investor_id: null,
+          investor_fund_amount: '0.00',
+          running_capital_amount: '5000.00',
+          paid_total: '0.00',
+          applied_refund_total: '0.00',
+          net_paid: '0.00',
+          payable: '5000.00',
+          effective_at: '2026-11-01T00:00:00Z',
+          payments: [],
+          refunds: [],
+        },
+        {
+          id: paidExpenseId,
+          vehicle_id: ids.vehicle,
+          company_id: ids.company,
+          branch_id: ids.branch,
+          amount: '5000.00',
+          description: 'Brake repair',
+          investor_id: null,
+          investor_fund_amount: '0.00',
+          running_capital_amount: '5000.00',
+          paid_total: '200.00',
+          applied_refund_total: '0.00',
+          net_paid: '200.00',
+          payable: '4800.00',
+          effective_at: '2026-11-01T00:00:00Z',
+          payments: [{
+            id: '44444444-4444-4444-8444-444444444446',
+            expense_id: paidExpenseId,
+            amount: '200.00',
+            account_id: '88888888-8888-4888-8888-888888888888',
+            account_label: 'Main Bank',
+            effective_at: '2026-11-01T00:00:00Z',
+            reference: 'PAY-200',
+          }],
+          refunds: [],
+        },
+      ],
     });
     mocks.accountingAccounts.mockResolvedValue([{
       id: '88888888-8888-4888-8888-888888888888',
@@ -535,7 +568,10 @@ describe('Phase 5 Vehicle API workspace', () => {
     renderView();
 
     await user.click(await screen.findByRole('button', { name: 'Open' }));
-    await user.click(await screen.findByRole('button', { name: 'Refund' }));
+    const refundButtons = await screen.findAllByRole('button', { name: 'Refund' });
+    expect(refundButtons[0]).toBeDisabled();
+    expect(refundButtons[1]).toBeEnabled();
+    await user.click(refundButtons[1]);
     await user.selectOptions(await screen.findByLabelText(/Cash \/ Bank account/), '88888888-8888-4888-8888-888888888888');
     await user.type(screen.getByLabelText(/Actual refund received/), '500');
     await user.selectOptions(await screen.findByLabelText(/New Company Income category/), incomeCategoryId);
@@ -544,7 +580,7 @@ describe('Phase 5 Vehicle API workspace', () => {
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalled());
-    expect(mocks.phase5Mutation.mock.calls[0]?.[3]).toBe(`expenses/${expenseId}/refunds/`);
+    expect(mocks.phase5Mutation.mock.calls[0]?.[3]).toBe(`expenses/${paidExpenseId}/refunds/`);
     expect(mocks.phase5Mutation.mock.calls[0]?.[4]).toMatchObject({
       amount: '500',
       excess_income_category_id: incomeCategoryId,
@@ -843,5 +879,297 @@ describe('Phase 5 Vehicle API workspace', () => {
     await waitFor(() => expect(mocks.phase5Api.endVehicleInvestorResponsibility).toHaveBeenCalledWith(
       ids.company, ids.user, ids.vehicle, 'All settled',
     ));
+  });
+
+  it('tracks partial vehicleEdit commit so retry sends purchase correction only without repeating PATCH', async () => {
+    const user = userEvent.setup();
+    const purchaseId = '55555555-5555-4555-8555-555555555555';
+    mocks.phase5Api.purchases.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{
+        id: purchaseId,
+        vehicle_id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        purchase_cost: '10000.00',
+        seller_name: 'Metro Motors',
+        seller_phone: '9847000001',
+        investor_id: null,
+        investor_fund_amount: '0.00',
+        running_capital_amount: '10000.00',
+        seller_paid: '0.00',
+        seller_payable: '10000.00',
+        purchased_at: '2026-11-01T00:00:00Z',
+        payments: [],
+        refunds: [],
+      }],
+    });
+    mocks.phase5Mutation
+      .mockResolvedValueOnce({ id: ids.vehicle })
+      .mockRejectedValueOnce(new Error('Purchase correction server error'))
+      .mockResolvedValueOnce({ id: purchaseId });
+
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit Vehicle' }));
+
+    const modelInput = screen.getByLabelText('Model / description *');
+    await user.clear(modelInput);
+    await user.type(modelInput, 'Updated Hatchback');
+    const costInput = screen.getByLabelText('Purchase cost *');
+    await user.clear(costInput);
+    await user.type(costInput, '12000');
+    await user.type(screen.getByLabelText('Reason (required for cost/funding changes)'), 'Model + purchase cost update');
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/Vehicle details were saved, but updating the purchase failed/)).toBeInTheDocument();
+    expect(mocks.phase5Mutation).toHaveBeenCalledTimes(2);
+    expect(mocks.phase5Mutation.mock.calls[0]?.[3]).toBe(`vehicles/${ids.vehicle}/`);
+    expect(mocks.phase5Mutation.mock.calls[0]?.[5]).toBe('PATCH');
+    expect(mocks.phase5Mutation.mock.calls[1]?.[3]).toBe(`purchases/${purchaseId}/corrections/`);
+
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledTimes(3));
+    expect(mocks.phase5Mutation.mock.calls[2]?.[3]).toBe(`purchases/${purchaseId}/corrections/`);
+    expect(mocks.phase5Mutation.mock.calls[2]?.[5]).toBe('POST');
+  });
+
+  it('validates partial-split funding before Step 1 PATCH and zeroes investor_fund_amount when investor is cleared', async () => {
+    const user = userEvent.setup();
+    const purchaseId = '55555555-5555-4555-8555-555555555555';
+    mocks.phase5Api.investors.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{ id: ids.investor, company_id: ids.company, name: 'Nila', is_active: true }],
+    });
+    mocks.phase5Api.purchases.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{
+        id: purchaseId,
+        vehicle_id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        purchase_cost: '10000.00',
+        seller_name: 'Split Seller',
+        seller_phone: '9847000002',
+        investor_id: ids.investor,
+        investor_fund_amount: '6000.00',
+        running_capital_amount: '4000.00',
+        seller_paid: '0.00',
+        seller_payable: '10000.00',
+        purchased_at: '2026-11-01T00:00:00Z',
+        payments: [],
+        refunds: [],
+      }],
+    });
+
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit Vehicle' }));
+
+    const regInput = screen.getByLabelText('Registration *');
+    await user.clear(regInput);
+    await user.type(regInput, 'KL 11 P 9999');
+    const costInput = screen.getByLabelText('Purchase cost *');
+    await user.clear(costInput);
+    await user.type(costInput, '5000');
+    await user.type(screen.getByLabelText('Reason (required for cost/funding changes)'), 'Invalid over-allocation');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByText(/Investor Fund allocation cannot exceed the Purchase cost/)).toBeInTheDocument();
+    expect(mocks.phase5Mutation).not.toHaveBeenCalled();
+
+    const investorSelect = screen.getByLabelText(/^Investor(\s*\*)?$/);
+    await user.selectOptions(investorSelect, '');
+    expect((screen.getByLabelText('Investor Fund allocation') as HTMLInputElement).value).toBe('');
+  });
+
+  it('preserves selectedVehicle on page 2 and resets pagination/selection/modal state on route switch', async () => {
+    const user = userEvent.setup();
+    const secondVehicle = {
+      id: '77777777-7777-4777-8777-777777777777',
+      company_id: ids.company,
+      branch_id: ids.branch,
+      branch_name: 'Central',
+      registration: 'KL 11 P 2020',
+      model: 'Sedan Page 2',
+      is_active: true,
+      is_sold: false,
+      sale_id: null,
+    };
+    mocks.phase5Api.vehicles.mockImplementation(async (_c, opts?: { page?: number }) => (
+      opts?.page === 2
+        ? { count: 25, next: null, previous: 'page=1', results: [secondVehicle] }
+        : { count: 25, next: 'page=2', previous: null, results: baseVehicles.results }
+    ));
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const onRegistrationClose = vi.fn();
+    const { rerender } = render(
+      <QueryClientProvider client={queryClient}>
+        <Phase5WorkspaceView routeKey="Stock / Investor" openRegistration onRegistrationClose={onRegistrationClose} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByRole('dialog', { name: 'Register stock vehicle' })).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(onRegistrationClose).toHaveBeenCalledTimes(1);
+
+    await user.click(await screen.findByRole('button', { name: 'Next' }));
+    expect(await screen.findByText('KL 11 P 2020')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Open' }));
+
+    expect(mocks.phase5Api.vehicles).toHaveBeenLastCalledWith(
+      ids.company,
+      expect.objectContaining({ page: 2 }),
+      expect.any(AbortSignal),
+    );
+    expect(await screen.findByText('Sedan Page 2')).toBeInTheDocument();
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <Phase5WorkspaceView routeKey="Running Capital" />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => expect(mocks.phase5Api.vehicles).toHaveBeenLastCalledWith(
+      ids.company,
+      expect.objectContaining({ page: 1 }),
+      expect.any(AbortSignal),
+    ));
+  });
+
+  it('allows Company-only Purchase and Expense corrections/refunds when Investment module is OFF and resets confirmation error on vehicle switch', async () => {
+    const user = userEvent.setup();
+    const vehicleTwo = {
+      id: '77777777-7777-4777-8777-777777777778',
+      company_id: ids.company,
+      branch_id: ids.branch,
+      branch_name: 'Central',
+      registration: 'KL 11 P 5051',
+      model: 'Sedan Two',
+      is_active: true,
+      is_sold: false,
+      sale_id: null,
+    };
+    mocks.useCompanyModuleStates.mockReturnValue({
+      data: { modules: [
+        { code: 'vehicle_management', state: 'enabled' },
+        { code: 'investment', state: 'disabled' },
+        { code: 'accounting', state: 'enabled' },
+      ] },
+      isLoading: false,
+    });
+    mocks.phase5Api.vehicles.mockResolvedValue({
+      count: 2, next: null, previous: null,
+      results: [baseVehicles.results[0], vehicleTwo],
+    });
+    mocks.phase5Api.purchases.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{
+        id: '55555555-5555-4555-8555-555555555555',
+        vehicle_id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        purchase_cost: '9000.00',
+        seller_name: 'Co Seller',
+        seller_phone: '',
+        investor_id: null,
+        investor_fund_amount: '0.00',
+        running_capital_amount: '9000.00',
+        seller_paid: '0.00',
+        seller_payable: '9000.00',
+        purchased_at: '2026-11-01T00:00:00Z',
+        payments: [],
+        refunds: [],
+      }],
+    });
+    mocks.phase5Api.expenses.mockResolvedValue({
+      count: 1, next: null, previous: null, running_capital_total: '1000.00',
+      results: [{
+        id: '66666666-6666-4666-8666-666666666666',
+        vehicle_id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        amount: '1000.00',
+        description: 'Tyre alignment',
+        investor_id: null,
+        investor_fund_amount: '0.00',
+        running_capital_amount: '1000.00',
+        paid_total: '1000.00',
+        applied_refund_total: '0.00',
+        net_paid: '1000.00',
+        payable: '0.00',
+        effective_at: '2026-11-01T00:00:00Z',
+        payments: [],
+        refunds: [],
+      }],
+    });
+    const basePos = await mocks.phase5Api.vehicleFinancialPosition();
+    mocks.phase5Api.vehicleFinancialPosition.mockImplementation(async (_c, _u, vId) => ({
+      ...basePos,
+      vehicle_id: vId,
+      status: 'READY_FOR_REVIEW',
+    }));
+    mocks.phase5Api.confirmVehicleResult.mockRejectedValueOnce(new Error('Confirm failed for vehicle 1'));
+
+    renderView();
+    const openButtons = await screen.findAllByRole('button', { name: 'Open' });
+    await user.click(openButtons[0]);
+
+    expect(await screen.findByRole('button', { name: 'Edit Purchase & Funding' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Correct' })).toBeEnabled();
+    const refundButtons = screen.getAllByRole('button', { name: 'Refund' });
+    expect(refundButtons[1]).toBeEnabled();
+
+    await user.click(screen.getByRole('button', { name: 'Confirm result' }));
+    expect(await screen.findByText(/Confirm failed for vehicle 1/)).toBeInTheDocument();
+
+    await user.click(openButtons[1]);
+    await waitFor(() => expect(screen.queryByText(/Confirm failed for vehicle 1/)).not.toBeInTheDocument());
+  });
+
+  it('defaults Interim Edit effective month to next cycle and submits 4dp Share Agreement strings (Bugs #13 & #19)', async () => {
+    const user = userEvent.setup();
+    mocks.phase5Api.investors.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{
+        id: ids.investor, company_id: ids.company, name: 'Nila', is_active: true,
+        credit_total: '10000.00', available_amount: '10000.00',
+      }],
+    });
+    mocks.phase5Api.interimOverview.mockResolvedValue({
+      company_id: ids.company, current_month: '2026-11', due_count: 0, due_total: '0.00',
+      due_items: [], skipped_items: [], schedule_actions: [], payments: [],
+      configurations: [{
+        id: ids.account, investor_id: ids.investor, investor_name: 'Nila',
+        amount: '1000.00', effective_date: '2026-10-01', cycle_day: 1,
+      }],
+    });
+    mocks.phase5Api.profitShareAgreements.mockResolvedValue([]);
+    mocks.phase5Api.createProfitShareAgreement.mockResolvedValue({
+      id: ids.result, share_percentage: '55.1234', effective_at: '2026-11-19T10:00:00Z',
+    });
+
+    renderView('Investor Fund');
+    const agreementBtn = await screen.findByRole('button', { name: 'Share Agreement' });
+    await user.click(agreementBtn);
+    const pctInput = await screen.findByLabelText('Investor Share (%) *');
+    expect(pctInput).toHaveAttribute('step', '0.0001');
+    await user.type(pctInput, '55.1234');
+    await user.click(screen.getByRole('button', { name: 'Save Agreement' }));
+    await waitFor(() => expect(mocks.phase5Api.createProfitShareAgreement).toHaveBeenCalledWith(
+      ids.company, ids.user, ids.investor,
+      { share_percentage: '55.1234', effective_at: expect.any(String) },
+    ));
+    await user.click(screen.getByRole('button', { name: 'Close Share Agreement modal' }));
+
+    await user.click(screen.getByRole('tab', { name: /Monthly Interim/i }));
+    await user.click(await screen.findByRole('button', { name: /Investor Monthly Plans/i }));
+    const editBtn = await screen.findByRole('button', { name: 'Edit' });
+    await user.click(editBtn);
+    const now = new Date();
+    const expectedNext = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+    const expectedYm = `${expectedNext.getFullYear()}-${String(expectedNext.getMonth() + 1).padStart(2, '0')}`;
+    const monthInputs = document.querySelectorAll('input[type="month"]');
+    expect(monthInputs[monthInputs.length - 1]).toHaveValue(expectedYm);
   });
 });

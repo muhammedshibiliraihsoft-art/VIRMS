@@ -582,6 +582,8 @@ export interface Phase5Expense {
   company_id: string;
   branch_id: string;
   amount: string;
+  original_amount?: string;
+  stock_returned?: boolean;
   description: string;
   inventory_product_id?: string | null;
   inventory_product_name?: string | null;

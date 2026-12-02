@@ -7,6 +7,7 @@ interface RecentActivityTableProps {
   onSelectActivity?: (item: ActivityItem) => void;
   isLoading?: boolean;
   hasError?: boolean;
+  embedded?: boolean;
 }
 
 export const RecentActivityTable: React.FC<RecentActivityTableProps> = ({
@@ -14,6 +15,7 @@ export const RecentActivityTable: React.FC<RecentActivityTableProps> = ({
   onSelectActivity,
   isLoading = false,
   hasError = false,
+  embedded = false,
 }) => {
   const [query, setQuery] = useState('');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -71,13 +73,21 @@ export const RecentActivityTable: React.FC<RecentActivityTableProps> = ({
   };
 
   return (
-    <div className="dashboard-card-solid rounded-[22px] p-4 sm:p-5 h-full flex flex-col justify-between">
+    <div
+      className={
+        embedded
+          ? 'px-5 py-3.5 flex flex-col justify-between'
+          : 'dashboard-card-solid rounded-[22px] p-4 sm:p-5 h-full flex flex-col justify-between'
+      }
+    >
       <div>
         {/* Table Header Controls */}
-        <div className="flex items-center justify-between gap-3 mb-3">
-          <h3 className="text-sm sm:text-base font-bold text-gray-950 dark:text-white">
-            Recent Activities
-          </h3>
+        <div className={`flex items-center gap-3 mb-3 ${embedded ? 'justify-end' : 'justify-between'}`}>
+          {!embedded && (
+            <h3 className="text-sm sm:text-base font-bold text-gray-950 dark:text-white">
+              Recent Activities
+            </h3>
+          )}
 
           <div className="flex items-center gap-1.5">
             {/* Search Input Pill */}

@@ -6,19 +6,59 @@ from rest_framework import serializers
 ALLOWED_VEHICLE_IMAGE_EXTENSIONS = {".webp", ".jpg", ".jpeg", ".png"}
 ALLOWED_VEHICLE_IMAGE_CONTENT_TYPES = {"image/webp", "image/jpeg", "image/png"}
 MAX_VEHICLE_IMAGE_BYTES = 5 * 1024 * 1024
+_IMAGE_FORMAT_EXTENSIONS = {
+    "webp": {".webp"},
+    "png": {".png"},
+    "jpeg": {".jpg", ".jpeg"},
+}
+_IMAGE_FORMAT_CONTENT_TYPES = {
+    "webp": "image/webp",
+    "png": "image/png",
+    "jpeg": "image/jpeg",
+}
+
+
+def _detect_vehicle_image_format(file_obj):
+    pos = None
+    try:
+        if hasattr(file_obj, "tell"):
+            pos = file_obj.tell()
+        if hasattr(file_obj, "seek"):
+            file_obj.seek(0)
+        header = file_obj.read(16)
+    finally:
+        if hasattr(file_obj, "seek"):
+            file_obj.seek(pos if pos is not None else 0)
+    if not header:
+        return None
+    if len(header) >= 12 and header[:4] == b"RIFF" and header[8:12] == b"WEBP":
+        return "webp"
+    if header.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if header.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    return None
 
 
 def validate_vehicle_image_file(file_obj):
     if file_obj is None:
         return None
-    if getattr(file_obj, "size", 0) > MAX_VEHICLE_IMAGE_BYTES:
-        raise serializers.ValidationError("Vehicle image must be 5 MB or smaller.")
+    size = getattr(file_obj, "size", None)
+    if size is not None and (size <= 0 or size > MAX_VEHICLE_IMAGE_BYTES):
+        raise serializers.ValidationError("Vehicle image must be non-empty and 5 MB or smaller.")
     ext = os.path.splitext(getattr(file_obj, "name", "") or "")[1].lower()
-    content_type = (getattr(file_obj, "content_type", "") or "").lower()
+    content_type = (getattr(file_obj, "content_type", "") or "").split(";")[0].strip().lower()
     if ext and ext not in ALLOWED_VEHICLE_IMAGE_EXTENSIONS:
         raise serializers.ValidationError("Vehicle image must be WebP, PNG, or JPEG.")
     if content_type and content_type not in ALLOWED_VEHICLE_IMAGE_CONTENT_TYPES:
         raise serializers.ValidationError("Vehicle image must be WebP, PNG, or JPEG.")
+    detected = _detect_vehicle_image_format(file_obj)
+    if detected is None:
+        raise serializers.ValidationError("Vehicle image must be a valid WebP, PNG, or JPEG file.")
+    if ext and ext not in _IMAGE_FORMAT_EXTENSIONS[detected]:
+        raise serializers.ValidationError("Vehicle image file extension does not match its content.")
+    if content_type and content_type != _IMAGE_FORMAT_CONTENT_TYPES[detected]:
+        raise serializers.ValidationError("Vehicle image content type does not match its content.")
     return file_obj
 
 

@@ -510,6 +510,8 @@ class VehicleExpenseRefund(TimestampedUUIDModel):
     )
     investment_module_revision = models.ForeignKey(
         "tenants.CompanyModuleState",
+        null=True,
+        blank=True,
         on_delete=models.PROTECT,
         related_name="vehicle_expense_refund_investment_revisions",
     )
@@ -566,7 +568,11 @@ class VehicleExpenseCorrection(TimestampedUUIDModel):
         "tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="vehicle_expense_corrections"
     )
     investment_module_revision = models.ForeignKey(
-        "tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="vehicle_expense_correction_investment_revisions"
+        "tenants.CompanyModuleState",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="vehicle_expense_correction_investment_revisions",
     )
     accounting_module_revision = models.ForeignKey(
         "tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="vehicle_expense_correction_accounting_revisions"
@@ -690,7 +696,10 @@ class VehiclePurchaseCorrection(TimestampedUUIDModel):
         related_name="vehicle_purchase_corrections",
     )
     investment_module_revision = models.ForeignKey(
-        "tenants.CompanyModuleState", on_delete=models.PROTECT,
+        "tenants.CompanyModuleState",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
         related_name="vehicle_purchase_correction_investment_revisions",
     )
     accounting_module_revision = models.ForeignKey(
@@ -714,6 +723,29 @@ class VehiclePurchaseCorrection(TimestampedUUIDModel):
                 & Q(previous_running_capital_amount__gte=0)
                 & Q(previous_purchase_cost=F("previous_investor_fund_amount") + F("previous_running_capital_amount")),
                 name="vehicle_purchase_correction_previous_ck",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(
+                        has_investor_override=False,
+                        investor__isnull=True,
+                        investor_share_agreement__isnull=True,
+                        investor_share_percentage_snapshot__isnull=True,
+                    )
+                    | Q(
+                        has_investor_override=True,
+                        investor__isnull=True,
+                        investor_fund_amount=Decimal("0.00"),
+                        investor_share_agreement__isnull=True,
+                        investor_share_percentage_snapshot__isnull=True,
+                    )
+                    | Q(
+                        has_investor_override=True,
+                        investor__isnull=False,
+                        investor_fund_amount__gt=Decimal("0.00"),
+                    )
+                ),
+                name="vehicle_purchase_corr_investor_ck",
             ),
             models.CheckConstraint(condition=Q(reason__gt=""), name="vehicle_purchase_correction_reason_ck"),
             models.UniqueConstraint(fields=("purchase", "version"), name="vehicle_purchase_correction_version_uq"),
