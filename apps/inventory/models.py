@@ -1,0 +1,255 @@
+from decimal import Decimal
+
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.db import models
+from django.db.models import Q
+from django.utils import timezone
+
+from apps.common.models import TimestampedUUIDModel
+
+INVENTORY_UNIT_CHOICES = [
+    ("pcs", "pcs"),
+    ("ltr", "ltr"),
+    ("set", "set"),
+    ("box", "box"),
+    ("kg", "kg"),
+    ("mtr", "mtr"),
+    ("pair", "pair"),
+    ("pack", "pack"),
+]
+INVENTORY_UNIT_CODES = frozenset(code for code, _ in INVENTORY_UNIT_CHOICES)
+
+
+class InventoryProduct(TimestampedUUIDModel):
+    """Company-and-branch-scoped inventory catalog item with dual pricing."""
+
+    company = models.ForeignKey(
+        "tenants.Tenant",
+        on_delete=models.PROTECT,
+        related_name="inventory_products",
+    )
+    branch = models.ForeignKey(
+        "tenants.Branch",
+        on_delete=models.PROTECT,
+        related_name="inventory_products",
+    )
+    name = models.CharField(max_length=160)
+    sku = models.CharField(max_length=64, blank=True, default="")
+    unit = models.CharField(
+        max_length=24, choices=INVENTORY_UNIT_CHOICES, default="pcs"
+    )
+    purchase_price = models.DecimalField(max_digits=12, decimal_places=2)
+    retail_price = models.DecimalField(max_digits=12, decimal_places=2)
+    default_fitting_charge = models.DecimalField(
+        max_digits=12, decimal_places=2, default=Decimal("0.00")
+    )
+    stock_qty = models.DecimalField(
+        max_digits=12, decimal_places=2, default=Decimal("0.00")
+    )
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(stock_qty__gte=0),
+                name="inventory_product_stock_qty_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(purchase_price__gte=0),
+                name="inventory_product_purchase_price_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(retail_price__gte=0),
+                name="inventory_product_retail_price_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(default_fitting_charge__gte=0),
+                name="inventory_product_fitting_charge_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(name__regex=r"\S"),
+                name="inventory_product_name_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(unit__regex=r"\S"),
+                name="inventory_product_unit_ck",
+            ),
+            models.UniqueConstraint(
+                fields=("company", "branch", "sku"),
+                condition=~Q(sku=""),
+                name="inventory_product_company_branch_sku_uq",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("company", "branch", "is_active", "name"),
+                name="inventory_product_scope_idx",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.name = (self.name or "").strip()
+        self.sku = (self.sku or "").strip()
+        self.unit = (self.unit or "").strip()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Inventory products are retained; deactivate instead.")
+
+    def __str__(self):
+        return f"{self.name} ({self.sku})" if self.sku else self.name
+
+
+class StockMovement(TimestampedUUIDModel):
+    """Append-only stock ledger entry recording every inventory quantity mutation."""
+
+    class MovementType(models.TextChoices):
+        OPENING = "OPENING", "Opening Stock"
+        PURCHASE_IN = "PURCHASE_IN", "Purchase In"
+        VEHICLE_OUT = "VEHICLE_OUT", "Vehicle Expense Out"
+        GARAGE_OUT = "GARAGE_OUT", "Garage Cost Out"
+        RETURN_IN = "RETURN_IN", "Return In"
+        ADJUSTMENT = "ADJUSTMENT", "Adjustment"
+
+    company = models.ForeignKey(
+        "tenants.Tenant",
+        on_delete=models.PROTECT,
+        related_name="inventory_stock_movements",
+    )
+    branch = models.ForeignKey(
+        "tenants.Branch",
+        on_delete=models.PROTECT,
+        related_name="inventory_stock_movements",
+    )
+    product = models.ForeignKey(
+        InventoryProduct,
+        on_delete=models.PROTECT,
+        related_name="movements",
+    )
+    movement_type = models.CharField(max_length=24, choices=MovementType.choices)
+    quantity = models.DecimalField(max_digits=12, decimal_places=2)
+    balance_after = models.DecimalField(max_digits=12, decimal_places=2)
+    unit_purchase_price = models.DecimalField(max_digits=12, decimal_places=2)
+    unit_retail_price = models.DecimalField(max_digits=12, decimal_places=2)
+    reference = models.CharField(max_length=200, blank=True, default="")
+    note = models.TextField(blank=True, default="")
+    vehicle_expense = models.ForeignKey(
+        "vehicles.VehicleExpense",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="stock_movements",
+    )
+    garage_cost = models.ForeignKey(
+        "garage.GarageCustomerCost",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="stock_movements",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="inventory_stock_movements",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(quantity__gt=0),
+                name="inventory_movement_qty_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(balance_after__gte=0),
+                name="inventory_movement_balance_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(unit_purchase_price__gte=0),
+                name="inventory_movement_purchase_price_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(unit_retail_price__gte=0),
+                name="inventory_movement_retail_price_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(
+                    movement_type__in=(
+                        "OPENING",
+                        "PURCHASE_IN",
+                        "VEHICLE_OUT",
+                        "GARAGE_OUT",
+                        "RETURN_IN",
+                        "ADJUSTMENT",
+                    )
+                ),
+                name="inventory_movement_type_ck",
+            ),
+            models.CheckConstraint(
+                condition=~(Q(vehicle_expense__isnull=False) & Q(garage_cost__isnull=False)),
+                name="inventory_movement_single_source_ck",
+            ),
+            models.UniqueConstraint(
+                fields=("vehicle_expense", "movement_type"),
+                condition=Q(vehicle_expense__isnull=False, movement_type="RETURN_IN"),
+                name="inventory_movement_vehicle_return_uq",
+            ),
+            models.UniqueConstraint(
+                fields=("garage_cost", "movement_type"),
+                condition=Q(garage_cost__isnull=False, movement_type="RETURN_IN"),
+                name="inventory_movement_garage_return_uq",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("product", "-created_at"),
+                name="inventory_movement_product_idx",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Stock movements are append-only.")
+        self.reference = (self.reference or "").strip()
+        self.note = (self.note or "").strip()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Stock movements are retained.")
+
+
+class InventoryIdempotencyRecord(TimestampedUUIDModel):
+    tenant = models.ForeignKey(
+        "tenants.Tenant", on_delete=models.PROTECT, related_name="inventory_idempotency"
+    )
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="inventory_idempotency_records",
+    )
+    key = models.CharField(max_length=128)
+    method = models.CharField(max_length=8)
+    path = models.CharField(max_length=240)
+    request_hash = models.CharField(max_length=64)
+    response_status = models.PositiveSmallIntegerField()
+    response_body = models.JSONField()
+    completed_at = models.DateTimeField(default=timezone.now, editable=False)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("tenant", "actor", "key"), name="inventory_idem_scope_key_uq"
+            ),
+            models.CheckConstraint(
+                condition=Q(method__in=("POST", "PATCH")),
+                name="inventory_idem_method_ck",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Inventory idempotency records are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Inventory idempotency records are retained.")

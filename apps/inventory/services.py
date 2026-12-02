@@ -1,0 +1,693 @@
+from dataclasses import dataclass
+from decimal import Decimal, ROUND_HALF_UP
+import hashlib
+import json
+import re
+
+from django.core.exceptions import PermissionDenied
+from django.db import IntegrityError, transaction
+from rest_framework.exceptions import NotFound, ValidationError
+
+from apps.accounts.audit import record_event
+from apps.accounts.models import CompanyRoleGrant, User
+from apps.common.business_scope import business_scope
+from apps.common.domain_mutations import DomainConflict
+from apps.inventory.models import (
+    INVENTORY_UNIT_CODES,
+    InventoryIdempotencyRecord,
+    InventoryProduct,
+    StockMovement,
+)
+from apps.tenants.models import Branch, BranchAssignment, Tenant
+from apps.tenants.selectors import current_interval
+
+
+def _q2(value) -> Decimal:
+    return Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+@dataclass(frozen=True)
+class InventoryConsumptionResult:
+    product: InventoryProduct
+    quantity: Decimal
+    price_type: str
+    unit_price: Decimal
+    fitting_charge: Decimal
+    total_amount: Decimal
+    movement: StockMovement
+
+
+def resolve_inventory_company_and_scope(actor, company_id):
+    if not getattr(actor, "is_authenticated", False):
+        raise PermissionDenied("Not authorized")
+    current = User.objects.filter(
+        pk=actor.pk, is_active=True, must_change_password=False
+    ).first()
+    if current is None or current.account_kind != User.AccountKind.COMPANY:
+        raise PermissionDenied("Not authorized")
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    scope = business_scope(actor=current, company=company)
+    if not scope.is_company_reader and not scope.allowed_branch_ids:
+        raise PermissionDenied("Not authorized")
+    return current, company, scope
+
+
+def resolve_authorized_branch(company, scope, branch_id):
+    branch = Branch.objects.filter(pk=branch_id, tenant=company, is_active=True).first()
+    if branch is None:
+        raise NotFound("Branch not found.")
+    if not scope.is_company_reader and branch.pk not in scope.allowed_branch_ids:
+        raise PermissionDenied("Not authorized")
+    return branch
+
+
+def require_inventory_accountant(actor, company, branch):
+    if branch is None or branch.tenant_id != company.pk or not branch.is_active:
+        raise NotFound("Branch not found.")
+    membership = (
+        actor.tenant_memberships.filter(tenant=company)
+        .filter(current_interval())
+        .first()
+    )
+    if membership is None:
+        raise PermissionDenied("Only Accountant roles can create or modify inventory.")
+    grants = CompanyRoleGrant.objects.filter(
+        membership=membership,
+        role=CompanyRoleGrant.Role.ACCOUNTANT,
+    ).filter(current_interval())
+    if grants.filter(branch__isnull=True).exists():
+        return
+    if (
+        grants.filter(branch=branch).exists()
+        and BranchAssignment.objects.filter(membership=membership, branch=branch)
+        .filter(current_interval())
+        .exists()
+    ):
+        return
+    raise PermissionDenied("Only Accountant roles can create or modify inventory.")
+
+
+def execute_inventory_idempotent_write(
+    *, actor, company, branch, method, path, key, body, operation
+):
+    require_inventory_accountant(actor, company, branch)
+    if key is not None:
+        if not key or len(key) > 128:
+            raise ValidationError(
+                {"Idempotency-Key": "A key of 1 to 128 characters is required."}
+            )
+        canonical = json.dumps(
+            body, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str
+        )
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    else:
+        digest = None
+
+    with transaction.atomic():
+        locked_company = (
+            Tenant.objects.select_for_update()
+            .filter(pk=company.pk, is_active=True)
+            .first()
+        )
+        if locked_company is None:
+            raise NotFound("Company not found.")
+        locked_branch = (
+            Branch.objects.select_for_update()
+            .filter(pk=branch.pk, tenant=locked_company, is_active=True)
+            .first()
+        )
+        if locked_branch is None:
+            raise NotFound("Branch not found.")
+        if key is not None:
+            existing = InventoryIdempotencyRecord.objects.filter(
+                tenant=company, actor=actor, key=key
+            ).first()
+            if existing is not None:
+                if (
+                    existing.method != method
+                    or existing.path != path
+                    or existing.request_hash != digest
+                ):
+                    raise DomainConflict(
+                        "Idempotency-Key was already used for a different request.",
+                        code="IDEMPOTENCY_KEY_REUSED",
+                    )
+                return existing.response_status, existing.response_body
+        status_code, response_body = operation()
+        if key is not None:
+            InventoryIdempotencyRecord.objects.create(
+                tenant=company,
+                actor=actor,
+                key=key,
+                method=method,
+                path=path,
+                request_hash=digest,
+                response_status=status_code,
+                response_body=response_body,
+            )
+        return status_code, response_body
+
+
+def product_data(product: InventoryProduct) -> dict:
+    margin = _q2(product.retail_price - product.purchase_price)
+    return {
+        "id": str(product.pk),
+        "company_id": str(product.company_id),
+        "branch_id": str(product.branch_id),
+        "name": product.name,
+        "sku": product.sku,
+        "unit": product.unit,
+        "purchase_price": format(product.purchase_price, ".2f"),
+        "retail_price": format(product.retail_price, ".2f"),
+        "margin": format(margin, ".2f"),
+        "default_fitting_charge": format(product.default_fitting_charge, ".2f"),
+        "stock_qty": format(product.stock_qty, ".2f"),
+        "is_active": product.is_active,
+        "created_at": product.created_at.isoformat(),
+        "updated_at": product.updated_at.isoformat(),
+    }
+
+
+def movement_data(movement: StockMovement) -> dict:
+    return {
+        "id": str(movement.pk),
+        "company_id": str(movement.company_id),
+        "branch_id": str(movement.branch_id),
+        "product_id": str(movement.product_id),
+        "product_name": movement.product.name,
+        "product_unit": movement.product.unit,
+        "movement_type": movement.movement_type,
+        "quantity": format(movement.quantity, ".2f"),
+        "balance_after": format(movement.balance_after, ".2f"),
+        "unit_purchase_price": format(movement.unit_purchase_price, ".2f"),
+        "unit_retail_price": format(movement.unit_retail_price, ".2f"),
+        "reference": movement.reference,
+        "note": movement.note,
+        "vehicle_expense_id": str(movement.vehicle_expense_id) if movement.vehicle_expense_id else None,
+        "garage_cost_id": str(movement.garage_cost_id) if movement.garage_cost_id else None,
+        "created_by_id": str(movement.created_by_id),
+        "created_at": movement.created_at.isoformat(),
+    }
+
+
+def _validate_product_fields(
+    *, name, sku, unit, purchase_price, retail_price, default_fitting_charge
+):
+    clean_name = (name or "").strip()
+    clean_sku = (sku or "").strip()
+    clean_unit = (unit or "").strip()
+    if not clean_name:
+        raise ValidationError({"name": "Product name is required."})
+    if not clean_unit or clean_unit not in INVENTORY_UNIT_CODES:
+        raise ValidationError(
+            {
+                "unit": (
+                    f"Unit must be one of: {', '.join(sorted(INVENTORY_UNIT_CODES))}."
+                )
+            }
+        )
+    q_purchase = _q2(purchase_price)
+    q_retail = _q2(retail_price)
+    q_fitting = _q2(default_fitting_charge)
+    if q_purchase < 0:
+        raise ValidationError({"purchase_price": "Purchase price cannot be negative."})
+    if q_retail < 0:
+        raise ValidationError({"retail_price": "Retail price cannot be negative."})
+    if q_fitting < 0:
+        raise ValidationError(
+            {"default_fitting_charge": "Default fitting charge cannot be negative."}
+        )
+    return clean_name, clean_sku, clean_unit, q_purchase, q_retail, q_fitting
+
+
+_AUTO_SKU_RE = re.compile(r"^INV-(\d+)$")
+
+
+def _generate_next_sku(company, branch) -> str:
+    existing_skus = InventoryProduct.objects.filter(
+        company=company, branch=branch, sku__startswith="INV-"
+    ).values_list("sku", flat=True)
+    max_seq = 0
+    for sku in existing_skus:
+        match = _AUTO_SKU_RE.match(sku)
+        if match:
+            max_seq = max(max_seq, int(match.group(1)))
+    seq = max_seq + 1
+    while True:
+        candidate = f"INV-{seq:04d}"
+        if not InventoryProduct.objects.filter(
+            company=company, branch=branch, sku=candidate
+        ).exists():
+            return candidate
+        seq += 1
+
+
+def create_product(
+    actor,
+    company,
+    branch,
+    *,
+    name,
+    sku="",
+    unit="pcs",
+    purchase_price,
+    retail_price,
+    default_fitting_charge=Decimal("0.00"),
+    opening_stock=Decimal("0.00"),
+    reference="",
+    note="",
+):
+    clean_name, clean_sku, clean_unit, q_purchase, q_retail, q_fitting = (
+        _validate_product_fields(
+            name=name,
+            sku=sku,
+            unit=unit,
+            purchase_price=purchase_price,
+            retail_price=retail_price,
+            default_fitting_charge=default_fitting_charge,
+        )
+    )
+    q_opening = _q2(opening_stock)
+    if q_opening < 0:
+        raise ValidationError({"opening_stock": "Opening stock cannot be negative."})
+
+    with transaction.atomic():
+        Branch.objects.select_for_update().filter(pk=branch.pk).first()
+        if not clean_sku:
+            clean_sku = _generate_next_sku(company, branch)
+        elif InventoryProduct.objects.filter(
+            company=company, branch=branch, sku=clean_sku
+        ).exists():
+            raise ValidationError(
+                {"sku": "A product with this SKU already exists in this branch."}
+            )
+        try:
+            product = InventoryProduct.objects.create(
+                company=company,
+                branch=branch,
+                name=clean_name,
+                sku=clean_sku,
+                unit=clean_unit,
+                purchase_price=q_purchase,
+                retail_price=q_retail,
+                default_fitting_charge=q_fitting,
+                stock_qty=q_opening,
+            )
+        except IntegrityError as exc:
+            raise ValidationError({"sku": "A product with this SKU already exists."}) from exc
+
+        if q_opening > 0:
+            StockMovement.objects.create(
+                company=company,
+                branch=branch,
+                product=product,
+                movement_type=StockMovement.MovementType.OPENING,
+                quantity=q_opening,
+                balance_after=q_opening,
+                unit_purchase_price=q_purchase,
+                unit_retail_price=q_retail,
+                reference=(reference or "").strip(),
+                note=(note or "").strip(),
+                created_by=actor,
+            )
+        record_event(
+            action="inventory.product.create",
+            actor=actor,
+            subject=actor,
+            company=company,
+            branch=branch,
+            resource=product,
+            metadata={
+                "product_id": str(product.pk),
+                "name": product.name,
+                "sku": product.sku,
+                "unit": product.unit,
+                "opening_stock": format(q_opening, ".2f"),
+                "purchase_price": format(q_purchase, ".2f"),
+                "retail_price": format(q_retail, ".2f"),
+                "default_fitting_charge": format(q_fitting, ".2f"),
+            },
+        )
+        return product
+
+
+def update_product(actor, product: InventoryProduct, data: dict) -> InventoryProduct:
+    if "stock_qty" in data:
+        raise ValidationError(
+            {"stock_qty": "Direct stock_qty updates are forbidden; use stock-in."}
+        )
+    with transaction.atomic():
+        locked = InventoryProduct.objects.select_for_update().get(pk=product.pk)
+        name = data.get("name", locked.name)
+        sku = data.get("sku", locked.sku)
+        unit = data.get("unit", locked.unit)
+        purchase_price = data.get("purchase_price", locked.purchase_price)
+        retail_price = data.get("retail_price", locked.retail_price)
+        default_fitting_charge = data.get(
+            "default_fitting_charge", locked.default_fitting_charge
+        )
+        is_active = data.get("is_active", locked.is_active)
+
+        clean_name, clean_sku, clean_unit, q_purchase, q_retail, q_fitting = (
+            _validate_product_fields(
+                name=name,
+                sku=sku,
+                unit=unit,
+                purchase_price=purchase_price,
+                retail_price=retail_price,
+                default_fitting_charge=default_fitting_charge,
+            )
+        )
+        if (
+            clean_sku
+            and InventoryProduct.objects.filter(
+                company=locked.company, branch=locked.branch, sku=clean_sku
+            )
+            .exclude(pk=locked.pk)
+            .exists()
+        ):
+            raise ValidationError(
+                {"sku": "A product with this SKU already exists in this branch."}
+            )
+        locked.name = clean_name
+        locked.sku = clean_sku
+        locked.unit = clean_unit
+        locked.purchase_price = q_purchase
+        locked.retail_price = q_retail
+        locked.default_fitting_charge = q_fitting
+        locked.is_active = bool(is_active)
+        locked.save()
+        record_event(
+            action="inventory.product.update",
+            actor=actor,
+            subject=actor,
+            company=locked.company,
+            branch=locked.branch,
+            resource=locked,
+            metadata={
+                "product_id": str(locked.pk),
+                "name": locked.name,
+                "sku": locked.sku,
+                "unit": locked.unit,
+                "is_active": locked.is_active,
+                "purchase_price": format(locked.purchase_price, ".2f"),
+                "retail_price": format(locked.retail_price, ".2f"),
+                "default_fitting_charge": format(locked.default_fitting_charge, ".2f"),
+            },
+        )
+        return locked
+
+
+def record_stock_in(
+    actor,
+    product_id,
+    company,
+    branch,
+    *,
+    quantity,
+    purchase_price=None,
+    retail_price=None,
+    reference="",
+    note="",
+):
+    q_qty = _q2(quantity)
+    if q_qty <= 0:
+        raise ValidationError({"quantity": "Stock-in quantity must be positive."})
+    if purchase_price is not None and _q2(purchase_price) < 0:
+        raise ValidationError({"purchase_price": "Purchase price cannot be negative."})
+    if retail_price is not None and _q2(retail_price) < 0:
+        raise ValidationError({"retail_price": "Retail price cannot be negative."})
+
+    with transaction.atomic():
+        product = (
+            InventoryProduct.objects.select_for_update()
+            .filter(pk=product_id, company=company, branch=branch)
+            .first()
+        )
+        if product is None:
+            raise NotFound("Inventory product not found.")
+        if not product.is_active:
+            raise ValidationError(
+                {"product": "Cannot record stock-in for an inactive product."}
+            )
+        if purchase_price is not None:
+            product.purchase_price = _q2(purchase_price)
+        if retail_price is not None:
+            product.retail_price = _q2(retail_price)
+        product.stock_qty = _q2(product.stock_qty + q_qty)
+        product.save()
+
+        movement = StockMovement.objects.create(
+            company=company,
+            branch=branch,
+            product=product,
+            movement_type=StockMovement.MovementType.PURCHASE_IN,
+            quantity=q_qty,
+            balance_after=product.stock_qty,
+            unit_purchase_price=product.purchase_price,
+            unit_retail_price=product.retail_price,
+            reference=(reference or "").strip(),
+            note=(note or "").strip(),
+            created_by=actor,
+        )
+        record_event(
+            action="inventory.stock.in",
+            actor=actor,
+            subject=actor,
+            company=company,
+            branch=branch,
+            resource=product,
+            metadata={
+                "product_id": str(product.pk),
+                "movement_id": str(movement.pk),
+                "quantity": format(q_qty, ".2f"),
+                "balance_after": format(product.stock_qty, ".2f"),
+                "purchase_price": format(product.purchase_price, ".2f"),
+                "retail_price": format(product.retail_price, ".2f"),
+                "reference": movement.reference,
+            },
+        )
+        return product, movement
+
+
+def lock_and_quote_stock(
+    product_id,
+    company,
+    branch,
+    *,
+    quantity,
+    price_type="PURCHASE",
+    fitting_charge=Decimal("0.00"),
+):
+    """Lock product row, validate availability/scope, and return (product, qty, price_type, unit_price, fitting_charge, total_amount)."""
+    if quantity is None:
+        raise ValidationError(
+            {"inventory_quantity": "Quantity is required when attaching a product."}
+        )
+    q_qty = _q2(quantity)
+    if q_qty <= 0:
+        raise ValidationError(
+            {"inventory_quantity": "Inventory quantity must be greater than 0."}
+        )
+    q_fitting = _q2(fitting_charge if fitting_charge is not None else Decimal("0.00"))
+    if q_fitting < 0:
+        raise ValidationError({"fitting_charge": "Fitting charge cannot be negative."})
+    if price_type not in ("PURCHASE", "RETAIL"):
+        raise ValidationError(
+            {"inventory_price_type": "Price type must be PURCHASE or RETAIL."}
+        )
+
+    product = (
+        InventoryProduct.objects.select_for_update()
+        .filter(pk=product_id)
+        .first()
+    )
+    if product is None or product.company_id != company.pk:
+        raise ValidationError(
+            {"inventory_product_id": "Inventory product not found in this company."}
+        )
+    if product.branch_id != branch.pk:
+        raise ValidationError(
+            {"inventory_product_id": "Inventory product belongs to a different branch."}
+        )
+    if not product.is_active:
+        raise ValidationError(
+            {"inventory_product_id": "Selected inventory product is inactive."}
+        )
+    if product.stock_qty < q_qty:
+        raise ValidationError(
+            {
+                "inventory_quantity": (
+                    f"Insufficient stock for {product.name}: "
+                    f"available {format(product.stock_qty, '.2f')}, "
+                    f"requested {format(q_qty, '.2f')}."
+                )
+            }
+        )
+
+    unit_price = (
+        product.purchase_price if price_type == "PURCHASE" else product.retail_price
+    )
+    total_amount = ((q_qty * unit_price) + q_fitting).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+    return product, q_qty, price_type, unit_price, q_fitting, total_amount
+
+
+def consume_stock_for_expense(
+    actor,
+    product_id,
+    company,
+    branch,
+    *,
+    quantity,
+    price_type="PURCHASE",
+    fitting_charge=Decimal("0.00"),
+    movement_type,
+    reference="",
+    note="",
+    vehicle_expense=None,
+    garage_cost=None,
+) -> InventoryConsumptionResult:
+    if quantity is None:
+        raise ValidationError(
+            {"inventory_quantity": "Quantity is required when attaching a product."}
+        )
+    q_qty = _q2(quantity)
+    if q_qty <= 0:
+        raise ValidationError(
+            {"inventory_quantity": "Inventory quantity must be greater than 0."}
+        )
+    q_fitting = _q2(fitting_charge if fitting_charge is not None else Decimal("0.00"))
+    if q_fitting < 0:
+        raise ValidationError({"fitting_charge": "Fitting charge cannot be negative."})
+    if price_type not in ("PURCHASE", "RETAIL"):
+        raise ValidationError(
+            {"inventory_price_type": "Price type must be PURCHASE or RETAIL."}
+        )
+    if movement_type not in (
+        StockMovement.MovementType.VEHICLE_OUT,
+        StockMovement.MovementType.GARAGE_OUT,
+    ):
+        raise ValidationError({"movement_type": "Invalid consumption movement type."})
+
+    with transaction.atomic():
+        product = (
+            InventoryProduct.objects.select_for_update()
+            .filter(pk=product_id)
+            .first()
+        )
+        if product is None or product.company_id != company.pk:
+            raise ValidationError(
+                {"inventory_product_id": "Inventory product not found in this company."}
+            )
+        if product.branch_id != branch.pk:
+            raise ValidationError(
+                {
+                    "inventory_product_id": "Inventory product belongs to a different branch."
+                }
+            )
+        if not product.is_active:
+            raise ValidationError(
+                {"inventory_product_id": "Selected inventory product is inactive."}
+            )
+        if product.stock_qty < q_qty:
+            raise ValidationError(
+                {
+                    "inventory_quantity": (
+                        f"Insufficient stock for {product.name}: "
+                        f"available {format(product.stock_qty, '.2f')}, "
+                        f"requested {format(q_qty, '.2f')}."
+                    )
+                }
+            )
+
+        unit_price = (
+            product.purchase_price if price_type == "PURCHASE" else product.retail_price
+        )
+        total_amount = ((q_qty * unit_price) + q_fitting).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+
+        product.stock_qty = _q2(product.stock_qty - q_qty)
+        product.save()
+
+        movement = StockMovement.objects.create(
+            company=company,
+            branch=branch,
+            product=product,
+            movement_type=movement_type,
+            quantity=q_qty,
+            balance_after=product.stock_qty,
+            unit_purchase_price=product.purchase_price,
+            unit_retail_price=product.retail_price,
+            reference=(reference or "").strip(),
+            note=(note or "").strip(),
+            vehicle_expense=vehicle_expense,
+            garage_cost=garage_cost,
+            created_by=actor,
+        )
+        return InventoryConsumptionResult(
+            product=product,
+            quantity=q_qty,
+            price_type=price_type,
+            unit_price=unit_price,
+            fitting_charge=q_fitting,
+            total_amount=total_amount,
+            movement=movement,
+        )
+
+
+def restore_stock_for_reversal(
+    actor,
+    *,
+    product_id,
+    quantity,
+    reference="",
+    note="",
+    vehicle_expense=None,
+    garage_cost=None,
+):
+    q_qty = _q2(quantity)
+    if q_qty <= 0:
+        raise ValidationError({"quantity": "Restore quantity must be positive."})
+    if vehicle_expense is None and garage_cost is None:
+        raise ValidationError("A source expense or cost is required for stock restoration.")
+    if vehicle_expense is not None and garage_cost is not None:
+        raise ValidationError("Provide only one source for stock restoration.")
+
+    with transaction.atomic():
+        product = InventoryProduct.objects.select_for_update().get(pk=product_id)
+        if vehicle_expense is not None:
+            if StockMovement.objects.filter(
+                vehicle_expense=vehicle_expense,
+                movement_type=StockMovement.MovementType.RETURN_IN,
+            ).exists():
+                return None
+        if garage_cost is not None:
+            if StockMovement.objects.filter(
+                garage_cost=garage_cost,
+                movement_type=StockMovement.MovementType.RETURN_IN,
+            ).exists():
+                return None
+
+        product.stock_qty = _q2(product.stock_qty + q_qty)
+        product.save()
+
+        return StockMovement.objects.create(
+            company=product.company,
+            branch=product.branch,
+            product=product,
+            movement_type=StockMovement.MovementType.RETURN_IN,
+            quantity=q_qty,
+            balance_after=product.stock_qty,
+            unit_purchase_price=product.purchase_price,
+            unit_retail_price=product.retail_price,
+            reference=(reference or "").strip(),
+            note=(note or "").strip(),
+            vehicle_expense=vehicle_expense,
+            garage_cost=garage_cost,
+            created_by=actor,
+        )

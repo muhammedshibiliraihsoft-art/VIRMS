@@ -1,0 +1,53 @@
+import React from 'react';
+
+export interface PageKpiItem {
+  label: string;
+  value: string;
+}
+
+interface PageKpiRowProps {
+  items: PageKpiItem[];
+  status: 'loading' | 'unavailable' | 'ready';
+}
+
+export const PageKpiRow: React.FC<PageKpiRowProps> = ({ items, status }) => {
+  if (items.length !== 3 && items.length !== 4 && items.length !== 6) {
+    throw new Error('A page KPI row requires three, four, or six items.');
+  }
+
+  const gridColumns = items.length === 3 || items.length === 6 ? 'lg:grid-cols-3' : 'lg:grid-cols-4';
+  const valueFor = (value: string) => status === 'loading'
+    ? 'Loading…'
+    : status === 'unavailable'
+      ? 'Unavailable'
+      : value;
+
+  return (
+    <section aria-label="Page key metrics" className={`grid grid-cols-1 gap-2 sm:grid-cols-2 ${gridColumns}`}>
+      {items.map((item, index) => (
+        <article
+          key={item.label}
+          className={index === 0
+            ? 'dashboard-card-orange flex min-h-[54px] min-w-0 flex-col justify-between rounded-2xl px-3 py-2 text-white sm:px-3.5 sm:py-2.5'
+            : 'dashboard-card-solid flex min-h-[54px] min-w-0 flex-col justify-between rounded-2xl px-3 py-2 sm:px-3.5 sm:py-2.5'}
+          aria-label={`${item.label}: ${valueFor(item.value)}`}
+        >
+          <span className={index === 0
+            ? 'text-[10px] font-bold uppercase tracking-wide text-white/90'
+            : 'text-[10px] font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400'}>
+            {item.label}
+          </span>
+          <span className={index === 0
+            ? 'mt-0.5 truncate text-lg font-extrabold tabular-nums text-white sm:text-xl'
+            : 'mt-0.5 truncate text-lg font-extrabold tabular-nums text-gray-950 dark:text-white sm:text-xl'}
+            role={status === 'loading' ? 'status' : undefined}
+          >
+            {valueFor(item.value)}
+          </span>
+        </article>
+      ))}
+    </section>
+  );
+};
+
+export default PageKpiRow;

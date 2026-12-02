@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: virms-backend
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health/live/
+    preDeployCommand: python manage.py migrate --noinput
+    envVars:
+      - key: DJANGO_ENV
+        sync: false
+      - key: DJANGO_SECRET_KEY
+        sync: false
+      - key: DJANGO_ALLOWED_HOSTS
+        sync: false
+      - key: DJANGO_CSRF_TRUSTED_ORIGINS
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: OBJECT_STORAGE_ENDPOINT
+        sync: false
+      - key: OBJECT_STORAGE_BUCKET
+        sync: false
+      - key: OBJECT_STORAGE_ACCESS_KEY
+        sync: false
+      - key: OBJECT_STORAGE_SECRET_KEY
+        sync: false
+      - key: OBJECT_STORAGE_REGION
+        sync: false
+      - key: VIRMS_TRUSTED_PROXY_CIDRS
+        sync: false

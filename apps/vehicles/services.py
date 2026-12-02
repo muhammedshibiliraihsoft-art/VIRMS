@@ -1,0 +1,4543 @@
+import hashlib
+import itertools
+import json
+from decimal import Decimal, ROUND_HALF_UP, localcontext
+from zoneinfo import ZoneInfo
+
+from django.core.exceptions import ObjectDoesNotExist
+from django.core.paginator import EmptyPage, Paginator
+from django.db import IntegrityError
+from django.db.models import (
+    Case,
+    CharField,
+    Count,
+    DecimalField,
+    Exists,
+    ExpressionWrapper,
+    F,
+    OuterRef,
+    Q,
+    Subquery,
+    Sum,
+    UUIDField,
+    Value,
+    When,
+)
+from django.db.models.functions import Coalesce, Greatest
+from django.utils import timezone
+from rest_framework.exceptions import NotFound, ValidationError
+
+VEHICLE_FINANCIAL_TIME_ZONE = ZoneInfo("Asia/Kolkata")
+
+from apps.accounts.audit import record_event
+from apps.accounts.policy import require_action
+from apps.common.business_scope import business_scope
+from apps.common.domain_mutations import (
+    DomainConflict,
+    DomainMutationResult,
+    execute_domain_mutation,
+)
+from apps.accounting.models import (
+    AccountMovement,
+    AccountingApplication,
+    AccountingAccount,
+    AccountingCategory,
+    AccountingEvent,
+    AccountingSourceLink,
+)
+from apps.accounting.services import _event_row, event_data
+from apps.investment.models import (
+    Investor,
+    InvestorFundCredit,
+    InvestorFundUse,
+    InvestorFundUseAllocation,
+    InvestorFundUseAdjustment,
+    InvestorProfitShareAgreement,
+    InvestorPrincipalReturnAllocation,
+)
+from apps.investment.selectors import with_current_fund_credit_owner, with_fund_credit_available
+from apps.tenants.models import Branch, CompanyModuleCode, Tenant
+from apps.vehicles.models import (
+    Vehicle,
+    VehicleBranchMovement,
+    VehicleIdempotencyRecord,
+    VehicleInvestorResponsibility,
+    VehiclePurchase,
+    VehiclePurchaseCorrection,
+    VehiclePurchasePayment,
+    VehiclePurchaseRefund,
+    VehicleSale,
+    VehicleSaleCorrection,
+    VehicleSaleReceipt,
+    VehicleSaleRefund,
+    VehiclePaymentAccountPreference,
+    VehicleExpense,
+    VehicleExpenseCorrection,
+    VehicleExpensePayment,
+    VehicleExpenseRefund,
+    normalize_registration,
+)
+
+
+def _money(value):
+    raw = Decimal(value)
+    with localcontext() as context:
+        context.prec = max(80, len(raw.as_tuple().digits) + abs(raw.as_tuple().exponent) + 4)
+        return raw.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _money_diff(initial, *deductions):
+    with localcontext() as context:
+        context.prec = 80
+        result = Decimal(initial)
+        for item in deductions:
+            result -= Decimal(item)
+        return result
+
+
+def _money_sum(*values):
+    with localcontext() as context:
+        context.prec = 80
+        total = Decimal("0.00")
+        for item in values:
+            total += Decimal(item)
+        return total
+
+
+def _purchase_source_values(purchase):
+    correction = purchase.corrections.order_by("-version", "-id").first()
+    return (
+        correction.purchase_cost if correction else purchase.purchase_cost,
+        correction.investor_fund_amount if correction else purchase.investor_fund_amount,
+        correction.running_capital_amount if correction else purchase.running_capital_amount,
+    )
+
+
+def _purchase_effective_state(purchase):
+    cache = getattr(purchase, "_prefetched_objects_cache", {})
+    if "corrections" in cache:
+        corrections = sorted(
+            cache["corrections"],
+            key=lambda row: (row.version, str(row.pk)),
+            reverse=True,
+        )
+    else:
+        correction_qs = getattr(purchase, "corrections", None)
+        if correction_qs is None:
+            corrections = []
+        elif hasattr(correction_qs, "select_related"):
+            corrections = list(
+                correction_qs.select_related("investor", "investor_share_agreement").order_by("-version", "-id")
+            )
+        elif hasattr(correction_qs, "order_by"):
+            corrections = list(correction_qs.order_by("-version", "-id"))
+        elif hasattr(correction_qs, "all"):
+            corrections = list(correction_qs.all())
+        elif hasattr(correction_qs, "__iter__"):
+            corrections = list(correction_qs)
+        else:
+            corrections = []
+    latest = corrections[0] if corrections else None
+    investor_override = next(
+        (row for row in corrections if getattr(row, "has_investor_override", False)),
+        None,
+    )
+    seller_name_row = next((row for row in corrections if getattr(row, "seller_name", None) is not None), None)
+    seller_phone_row = next((row for row in corrections if getattr(row, "seller_phone", None) is not None), None)
+    purchased_at_row = next((row for row in corrections if getattr(row, "purchased_at", None) is not None), None)
+    return {
+        "purchase_cost": latest.purchase_cost if latest else purchase.purchase_cost,
+        "investor_fund_amount": latest.investor_fund_amount if latest else purchase.investor_fund_amount,
+        "running_capital_amount": latest.running_capital_amount if latest else purchase.running_capital_amount,
+        "investor": getattr(investor_override, "investor", None) if investor_override else getattr(purchase, "investor", None),
+        "investor_id": investor_override.investor_id if investor_override else purchase.investor_id,
+        "investor_share_agreement_id": (
+            investor_override.investor_share_agreement_id
+            if investor_override
+            else getattr(purchase, "investor_share_agreement_id", None)
+        ),
+        "investor_share_percentage_snapshot": (
+            investor_override.investor_share_percentage_snapshot
+            if investor_override
+            else getattr(purchase, "investor_share_percentage_snapshot", None)
+        ),
+        "seller_name": seller_name_row.seller_name if seller_name_row else getattr(purchase, "seller_name", ""),
+        "seller_phone": seller_phone_row.seller_phone if seller_phone_row else getattr(purchase, "seller_phone", ""),
+        "purchased_at": purchased_at_row.purchased_at if purchased_at_row else getattr(purchase, "purchased_at", None),
+        "correction": latest,
+    }
+
+
+def _purchase_payable(purchase, *, paid=None, refunded=None):
+    if paid is None:
+        paid = purchase.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    if refunded is None:
+        refunded = purchase.refunds.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    current_cost = _purchase_source_values(purchase)[0]
+    with localcontext() as context:
+        context.prec = 80
+        return max(Decimal("0.00"), Decimal(current_cost) - Decimal(paid) + Decimal(refunded))
+
+
+def _vehicle_investor_ids(*, company, vehicle):
+    ids = set()
+    purchase = (
+        VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle)
+        .select_related("investor", "investor_share_agreement")
+        .prefetch_related("corrections", "corrections__investor", "corrections__investor_share_agreement")
+        .first()
+    )
+    if purchase is not None:
+        effective_investor_id = _purchase_effective_state(purchase)["investor_id"]
+        if effective_investor_id is not None:
+            ids.add(effective_investor_id)
+    from apps.inventory.models import StockMovement
+
+    returned_expense_qs = StockMovement.objects.filter(
+        vehicle_expense_id=OuterRef("pk"),
+        movement_type=StockMovement.MovementType.RETURN_IN,
+    )
+    expense_investors = VehicleExpense.objects.filter(
+        tenant=company, vehicle=vehicle, investor_id__isnull=False
+    ).filter(~Exists(returned_expense_qs)).values_list("investor_id", flat=True)
+    ids.update(expense_investors)
+    return ids
+
+
+def _vehicle_has_active_investor_responsibility(*, company, vehicle):
+    resp = VehicleInvestorResponsibility.objects.filter(
+        tenant=company, vehicle=vehicle,
+    ).first()
+    if resp is not None:
+        return resp.status == VehicleInvestorResponsibility.Status.ACTIVE
+    return bool(_vehicle_investor_ids(company=company, vehicle=vehicle))
+
+
+def _ensure_vehicle_investor_responsibility(*, company, vehicle, investor, actor, revision, started_at):
+    if investor is None:
+        return None
+    existing = VehicleInvestorResponsibility.objects.select_for_update().filter(
+        tenant=company, vehicle=vehicle,
+    ).first()
+    if existing is not None:
+        if existing.status == VehicleInvestorResponsibility.Status.ENDED:
+            raise DomainConflict(
+                "Investor responsibility for this Vehicle has already ended.",
+                code="INVESTOR_RESPONSIBILITY_ENDED",
+            )
+        if existing.investor_id != investor.pk:
+            raise DomainConflict(
+                "A Stock Vehicle may use Investor Fund from only one Investor.",
+                code="VEHICLE_INVESTOR_MISMATCH",
+            )
+        return existing
+    return VehicleInvestorResponsibility.objects.create(
+        tenant=company,
+        vehicle=vehicle,
+        investor=investor,
+        status=VehicleInvestorResponsibility.Status.ACTIVE,
+        started_at=started_at,
+        started_by=actor,
+        vehicle_module_revision=revision,
+    )
+
+
+def _vehicle_investor_responsibility_data(*, company, vehicle):
+    resp = VehicleInvestorResponsibility.objects.filter(
+        tenant=company, vehicle=vehicle,
+    ).select_related("investor").first()
+    if resp is not None:
+        return {
+            "status": resp.status,
+            "investor_id": str(resp.investor_id),
+            "investor_name": resp.investor.name,
+            "started_at": resp.started_at.isoformat(),
+            "ended_at": resp.ended_at.isoformat() if resp.ended_at else None,
+            "ended_by_id": str(resp.ended_by_id) if resp.ended_by_id else None,
+            "end_reason": resp.end_reason or None,
+        }
+    investor_ids = _vehicle_investor_ids(company=company, vehicle=vehicle)
+    if not investor_ids:
+        return {
+            "status": "NONE",
+            "investor_id": None,
+            "investor_name": None,
+            "started_at": None,
+            "ended_at": None,
+            "ended_by_id": None,
+            "end_reason": None,
+        }
+    investor = Investor.objects.filter(tenant=company, pk=next(iter(investor_ids))).first()
+    return {
+        "status": "ACTIVE",
+        "investor_id": str(investor.pk) if investor else None,
+        "investor_name": investor.name if investor else None,
+        "started_at": None,
+        "ended_at": None,
+        "ended_by_id": None,
+        "end_reason": None,
+    }
+
+
+def _ensure_expense_garage_job_open(expense):
+    from apps.garage.models import GarageJob, GarageStockCostLink
+
+    link = GarageStockCostLink.objects.select_related("job").filter(expense=expense).first()
+    if link is not None and link.job.status == GarageJob.Status.COMPLETED:
+        raise DomainConflict(
+            "Reopen the linked Garage Job before modifying its Stock cost.",
+            code="GARAGE_JOB_COMPLETED",
+        )
+
+
+def _is_expense_stock_returned(expense):
+    if not getattr(expense, "inventory_product_id", None):
+        return False
+    from apps.inventory.models import StockMovement
+
+    cache = getattr(expense, "_prefetched_objects_cache", {})
+    if "stock_movements" in cache:
+        return any(
+            row.movement_type == StockMovement.MovementType.RETURN_IN
+            for row in cache["stock_movements"]
+        )
+    return StockMovement.objects.filter(
+        vehicle_expense=expense,
+        movement_type=StockMovement.MovementType.RETURN_IN,
+    ).exists()
+
+
+def _ensure_expense_inventory_not_returned(expense, *, action_label):
+    if _is_expense_stock_returned(expense):
+        raise DomainConflict(
+            f"Cannot {action_label} a Vehicle Expense whose inventory stock has already been returned.",
+            code="VEHICLE_EXPENSE_STOCK_RETURNED",
+        )
+
+
+def _vehicle_uses_investor_fund(vehicle):
+    purchase = getattr(vehicle, "purchase", None)
+    if purchase is None:
+        purchase = VehiclePurchase.objects.filter(
+            tenant_id=vehicle.tenant_id, vehicle_id=vehicle.pk
+        ).first()
+    if purchase and _purchase_source_values(purchase)[1] > 0:
+        return True
+
+    from apps.inventory.models import StockMovement
+
+    returned_expense_qs = StockMovement.objects.filter(
+        vehicle_expense_id=OuterRef("pk"),
+        movement_type=StockMovement.MovementType.RETURN_IN,
+    )
+    latest_correction = VehicleExpenseCorrection.objects.filter(
+        expense_id=OuterRef("pk")
+    ).order_by("-version", "-id")
+    return VehicleExpense.objects.filter(
+        tenant_id=vehicle.tenant_id,
+        vehicle_id=vehicle.pk,
+    ).filter(
+        ~Exists(returned_expense_qs)
+    ).annotate(
+        current_fund_amount=Coalesce(
+            Subquery(latest_correction.values("investor_fund_amount")[:1]),
+            "investor_fund_amount",
+        )
+    ).filter(current_fund_amount__gt=0).exists()
+
+
+def _purchase_data(purchase):
+    paid = purchase.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    refunded = purchase.refunds.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    state = _purchase_effective_state(purchase)
+    correction = state["correction"]
+    cost = state["purchase_cost"]
+    investor_fund_amount = state["investor_fund_amount"]
+    running_capital_amount = state["running_capital_amount"]
+    payable = _purchase_payable(purchase, paid=paid, refunded=refunded)
+    with localcontext() as context:
+        context.prec = 80
+        seller_paid = Decimal(paid) - Decimal(refunded)
+    payload = {
+        "id": str(purchase.pk),
+        "vehicle_id": str(purchase.vehicle_id),
+        "company_id": str(purchase.tenant_id),
+        "branch_id": str(purchase.branch_id),
+        "purchase_cost": format(cost, ".2f"),
+        "seller_name": state["seller_name"],
+        "seller_phone": state["seller_phone"],
+        "investor_id": str(state["investor_id"]) if state["investor_id"] else None,
+        "investor_fund_amount": format(investor_fund_amount, ".2f"),
+        "running_capital_amount": format(running_capital_amount, ".2f"),
+        "investor_share_agreement_id": (
+            str(state["investor_share_agreement_id"])
+            if state["investor_share_agreement_id"] else None
+        ),
+        "investor_share_percentage_snapshot": (
+            format(state["investor_share_percentage_snapshot"], ".4f")
+            if state["investor_share_percentage_snapshot"] is not None else None
+        ),
+        "seller_paid": format(seller_paid, ".2f"),
+        "seller_payable": format(max(Decimal("0.00"), payable), ".2f"),
+        "no_advance_warning": paid == 0,
+        "purchased_at": state["purchased_at"].isoformat(),
+        "created_at": purchase.created_at.isoformat(),
+        "payments": [
+            {
+                "id": str(row.pk),
+                "amount": format(row.amount, ".2f"),
+                "account_id": str(row.account_id),
+                "reference": row.reference,
+                "effective_at": row.effective_at.isoformat(),
+            }
+            for row in purchase.payments.select_related("account").order_by("effective_at", "id")
+        ],
+        "refunds": [
+            {
+                "id": str(row.pk),
+                "amount": format(row.amount, ".2f"),
+                "account_id": str(row.account_id),
+                "effective_at": row.effective_at.isoformat(),
+            }
+            for row in purchase.refunds.select_related("account").order_by("effective_at", "id")
+        ],
+        "correction_version": correction.version if correction else 0,
+    }
+    return payload
+
+
+def _expense_totals(expense):
+    cache = getattr(expense, "_prefetched_objects_cache", {})
+    correction = expense.corrections.order_by("-version", "-id").first()
+    raw_amount = correction.amount if correction else expense.amount
+    stock_returned = _is_expense_stock_returned(expense)
+    with localcontext() as context:
+        context.prec = 80
+        if "payments" in cache:
+            paid = sum((Decimal(row.amount) for row in cache["payments"]), Decimal("0.00"))
+        else:
+            paid = expense.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        if "refunds" in cache:
+            applied_refunds = sum((Decimal(row.applied_amount) for row in cache["refunds"]), Decimal("0.00"))
+        else:
+            applied_refunds = expense.refunds.aggregate(total=Sum("applied_amount"))["total"] or Decimal("0.00")
+        net_paid = max(Decimal("0.00"), Decimal(paid) - Decimal(applied_refunds))
+        if stock_returned:
+            return Decimal(paid), Decimal(applied_refunds), net_paid, Decimal("0.00")
+        amount = Decimal(raw_amount)
+        return Decimal(paid), Decimal(applied_refunds), net_paid, max(Decimal("0.00"), amount - net_paid)
+
+
+def _expense_data(expense):
+    paid, applied_refunds, net_paid, payable = _expense_totals(expense)
+    correction = expense.corrections.order_by("-version", "-id").first()
+    stock_returned = _is_expense_stock_returned(expense)
+    raw_amount = correction.amount if correction else expense.amount
+    raw_fund = correction.investor_fund_amount if correction else expense.investor_fund_amount
+    raw_running = correction.running_capital_amount if correction else expense.running_capital_amount
+    amount = Decimal("0.00") if stock_returned else raw_amount
+    fund_amount = Decimal("0.00") if stock_returned else raw_fund
+    running_amount = Decimal("0.00") if stock_returned else raw_running
+    cache = getattr(expense, "_prefetched_objects_cache", {})
+    payments = list(cache["payments"]) if "payments" in cache else list(expense.payments.all())
+    refunds = list(cache["refunds"]) if "refunds" in cache else list(expense.refunds.all())
+    payments.sort(key=lambda row: (row.effective_at, row.pk))
+    refunds.sort(key=lambda row: (row.effective_at, row.pk))
+    product = expense.inventory_product
+    try:
+        garage_link = expense.garage_cost_link
+    except ObjectDoesNotExist:
+        garage_link = None
+    return {
+        "id": str(expense.pk),
+        "vehicle_id": str(expense.vehicle_id),
+        "company_id": str(expense.tenant_id),
+        "branch_id": str(expense.branch_id),
+        "amount": format(amount, ".2f"),
+        "original_amount": format(raw_amount, ".2f"),
+        "stock_returned": stock_returned,
+        "description": expense.description,
+        "inventory_product_id": str(expense.inventory_product_id) if expense.inventory_product_id else None,
+        "inventory_product_name": product.name if product else None,
+        "inventory_product_unit": product.unit if product else None,
+        "inventory_quantity": format(expense.inventory_quantity, ".2f") if expense.inventory_quantity is not None else None,
+        "inventory_price_type": expense.inventory_price_type,
+        "inventory_unit_price": format(expense.inventory_unit_price, ".2f") if expense.inventory_unit_price is not None else None,
+        "fitting_charge": format(expense.fitting_charge, ".2f"),
+        "investor_id": str(expense.investor_id) if expense.investor_id else None,
+        "investor_fund_amount": format(fund_amount, ".2f"),
+        "running_capital_amount": format(running_amount, ".2f"),
+        "paid_total": format(paid, ".2f"),
+        "applied_refund_total": format(applied_refunds, ".2f"),
+        "net_paid": format(net_paid, ".2f"),
+        "payable": format(payable, ".2f"),
+        "effective_at": expense.effective_at.isoformat(),
+        "created_at": expense.created_at.isoformat(),
+        "garage_job_id": str(garage_link.job_id) if garage_link else None,
+        "garage_job_status": garage_link.job.status if garage_link else None,
+        "payments": [
+            {
+                "id": str(row.pk),
+                "amount": format(row.amount, ".2f"),
+                "reference": row.reference,
+                "account_id": str(row.account_id),
+                "effective_at": row.effective_at.isoformat(),
+            }
+            for row in payments
+        ],
+        "refunds": [
+            {
+                "id": str(row.pk),
+                "amount": format(row.amount, ".2f"),
+                "applied_amount": format(row.applied_amount, ".2f"),
+                "excess_amount": format(_money_diff(row.amount, row.applied_amount), ".2f"),
+                "account_id": str(row.account_id),
+                "effective_at": row.effective_at.isoformat(),
+                "excess_income_event_id": str(row.excess_income_event_id) if row.excess_income_event_id else None,
+            }
+            for row in refunds
+        ],
+    }
+
+
+def _record_purchase_payment(*, company, branch, purchase, actor, account_id, amount, effective_at, reference, accounting_revision):
+    amount = _money(amount)
+    if amount <= 0:
+        raise ValidationError({"amount": "Payment must be greater than zero."})
+    if effective_at > timezone.now():
+        raise ValidationError({"effective_at": "Actual seller payment cannot be future-dated."})
+    account = AccountingAccount.objects.filter(
+        tenant=company, pk=account_id, is_active=True
+    ).first()
+    if account is None:
+        raise NotFound("Cash/Bank account not found.")
+    payment = VehiclePurchasePayment.objects.create(
+        tenant=company,
+        purchase=purchase,
+        branch=branch,
+        amount=amount,
+        account=account,
+        reference=(reference or "").strip(),
+        effective_at=effective_at,
+        actor=actor,
+        accounting_module_revision=accounting_revision,
+    )
+    event = _event_row(
+        tenant=company,
+        branch=branch,
+        event_type=AccountingEvent.EventType.VEHICLE_PAYMENT,
+        amount=amount,
+        actor=actor,
+        revision=accounting_revision,
+        description=f"Vehicle purchase payment: {purchase.seller_name}",
+        source_reference=(payment.reference or f"VEHICLE-PURCHASE-PAYMENT-{payment.pk}"),
+        effective_at=effective_at,
+    )
+    movement = AccountMovement.objects.create(
+        tenant=company, event=event, account=account, delta=Decimal(amount).copy_negate()
+    )
+    AccountingSourceLink.objects.create(
+        tenant=company, event=event, vehicle_purchase_payment=payment
+    )
+    _save_payment_account_preference(company=company, actor=actor, account=account)
+    record_event(
+        action="vehicle.purchase.payment",
+        actor=actor,
+        subject=actor,
+        company=company,
+        branch=branch,
+        resource=purchase,
+        metadata={
+            "purchase_id": str(purchase.pk),
+            "payment_id": str(payment.pk),
+            "accounting_event_id": str(event.pk),
+            "account_id": str(account.pk),
+            "amount": format(amount, ".2f"),
+        },
+    )
+    return payment, event, movement
+
+
+def _available_credit(credit):
+    if not hasattr(credit, "fund_available"):
+        raise RuntimeError("Fund credit availability must be selected under the transaction lock.")
+    if credit.fund_available is None:
+        raise DomainConflict("Fund recovery sources require review.", code="FUND_RECOVERY_REVIEW_REQUIRED")
+    return credit.fund_available
+
+
+def _allocate_fund_use(
+    *, company, investor, branch, amount, actor, revision, effective_at,
+    purchase=None, expense=None,
+):
+    if (purchase is None) == (expense is None):
+        raise ValidationError("Investor Fund use must have exactly one Vehicle source.")
+    credits = list(
+        with_fund_credit_available(with_current_fund_credit_owner(
+            InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+        ))
+        .filter(current_investor_id=investor.pk)
+        .order_by("effective_at", "id")
+    )
+    available = {credit.pk: Decimal(_available_credit(credit)) for credit in credits}
+    amount = _money(amount)
+    with localcontext() as context:
+        context.prec = 80
+        total = sum(available.values(), Decimal("0.00"))
+        if amount <= 0 or amount > total:
+            raise DomainConflict(
+                "The Investor does not have enough available Fund for this Vehicle Purchase.",
+                code="FUND_AVAILABLE_INSUFFICIENT",
+            )
+    fund_use = InvestorFundUse.objects.create(
+        tenant=company,
+        investor=investor,
+        branch=branch,
+        purchase=purchase,
+        expense=expense,
+        amount=amount,
+        effective_at=effective_at,
+        actor=actor,
+        module_revision=revision,
+    )
+    with localcontext() as context:
+        context.prec = 80
+        remaining = Decimal(amount)
+        for credit in credits:
+            part = min(max(available[credit.pk], Decimal("0.00")), remaining)
+            if part > 0:
+                InvestorFundUseAllocation.objects.create(
+                    tenant=company,
+                    fund_use=fund_use,
+                    credit=credit,
+                    amount=part,
+                    actor=actor,
+                )
+                remaining -= part
+            if remaining == 0:
+                break
+    if remaining:
+        raise DomainConflict(
+            "The Investor's available Fund changed while allocating the Purchase.",
+            code="FUND_AVAILABLE_INSUFFICIENT",
+        )
+
+
+def _sale_payment_status(sale):
+    if sale is None:
+        return None
+    corrections = list(sale.corrections.all())
+    latest_correction = max(corrections, key=lambda row: (row.version, str(row.pk)), default=None)
+    current_price = Decimal(latest_correction.sale_price if latest_correction else sale.sale_price)
+    received = sum((Decimal(row.amount) for row in sale.receipts.all()), Decimal("0.00"))
+    refunded = sum((Decimal(row.amount) for row in sale.refunds.all()), Decimal("0.00"))
+    net_received = received - refunded
+    receivable = current_price - net_received
+    if receivable <= 0:
+        return "PAID"
+    if net_received > 0:
+        return "PARTIAL"
+    return "UNPAID"
+
+
+def get_vehicle_image_url(vehicle):
+    image = getattr(vehicle, "image", None)
+    if not image:
+        return None
+    try:
+        return image.url or None
+    except Exception:
+        return None
+
+
+def _vehicle_data(vehicle):
+    sale = getattr(vehicle, "confirmed_sale", None)
+    return {
+        "id": str(vehicle.pk),
+        "company_id": str(vehicle.tenant_id),
+        "branch_id": str(vehicle.current_branch_id),
+        "branch_name": vehicle.current_branch.name,
+        "registration": vehicle.registration,
+        "model": vehicle.model,
+        "image_url": get_vehicle_image_url(vehicle),
+        "is_active": vehicle.is_active,
+        "is_sold": sale is not None,
+        "sale_id": str(sale.pk) if sale else None,
+        "sale_payment_status": _sale_payment_status(sale),
+        "created_at": vehicle.created_at.isoformat(),
+        "updated_at": vehicle.updated_at.isoformat(),
+    }
+
+
+def _sale_data(sale):
+    corrections = sorted(sale.corrections.all(), key=lambda row: (row.version, str(row.pk)))
+    correction = max(corrections, key=lambda row: (row.version, str(row.pk)), default=None)
+    receipts = sorted(sale.receipts.all(), key=lambda row: (row.effective_at, str(row.pk)))
+    refunds = sorted(sale.refunds.all(), key=lambda row: (row.effective_at, str(row.pk)))
+    with localcontext() as context:
+        context.prec = 80
+        price = Decimal(correction.sale_price if correction else sale.sale_price)
+        received = sum((Decimal(row.amount) for row in receipts), Decimal("0.00"))
+        refunded = sum((Decimal(row.amount) for row in refunds), Decimal("0.00"))
+        net_received = received - refunded
+        receivable = max(Decimal("0.00"), price - net_received)
+        refund_payable = max(Decimal("0.00"), net_received - price)
+    return {
+        "id": str(sale.pk),
+        "company_id": str(sale.tenant_id),
+        "vehicle_id": str(sale.vehicle_id),
+        "vehicle_registration": sale.vehicle.registration,
+        "vehicle_model": sale.vehicle.model,
+        "vehicle_image_url": get_vehicle_image_url(sale.vehicle),
+        "branch_id": str(sale.branch_id),
+        "branch_name": sale.branch.name,
+        "sale_price": format(price, ".2f"),
+        "investor_funded": _vehicle_uses_investor_fund(sale.vehicle),
+        "buyer_name": sale.buyer_name,
+        "buyer_phone": sale.buyer_phone,
+        "sold_at": sale.sold_at.isoformat(),
+        "received_total": format(received, ".2f"),
+        "refunded_total": format(refunded, ".2f"),
+        "net_received": format(net_received, ".2f"),
+        "receivable": format(receivable, ".2f"),
+        "refund_payable": format(refund_payable, ".2f"),
+        # Keep the legacy field while correcting its meaning to the actual
+        # Buyer refund liability, rather than all net money received.
+        "refund_available": format(refund_payable, ".2f"),
+        "correction_version": correction.version if correction else 0,
+        "created_at": sale.created_at.isoformat(),
+        "corrections": [
+            {
+                "id": str(row.pk),
+                "version": row.version,
+                "previous_sale_price": format(row.previous_sale_price, ".2f"),
+                "sale_price": format(row.sale_price, ".2f"),
+                "reason": row.reason,
+                "effective_at": row.effective_at.isoformat(),
+                "recorded_at": row.created_at.isoformat(),
+            }
+            for row in corrections
+        ],
+        "receipts": [
+            {
+                "id": str(row.pk),
+                "amount": format(row.amount, ".2f"),
+                "account_id": str(row.account_id),
+                "reference": row.reference,
+                "effective_at": row.effective_at.isoformat(),
+            }
+            for row in receipts
+        ],
+        "refunds": [
+            {
+                "id": str(row.pk),
+                "amount": format(row.amount, ".2f"),
+                "account_id": str(row.account_id),
+                "effective_at": row.effective_at.isoformat(),
+            }
+            for row in refunds
+        ],
+    }
+
+
+def read_scope(*, actor, company_id, action, branch_id=None):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    branch = None
+    if branch_id is not None:
+        branch = Branch.objects.filter(pk=branch_id, tenant=company).first()
+        if branch is None:
+            raise NotFound("Branch not found.")
+    current_actor = require_action(actor, action, company=company, branch=branch)
+    return company, business_scope(actor=current_actor, company=company), branch
+
+
+def _queryset_for_scope(queryset, *, scope, branch_id):
+    if branch_id is not None:
+        if not scope.is_company_reader and branch_id not in scope.allowed_branch_ids:
+            raise NotFound("Branch not found.")
+        return queryset.filter(current_branch_id=branch_id)
+    if scope.is_company_reader:
+        return queryset
+    return queryset.filter(current_branch_id__in=scope.allowed_branch_ids)
+
+
+def _effective_purchase_investor_ids_qs(investor_id):
+    latest_override = VehiclePurchaseCorrection.objects.filter(
+        purchase_id=OuterRef("pk"),
+        has_investor_override=True,
+    ).order_by("-version", "-id")
+    return VehiclePurchase.objects.annotate(
+        effective_investor_id=Case(
+            When(Exists(latest_override), then=Subquery(latest_override.values("investor_id")[:1])),
+            default=F("investor_id"),
+            output_field=UUIDField(null=True),
+        )
+    ).filter(effective_investor_id=investor_id).values("pk")
+
+
+def _vehicle_matches_investor_q(investor_id):
+    from apps.inventory.models import StockMovement
+
+    returned_expense_qs = StockMovement.objects.filter(
+        vehicle_expense_id=OuterRef("direct_expenses__pk"),
+        movement_type=StockMovement.MovementType.RETURN_IN,
+    )
+    return (
+        Q(purchase__pk__in=_effective_purchase_investor_ids_qs(investor_id))
+        | (Q(direct_expenses__investor_id=investor_id) & ~Exists(returned_expense_qs))
+    )
+
+
+def list_vehicles(*, actor, company_id, branch_id=None, investor_id=None, search="", is_sold=None):
+    company, scope, _ = read_scope(
+        actor=actor,
+        company_id=company_id,
+        action="vehicle.read",
+        branch_id=branch_id,
+    )
+    queryset = Vehicle.objects.filter(tenant=company, is_active=True).select_related(
+        "current_branch", "confirmed_sale"
+    ).prefetch_related(
+        "confirmed_sale__receipts", "confirmed_sale__refunds", "confirmed_sale__corrections"
+    )
+    queryset = _queryset_for_scope(queryset, scope=scope, branch_id=branch_id)
+    if investor_id is not None:
+        queryset = queryset.filter(_vehicle_matches_investor_q(investor_id)).distinct()
+    if is_sold is True:
+        queryset = queryset.filter(confirmed_sale__isnull=False)
+    elif is_sold is False:
+        queryset = queryset.filter(confirmed_sale__isnull=True)
+    if search:
+        queryset = queryset.filter(
+            Q(normalized_registration__icontains=normalize_registration(search))
+            | Q(model__icontains=search.strip())
+        )
+    return queryset.order_by("-created_at", "-id")
+
+
+def vehicle_register_projection(
+    *, actor, company_id, branch_id=None, investor_id=None, search="", context="all", status="all", page=1,
+):
+    """Project Vehicle, Purchase and Garage context for the Main Vehicle register.
+
+    The Vehicle remains the only identity. Garage and Purchase data are read-only
+    context; inaccessible historical Branch sources are omitted or marked
+    unavailable instead of being partially added to a cost.
+    """
+    from apps.garage.models import (
+        GarageCustomerCharge,
+        GarageCustomerCost,
+        GarageCustomerCostCorrection,
+        GarageCustomerReceipt,
+        GarageJob,
+        GarageReceiptCorrection,
+    )
+
+    company, scope, _ = read_scope(
+        actor=actor, company_id=company_id, action="vehicle.read", branch_id=branch_id,
+    )
+    vehicles = Vehicle.objects.filter(tenant=company, is_active=True).select_related(
+        "current_branch", "confirmed_sale",
+    ).prefetch_related(
+        "confirmed_sale__receipts", "confirmed_sale__refunds", "confirmed_sale__corrections",
+    )
+    vehicles = _queryset_for_scope(vehicles, scope=scope, branch_id=branch_id)
+
+    purchases = VehiclePurchase.objects.filter(tenant=company)
+    jobs = GarageJob.objects.filter(tenant=company)
+    if not scope.is_company_reader:
+        allowed_branch_ids = scope.allowed_branch_ids
+        purchases = purchases.filter(branch_id__in=allowed_branch_ids)
+        jobs = jobs.filter(branch_id__in=allowed_branch_ids)
+    if branch_id is not None:
+        jobs = jobs.filter(branch_id=branch_id)
+    stock_jobs = jobs.filter(context=GarageJob.Context.STOCK)
+    customer_jobs = jobs.filter(context=GarageJob.Context.EXTERNAL_CUSTOMER)
+
+    vehicles = vehicles.annotate(
+        has_stock_purchase=Exists(purchases.filter(vehicle_id=OuterRef("pk"))),
+        has_customer_job=Exists(customer_jobs.filter(vehicle_id=OuterRef("pk"))),
+        has_open_stock_job=Exists(stock_jobs.filter(vehicle_id=OuterRef("pk"), status=GarageJob.Status.OPEN)),
+        has_completed_stock_job=Exists(stock_jobs.filter(vehicle_id=OuterRef("pk"), status=GarageJob.Status.COMPLETED)),
+        has_open_customer_job=Exists(customer_jobs.filter(vehicle_id=OuterRef("pk"), status=GarageJob.Status.OPEN)),
+    )
+
+    if context == "stock":
+        vehicles = vehicles.filter(has_stock_purchase=True)
+    elif context == "customer":
+        vehicles = vehicles.filter(has_customer_job=True)
+    if status == "in_work":
+        if context == "stock":
+            vehicles = vehicles.filter(has_open_stock_job=True)
+        elif context == "customer":
+            vehicles = vehicles.filter(has_open_customer_job=True)
+        else:
+            vehicles = vehicles.filter(Q(has_open_stock_job=True) | Q(has_open_customer_job=True))
+    elif status == "sold":
+        vehicles = vehicles.filter(confirmed_sale__isnull=False)
+    elif status == "purchased":
+        vehicles = vehicles.filter(
+            has_stock_purchase=True,
+            confirmed_sale__isnull=True,
+            has_open_stock_job=False,
+            has_completed_stock_job=False,
+            has_customer_job=False,
+        )
+    elif status == "customer_vehicles":
+        vehicles = vehicles.filter(has_customer_job=True)
+
+    if investor_id is not None:
+        vehicles = vehicles.filter(_vehicle_matches_investor_q(investor_id)).distinct()
+    if search:
+        search_term = search.strip()
+        latest_seller_corr = VehiclePurchaseCorrection.objects.filter(
+            purchase_id=OuterRef("pk"),
+            seller_name__isnull=False,
+        ).order_by("-version", "-id").values("seller_name")[:1]
+        latest_investor_override = VehiclePurchaseCorrection.objects.filter(
+            purchase_id=OuterRef("pk"),
+            has_investor_override=True,
+        ).order_by("-version", "-id")
+        search_jobs = customer_jobs.filter(contact_name__icontains=search_term).values("vehicle_id")
+        search_purchases = purchases.annotate(
+            effective_seller_name=Coalesce(
+                Subquery(latest_seller_corr, output_field=CharField()),
+                F("seller_name"),
+                output_field=CharField(),
+            ),
+            effective_investor_name=Case(
+                When(
+                    Exists(latest_investor_override),
+                    then=Subquery(latest_investor_override.values("investor__name")[:1], output_field=CharField(null=True)),
+                ),
+                default=F("investor__name"),
+                output_field=CharField(null=True),
+            ),
+        ).filter(
+            Q(effective_seller_name__icontains=search_term)
+            | Q(effective_investor_name__icontains=search_term)
+        ).values("vehicle_id")
+        vehicles = vehicles.filter(
+            Q(normalized_registration__icontains=normalize_registration(search_term))
+            | Q(model__icontains=search_term)
+            | Q(pk__in=search_jobs)
+            | Q(pk__in=search_purchases)
+        )
+
+    # The page rows can be filtered and paginated, while the side-panel counts
+    # continue to describe the full authorized Branch scope as before.
+    summary_vehicles = Vehicle.objects.filter(tenant=company, is_active=True).select_related(
+        "current_branch", "confirmed_sale",
+    )
+    summary_vehicles = _queryset_for_scope(summary_vehicles, scope=scope, branch_id=branch_id)
+    summary_vehicles = summary_vehicles.annotate(
+        has_stock_purchase=Exists(purchases.filter(vehicle_id=OuterRef("pk"))),
+        has_customer_job=Exists(customer_jobs.filter(vehicle_id=OuterRef("pk"))),
+        has_open_stock_job=Exists(stock_jobs.filter(vehicle_id=OuterRef("pk"), status=GarageJob.Status.OPEN)),
+        has_completed_stock_job=Exists(stock_jobs.filter(vehicle_id=OuterRef("pk"), status=GarageJob.Status.COMPLETED)),
+        has_open_customer_job=Exists(customer_jobs.filter(vehicle_id=OuterRef("pk"), status=GarageJob.Status.OPEN)),
+    )
+    purchased_q = Q(
+        has_stock_purchase=True,
+        confirmed_sale__isnull=True,
+        has_open_stock_job=False,
+        has_completed_stock_job=False,
+        has_customer_job=False,
+    )
+    summary_counts = summary_vehicles.aggregate(
+        total=Count("id"),
+        stock_count=Count("id", filter=Q(has_stock_purchase=True)),
+        customer_count=Count("id", filter=Q(has_customer_job=True)),
+        in_work=Count("id", filter=Q(has_open_stock_job=True) | Q(has_open_customer_job=True)),
+        sold=Count("id", filter=Q(confirmed_sale__isnull=False)),
+        purchased=Count("id", filter=purchased_q),
+        stock_in_work=Count("id", filter=Q(has_stock_purchase=True, has_open_stock_job=True)),
+        stock_purchased=Count("id", filter=purchased_q),
+        stock_sold=Count("id", filter=Q(has_stock_purchase=True, confirmed_sale__isnull=False)),
+    )
+
+    from apps.inventory.models import StockMovement
+
+    money = DecimalField(max_digits=38, decimal_places=2)
+    zero = Value(Decimal("0.00"), output_field=money)
+    current_purchase_cost = VehiclePurchaseCorrection.objects.filter(
+        purchase_id=OuterRef("purchase__pk")
+    ).order_by("-version", "-id").values("purchase_cost")[:1]
+    expense_amount_correction = VehicleExpenseCorrection.objects.filter(
+        expense_id=OuterRef("pk")
+    ).order_by("-version", "-id").values("amount")[:1]
+    returned_expense_qs = StockMovement.objects.filter(
+        vehicle_expense_id=OuterRef("pk"),
+        movement_type=StockMovement.MovementType.RETURN_IN,
+    )
+    expense_total = VehicleExpense.objects.filter(
+        tenant=company, vehicle_id=OuterRef("pk")
+    ).filter(
+        ~Exists(returned_expense_qs)
+    ).annotate(
+        current_amount=Coalesce(Subquery(expense_amount_correction, output_field=money), F("amount"), output_field=money)
+    ).order_by().values("vehicle_id").annotate(
+        amount_total=Sum("current_amount")
+    ).values("amount_total")[:1]
+    cost_vehicles = summary_vehicles.annotate(
+        current_purchase_cost=Coalesce(
+            Subquery(current_purchase_cost, output_field=money), F("purchase__purchase_cost"), zero, output_field=money,
+        ),
+        current_expense_total=Coalesce(Subquery(expense_total, output_field=money), zero, output_field=money),
+    ).annotate(
+        current_total_cost=ExpressionWrapper(F("current_purchase_cost") + F("current_expense_total"), output_field=money)
+    ).filter(has_stock_purchase=True)
+
+    all_summary_vehicle_ids = summary_vehicles.order_by().values_list("id", flat=True)
+    if scope.is_company_reader:
+        inaccessible_cost_vehicles = set()
+        inaccessible_stock_cost_vehicles = set()
+    else:
+        inaccessible_cost_vehicles = set(VehiclePurchase.objects.filter(
+            tenant=company, vehicle_id__in=all_summary_vehicle_ids,
+        ).exclude(branch_id__in=scope.allowed_branch_ids).values_list("vehicle_id", flat=True))
+        inaccessible_cost_vehicles.update(VehicleExpense.objects.filter(
+            tenant=company, vehicle_id__in=all_summary_vehicle_ids,
+        ).exclude(branch_id__in=scope.allowed_branch_ids).values_list("vehicle_id", flat=True))
+        inaccessible_cost_vehicles.update(GarageJob.objects.filter(
+            tenant=company, vehicle_id__in=all_summary_vehicle_ids,
+        ).exclude(branch_id__in=scope.allowed_branch_ids).values_list("vehicle_id", flat=True))
+        stock_summary_vehicle_ids = set(
+            summary_vehicles.filter(purchase__isnull=False).order_by().values_list("id", flat=True)
+        )
+        inaccessible_stock_cost_vehicles = inaccessible_cost_vehicles & stock_summary_vehicle_ids
+    stock_total_cost = (
+        None
+        if inaccessible_stock_cost_vehicles
+        else cost_vehicles.aggregate(total=Sum("current_total_cost"))["total"]
+    )
+    customer_job_counts = customer_jobs.aggregate(
+        total=Count("id"),
+        open=Count("id", filter=Q(status=GarageJob.Status.OPEN)),
+        completed=Count("id", filter=Q(status=GarageJob.Status.COMPLETED)),
+    )
+    summary_counts.update({
+        "customer_jobs": customer_job_counts["total"] or 0,
+        "open_customer_jobs": customer_job_counts["open"] or 0,
+        "completed_customer_jobs": customer_job_counts["completed"] or 0,
+        "stock_total_cost": format(stock_total_cost or Decimal("0.00"), ".2f") if stock_total_cost is not None else None,
+    })
+
+    paginator = Paginator(vehicles.order_by("-created_at", "-id"), 20)
+    try:
+        page_obj = paginator.page(page)
+    except EmptyPage as exc:
+        raise NotFound("Vehicle page not found.") from exc
+    rows = list(page_obj.object_list)
+    vehicle_ids = [row.pk for row in rows]
+    purchase_rows = VehiclePurchase.objects.filter(
+        tenant=company, vehicle_id__in=vehicle_ids,
+    ).select_related("investor", "branch").prefetch_related(
+        "corrections", "corrections__investor", "corrections__investor_share_agreement"
+    )
+    job_rows = GarageJob.objects.filter(
+        tenant=company, vehicle_id__in=vehicle_ids,
+    ).select_related("branch").order_by("-created_at", "-id")
+    expense_rows = VehicleExpense.objects.filter(
+        tenant=company, vehicle_id__in=vehicle_ids,
+    ).select_related("branch").prefetch_related("corrections", "stock_movements")
+    if not scope.is_company_reader:
+        purchase_rows = purchase_rows.filter(branch_id__in=scope.allowed_branch_ids)
+        job_rows = job_rows.filter(branch_id__in=scope.allowed_branch_ids)
+        expense_rows = expense_rows.filter(branch_id__in=scope.allowed_branch_ids)
+
+    purchase_by_vehicle = {row.vehicle_id: row for row in purchase_rows}
+    jobs_by_vehicle = {}
+    for row in job_rows:
+        jobs_by_vehicle.setdefault(row.vehicle_id, []).append(row)
+    expenses_by_vehicle = {}
+    for row in expense_rows:
+        expenses_by_vehicle.setdefault(row.vehicle_id, []).append(row)
+
+    # Customer Job money is derived only from the Branch-scoped Jobs already loaded
+    # for this page, so an inaccessible Branch source never contributes a partial total.
+    customer_job_ids = [
+        row.pk for jobs in jobs_by_vehicle.values() for row in jobs
+        if row.context == GarageJob.Context.EXTERNAL_CUSTOMER
+    ]
+    cost_by_job = {}
+    charge_by_job = {}
+    received_by_job = {}
+    if customer_job_ids:
+        cost_rows = list(GarageCustomerCost.objects.filter(
+            job_id__in=customer_job_ids,
+            cancellation__isnull=True,
+        ).order_by("created_at", "id").values("id", "job_id", "amount"))
+        current_cost_amount = {row["id"]: row["amount"] for row in cost_rows}
+        cost_job_by_cost = {row["id"]: row["job_id"] for row in cost_rows}
+        for correction in GarageCustomerCostCorrection.objects.filter(
+            cost_id__in=list(current_cost_amount),
+        ).order_by("version", "id").values("cost_id", "amount"):
+            current_cost_amount[correction["cost_id"]] = correction["amount"]
+        for cost_id, amount in current_cost_amount.items():
+            job_id = cost_job_by_cost[cost_id]
+            cost_by_job[job_id] = cost_by_job.get(job_id, Decimal("0.00")) + Decimal(amount)
+        for charge in GarageCustomerCharge.objects.filter(
+            job_id__in=customer_job_ids,
+        ).order_by("version", "id").values("job_id", "amount"):
+            charge_by_job[charge["job_id"]] = Decimal(charge["amount"])
+        for receipt in GarageCustomerReceipt.objects.filter(
+            job_id__in=customer_job_ids,
+        ).values("job_id").annotate(total=Sum("event__amount")):
+            received_by_job[receipt["job_id"]] = Decimal(receipt["total"] or Decimal("0.00"))
+        for correction in GarageReceiptCorrection.objects.filter(
+            receipt__job_id__in=customer_job_ids,
+        ).values("receipt__job_id").annotate(
+            previous=Sum("previous_event__amount"), replacement=Sum("replacement_event__amount"),
+        ):
+            job_id = correction["receipt__job_id"]
+            received_by_job[job_id] = (
+                received_by_job.get(job_id, Decimal("0.00"))
+                - Decimal(correction["previous"] or Decimal("0.00"))
+                + Decimal(correction["replacement"] or Decimal("0.00"))
+            )
+
+    projected_rows = []
+    for vehicle in rows:
+        purchase = purchase_by_vehicle.get(vehicle.pk)
+        jobs_for_vehicle = jobs_by_vehicle.get(vehicle.pk, [])
+        customer_jobs_for_vehicle = [row for row in jobs_for_vehicle if row.context == GarageJob.Context.EXTERNAL_CUSTOMER]
+        stock_jobs_for_vehicle = [row for row in jobs_for_vehicle if row.context == GarageJob.Context.STOCK]
+        contexts = []
+        if purchase:
+            contexts.append("STOCK")
+        if customer_jobs_for_vehicle:
+            contexts.append("EXTERNAL_CUSTOMER")
+
+        customer_cost_value = Decimal("0.00")
+        customer_charge_value = Decimal("0.00")
+        customer_received_value = Decimal("0.00")
+        customer_charged = False
+        with localcontext() as customer_context:
+            customer_context.prec = 80
+            for customer_job in customer_jobs_for_vehicle:
+                customer_cost_value += cost_by_job.get(customer_job.pk, Decimal("0.00"))
+                customer_received_value += received_by_job.get(customer_job.pk, Decimal("0.00"))
+                if customer_job.pk in charge_by_job:
+                    customer_charge_value += charge_by_job[customer_job.pk]
+                    customer_charged = True
+        customer_phone = None
+        if len(customer_jobs_for_vehicle) == 1:
+            customer_phone = customer_jobs_for_vehicle[0].contact_phone or None
+
+        if vehicle.pk in inaccessible_cost_vehicles:
+            total_cost = None
+            purchase_cost = None
+        else:
+            purchase_correction = max(purchase.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None) if purchase else None
+            with localcontext() as context:
+                context.prec = 80
+                purchase_cost_value = Decimal(
+                    purchase_correction.purchase_cost if purchase_correction
+                    else purchase.purchase_cost if purchase else Decimal("0.00")
+                )
+                expense_cost_value = Decimal("0.00")
+                for expense in expenses_by_vehicle.get(vehicle.pk, []):
+                    if _is_expense_stock_returned(expense):
+                        continue
+                    correction = max(expense.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
+                    expense_cost_value += Decimal(correction.amount if correction else expense.amount)
+                purchase_cost = format(purchase_cost_value, ".2f") if purchase else None
+                if purchase:
+                    # A Stock Vehicle keeps its Purchase plus Vehicle Expense costing.
+                    total_cost = format(purchase_cost_value + expense_cost_value, ".2f")
+                else:
+                    # A Customer Vehicle has no Purchase; approved Job costs are the
+                    # money placed into the Vehicle, matching the Stock card meaning.
+                    total_cost = format(expense_cost_value + customer_cost_value, ".2f")
+
+        if getattr(vehicle, "confirmed_sale", None) is not None:
+            row_status = "SOLD"
+        elif any(row.status == GarageJob.Status.OPEN for row in stock_jobs_for_vehicle):
+            row_status = "IN_WORK"
+        elif any(row.status == GarageJob.Status.OPEN for row in customer_jobs_for_vehicle):
+            row_status = "IN_SERVICE"
+        elif customer_jobs_for_vehicle or any(row.status == GarageJob.Status.COMPLETED for row in stock_jobs_for_vehicle):
+            row_status = "COMPLETED"
+        elif purchase:
+            row_status = "PURCHASED"
+        else:
+            row_status = "REGISTERED"
+
+        effective_purchase = _purchase_effective_state(purchase) if purchase else None
+        if context == "customer":
+            display_type = "Customer"
+            person = "Multiple jobs" if len(customer_jobs_for_vehicle) > 1 else customer_jobs_for_vehicle[0].contact_name if customer_jobs_for_vehicle else "—"
+            person_label = "Customer"
+        elif context == "stock":
+            display_type = "Stock / Investor"
+            person = (
+                effective_purchase["investor"].name
+                if effective_purchase and effective_purchase["investor_id"]
+                else effective_purchase["seller_name"] if effective_purchase else "—"
+            )
+            person_label = "Investor" if effective_purchase and effective_purchase["investor_id"] else "Seller"
+        elif effective_purchase:
+            display_type = "Stock / Investor"
+            person = (
+                effective_purchase["investor"].name
+                if effective_purchase["investor_id"]
+                else effective_purchase["seller_name"]
+            )
+            person_label = "Investor" if effective_purchase["investor_id"] else "Seller"
+        elif customer_jobs_for_vehicle:
+            display_type = "Customer"
+            person = "Multiple jobs" if len(customer_jobs_for_vehicle) > 1 else customer_jobs_for_vehicle[0].contact_name
+            person_label = "Customer"
+        else:
+            display_type = "Vehicle"
+            person = "—"
+            person_label = "Source"
+
+        projected_rows.append({
+            **_vehicle_data(vehicle),
+            "contexts": contexts,
+            "type": display_type,
+            "person": person,
+            "person_label": person_label,
+            "status": row_status,
+            "purchase_cost": purchase_cost,
+            "total_cost": total_cost,
+            "financial_available": vehicle.pk not in inaccessible_cost_vehicles,
+            "customer_job_count": len(customer_jobs_for_vehicle),
+            "customer_contact": (
+                "Multiple jobs" if len(customer_jobs_for_vehicle) > 1
+                else customer_jobs_for_vehicle[0].contact_name if customer_jobs_for_vehicle else None
+            ),
+            "customer_phone": customer_phone,
+            "customer_status": (
+                "IN_SERVICE" if any(row.status == GarageJob.Status.OPEN for row in customer_jobs_for_vehicle)
+                else "COMPLETED" if customer_jobs_for_vehicle else None
+            ),
+            "customer_cost_total": (
+                format(customer_cost_value, ".2f") if customer_jobs_for_vehicle else None
+            ),
+            "customer_charge_total": format(customer_charge_value, ".2f") if customer_charged else None,
+            "customer_received_total": (
+                format(customer_received_value, ".2f") if customer_jobs_for_vehicle else None
+            ),
+            "customer_outstanding_total": (
+                format(customer_charge_value - customer_received_value, ".2f") if customer_charged else None
+            ),
+        })
+
+    return summary_counts, projected_rows, {
+        "count": paginator.count,
+        "page": page_obj.number,
+        "has_next": page_obj.has_next(),
+        "has_previous": page_obj.has_previous(),
+    }
+
+
+def get_vehicle(*, actor, company_id, vehicle_id):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    vehicle = Vehicle.objects.filter(tenant=company, pk=vehicle_id, is_active=True).select_related(
+        "current_branch", "confirmed_sale"
+    ).first()
+    if vehicle is None:
+        raise NotFound("Vehicle not found.")
+    require_action(
+        actor,
+        "vehicle.read",
+        company=company,
+        branch=vehicle.current_branch,
+        resource=vehicle,
+    )
+    return _vehicle_data(vehicle)
+
+
+def _sale_position_summary(sale):
+    if sale is None:
+        return None
+    correction = max(sale.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
+    with localcontext() as context:
+        context.prec = 80
+        price = Decimal(correction.sale_price if correction else sale.sale_price)
+        received = sum((Decimal(row.amount) for row in sale.receipts.all()), Decimal("0.00"))
+        refunded = sum((Decimal(row.amount) for row in sale.refunds.all()), Decimal("0.00"))
+        net_received = received - refunded
+        return {
+            "sale_price": format(price, ".2f"),
+            "net_received": format(net_received, ".2f"),
+            "receivable": format(max(Decimal("0.00"), price - net_received), ".2f"),
+            "refund_payable": format(max(Decimal("0.00"), net_received - price), ".2f"),
+            "correction_version": correction.version if correction else 0,
+        }
+
+
+def _build_vehicle_financial_source_payload(*, company, vehicle, purchase, expenses, sale, sale_data=None):
+    with localcontext() as context:
+        context.prec = 80
+        purchase_cost = Decimal("0.00")
+        investor_fund_cost = Decimal("0.00")
+        running_capital_cost = Decimal("0.00")
+        purchase_version = 0
+        if purchase:
+            correction = max(purchase.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
+            purchase_cost = Decimal(correction.purchase_cost if correction else purchase.purchase_cost)
+            investor_fund_cost = Decimal(correction.investor_fund_amount if correction else purchase.investor_fund_amount)
+            running_capital_cost = Decimal(correction.running_capital_amount if correction else purchase.running_capital_amount)
+            purchase_version = correction.version if correction else 0
+
+        expense_cost = Decimal("0.00")
+        expense_versions = []
+        for expense in sorted(expenses, key=lambda row: str(row.pk)):
+            if _is_expense_stock_returned(expense):
+                continue
+            correction = max(expense.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
+            expense_cost += Decimal(correction.amount if correction else expense.amount)
+            investor_fund_cost += Decimal(correction.investor_fund_amount if correction else expense.investor_fund_amount)
+            running_capital_cost += Decimal(correction.running_capital_amount if correction else expense.running_capital_amount)
+            expense_versions.append({"expense_id": str(expense.pk), "version": correction.version if correction else 0})
+
+        total_cost = purchase_cost + expense_cost
+        if sale_data is None and sale is not None:
+            sale_data = _sale_position_summary(sale)
+        result = Decimal(sale_data["sale_price"]) - total_cost if sale_data else None
+    if purchase is None:
+        status = "NOT_PURCHASED"
+    elif sale_data is None:
+        status = "NOT_SOLD"
+    elif Decimal(sale_data["refund_payable"]) > 0:
+        status = "REFUND_PENDING"
+    elif Decimal(sale_data["receivable"]) > 0:
+        status = "PROVISIONAL_COLLECTION"
+    elif result < 0:
+        status = "LOSS_REVIEW_REQUIRED"
+    else:
+        status = "READY_FOR_REVIEW"
+
+    purchase_state = _purchase_effective_state(purchase) if purchase else None
+    payload = {
+        "vehicle_id": str(vehicle.pk),
+        "company_id": str(company.pk),
+        "branch_id": str(vehicle.current_branch_id),
+        "purchase_id": str(purchase.pk) if purchase else None,
+        "investor_id": str(purchase_state["investor_id"]) if purchase_state and purchase_state["investor_id"] else None,
+        "investor_share_agreement_id": (
+            str(purchase_state["investor_share_agreement_id"])
+            if purchase_state and purchase_state["investor_share_agreement_id"] else None
+        ),
+        "investor_share_percentage_snapshot": (
+            format(purchase_state["investor_share_percentage_snapshot"], ".4f")
+            if purchase_state and purchase_state["investor_share_percentage_snapshot"] is not None else None
+        ),
+        "profit_share_status": (
+            "AGREEMENT_SNAPSHOT_MISSING"
+            if purchase_state and purchase_state["investor_id"] and purchase_state["investor_share_percentage_snapshot"] is None
+            else "NOT_APPLICABLE" if purchase_state and not purchase_state["investor_id"]
+            else "AVAILABLE" if purchase_state else "NOT_PURCHASED"
+        ),
+        "sale_id": str(sale.pk) if sale else None,
+        "sale_effective_date": timezone.localdate(sale.sold_at, VEHICLE_FINANCIAL_TIME_ZONE).isoformat() if sale else None,
+        "purchase_cost": format(purchase_cost, ".2f"),
+        "vehicle_expense_cost": format(expense_cost, ".2f"),
+        "total_vehicle_cost": format(total_cost, ".2f"),
+        "investor_fund_cost": format(investor_fund_cost, ".2f"),
+        "running_capital_cost": format(running_capital_cost, ".2f"),
+        "sale_price": sale_data["sale_price"] if sale_data else None,
+        "actual_net_collection": sale_data["net_received"] if sale_data else "0.00",
+        "buyer_receivable": sale_data["receivable"] if sale_data else None,
+        "buyer_refund_payable": sale_data["refund_payable"] if sale_data else None,
+        "calculated_result": format(result, ".2f") if result is not None else None,
+        "status": status,
+        "settlement_eligible": False,
+        "purchase_correction_version": purchase_version,
+        "expense_correction_versions": expense_versions,
+        "sale_correction_version": sale_data["correction_version"] if sale_data else 0,
+    }
+    payload["source_version"] = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return payload, investor_fund_cost, running_capital_cost, result
+
+
+_SOURCE_FINGERPRINT_KEYS = (
+    "vehicle_id",
+    "company_id",
+    "branch_id",
+    "purchase_id",
+    "investor_id",
+    "investor_share_agreement_id",
+    "investor_share_percentage_snapshot",
+    "profit_share_status",
+    "sale_id",
+    "sale_effective_date",
+    "purchase_cost",
+    "vehicle_expense_cost",
+    "total_vehicle_cost",
+    "investor_fund_cost",
+    "running_capital_cost",
+    "sale_price",
+    "actual_net_collection",
+    "buyer_receivable",
+    "buyer_refund_payable",
+    "calculated_result",
+    "status",
+    "settlement_eligible",
+    "purchase_correction_version",
+    "expense_correction_versions",
+    "sale_correction_version",
+)
+
+
+def _hash_vehicle_financial_payload(payload):
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _matches_vehicle_financial_source_version(*, stored_version, payload, expenses):
+    """Compare stored source hashes without rewriting history or masking source edits.
+
+    Records confirmed prior to deterministic expense sorting carry an identical
+    payload whose ``expense_correction_versions`` list appeared in DB/prefetch
+    order. Accept only exact permutations of the current ``expense_correction_versions``
+    with all amounts, IDs, and correction versions unchanged; otherwise fail closed.
+    """
+    if not stored_version:
+        return False
+    if stored_version == payload["source_version"]:
+        return True
+    if len(expenses) < 2:
+        return False
+
+    current_versions = list(payload["expense_correction_versions"])
+    base_payload = {k: payload[k] for k in _SOURCE_FINGERPRINT_KEYS}
+    if len(current_versions) <= 6:
+        for perm in itertools.permutations(current_versions):
+            perm_list = list(perm)
+            if perm_list == current_versions:
+                continue
+            candidate = dict(base_payload, expense_correction_versions=perm_list)
+            if _hash_vehicle_financial_payload(candidate) == stored_version:
+                return True
+        return False
+
+    version_by_id = {entry["expense_id"]: entry for entry in current_versions}
+    candidate_orders = (
+        sorted(expenses, key=lambda row: (getattr(row, "created_at", 0) or 0, str(row.pk))),
+        sorted(expenses, key=lambda row: (getattr(row, "created_at", 0) or 0, str(row.pk)), reverse=True),
+        sorted(expenses, key=lambda row: (getattr(row, "effective_at", 0) or 0, str(row.pk))),
+        sorted(expenses, key=lambda row: (getattr(row, "effective_at", 0) or 0, str(row.pk)), reverse=True),
+    )
+    for ordered_rows in candidate_orders:
+        candidate_list = [version_by_id[str(row.pk)] for row in ordered_rows]
+        if candidate_list == current_versions:
+            continue
+        candidate = dict(base_payload, expense_correction_versions=candidate_list)
+        if _hash_vehicle_financial_payload(candidate) == stored_version:
+            return True
+    return False
+
+
+def get_vehicle_financial_position(*, actor, company_id, vehicle_id, authorized_investor_id=None):
+    """Read current source amounts; this preview never confirms or posts Profit."""
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    vehicle = Vehicle.objects.filter(tenant=company, pk=vehicle_id).select_related("current_branch").first()
+    if vehicle is None:
+        raise NotFound("Vehicle not found.")
+
+    purchase = VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle).select_related(
+        "branch", "investor", "investor_share_agreement"
+    ).prefetch_related("corrections", "corrections__investor", "corrections__investor_share_agreement").first()
+    expenses = list(VehicleExpense.objects.filter(tenant=company, vehicle=vehicle).select_related(
+        "branch"
+    ).prefetch_related("corrections", "stock_movements"))
+    sale = VehicleSale.objects.filter(tenant=company, vehicle=vehicle).select_related(
+        "branch", "vehicle"
+    ).prefetch_related("corrections", "receipts", "refunds").first()
+
+    if authorized_investor_id is None:
+        # A moved Vehicle can have financial sources owned by other Branches.
+        # Authorize every source Branch before returning their combined figures.
+        branches = {vehicle.current_branch_id: vehicle.current_branch}
+        for source in ([purchase] if purchase else []) + expenses + ([sale] if sale else []):
+            branches[source.branch_id] = source.branch
+        for branch in branches.values():
+            require_action(actor, "vehicle.read", company=company, branch=branch)
+    purchase_state = _purchase_effective_state(purchase) if purchase else None
+    effective_purchase_investor_id = purchase_state["investor_id"] if purchase_state else None
+    effective_purchase_snapshot = purchase_state["investor_share_percentage_snapshot"] if purchase_state else None
+    if authorized_investor_id is not None and (
+        (effective_purchase_investor_id is None or str(effective_purchase_investor_id) != str(authorized_investor_id))
+        and not any(str(row.investor_id) == str(authorized_investor_id) for row in expenses)
+    ):
+        # Investor self-service is authorized only by its server-resolved binding
+        # and by the purchase's or expense's Investor ownership link.
+        raise NotFound("Vehicle not found.")
+
+    sale_data = _sale_data(sale) if sale else None
+    payload, investor_fund_cost, running_capital_cost, result = _build_vehicle_financial_source_payload(
+        company=company, vehicle=vehicle, purchase=purchase, expenses=expenses, sale=sale, sale_data=sale_data,
+    )
+    # Expense-only Investor funding has no Purchase agreement snapshot. Keep
+    # this review flag outside the historical source fingerprint, but never
+    # present an earlier Company-only confirmation as a current result.
+    expense_investors = {
+        row.investor_id
+        for row in expenses
+        if row.investor_id and not _is_expense_stock_returned(row)
+    }
+    unmatched_investor = bool(expense_investors and (
+        purchase is None or effective_purchase_investor_id is None
+        or expense_investors != {effective_purchase_investor_id}
+    ))
+    if unmatched_investor:
+        payload["profit_share_status"] = "AGREEMENT_SNAPSHOT_MISSING"
+    # A calculation for review is not a confirmation, cash movement or Fund
+    # debit. Keep it outside the source fingerprint so this additive projection
+    # does not invalidate already-confirmed immutable source versions.
+    payload["suggested_loss_split"] = None
+    if not unmatched_investor and result is not None and result < 0 and purchase is not None and (
+        effective_purchase_investor_id is None or effective_purchase_snapshot is not None
+    ):
+        from apps.investment.finance import calculate_vehicle_shares
+
+        suggested = calculate_vehicle_shares(
+            result=result, investor_percentage=effective_purchase_snapshot,
+        )
+        payload["suggested_loss_split"] = {
+            "investor_loss": format(suggested.investor_share.copy_abs(), ".2f"),
+            "company_loss": format(suggested.company_share.copy_abs(), ".2f"),
+        }
+    from apps.investment.models import VehicleResultConfirmation
+    latest_result = VehicleResultConfirmation.objects.filter(
+        tenant=company, vehicle=vehicle,
+    ).order_by("-version", "-id").first()
+    payload["confirmed_result"] = None
+    if latest_result is not None:
+        paid_total = Decimal("0.00")
+        loss_offset_total = Decimal("0.00")
+        future_adjustment_total = Decimal("0.00")
+        exit_profit_paid_total = Decimal("0.00")
+        if latest_result.investor_id is not None and latest_result.sale_id is not None:
+            from apps.investment.models import (
+                InvestorExitProfitPayment,
+                InvestorProfitFutureAdjustment,
+                InvestorProfitLossOffset,
+                InvestorVehicleProfitPayment,
+            )
+            from apps.investment.services import INVESTOR_PROFIT_TIME_ZONE
+
+            paid_total = InvestorVehicleProfitPayment.objects.filter(
+                tenant=company,
+                investor_id=latest_result.investor_id,
+                result_confirmation__sale_id=latest_result.sale_id,
+            ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+            loss_offset_total = InvestorProfitLossOffset.objects.filter(
+                tenant=company,
+                investor_id=latest_result.investor_id,
+                profit_result__sale_id=latest_result.sale_id,
+            ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+            future_adjustment_total = InvestorProfitFutureAdjustment.objects.filter(
+                tenant=company, profit_result__sale_id=latest_result.sale_id,
+            ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+            if sale is not None:
+                sale_date = timezone.localdate(sale.sold_at, INVESTOR_PROFIT_TIME_ZONE)
+                exit_profit_paid_total = InvestorExitProfitPayment.objects.filter(
+                    tenant=company,
+                    exit_request__investor_id=latest_result.investor_id,
+                    position__reconciliation__period_start__lte=sale_date,
+                    position__reconciliation__period_end__gte=sale_date,
+                ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        with localcontext() as context:
+            context.prec = 80
+            remaining_share = max(
+                Decimal("0.00"),
+                Decimal(latest_result.investor_share_amount)
+                - Decimal(paid_total)
+                - Decimal(loss_offset_total)
+                - Decimal(future_adjustment_total)
+                - Decimal(exit_profit_paid_total),
+            )
+            overpaid_share = max(
+                Decimal("0.00"),
+                Decimal(paid_total) + Decimal(loss_offset_total) + Decimal(future_adjustment_total) - Decimal(latest_result.investor_share_amount),
+            )
+        payload["confirmed_result"] = {
+            "id": str(latest_result.pk),
+            "version": latest_result.version,
+            "source_version": latest_result.source_version,
+            "is_current": not unmatched_investor and _matches_vehicle_financial_source_version(
+                stored_version=latest_result.source_version,
+                payload=payload,
+                expenses=expenses,
+            ),
+            "result_kind": latest_result.result_kind,
+            "result_amount": format(latest_result.result_amount, ".2f"),
+            "investor_share_amount": format(latest_result.investor_share_amount, ".2f"),
+            "investor_profit_paid": format(paid_total, ".2f"),
+            "investor_loss_offset_applied": format(loss_offset_total, ".2f"),
+            "investor_future_adjustment_applied": format(future_adjustment_total, ".2f"),
+            "investor_profit_remaining": format(remaining_share, ".2f"),
+            "investor_profit_overpaid": format(overpaid_share, ".2f"),
+            "company_share_amount": format(latest_result.company_share_amount, ".2f"),
+            "suggested_investor_loss": format(latest_result.suggested_investor_loss, ".2f") if latest_result.suggested_investor_loss is not None else None,
+            "suggested_company_loss": format(latest_result.suggested_company_loss, ".2f") if latest_result.suggested_company_loss is not None else None,
+            "confirmed_at": latest_result.confirmed_at.isoformat(),
+            "reason": latest_result.reason,
+        }
+    from apps.investment.models import VehicleCapitalRecovery
+    recovery_rows = VehicleCapitalRecovery.objects.filter(tenant_id=company_id, sale_id=payload["sale_id"])
+    recovered = recovery_rows.aggregate(principal=Sum("investor_principal"), capital=Sum("running_capital"))
+    recovery_current = recovery_rows.filter(
+        Q(source_version=payload["source_version"]) | Q(reviews__source_version=payload["source_version"]),
+    ).exists()
+    if not recovery_current and len(expenses) >= 2:
+        recovery_current = any(
+            _matches_vehicle_financial_source_version(
+                stored_version=rec.source_version,
+                payload=payload,
+                expenses=expenses,
+            )
+            or any(
+                _matches_vehicle_financial_source_version(
+                    stored_version=rev.source_version,
+                    payload=payload,
+                    expenses=expenses,
+                )
+                for rev in rec.reviews.all()
+            )
+            for rec in recovery_rows.prefetch_related("reviews")
+        )
+    payload["capital_recovery"] = {
+        "investor_principal": format(recovered["principal"] or Decimal("0"), ".2f"),
+        "running_capital": format(recovered["capital"] or Decimal("0"), ".2f"),
+        "is_current": recovery_current,
+        "is_complete": (
+            recovery_current
+            and (recovered["principal"] or Decimal("0")) == investor_fund_cost
+            and (recovered["capital"] or Decimal("0")) == running_capital_cost
+        ),
+    }
+    confirmed_result = payload["confirmed_result"]
+    payload["settlement_eligible"] = bool(
+        payload["status"] in ("READY_FOR_REVIEW", "LOSS_REVIEW_REQUIRED")
+        and confirmed_result is not None
+        and confirmed_result["is_current"]
+        and (
+            confirmed_result["result_kind"] == "LOSS"
+            or investor_fund_cost == Decimal("0.00")
+            or payload["capital_recovery"]["is_complete"]
+        )
+    )
+    payload["investor_responsibility"] = _vehicle_investor_responsibility_data(
+        company=company, vehicle=vehicle,
+    )
+    return payload
+
+
+def create_vehicle(*, actor, company_id, key, path, branch_id, registration, model, image=None):
+    body = {
+        "branch_id": str(branch_id),
+        "registration": registration.strip(),
+        "model": model.strip(),
+        "has_image": bool(image),
+    }
+
+    def operation(company, branch, revisions, locked_actor):
+        if not body["registration"] or not normalize_registration(body["registration"]):
+            raise ValidationError({"registration": "A registration number is required."})
+        if not body["model"]:
+            raise ValidationError({"model": "A vehicle model/description is required."})
+        normalized = normalize_registration(body["registration"])
+        if Vehicle.objects.filter(
+            tenant=company, normalized_registration=normalized, is_active=True
+        ).exists():
+            raise DomainConflict(
+                "An active Vehicle with this registration already exists in this Company.",
+                code="VEHICLE_REGISTRATION_DUPLICATE",
+            )
+        vehicle = Vehicle.objects.create(
+            tenant=company,
+            current_branch=branch,
+            registration=body["registration"],
+            model=body["model"],
+            image=image,
+            created_by=locked_actor,
+            updated_by=locked_actor,
+        )
+        record_event(
+            action="vehicle.create",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=branch,
+            resource=vehicle,
+            metadata={
+                "vehicle_id": str(vehicle.pk),
+                "new_registration": vehicle.registration,
+                "new_model": vehicle.model,
+                "branch_id": str(branch.pk),
+            },
+        )
+        return DomainMutationResult(201, _vehicle_data(vehicle))
+
+    try:
+        return execute_domain_mutation(
+            actor=actor,
+            company_id=company_id,
+            method="POST",
+            path=path,
+            key=key,
+            body=body,
+            action="vehicle.create",
+            module_codes=(CompanyModuleCode.VEHICLE_MANAGEMENT,),
+            idempotency_model=VehicleIdempotencyRecord,
+            operation=operation,
+            branch_id=branch_id,
+        )
+    except IntegrityError as exc:
+        constraint = getattr(
+            getattr(getattr(exc, "__cause__", None), "diag", None),
+            "constraint_name",
+            None,
+        )
+        if constraint == "vehicle_active_registration_uq":
+            raise DomainConflict(
+                "An active Vehicle with this registration already exists in this Company.",
+                code="VEHICLE_REGISTRATION_DUPLICATE",
+            ) from exc
+        raise
+
+
+def _vehicle_financial_review_flags(*, company, vehicle):
+    from apps.investment.models import VehicleCapitalRecovery, VehicleResultConfirmation
+
+    has_sale = VehicleSale.objects.filter(tenant=company, vehicle=vehicle).exists()
+    has_confirmed_result = VehicleResultConfirmation.objects.filter(tenant=company, vehicle=vehicle).exists()
+    has_capital_recovery = VehicleCapitalRecovery.objects.filter(tenant=company, sale__vehicle=vehicle).exists()
+    return {
+        "is_sold": has_sale,
+        "had_confirmed_result": has_confirmed_result,
+        "had_capital_recovery": has_capital_recovery,
+        "restatement_review_triggered": has_confirmed_result or has_capital_recovery,
+    }
+
+
+def update_vehicle(*, actor, company_id, vehicle_id, key, path, values):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    preview = Vehicle.objects.filter(
+        tenant=company, pk=vehicle_id, is_active=True
+    ).select_related("current_branch").first()
+    if preview is None:
+        raise NotFound("Vehicle not found.")
+    image = values.get("image")
+    remove_image = bool(values.get("remove_image"))
+    body = {}
+    if "registration" in values:
+        body["registration"] = values["registration"].strip()
+    if "model" in values:
+        body["model"] = values["model"].strip()
+    if image is not None:
+        body["has_image"] = True
+    if remove_image:
+        body["remove_image"] = True
+
+    def operation(company, _branch, revisions, locked_actor):
+        vehicle = Vehicle.objects.select_for_update().filter(
+            tenant=company, pk=vehicle_id, is_active=True
+        ).select_related("current_branch").first()
+        if vehicle is None:
+            raise NotFound("Vehicle not found.")
+        require_action(
+            locked_actor,
+            "vehicle.edit",
+            company=company,
+            branch=vehicle.current_branch,
+            resource=vehicle,
+        )
+        old_registration = vehicle.registration
+        old_model = vehicle.model
+        new_registration = body.get("registration", vehicle.registration)
+        new_model = body.get("model", vehicle.model)
+        if not new_registration or not normalize_registration(new_registration):
+            raise ValidationError({"registration": "A registration number is required."})
+        if not new_model:
+            raise ValidationError({"model": "A vehicle model/description is required."})
+        if Vehicle.objects.filter(
+            tenant=company,
+            normalized_registration=normalize_registration(new_registration),
+            is_active=True,
+        ).exclude(pk=vehicle.pk).exists():
+            raise DomainConflict(
+                "An active Vehicle with this registration already exists in this Company.",
+                code="VEHICLE_REGISTRATION_DUPLICATE",
+            )
+        vehicle.registration = new_registration
+        vehicle.model = new_model
+        update_fields = ["registration", "normalized_registration", "model", "updated_by", "updated_at"]
+        old_image_name = vehicle.image.name if vehicle.image else None
+        if remove_image and not image:
+            vehicle.image = None
+            update_fields.append("image")
+        elif image is not None:
+            vehicle.image = image
+            update_fields.append("image")
+        vehicle.updated_by = locked_actor
+        vehicle.save(update_fields=tuple(update_fields))
+        if (remove_image or image is not None) and old_image_name and old_image_name != (vehicle.image.name if vehicle.image else None):
+            try:
+                vehicle.image.storage.delete(old_image_name)
+            except Exception:
+                pass
+        record_event(
+            action="vehicle.update",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=vehicle.current_branch,
+            resource=vehicle,
+            metadata={
+                "vehicle_id": str(vehicle.pk),
+                "old_registration": old_registration,
+                "new_registration": vehicle.registration,
+                "old_model": old_model,
+                "new_model": vehicle.model,
+                "branch_id": str(vehicle.current_branch_id),
+            },
+        )
+        return DomainMutationResult(200, _vehicle_data(vehicle))
+
+    try:
+        return execute_domain_mutation(
+            actor=actor,
+            company_id=company_id,
+            method="PATCH",
+            path=path,
+            key=key,
+            body=body,
+            action="vehicle.edit",
+            module_codes=(CompanyModuleCode.VEHICLE_MANAGEMENT,),
+            idempotency_model=VehicleIdempotencyRecord,
+            operation=operation,
+            branch_id=preview.current_branch_id,
+        )
+    except IntegrityError as exc:
+        constraint = getattr(
+            getattr(getattr(exc, "__cause__", None), "diag", None),
+            "constraint_name",
+            None,
+        )
+        if constraint == "vehicle_active_registration_uq":
+            raise DomainConflict(
+                "An active Vehicle with this registration already exists in this Company.",
+                code="VEHICLE_REGISTRATION_DUPLICATE",
+            ) from exc
+        raise
+
+
+def move_vehicle(*, actor, company_id, vehicle_id, key, path, to_branch_id, reason):
+    body = {"to_branch_id": str(to_branch_id), "reason": reason.strip()}
+
+    def operation(company, _branch, revisions, locked_actor):
+        vehicle = Vehicle.objects.select_for_update().filter(
+            tenant=company, pk=vehicle_id, is_active=True
+        ).select_related("current_branch").first()
+        if vehicle is None:
+            raise NotFound("Vehicle not found.")
+        to_branch = Branch.objects.filter(pk=to_branch_id, tenant=company).first()
+        if to_branch is None:
+            raise NotFound("Branch not found.")
+        if vehicle.current_branch_id == to_branch.pk:
+            raise ValidationError({"to_branch_id": "Vehicle is already assigned to this Branch."})
+        if VehicleSale.objects.filter(tenant=company, vehicle=vehicle).exists():
+            raise DomainConflict(
+                "A Vehicle with a confirmed Sale cannot be moved between Branches.",
+                code="VEHICLE_SOLD_MOVE_BLOCKED",
+            )
+        if not body["reason"]:
+            raise ValidationError({"reason": "A reason is required."})
+        movement = VehicleBranchMovement.objects.create(
+            tenant=company,
+            vehicle=vehicle,
+            from_branch=vehicle.current_branch,
+            to_branch=to_branch,
+            actor=locked_actor,
+            module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            moved_at=timezone.now(),
+            reason=body["reason"],
+        )
+        from_branch = vehicle.current_branch
+        vehicle.current_branch = to_branch
+        vehicle.updated_by = locked_actor
+        vehicle.save(update_fields=("current_branch", "updated_by", "updated_at"))
+        record_event(
+            action="vehicle.branch.move",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=to_branch,
+            resource=vehicle,
+            reason=body["reason"],
+            metadata={
+                "vehicle_id": str(vehicle.pk),
+                "from_branch_id": str(from_branch.pk),
+                "to_branch_id": str(to_branch.pk),
+            },
+        )
+        return DomainMutationResult(
+            201,
+            {
+                "id": str(movement.pk),
+                "vehicle_id": str(vehicle.pk),
+                "from_branch_id": str(from_branch.pk),
+                "to_branch_id": str(to_branch.pk),
+                "reason": movement.reason,
+                "moved_at": movement.moved_at.isoformat(),
+            },
+        )
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="vehicle.branch.move",
+        module_codes=(CompanyModuleCode.VEHICLE_MANAGEMENT,),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+    )
+
+
+def list_purchases(*, actor, company_id, branch_id=None, vehicle_id=None):
+    company, scope, branch = read_scope(
+        actor=actor,
+        company_id=company_id,
+        action="vehicle.read",
+        branch_id=branch_id,
+    )
+    queryset = VehiclePurchase.objects.filter(tenant=company).select_related(
+        "vehicle", "branch", "investor"
+    )
+    if vehicle_id is not None:
+        queryset = queryset.filter(vehicle_id=vehicle_id)
+    if branch is not None:
+        if not scope.is_company_reader and branch.pk not in scope.allowed_branch_ids:
+            raise NotFound("Branch not found.")
+        queryset = queryset.filter(branch=branch)
+    elif not scope.is_company_reader:
+        queryset = queryset.filter(branch_id__in=scope.allowed_branch_ids)
+    return queryset.order_by("-purchased_at", "-id")
+
+
+def get_purchase(*, actor, company_id, purchase_id):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    purchase = VehiclePurchase.objects.filter(
+        tenant=company, pk=purchase_id
+    ).select_related("vehicle", "branch", "investor").first()
+    if purchase is None:
+        raise NotFound("Vehicle Purchase not found.")
+    require_action(
+        actor,
+        "vehicle.read",
+        company=company,
+        branch=purchase.branch,
+        resource=purchase,
+    )
+    return _purchase_data(purchase)
+
+
+def create_purchase(
+    *, actor, company_id, key, path, vehicle_id, branch_id, purchase_cost,
+    seller_name, seller_phone="", investor_id=None, investor_fund_amount="0.00",
+    running_capital_amount="0.00", purchased_at=None, initial_payment_amount="0.00",
+    initial_payment_account_id=None, initial_payment_effective_at=None,
+    image=None,
+):
+    purchase_cost = _money(purchase_cost)
+    investor_fund_amount = _money(investor_fund_amount)
+    running_capital_amount = _money(running_capital_amount)
+    initial_payment_amount = _money(initial_payment_amount)
+    purchased_at_was_supplied = purchased_at is not None
+    initial_payment_date_was_supplied = initial_payment_effective_at is not None
+    purchased_at = purchased_at or timezone.now()
+    initial_payment_effective_at = initial_payment_effective_at or timezone.now()
+    if purchased_at > timezone.now():
+        raise ValidationError({"purchased_at": "Purchase date cannot be in the future."})
+    if initial_payment_amount < 0 or initial_payment_amount > purchase_cost:
+        raise ValidationError({"initial_payment_amount": "Initial payment must be between zero and the purchase cost."})
+    if purchase_cost <= 0:
+        raise ValidationError({"purchase_cost": "Purchase cost must be greater than zero."})
+    if investor_fund_amount < 0 or running_capital_amount < 0:
+        raise ValidationError("Funding allocations cannot be negative.")
+    if _money_sum(investor_fund_amount, running_capital_amount) != purchase_cost:
+        raise ValidationError({"funding": "Investor Fund and Company Running Capital must total the Purchase cost."})
+    if (investor_fund_amount > 0) != bool(investor_id):
+        raise ValidationError({"investor_id": "Select one Investor exactly when Investor Fund is used."})
+    if initial_payment_amount and not initial_payment_account_id:
+        raise ValidationError({"initial_payment_account_id": "Choose the Cash/Bank account used for the actual payment."})
+    if not initial_payment_amount and initial_payment_account_id:
+        raise ValidationError({"initial_payment_account_id": "An account is only allowed when an initial payment is recorded."})
+
+    modules = [CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING]
+    if investor_fund_amount > 0:
+        modules.append(CompanyModuleCode.INVESTMENT)
+    body = {
+        "vehicle_id": str(vehicle_id),
+        "branch_id": str(branch_id),
+        "purchase_cost": format(purchase_cost, ".2f"),
+        "seller_name": seller_name.strip(),
+        "seller_phone": seller_phone.strip(),
+        "investor_id": str(investor_id) if investor_id else None,
+        "investor_fund_amount": format(investor_fund_amount, ".2f"),
+        "running_capital_amount": format(running_capital_amount, ".2f"),
+        "purchased_at": purchased_at.isoformat() if purchased_at_was_supplied else None,
+        "initial_payment_amount": format(initial_payment_amount, ".2f"),
+        "initial_payment_account_id": str(initial_payment_account_id) if initial_payment_account_id else None,
+        "initial_payment_effective_at": (
+            initial_payment_effective_at.isoformat()
+            if initial_payment_date_was_supplied
+            else None
+        ),
+    }
+    if image is not None:
+        body["has_image"] = True
+
+    def operation(company, branch, revisions, locked_actor):
+        if not body["seller_name"]:
+            raise ValidationError({"seller_name": "Seller name is required."})
+        vehicle = Vehicle.objects.select_for_update().filter(
+            tenant=company, pk=vehicle_id, current_branch=branch, is_active=True
+        ).first()
+        if vehicle is None:
+            raise NotFound("Active Vehicle not found in this Branch.")
+        if VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle).exists():
+            raise DomainConflict("This Vehicle already has a Purchase record.", code="VEHICLE_PURCHASE_EXISTS")
+        if image is not None:
+            old_image_name = vehicle.image.name if vehicle.image else None
+            vehicle.image = image
+            vehicle.updated_by = locked_actor
+            vehicle.save(update_fields=("image", "updated_by", "updated_at"))
+            if old_image_name and old_image_name != (vehicle.image.name if vehicle.image else None):
+                try:
+                    vehicle.image.storage.delete(old_image_name)
+                except Exception:
+                    pass
+
+        investor = None
+        if investor_fund_amount > 0:
+            require_action(
+                locked_actor,
+                "investment.fund.use",
+                company=company,
+                branch=branch,
+            )
+            investor = Investor.objects.select_for_update().filter(
+                tenant=company, pk=investor_id, is_active=True
+            ).first()
+            if investor is None:
+                raise NotFound("Active Investor not found.")
+            from apps.investment.services import assert_investor_accepts_new_funding
+
+            assert_investor_accepts_new_funding(company=company, investor=investor)
+            existing_investors = _vehicle_investor_ids(company=company, vehicle=vehicle)
+            if existing_investors and existing_investors != {investor.pk}:
+                raise DomainConflict(
+                    "A Stock Vehicle may use Investor Fund from only one Investor.",
+                    code="VEHICLE_INVESTOR_MISMATCH",
+                )
+
+        share_agreement = None
+        if investor is not None:
+            share_agreement = InvestorProfitShareAgreement.objects.filter(
+                tenant=company, investor=investor, effective_at__lte=purchased_at,
+            ).order_by("-effective_at", "-id").first()
+
+        purchase = VehiclePurchase.objects.create(
+            tenant=company,
+            vehicle=vehicle,
+            branch=branch,
+            purchase_cost=purchase_cost,
+            seller_name=body["seller_name"],
+            seller_phone=body["seller_phone"],
+            investor=investor,
+            investor_fund_amount=investor_fund_amount,
+            running_capital_amount=running_capital_amount,
+            investor_share_agreement=share_agreement,
+            investor_share_percentage_snapshot=(
+                share_agreement.share_percentage if share_agreement else None
+            ),
+            purchased_at=purchased_at,
+            actor=locked_actor,
+            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            investment_module_revision=(
+                revisions[CompanyModuleCode.INVESTMENT] if investor else None
+            ),
+        )
+        if investor is not None:
+            _allocate_fund_use(
+                company=company,
+                investor=investor,
+                branch=branch,
+                purchase=purchase,
+                amount=investor_fund_amount,
+                actor=locked_actor,
+                revision=revisions[CompanyModuleCode.INVESTMENT],
+                effective_at=purchased_at,
+            )
+            _ensure_vehicle_investor_responsibility(
+                company=company,
+                vehicle=vehicle,
+                investor=investor,
+                actor=locked_actor,
+                revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                started_at=purchased_at,
+            )
+
+        record_event(
+            action="vehicle.purchase.create",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=branch,
+            resource=purchase,
+            metadata={
+                "purchase_id": str(purchase.pk),
+                "vehicle_id": str(vehicle.pk),
+                "purchase_cost": format(purchase_cost, ".2f"),
+                "investor_id": str(investor.pk) if investor else None,
+                "investor_fund_amount": format(investor_fund_amount, ".2f"),
+                "running_capital_amount": format(running_capital_amount, ".2f"),
+                "investor_share_agreement_id": str(share_agreement.pk) if share_agreement else None,
+                "investor_share_percentage_snapshot": (
+                    format(share_agreement.share_percentage, ".4f")
+                    if share_agreement else None
+                ),
+            },
+        )
+        if initial_payment_amount:
+            require_action(
+                locked_actor,
+                "accounting.payment.create",
+                company=company,
+                branch=branch,
+            )
+            _record_purchase_payment(
+                company=company,
+                branch=branch,
+                purchase=purchase,
+                actor=locked_actor,
+                account_id=initial_payment_account_id,
+                amount=initial_payment_amount,
+                effective_at=initial_payment_effective_at,
+                reference="",
+                accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            )
+        return DomainMutationResult(201, _purchase_data(purchase))
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="vehicle.purchase.create",
+        module_codes=tuple(modules),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+        branch_id=branch_id,
+    )
+
+
+def create_stock_vehicle_with_purchase(
+    *, actor, company_id, key, path, branch_id, registration, model,
+    purchase_cost, seller_name, seller_phone="", investor_id=None,
+    investor_fund_amount="0.00", running_capital_amount="0.00",
+    purchased_at=None, initial_payment_amount="0.00",
+    initial_payment_account_id=None, initial_payment_effective_at=None,
+    image=None,
+):
+    """Atomically register a Stock Vehicle and record its Purchase in one transaction."""
+    registration = registration.strip()
+    model = model.strip()
+    purchase_cost = _money(purchase_cost)
+    investor_fund_amount = _money(investor_fund_amount)
+    running_capital_amount = _money(running_capital_amount)
+    initial_payment_amount = _money(initial_payment_amount)
+    purchased_at_was_supplied = purchased_at is not None
+    initial_payment_date_was_supplied = initial_payment_effective_at is not None
+    purchased_at = purchased_at or timezone.now()
+    initial_payment_effective_at = initial_payment_effective_at or timezone.now()
+
+    if not registration or not normalize_registration(registration):
+        raise ValidationError({"registration": "A registration number is required."})
+    if not model:
+        raise ValidationError({"model": "A vehicle model/description is required."})
+    if purchased_at > timezone.now():
+        raise ValidationError({"purchased_at": "Purchase date cannot be in the future."})
+    if initial_payment_amount < 0 or initial_payment_amount > purchase_cost:
+        raise ValidationError({"initial_payment_amount": "Initial payment must be between zero and the purchase cost."})
+    if purchase_cost <= 0:
+        raise ValidationError({"purchase_cost": "Purchase cost must be greater than zero."})
+    if investor_fund_amount < 0 or running_capital_amount < 0:
+        raise ValidationError("Funding allocations cannot be negative.")
+    if _money_sum(investor_fund_amount, running_capital_amount) != purchase_cost:
+        raise ValidationError({"funding": "Investor Fund and Company Running Capital must total the Purchase cost."})
+    if (investor_fund_amount > 0) != bool(investor_id):
+        raise ValidationError({"investor_id": "Select one Investor exactly when Investor Fund is used."})
+    if initial_payment_amount and not initial_payment_account_id:
+        raise ValidationError({"initial_payment_account_id": "Choose the Cash/Bank account used for the actual payment."})
+    if not initial_payment_amount and initial_payment_account_id:
+        raise ValidationError({"initial_payment_account_id": "An account is only allowed when an initial payment is recorded."})
+
+    modules = [CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING]
+    if investor_fund_amount > 0:
+        modules.append(CompanyModuleCode.INVESTMENT)
+    body = {
+        "branch_id": str(branch_id),
+        "registration": registration,
+        "model": model,
+        "purchase_cost": format(purchase_cost, ".2f"),
+        "seller_name": seller_name.strip(),
+        "seller_phone": seller_phone.strip(),
+        "investor_id": str(investor_id) if investor_id else None,
+        "investor_fund_amount": format(investor_fund_amount, ".2f"),
+        "running_capital_amount": format(running_capital_amount, ".2f"),
+        "purchased_at": purchased_at.isoformat() if purchased_at_was_supplied else None,
+        "initial_payment_amount": format(initial_payment_amount, ".2f"),
+        "initial_payment_account_id": str(initial_payment_account_id) if initial_payment_account_id else None,
+        "initial_payment_effective_at": (
+            initial_payment_effective_at.isoformat()
+            if initial_payment_date_was_supplied
+            else None
+        ),
+        "has_image": bool(image),
+    }
+
+    def operation(company, branch, revisions, locked_actor):
+        require_action(
+            locked_actor,
+            "vehicle.create",
+            company=company,
+            branch=branch,
+        )
+        if not body["seller_name"]:
+            raise ValidationError({"seller_name": "Seller name is required."})
+        normalized = normalize_registration(registration)
+        if Vehicle.objects.filter(
+            tenant=company, normalized_registration=normalized, is_active=True
+        ).exists():
+            raise DomainConflict(
+                "An active Vehicle with this registration already exists in this Company.",
+                code="VEHICLE_REGISTRATION_DUPLICATE",
+            )
+        vehicle = Vehicle.objects.create(
+            tenant=company,
+            current_branch=branch,
+            registration=registration,
+            model=model,
+            image=image,
+            created_by=locked_actor,
+            updated_by=locked_actor,
+        )
+        record_event(
+            action="vehicle.create",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=branch,
+            resource=vehicle,
+            metadata={
+                "vehicle_id": str(vehicle.pk),
+                "new_registration": vehicle.registration,
+                "new_model": vehicle.model,
+                "branch_id": str(branch.pk),
+            },
+        )
+
+        investor = None
+        if investor_fund_amount > 0:
+            require_action(
+                locked_actor,
+                "investment.fund.use",
+                company=company,
+                branch=branch,
+            )
+            investor = Investor.objects.select_for_update().filter(
+                tenant=company, pk=investor_id, is_active=True
+            ).first()
+            if investor is None:
+                raise NotFound("Active Investor not found.")
+            from apps.investment.services import assert_investor_accepts_new_funding
+
+            assert_investor_accepts_new_funding(company=company, investor=investor)
+
+        share_agreement = None
+        if investor is not None:
+            share_agreement = InvestorProfitShareAgreement.objects.filter(
+                tenant=company, investor=investor, effective_at__lte=purchased_at,
+            ).order_by("-effective_at", "-id").first()
+
+        purchase = VehiclePurchase.objects.create(
+            tenant=company,
+            vehicle=vehicle,
+            branch=branch,
+            purchase_cost=purchase_cost,
+            seller_name=body["seller_name"],
+            seller_phone=body["seller_phone"],
+            investor=investor,
+            investor_fund_amount=investor_fund_amount,
+            running_capital_amount=running_capital_amount,
+            investor_share_agreement=share_agreement,
+            investor_share_percentage_snapshot=(
+                share_agreement.share_percentage if share_agreement else None
+            ),
+            purchased_at=purchased_at,
+            actor=locked_actor,
+            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            investment_module_revision=(
+                revisions[CompanyModuleCode.INVESTMENT] if investor else None
+            ),
+        )
+        if investor is not None:
+            _allocate_fund_use(
+                company=company,
+                investor=investor,
+                branch=branch,
+                purchase=purchase,
+                amount=investor_fund_amount,
+                actor=locked_actor,
+                revision=revisions[CompanyModuleCode.INVESTMENT],
+                effective_at=purchased_at,
+            )
+            _ensure_vehicle_investor_responsibility(
+                company=company,
+                vehicle=vehicle,
+                investor=investor,
+                actor=locked_actor,
+                revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                started_at=purchased_at,
+            )
+
+        record_event(
+            action="vehicle.purchase.create",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=branch,
+            resource=purchase,
+            metadata={
+                "purchase_id": str(purchase.pk),
+                "vehicle_id": str(vehicle.pk),
+                "purchase_cost": format(purchase_cost, ".2f"),
+                "investor_id": str(investor.pk) if investor else None,
+                "investor_fund_amount": format(investor_fund_amount, ".2f"),
+                "running_capital_amount": format(running_capital_amount, ".2f"),
+                "investor_share_agreement_id": str(share_agreement.pk) if share_agreement else None,
+                "investor_share_percentage_snapshot": (
+                    format(share_agreement.share_percentage, ".4f")
+                    if share_agreement else None
+                ),
+            },
+        )
+        if initial_payment_amount:
+            require_action(
+                locked_actor,
+                "accounting.payment.create",
+                company=company,
+                branch=branch,
+            )
+            _record_purchase_payment(
+                company=company,
+                branch=branch,
+                purchase=purchase,
+                actor=locked_actor,
+                account_id=initial_payment_account_id,
+                amount=initial_payment_amount,
+                effective_at=initial_payment_effective_at,
+                reference="",
+                accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            )
+        return DomainMutationResult(
+            201,
+            {
+                "vehicle": _vehicle_data(vehicle),
+                "purchase": _purchase_data(purchase),
+            },
+        )
+
+    try:
+        return execute_domain_mutation(
+            actor=actor,
+            company_id=company_id,
+            method="POST",
+            path=path,
+            key=key,
+            body=body,
+            action="vehicle.purchase.create",
+            module_codes=tuple(modules),
+            idempotency_model=VehicleIdempotencyRecord,
+            operation=operation,
+            branch_id=branch_id,
+        )
+    except IntegrityError as exc:
+        constraint = getattr(
+            getattr(getattr(exc, "__cause__", None), "diag", None),
+            "constraint_name",
+            None,
+        )
+        if constraint == "vehicle_active_registration_uq":
+            raise DomainConflict(
+                "An active Vehicle with this registration already exists in this Company.",
+                code="VEHICLE_REGISTRATION_DUPLICATE",
+            ) from exc
+        raise
+
+
+def create_purchase_installment(
+    *, actor, company_id, purchase_id, key, path, account_id, amount,
+    effective_at=None, reference="",
+):
+    amount = _money(amount)
+    effective_at_was_supplied = effective_at is not None
+    effective_at = effective_at or timezone.now()
+    preview = VehiclePurchase.objects.filter(
+        tenant_id=company_id, pk=purchase_id
+    ).select_related("branch").first()
+    if preview is None:
+        raise NotFound("Vehicle Purchase not found.")
+    body = {
+        "purchase_id": str(purchase_id),
+        "account_id": str(account_id),
+        "amount": format(amount, ".2f"),
+        "effective_at": effective_at.isoformat() if effective_at_was_supplied else None,
+        "reference": reference.strip(),
+    }
+
+    def operation(company, branch, revisions, locked_actor):
+        purchase = VehiclePurchase.objects.select_for_update().filter(
+            tenant=company, pk=purchase_id
+        ).select_related("branch").first()
+        if purchase is None:
+            raise NotFound("Vehicle Purchase not found.")
+        # Purchase Branch, not the Vehicle's current Branch, owns the payable.
+        require_action(
+            locked_actor,
+            "accounting.payment.create",
+            company=company,
+            branch=purchase.branch,
+            resource=purchase,
+        )
+        if not _pre_off_obligation_is_settleable(
+            company=company, purchase=purchase
+        ):
+            raise DomainConflict(
+                "A pre-existing payable can be paid only while Accounting is ON and any disabled source module was OFF after the Purchase was recorded.",
+                code="PRE_OFF_OBLIGATION_NOT_ELIGIBLE",
+            )
+        payable = _purchase_payable(purchase)
+        if amount <= 0 or amount > payable:
+            raise DomainConflict(
+                "Seller installment must be positive and no greater than the remaining payable.",
+                code="PURCHASE_PAYABLE_EXCEEDED",
+            )
+        payment, _event, _movement = _record_purchase_payment(
+            company=company,
+            branch=purchase.branch,
+            purchase=purchase,
+            actor=locked_actor,
+            account_id=account_id,
+            amount=amount,
+            effective_at=effective_at,
+            reference=reference,
+            accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
+        )
+        response = _purchase_data(purchase)
+        response.update(
+            {
+                "payment_id": str(payment.pk),
+                "paid_now": format(amount, ".2f"),
+            }
+        )
+        return DomainMutationResult(201, response)
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="vehicle.purchase.pay",
+        module_codes=(CompanyModuleCode.ACCOUNTING,),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+        branch_id=preview.branch_id,
+    )
+
+
+def _pre_off_obligation_is_settleable(*, company, purchase):
+    from apps.tenants.models import CompanyModuleState
+
+    tracked = [(CompanyModuleCode.VEHICLE_MANAGEMENT, purchase.vehicle_module_revision_id)]
+    if purchase.investor_fund_amount > 0:
+        tracked.append((CompanyModuleCode.INVESTMENT, purchase.investment_module_revision_id))
+    for module_code, source_revision_id in tracked:
+        latest = CompanyModuleState.objects.filter(
+            tenant=company, module_code=module_code
+        ).order_by("-version", "-id").first()
+        if latest is None or latest.state == CompanyModuleState.State.ENABLED:
+            continue
+        if source_revision_id is None or purchase.created_at >= latest.effective_from:
+            return False
+        source_revision = CompanyModuleState.objects.filter(
+            pk=source_revision_id,
+            tenant=company,
+            module_code=module_code,
+            state=CompanyModuleState.State.ENABLED,
+            version__lt=latest.version,
+        ).first()
+        if source_revision is None:
+            return False
+    return True
+
+
+def list_expenses(*, actor, company_id, vehicle_id, branch_id=None):
+    company, scope, branch = read_scope(
+        actor=actor, company_id=company_id, action="vehicle.read", branch_id=branch_id
+    )
+    vehicle = Vehicle.objects.filter(tenant=company, pk=vehicle_id, is_active=True).first()
+    if vehicle is None:
+        raise NotFound("Vehicle not found.")
+    require_action(
+        actor, "vehicle.read", company=company, branch=vehicle.current_branch, resource=vehicle
+    )
+    queryset = VehicleExpense.objects.filter(tenant=company, vehicle=vehicle).select_related(
+        "branch", "investor", "inventory_product", "garage_cost_link__job"
+    ).prefetch_related("payments", "refunds", "stock_movements")
+    if branch is not None:
+        if not scope.is_company_reader and branch.pk not in scope.allowed_branch_ids:
+            raise NotFound("Branch not found.")
+        queryset = queryset.filter(branch=branch)
+    elif not scope.is_company_reader:
+        queryset = queryset.filter(branch_id__in=scope.allowed_branch_ids)
+    return queryset.order_by("-effective_at", "-id")
+
+
+def get_expense(*, actor, company_id, expense_id):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    expense = VehicleExpense.objects.filter(tenant=company, pk=expense_id).select_related(
+        "branch", "vehicle", "investor", "inventory_product", "garage_cost_link__job"
+    ).prefetch_related("payments", "refunds", "stock_movements").first()
+    if expense is None:
+        raise NotFound("Vehicle Expense not found.")
+    require_action(
+        actor, "vehicle.read", company=company, branch=expense.branch, resource=expense
+    )
+    return _expense_data(expense)
+
+
+def create_vehicle_expense(
+    *, actor, company_id, vehicle_id, key, path, amount=None, description="",
+    investor_id=None, investor_fund_amount=None,
+    running_capital_amount=None, effective_at=None,
+    inventory_product_id=None, inventory_quantity=None,
+    inventory_price_type=None, fitting_charge=Decimal("0.00"),
+):
+    from apps.inventory.models import StockMovement
+    from apps.inventory.services import consume_stock_for_expense, lock_and_quote_stock
+
+    has_inventory = inventory_product_id is not None
+    if not has_inventory:
+        if amount is None:
+            raise ValidationError({"amount": "Vehicle Expense must be positive."})
+        amount = _money(amount)
+    else:
+        amount = _money(amount) if amount is not None else None
+    inv_fitting_input = _money(fitting_charge) if fitting_charge is not None else Decimal("0.00")
+    inv_qty_input = _money(inventory_quantity) if inventory_quantity is not None else None
+    inv_price_type_input = (inventory_price_type or "PURCHASE") if has_inventory else None
+    requested_fund = _money(investor_fund_amount) if investor_fund_amount is not None else None
+    requested_running = _money(running_capital_amount) if running_capital_amount is not None else None
+    preview = Vehicle.objects.filter(
+        tenant_id=company_id, pk=vehicle_id, is_active=True
+    ).select_related("current_branch").first()
+    if preview is None:
+        raise NotFound("Vehicle not found.")
+    body = {
+        "vehicle_id": str(vehicle_id),
+        "amount": format(amount, ".2f") if amount is not None else None,
+        "description": description.strip(),
+        "inventory_product_id": str(inventory_product_id) if inventory_product_id else None,
+        "inventory_quantity": format(inv_qty_input, ".2f") if inv_qty_input is not None else None,
+        "inventory_price_type": inv_price_type_input,
+        "fitting_charge": format(inv_fitting_input, ".2f"),
+        "investor_id": str(investor_id) if investor_id else None,
+        "investor_fund_amount": format(requested_fund, ".2f") if requested_fund is not None else None,
+        "running_capital_amount": format(requested_running, ".2f") if requested_running is not None else None,
+        "effective_at": effective_at.isoformat() if effective_at else None,
+    }
+    modules = [CompanyModuleCode.VEHICLE_MANAGEMENT]
+    if investor_id or (requested_fund is not None and requested_fund > 0):
+        modules.append(CompanyModuleCode.INVESTMENT)
+
+    def operation(company, _branch, revisions, locked_actor):
+        vehicle = Vehicle.objects.select_for_update().filter(
+            tenant=company, pk=vehicle_id, is_active=True
+        ).select_related("current_branch").first()
+        if vehicle is None:
+            raise NotFound("Vehicle not found.")
+        branch = vehicle.current_branch
+        require_action(
+            locked_actor, "vehicle.expense.create", company=company,
+            branch=branch, resource=vehicle,
+        )
+        inv_product = None
+        inv_qty = None
+        inv_price_type = None
+        inv_unit_price = None
+        inv_fitting = Decimal("0.00")
+        if has_inventory:
+            (
+                inv_product,
+                inv_qty,
+                inv_price_type,
+                inv_unit_price,
+                inv_fitting,
+                computed_amount,
+            ) = lock_and_quote_stock(
+                inventory_product_id,
+                company,
+                branch,
+                quantity=inv_qty_input,
+                price_type=inv_price_type_input,
+                fitting_charge=inv_fitting_input,
+            )
+            effective_amount = computed_amount
+        else:
+            effective_amount = amount
+        if effective_amount is None or effective_amount <= 0:
+            raise ValidationError({"amount": "Vehicle Expense must be positive."})
+        expense_description = body["description"] or (inv_product.name if inv_product else "")
+        when = effective_at or timezone.now()
+        if when > timezone.now():
+            raise ValidationError({"effective_at": "An actual Vehicle Expense cannot be future-dated."})
+        investor = None
+        investment_revision = None
+        existing_resp = VehicleInvestorResponsibility.objects.select_for_update().filter(
+            tenant=company, vehicle=vehicle,
+        ).first()
+        existing_investors = _vehicle_investor_ids(company=company, vehicle=vehicle)
+        if existing_resp and existing_resp.status == VehicleInvestorResponsibility.Status.ENDED:
+            if investor_id:
+                raise DomainConflict(
+                    "Investor responsibility for this Vehicle has already ended.",
+                    code="INVESTOR_RESPONSIBILITY_ENDED",
+                )
+        elif existing_investors and not investor_id:
+            raise DomainConflict("Select the Vehicle's Investor for Fund-first allocation.", code="VEHICLE_INVESTOR_REQUIRED")
+        if investor_id:
+            require_action(
+                locked_actor, "vehicle.expense.fund", company=company,
+                branch=branch, resource=vehicle,
+            )
+            investor = Investor.objects.select_for_update().filter(
+                tenant=company, pk=investor_id, is_active=True
+            ).first()
+            if investor is None:
+                raise NotFound("Investor not found.")
+            investment_revision = revisions[CompanyModuleCode.INVESTMENT]
+            if existing_investors and existing_investors != {investor.pk}:
+                raise DomainConflict(
+                    "A Stock Vehicle may use Investor Fund from only one Investor.",
+                    code="VEHICLE_INVESTOR_MISMATCH",
+                )
+            _ensure_vehicle_investor_responsibility(
+                company=company,
+                vehicle=vehicle,
+                investor=investor,
+                actor=locked_actor,
+                revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                started_at=when,
+            )
+            with localcontext() as context:
+                context.prec = 80
+                credits = list(with_fund_credit_available(with_current_fund_credit_owner(
+                    InvestorFundCredit.objects.select_for_update(of=("self",)).filter(tenant=company)
+                )).filter(current_investor_id=investor.pk).order_by("effective_at", "id"))
+                available = sum((max(Decimal("0.00"), Decimal(_available_credit(row))) for row in credits), Decimal("0.00"))
+                fund_amount = min(Decimal(effective_amount), available)
+            if fund_amount > 0:
+                from apps.investment.services import assert_investor_accepts_new_funding
+
+                assert_investor_accepts_new_funding(company=company, investor=investor)
+        else:
+            fund_amount = Decimal("0.00")
+        with localcontext() as context:
+            context.prec = 80
+            running_amount = Decimal(effective_amount) - fund_amount
+        if (requested_fund is not None and requested_fund != fund_amount) or (requested_running is not None and requested_running != running_amount):
+            raise DomainConflict("The available Investor Fund changed. Reload and review the source allocation.", code="VEHICLE_EXPENSE_FUND_SPLIT_CHANGED")
+
+        expense = VehicleExpense.objects.create(
+            tenant=company,
+            vehicle=vehicle,
+            branch=branch,
+            amount=effective_amount,
+            description=expense_description,
+            inventory_product=inv_product,
+            inventory_quantity=inv_qty,
+            inventory_price_type=inv_price_type,
+            inventory_unit_price=inv_unit_price,
+            fitting_charge=inv_fitting,
+            investor=investor,
+            investor_fund_amount=fund_amount,
+            running_capital_amount=running_amount,
+            effective_at=when,
+            actor=locked_actor,
+            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            investment_module_revision=investment_revision,
+        )
+        if has_inventory:
+            consume_stock_for_expense(
+                locked_actor,
+                inv_product.pk,
+                company,
+                branch,
+                quantity=inv_qty,
+                price_type=inv_price_type,
+                fitting_charge=inv_fitting,
+                movement_type=StockMovement.MovementType.VEHICLE_OUT,
+                reference=f"VEHICLE-EXPENSE:{expense.pk}",
+                note=body["description"],
+                vehicle_expense=expense,
+            )
+        record_event(
+            action="vehicle.expense.create",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=branch,
+            resource=expense,
+            metadata={
+                "expense_id": str(expense.pk),
+                "vehicle_id": str(vehicle.pk),
+                "amount": format(effective_amount, ".2f"),
+                "investor_fund_amount": format(fund_amount, ".2f"),
+                "running_capital_amount": format(running_amount, ".2f"),
+            },
+        )
+        if fund_amount > 0:
+            _allocate_fund_use(
+                company=company,
+                investor=investor,
+                branch=branch,
+                expense=expense,
+                amount=fund_amount,
+                actor=locked_actor,
+                revision=investment_revision,
+                effective_at=when,
+            )
+        return DomainMutationResult(201, _expense_data(expense))
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="vehicle.expense.create",
+        module_codes=tuple(modules),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+        branch_id=preview.current_branch_id,
+    )
+
+
+def create_expense_installment(
+    *, actor, company_id, expense_id, key, path, account_id, amount,
+    reference, effective_at=None,
+):
+    amount = _money(amount)
+    reference = (reference or "").strip()
+    effective_at_value = effective_at
+    preview = VehicleExpense.objects.filter(
+        tenant_id=company_id, pk=expense_id
+    ).select_related("branch").first()
+    if preview is None:
+        raise NotFound("Vehicle Expense not found.")
+    body = {
+        "expense_id": str(expense_id),
+        "account_id": str(account_id),
+        "amount": format(amount, ".2f"),
+        "reference": reference,
+        "effective_at": effective_at_value.isoformat() if effective_at_value else None,
+    }
+
+    def operation(company, _branch, revisions, locked_actor):
+        expense = VehicleExpense.objects.select_for_update().filter(
+            tenant=company, pk=expense_id
+        ).select_related("branch").first()
+        if expense is None:
+            raise NotFound("Vehicle Expense not found.")
+        require_action(
+            locked_actor, "vehicle.expense.pay", company=company,
+            branch=expense.branch, resource=expense,
+        )
+        require_action(
+            locked_actor, "accounting.payment.create", company=company,
+            branch=expense.branch, resource=expense,
+        )
+        _ensure_expense_garage_job_open(expense)
+        _ensure_expense_inventory_not_returned(expense, action_label="pay")
+        if not reference:
+            raise ValidationError({"reference": "A bank transaction ID or cash voucher number is required."})
+        when = effective_at_value or timezone.now()
+        if when > timezone.now():
+            raise ValidationError({"effective_at": "An actual payment cannot be future-dated."})
+        _paid, _refunds, _net_paid, payable = _expense_totals(expense)
+        if amount <= 0 or amount > payable:
+            raise DomainConflict(
+                "Payment must be positive and no greater than the remaining Vehicle Expense payable.",
+                code="VEHICLE_EXPENSE_PAYABLE_EXCEEDED",
+            )
+        account = AccountingAccount.objects.select_for_update().filter(
+            tenant=company, pk=account_id, is_active=True
+        ).first()
+        if account is None:
+            raise NotFound("Cash/Bank account not found.")
+        payment = VehicleExpensePayment.objects.create(
+            tenant=company,
+            expense=expense,
+            branch=expense.branch,
+            amount=amount,
+            account=account,
+            reference=reference,
+            normalized_reference=reference.lower(),
+            effective_at=when,
+            actor=locked_actor,
+            accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+        )
+        event = _event_row(
+            tenant=company,
+            branch=expense.branch,
+            event_type=AccountingEvent.EventType.VEHICLE_PAYMENT,
+            amount=amount,
+            actor=locked_actor,
+            revision=revisions[CompanyModuleCode.ACCOUNTING],
+            description=f"Vehicle expense payment: {expense.description}",
+            source_reference=reference,
+            effective_at=when,
+        )
+        AccountMovement.objects.create(
+            tenant=company, event=event, account=account, delta=Decimal(amount).copy_negate()
+        )
+        AccountingSourceLink.objects.create(
+            tenant=company, event=event, vehicle_expense_payment=payment
+        )
+        _save_payment_account_preference(company=company, actor=locked_actor, account=account)
+        record_event(
+            action="vehicle.expense.payment",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=expense.branch,
+            resource=expense,
+            metadata={
+                "expense_id": str(expense.pk),
+                "payment_id": str(payment.pk),
+                "accounting_event_id": str(event.pk),
+                "account_id": str(account.pk),
+                "amount": format(amount, ".2f"),
+            },
+        )
+        return DomainMutationResult(201, {
+            **_expense_data(expense),
+            "payment_id": str(payment.pk),
+            "accounting_event_id": str(event.pk),
+        })
+
+    try:
+        return execute_domain_mutation(
+            actor=actor,
+            company_id=company_id,
+            method="POST",
+            path=path,
+            key=key,
+            body=body,
+            action="vehicle.expense.pay",
+            module_codes=(CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING),
+            idempotency_model=VehicleIdempotencyRecord,
+            operation=operation,
+            branch_id=preview.branch_id,
+        )
+    except IntegrityError as exc:
+        constraint = getattr(
+            getattr(getattr(exc, "__cause__", None), "diag", None),
+            "constraint_name",
+            None,
+        )
+        if constraint == "vehicle_expense_payment_ref_uq":
+            raise DomainConflict(
+                "This Cash/Bank reference already exists for this Company account.",
+                code="VEHICLE_EXPENSE_PAYMENT_REFERENCE_DUPLICATE",
+            ) from exc
+        raise
+
+
+def create_expense_refund(
+    *, actor, company_id, expense_id, key, path, account_id, amount,
+    excess_income_category_id=None,
+    excess_income_description="", effective_at=None,
+):
+    amount = _money(amount)
+    description = (excess_income_description or "").strip()
+    effective_at_value = effective_at
+    preview = VehicleExpense.objects.filter(
+        tenant_id=company_id, pk=expense_id
+    ).select_related("branch").prefetch_related("corrections").first()
+    if preview is None:
+        raise NotFound("Vehicle Expense not found.")
+    preview_corr = preview.corrections.order_by("-version", "-id").first()
+    preview_fund = preview_corr.investor_fund_amount if preview_corr else preview.investor_fund_amount
+    preview_has_investor = preview.investor_id is not None or preview_fund > 0
+    modules = [CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING]
+    if preview_has_investor:
+        modules.append(CompanyModuleCode.INVESTMENT)
+    body = {
+        "expense_id": str(expense_id),
+        "account_id": str(account_id),
+        "amount": format(amount, ".2f"),
+        "excess_income_category_id": str(excess_income_category_id) if excess_income_category_id else None,
+        "excess_income_description": description,
+        "effective_at": effective_at_value.isoformat() if effective_at_value else None,
+    }
+
+    def operation(company, _branch, revisions, locked_actor):
+        expense = VehicleExpense.objects.select_for_update(of=("self",)).filter(
+            tenant=company, pk=expense_id
+        ).select_related("branch").prefetch_related("corrections").first()
+        if expense is None:
+            raise NotFound("Vehicle Expense not found.")
+        require_action(
+            locked_actor, "vehicle.expense.refund", company=company,
+            branch=expense.branch, resource=expense,
+        )
+        require_action(
+            locked_actor, "accounting.receipt.create", company=company,
+            branch=expense.branch, resource=expense,
+        )
+        latest_correction = expense.corrections.order_by("-version", "-id").first()
+        current_fund = latest_correction.investor_fund_amount if latest_correction else expense.investor_fund_amount
+        has_investor = expense.investor_id is not None or current_fund > 0
+        if has_investor and CompanyModuleCode.INVESTMENT not in revisions:
+            raise DomainConflict(
+                "Expense funding changed; reload before recording the refund.",
+                code="VEHICLE_EXPENSE_SOURCE_CHANGED",
+            )
+        _ensure_expense_garage_job_open(expense)
+        _ensure_expense_inventory_not_returned(expense, action_label="refund")
+        when = effective_at_value or timezone.now()
+        if amount <= 0 or when > timezone.now():
+            raise ValidationError({"amount": "Refund must be positive and cannot be future-dated."})
+        paid = expense.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        prior_applied = expense.refunds.aggregate(total=Sum("applied_amount"))["total"] or Decimal("0.00")
+        net_paid = _money_diff(paid, prior_applied)
+        if paid <= 0 or net_paid <= 0:
+            raise DomainConflict(
+                "Only an expense with net payments greater than zero can receive a refund.",
+                code="VEHICLE_EXPENSE_NOT_PAID",
+            )
+        with localcontext() as context:
+            context.prec = 80
+            applied = min(Decimal(amount), max(Decimal("0.00"), Decimal(net_paid)))
+            excess = Decimal(amount) - applied
+        category = None
+        income_event = None
+        if excess > 0:
+            if not excess_income_category_id or not description:
+                raise ValidationError({
+                    "excess_income_category_id": "The excess needs an Accountant-selected Company Income category and note.",
+                    "excess_income_description": "Explain why the excess is Company Income.",
+                })
+            require_action(
+                locked_actor, "accounting.income.create", company=company,
+                branch=expense.branch, resource=expense,
+            )
+            category = AccountingCategory.objects.filter(
+                tenant=company, pk=excess_income_category_id,
+                kind=AccountingCategory.Kind.INCOME, is_active=True,
+            ).first()
+            if category is None:
+                raise NotFound("Active Company Income category not found.")
+        elif excess_income_category_id or description:
+            raise ValidationError({
+                "excess_income_category_id": "An excess Income category is only accepted when the refund exceeds the remaining paid amount."
+            })
+        account = AccountingAccount.objects.select_for_update().filter(
+            tenant=company, pk=account_id, is_active=True
+        ).first()
+        if account is None:
+            raise NotFound("Cash/Bank account not found.")
+
+        from uuid import uuid4
+
+        refund_id = uuid4()
+        if excess > 0:
+            income_event = _event_row(
+                tenant=company,
+                branch=expense.branch,
+                event_type=AccountingEvent.EventType.INCOME,
+                amount=excess,
+                actor=locked_actor,
+                revision=revisions[CompanyModuleCode.ACCOUNTING],
+                category=category,
+                description=description,
+                source_reference=f"VEHICLE-EXPENSE-REFUND-EXCESS-{refund_id}",
+                effective_at=when,
+            )
+        refund = VehicleExpenseRefund.objects.create(
+            id=refund_id,
+            tenant=company,
+            expense=expense,
+            branch=expense.branch,
+            amount=amount,
+            applied_amount=applied,
+            excess_income_category=category,
+            excess_income_description=description,
+            excess_income_event=income_event,
+            account=account,
+            effective_at=when,
+            actor=locked_actor,
+            accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            investment_module_revision=revisions.get(CompanyModuleCode.INVESTMENT) if has_investor else None,
+        )
+        event = _event_row(
+            tenant=company,
+            branch=expense.branch,
+            event_type=AccountingEvent.EventType.VEHICLE_REFUND_IN,
+            amount=amount,
+            actor=locked_actor,
+            revision=revisions[CompanyModuleCode.ACCOUNTING],
+            description=f"Vehicle expense refund: {expense.description}",
+            source_reference=f"VEHICLE-EXPENSE-REFUND-{refund.pk}",
+            effective_at=when,
+        )
+        AccountMovement.objects.create(
+            tenant=company, event=event, account=account, delta=amount
+        )
+        AccountingSourceLink.objects.create(
+            tenant=company, event=event, vehicle_expense_refund=refund
+        )
+        if income_event is not None:
+            AccountingApplication.objects.create(
+                tenant=company,
+                source_event=event,
+                target_event=income_event,
+                amount=excess,
+                actor=locked_actor,
+                module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            )
+        if expense.inventory_product_id and applied > 0:
+            effective_expense_amount = (
+                latest_correction.amount if latest_correction else expense.amount
+            )
+            with localcontext() as context:
+                context.prec = 80
+                total_applied = Decimal(prior_applied) + Decimal(applied)
+                new_net_paid = Decimal(paid) - total_applied
+            if new_net_paid == Decimal("0.00") and total_applied >= Decimal(effective_expense_amount):
+                from apps.inventory.services import restore_stock_for_reversal
+
+                restore_stock_for_reversal(
+                    locked_actor,
+                    product_id=expense.inventory_product_id,
+                    quantity=expense.inventory_quantity,
+                    reference=f"VEHICLE-EXPENSE-REFUND-{refund.pk}",
+                    note=f"Full refund of vehicle expense {expense.pk}",
+                    vehicle_expense=expense,
+                )
+        record_event(
+            action="vehicle.expense.refund",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=expense.branch,
+            resource=expense,
+            metadata={
+                "expense_id": str(expense.pk),
+                "refund_id": str(refund.pk),
+                "accounting_event_id": str(event.pk),
+                "amount": format(amount, ".2f"),
+                "applied_amount": format(applied, ".2f"),
+                "excess_income_event_id": str(income_event.pk) if income_event else None,
+            },
+        )
+        return DomainMutationResult(201, {
+            **_expense_data(expense),
+            "refund_id": str(refund.pk),
+            "accounting_event_id": str(event.pk),
+            "refunded_amount": format(amount, ".2f"),
+            "applied_amount": format(applied, ".2f"),
+            "excess_income_amount": format(excess, ".2f"),
+            "excess_income_event_id": str(income_event.pk) if income_event else None,
+        })
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="vehicle.expense.refund",
+        module_codes=tuple(modules),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+        branch_id=preview.branch_id,
+    )
+
+
+def _source_fund_usage(*, purchase=None, expense=None, credit=None):
+    if (purchase is None) == (expense is None):
+        raise ValueError("Exactly one Vehicle source is required.")
+    allocations = InvestorFundUseAllocation.objects.filter(tenant_id=(purchase or expense).tenant_id)
+    adjustments = InvestorFundUseAdjustment.objects.filter(tenant_id=(purchase or expense).tenant_id)
+    if purchase is not None:
+        allocations = allocations.filter(fund_use__purchase=purchase)
+        adjustments = adjustments.filter(purchase_correction__purchase=purchase)
+    else:
+        allocations = allocations.filter(fund_use__expense=expense)
+        adjustments = adjustments.filter(expense_correction__expense=expense)
+    if credit is not None:
+        allocations = allocations.filter(credit=credit)
+        adjustments = adjustments.filter(credit=credit)
+    used = allocations.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    adjusted = adjustments.aggregate(total=Sum("amount_delta"))["total"] or Decimal("0.00")
+    return _money_sum(used, adjusted)
+
+
+def _apply_fund_use_correction(
+    *, company, correction, purchase=None, expense=None, investor, old_amount,
+    new_amount, actor, investment_revision, effective_at,
+):
+    old_amount = _money(old_amount)
+    new_amount = _money(new_amount)
+    delta = _money_diff(new_amount, old_amount)
+    if delta == 0:
+        return
+    source = purchase or expense
+    if investor is None:
+        if new_amount != 0:
+            raise ValidationError({"investor_id": "A source without an Investor cannot receive Investor Fund allocation."})
+        return
+    credits = list(
+        with_fund_credit_available(with_current_fund_credit_owner(
+            InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+        ))
+        .filter(current_investor_id=investor.pk)
+        .order_by("effective_at", "id")
+    )
+    if delta > 0:
+        with localcontext() as context:
+            context.prec = 80
+            remaining = Decimal(delta)
+            for credit in credits:
+                available = max(Decimal("0.00"), Decimal(_available_credit(credit)))
+                part = min(available, remaining)
+                if part > 0:
+                    InvestorFundUseAdjustment.objects.create(
+                        tenant=company,
+                        credit=credit,
+                        purchase_correction=correction if purchase else None,
+                        expense_correction=correction if expense else None,
+                        amount_delta=part,
+                        actor=actor,
+                        module_revision=investment_revision,
+                        effective_at=effective_at,
+                        reason=correction.reason,
+                    )
+                    remaining -= part
+                if remaining == 0:
+                    break
+        if remaining > 0:
+            raise DomainConflict(
+                "Investor Fund availability changed while applying the Vehicle cost correction.",
+                code="FUND_AVAILABLE_INSUFFICIENT",
+            )
+        return
+
+    with localcontext() as context:
+        context.prec = 80
+        remaining = -Decimal(delta)
+        current_by_credit = [
+            (credit, _source_fund_usage(purchase=purchase, expense=expense, credit=credit))
+            for credit in credits
+        ]
+        # Reverse the original FIFO consumption order when releasing source allocation.
+        for credit, used in reversed(current_by_credit):
+            releasable = max(Decimal("0.00"), Decimal(used))
+            part = min(releasable, remaining)
+            if part > 0:
+                InvestorFundUseAdjustment.objects.create(
+                    tenant=company,
+                    credit=credit,
+                    purchase_correction=correction if purchase else None,
+                    expense_correction=correction if expense else None,
+                    amount_delta=-part,
+                    actor=actor,
+                    module_revision=investment_revision,
+                    effective_at=effective_at,
+                    reason=correction.reason,
+                )
+                remaining -= part
+            if remaining == 0:
+                break
+    if remaining > 0:
+        raise DomainConflict(
+            "The current Investor Fund-use ledger does not match the correction's previous allocation.",
+            code="FUND_USE_LEDGER_MISMATCH",
+        )
+
+
+def _save_payment_account_preference(*, company, actor, account):
+    preference, _created = VehiclePaymentAccountPreference.objects.get_or_create(
+        tenant=company, actor=actor, defaults={"account": account}
+    )
+    if preference.account_id != account.pk:
+        preference.account = account
+        preference.save(update_fields=("account", "updated_at"))
+
+
+def get_payment_account_preference(*, actor, company_id):
+    company, _scope, _branch = read_scope(
+        actor=actor, company_id=company_id, action="vehicle.read"
+    )
+    preference = VehiclePaymentAccountPreference.objects.filter(
+        tenant=company, actor=actor, account__is_active=True
+    ).select_related("account").first()
+    return {
+        "company_id": str(company.pk),
+        "account_id": str(preference.account_id) if preference else None,
+        "account_label": preference.account.label if preference else None,
+    }
+
+
+def create_purchase_refund(
+    *, actor, company_id, purchase_id, key, path, account_id, amount, effective_at=None,
+):
+    amount = _money(amount)
+    effective_at_was_supplied = effective_at is not None
+    effective_at = effective_at or timezone.now()
+    preview = VehiclePurchase.objects.filter(
+        tenant_id=company_id, pk=purchase_id
+    ).select_related("branch").first()
+    if preview is None:
+        raise NotFound("Vehicle Purchase not found.")
+    body = {
+        "purchase_id": str(purchase_id), "account_id": str(account_id),
+        "amount": format(amount, ".2f"),
+        "effective_at": effective_at.isoformat() if effective_at_was_supplied else None,
+    }
+
+    def operation(company, _branch, revisions, locked_actor):
+        purchase = VehiclePurchase.objects.select_for_update().filter(
+            tenant=company, pk=purchase_id
+        ).select_related("branch").first()
+        if purchase is None:
+            raise NotFound("Vehicle Purchase not found.")
+        require_action(
+            locked_actor, "vehicle.purchase.refund", company=company,
+            branch=purchase.branch, resource=purchase,
+        )
+        require_action(
+            locked_actor, "accounting.receipt.create", company=company,
+            branch=purchase.branch, resource=purchase,
+        )
+        if effective_at > timezone.now():
+            raise ValidationError({"effective_at": "An actual Seller refund cannot be future-dated."})
+        paid = purchase.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        already_refunded = purchase.refunds.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        refundable = max(Decimal("0.00"), _money_diff(paid, already_refunded))
+        if amount <= 0 or amount > refundable:
+            raise DomainConflict(
+                "Seller refund cannot exceed the Purchase's net actual payments.",
+                code="PURCHASE_REFUND_EXCEEDS_NET_PAID",
+            )
+        account = AccountingAccount.objects.select_for_update().filter(
+            tenant=company, pk=account_id, is_active=True
+        ).first()
+        if account is None:
+            raise NotFound("Cash/Bank account not found.")
+        refund = VehiclePurchaseRefund.objects.create(
+            tenant=company, purchase=purchase, branch=purchase.branch,
+            amount=amount, account=account, effective_at=effective_at,
+            actor=locked_actor,
+            accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+        )
+        event = _event_row(
+            tenant=company, branch=purchase.branch,
+            event_type=AccountingEvent.EventType.PURCHASE_REFUND_IN,
+            amount=amount, actor=locked_actor,
+            revision=revisions[CompanyModuleCode.ACCOUNTING],
+            description=f"Seller refund: {purchase.seller_name}",
+            source_reference=f"PURCHASE-REFUND-{refund.pk}", effective_at=effective_at,
+        )
+        AccountMovement.objects.create(tenant=company, event=event, account=account, delta=amount)
+        AccountingSourceLink.objects.create(
+            tenant=company, event=event, vehicle_purchase_refund=refund
+        )
+        record_event(
+            action="vehicle.purchase.refund", actor=locked_actor, subject=locked_actor,
+            company=company, branch=purchase.branch, resource=purchase,
+            metadata={"purchase_id": str(purchase.pk), "refund_id": str(refund.pk),
+                      "accounting_event_id": str(event.pk), "amount": format(amount, ".2f")},
+        )
+        return DomainMutationResult(201, {
+            **_purchase_data(purchase), "refund_id": str(refund.pk),
+            "accounting_event_id": str(event.pk), "refunded_now": format(amount, ".2f"),
+        })
+
+    return execute_domain_mutation(
+        actor=actor, company_id=company_id, method="POST", path=path, key=key,
+        body=body, action="vehicle.purchase.refund",
+        module_codes=(CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING),
+        idempotency_model=VehicleIdempotencyRecord, operation=operation,
+        branch_id=preview.branch_id,
+    )
+
+
+def correct_purchase(
+    *,
+    actor,
+    company_id,
+    purchase_id,
+    key,
+    path,
+    purchase_cost,
+    reason,
+    investor_id=...,
+    investor_fund_amount=None,
+    seller_name=None,
+    seller_phone=None,
+    purchased_at=None,
+):
+    from uuid import UUID
+
+    purchase_cost = _money(purchase_cost)
+    if investor_fund_amount is not None:
+        investor_fund_amount = _money(investor_fund_amount)
+    reason = (reason or "").strip()
+    preview = (
+        VehiclePurchase.objects.filter(tenant_id=company_id, pk=purchase_id)
+        .select_related("branch", "investor")
+        .prefetch_related("corrections", "corrections__investor", "corrections__investor_share_agreement")
+        .first()
+    )
+    if preview is None:
+        raise NotFound("Vehicle Purchase not found.")
+    preview_effective = _purchase_effective_state(preview)
+    requested_investor = (
+        (investor_id is not ... and investor_id is not None)
+        or (investor_fund_amount is not None and investor_fund_amount > 0)
+    )
+    preview_has_investor = (
+        preview_effective["investor_id"] is not None
+        or preview_effective["investor_fund_amount"] > 0
+        or requested_investor
+    )
+    modules = [CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING]
+    if preview_has_investor:
+        modules.append(CompanyModuleCode.INVESTMENT)
+    body = {
+        "purchase_id": str(purchase_id), "purchase_cost": format(purchase_cost, ".2f"),
+        "reason": reason,
+    }
+    if investor_id is not ...:
+        body["investor_id"] = str(investor_id) if investor_id else None
+    if investor_fund_amount is not None:
+        body["investor_fund_amount"] = format(investor_fund_amount, ".2f")
+    if seller_name is not None:
+        body["seller_name"] = seller_name.strip()
+    if seller_phone is not None:
+        body["seller_phone"] = seller_phone.strip()
+    if purchased_at is not None:
+        body["purchased_at"] = purchased_at.isoformat()
+
+    def operation(company, _branch, revisions, locked_actor):
+        purchase = (
+            VehiclePurchase.objects.select_for_update(of=("self",))
+            .filter(tenant=company, pk=purchase_id)
+            .select_related("branch", "investor", "vehicle")
+            .prefetch_related("corrections", "corrections__investor", "corrections__investor_share_agreement")
+            .first()
+        )
+        if purchase is None:
+            raise NotFound("Vehicle Purchase not found.")
+        require_action(
+            locked_actor, "vehicle.purchase.correct", company=company,
+            branch=purchase.branch, resource=purchase,
+        )
+        if purchase_cost <= 0 or not reason:
+            raise ValidationError({"purchase_cost": "A positive corrected Purchase cost and reason are required."})
+        if purchased_at is not None and purchased_at > timezone.now():
+            raise ValidationError({"purchased_at": "Purchase date cannot be in the future."})
+        effective = _purchase_effective_state(purchase)
+        prior = effective["correction"]
+        old_cost = effective["purchase_cost"]
+        old_fund = effective["investor_fund_amount"]
+        old_running = effective["running_capital_amount"]
+        current_investor = effective["investor"]
+        current_investor_id = effective["investor_id"]
+
+        explicit_funding = investor_fund_amount is not None
+        if investor_id is ...:
+            target_investor_id = current_investor_id
+        elif investor_id is None:
+            target_investor_id = None
+        else:
+            target_investor_id = UUID(str(investor_id))
+
+        investor_involved = (
+            current_investor_id is not None
+            or old_fund > 0
+            or target_investor_id is not None
+            or (explicit_funding and investor_fund_amount > 0)
+        )
+        if investor_involved and CompanyModuleCode.INVESTMENT not in revisions:
+            raise DomainConflict(
+                "Purchase funding changed; reload before applying the Purchase correction.",
+                code="PURCHASE_SOURCE_CHANGED",
+            )
+        if explicit_funding:
+            if investor_fund_amount < 0:
+                raise ValidationError({"investor_fund_amount": "Investor Fund allocation cannot be negative."})
+            if investor_fund_amount > purchase_cost:
+                raise ValidationError({"investor_fund_amount": "Investor Fund allocation cannot exceed the Purchase cost."})
+            if (investor_fund_amount > 0) != bool(target_investor_id):
+                raise ValidationError({"investor_id": "Select one Investor exactly when Investor Fund is used."})
+
+        metadata_changed = (
+            (seller_name is not None and seller_name.strip() != effective["seller_name"])
+            or (seller_phone is not None and seller_phone.strip() != effective["seller_phone"])
+            or (purchased_at is not None and purchased_at != effective["purchased_at"])
+            or (target_investor_id != current_investor_id)
+            or (explicit_funding and investor_fund_amount != old_fund)
+        )
+        if purchase_cost == old_cost and not metadata_changed:
+            raise ValidationError({"purchase_cost": "The corrected Purchase cost must differ from the current cost."})
+        paid = purchase.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        refunded = purchase.refunds.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        net_paid = _money_diff(paid, refunded)
+        if purchase_cost < net_paid:
+            raise DomainConflict(
+                "Record the actual Seller refund before correcting cost below the net amount paid.",
+                code="PURCHASE_CORRECTION_REQUIRES_SELLER_REFUND",
+            )
+
+        investor_switched = target_investor_id != current_investor_id
+        review_flags = _vehicle_financial_review_flags(company=company, vehicle=purchase.vehicle)
+        if investor_switched and (review_flags["had_confirmed_result"] or review_flags["had_capital_recovery"]):
+            raise DomainConflict(
+                "Cannot switch or clear the Vehicle Purchase Investor after a result confirmation or capital recovery.",
+                code="VEHICLE_INVESTOR_CHANGE_BLOCKED_AFTER_CONFIRMATION",
+            )
+
+        existing_resp = VehicleInvestorResponsibility.objects.select_for_update().filter(
+            tenant=company, vehicle=purchase.vehicle,
+        ).first()
+        from apps.inventory.models import StockMovement
+
+        returned_expense_qs = StockMovement.objects.filter(
+            vehicle_expense_id=OuterRef("pk"),
+            movement_type=StockMovement.MovementType.RETURN_IN,
+        )
+        other_expense_investors = set(
+            VehicleExpense.objects.filter(
+                tenant=company, vehicle=purchase.vehicle, investor_id__isnull=False
+            ).filter(~Exists(returned_expense_qs)).values_list("investor_id", flat=True)
+        )
+
+        target_investor = current_investor
+        if investor_switched:
+            if target_investor_id is None:
+                target_investor = None
+            else:
+                target_investor = Investor.objects.select_for_update().filter(
+                    tenant=company, pk=target_investor_id, is_active=True
+                ).first()
+                if target_investor is None:
+                    raise NotFound("Active Investor not found.")
+                if other_expense_investors and other_expense_investors != {target_investor.pk}:
+                    raise DomainConflict(
+                        "A Stock Vehicle may use Investor Fund from only one Investor.",
+                        code="VEHICLE_INVESTOR_MISMATCH",
+                    )
+
+        if explicit_funding:
+            new_fund = investor_fund_amount
+        elif target_investor_id is None:
+            new_fund = Decimal("0.00")
+        elif old_fund > 0:
+            with localcontext() as context:
+                context.prec = 80
+                raw_fund = Decimal(purchase_cost) * Decimal(old_fund) / Decimal(old_cost)
+                desired_fund = raw_fund.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                credits = list(with_fund_credit_available(with_current_fund_credit_owner(
+                    InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+                )).filter(current_investor_id=target_investor_id).order_by("effective_at", "id"))
+                available = sum((max(Decimal("0.00"), Decimal(_available_credit(row))) for row in credits), Decimal("0.00"))
+                base_fund = Decimal(old_fund) if not investor_switched else Decimal("0.00")
+                new_fund = min(desired_fund, base_fund + available)
+        else:
+            new_fund = Decimal("0.00")
+
+        if (new_fund > 0) != bool(target_investor_id):
+            raise ValidationError({"investor_id": "Select one Investor exactly when Investor Fund is used."})
+
+        funding_changed = investor_switched or new_fund != old_fund
+        if existing_resp and existing_resp.status == VehicleInvestorResponsibility.Status.ENDED and funding_changed:
+            raise DomainConflict(
+                "Investor responsibility for this Vehicle has already ended.",
+                code="INVESTOR_RESPONSIBILITY_ENDED",
+            )
+
+        if target_investor is not None and (investor_switched or new_fund > old_fund):
+            if not investor_switched:
+                target_investor = Investor.objects.select_for_update().filter(
+                    tenant=company, pk=target_investor.pk, is_active=True
+                ).first()
+                if target_investor is None:
+                    raise NotFound("Active Investor not found.")
+            from apps.investment.services import assert_investor_accepts_new_funding
+            assert_investor_accepts_new_funding(company=company, investor=target_investor)
+
+        if explicit_funding and new_fund > 0 and target_investor is not None:
+            credits = list(with_fund_credit_available(with_current_fund_credit_owner(
+                InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+            )).filter(current_investor_id=target_investor.pk).order_by("effective_at", "id"))
+            available = sum((max(Decimal("0.00"), Decimal(_available_credit(row))) for row in credits), Decimal("0.00"))
+            needed_extra = new_fund - (old_fund if target_investor.pk == current_investor_id else Decimal("0.00"))
+            if needed_extra > available:
+                raise DomainConflict(
+                    "Insufficient available Investor Fund for the requested allocation.",
+                    code="INSUFFICIENT_INVESTOR_FUND",
+                )
+
+        with localcontext() as context:
+            context.prec = 80
+            new_running = Decimal(purchase_cost) - new_fund
+
+        effective_purchased_at = purchased_at if purchased_at is not None else effective["purchased_at"]
+        agreement = None
+        snapshot = None
+        if investor_switched and target_investor is not None:
+            agreement = InvestorProfitShareAgreement.objects.filter(
+                tenant=company, investor=target_investor, effective_at__lte=effective_purchased_at,
+            ).order_by("-effective_at", "-id").first()
+            snapshot = agreement.share_percentage if agreement else None
+
+        investment_revision = revisions.get(CompanyModuleCode.INVESTMENT) if investor_involved else None
+        correction = VehiclePurchaseCorrection.objects.create(
+            tenant=company, purchase=purchase, branch=purchase.branch,
+            version=(prior.version + 1 if prior else 1),
+            previous_purchase_cost=old_cost, purchase_cost=purchase_cost,
+            previous_investor_fund_amount=old_fund, investor_fund_amount=new_fund,
+            previous_running_capital_amount=old_running, running_capital_amount=new_running,
+            investor=target_investor if investor_switched else None,
+            has_investor_override=investor_switched,
+            investor_share_agreement=agreement if investor_switched else None,
+            investor_share_percentage_snapshot=snapshot if investor_switched else None,
+            seller_name=(seller_name.strip() if seller_name is not None and seller_name.strip() != effective["seller_name"] else None),
+            seller_phone=(seller_phone.strip() if seller_phone is not None and seller_phone.strip() != effective["seller_phone"] else None),
+            purchased_at=(purchased_at if purchased_at is not None and purchased_at != effective["purchased_at"] else None),
+            reason=reason, effective_at=effective_purchased_at, actor=locked_actor,
+            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            investment_module_revision=investment_revision,
+            accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+        )
+        if investor_switched:
+            if current_investor is not None and old_fund > 0:
+                _apply_fund_use_correction(
+                    company=company, correction=correction, purchase=purchase,
+                    investor=current_investor, old_amount=old_fund, new_amount=Decimal("0.00"),
+                    actor=locked_actor, investment_revision=investment_revision,
+                    effective_at=effective_purchased_at,
+                )
+            if target_investor is not None and new_fund > 0:
+                _apply_fund_use_correction(
+                    company=company, correction=correction, purchase=purchase,
+                    investor=target_investor, old_amount=Decimal("0.00"), new_amount=new_fund,
+                    actor=locked_actor, investment_revision=investment_revision,
+                    effective_at=effective_purchased_at,
+                )
+            if target_investor is None:
+                if (
+                    existing_resp is not None
+                    and existing_resp.status == VehicleInvestorResponsibility.Status.ACTIVE
+                    and not other_expense_investors
+                ):
+                    VehicleInvestorResponsibility.objects.filter(
+                        pk=existing_resp.pk,
+                        status=VehicleInvestorResponsibility.Status.ACTIVE,
+                    ).delete()
+            else:
+                if existing_resp is not None:
+                    if existing_resp.investor_id != target_investor.pk and not other_expense_investors:
+                        VehicleInvestorResponsibility.objects.filter(
+                            pk=existing_resp.pk,
+                            status=VehicleInvestorResponsibility.Status.ACTIVE,
+                        ).update(
+                            investor=target_investor,
+                            started_at=effective_purchased_at,
+                            started_by=locked_actor,
+                            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                        )
+                else:
+                    _ensure_vehicle_investor_responsibility(
+                        company=company,
+                        vehicle=purchase.vehicle,
+                        investor=target_investor,
+                        actor=locked_actor,
+                        revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                        started_at=effective_purchased_at,
+                    )
+        else:
+            _apply_fund_use_correction(
+                company=company, correction=correction, purchase=purchase,
+                investor=target_investor, old_amount=old_fund, new_amount=new_fund,
+                actor=locked_actor, investment_revision=investment_revision,
+                effective_at=effective_purchased_at,
+            )
+            if target_investor is not None and new_fund > 0:
+                _ensure_vehicle_investor_responsibility(
+                    company=company,
+                    vehicle=purchase.vehicle,
+                    investor=target_investor,
+                    actor=locked_actor,
+                    revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                    started_at=effective_purchased_at,
+                )
+        record_event(
+            action="vehicle.purchase.correct", actor=locked_actor, subject=locked_actor,
+            company=company, branch=purchase.branch, resource=purchase,
+            metadata={"purchase_id": str(purchase.pk), "correction_id": str(correction.pk),
+                      "previous_cost": format(old_cost, ".2f"),
+                      "purchase_cost": format(purchase_cost, ".2f"),
+                      "investor_fund_amount": format(new_fund, ".2f"),
+                      "running_capital_amount": format(new_running, ".2f")},
+        )
+        getattr(purchase, "_prefetched_objects_cache", {}).clear()
+        return DomainMutationResult(201, {
+            **_purchase_data(purchase), "correction_id": str(correction.pk),
+            "correction_version": correction.version,
+        })
+
+    return execute_domain_mutation(
+        actor=actor, company_id=company_id, method="POST", path=path, key=key,
+        body=body, action="vehicle.purchase.correct",
+        module_codes=tuple(modules),
+        idempotency_model=VehicleIdempotencyRecord, operation=operation,
+        branch_id=preview.branch_id,
+    )
+
+
+def correct_vehicle_expense(*, actor, company_id, expense_id, key, path, amount, reason):
+    amount = _money(amount)
+    reason = (reason or "").strip()
+    preview = (
+        VehicleExpense.objects.filter(tenant_id=company_id, pk=expense_id)
+        .select_related("branch")
+        .prefetch_related("corrections")
+        .first()
+    )
+    if preview is None:
+        raise NotFound("Vehicle Expense not found.")
+    preview_corr = preview.corrections.order_by("-version", "-id").first()
+    preview_fund = preview_corr.investor_fund_amount if preview_corr else preview.investor_fund_amount
+    preview_has_investor = preview.investor_id is not None or preview_fund > 0
+    modules = [CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING]
+    if preview_has_investor:
+        modules.append(CompanyModuleCode.INVESTMENT)
+    body = {"expense_id": str(expense_id), "amount": format(amount, ".2f"), "reason": reason}
+
+    def operation(company, _branch, revisions, locked_actor):
+        expense = (
+            VehicleExpense.objects.select_for_update(of=("self",))
+            .filter(tenant=company, pk=expense_id)
+            .select_related("branch", "investor", "vehicle")
+            .prefetch_related("corrections")
+            .first()
+        )
+        if expense is None:
+            raise NotFound("Vehicle Expense not found.")
+        require_action(
+            locked_actor, "vehicle.expense.correct", company=company,
+            branch=expense.branch, resource=expense,
+        )
+        _ensure_expense_garage_job_open(expense)
+        _ensure_expense_inventory_not_returned(expense, action_label="correct")
+        if amount <= 0 or not reason:
+            raise ValidationError({"amount": "A positive corrected amount and reason are required."})
+        prior = expense.corrections.order_by("-version", "-id").first()
+        old_amount = prior.amount if prior else expense.amount
+        old_fund = prior.investor_fund_amount if prior else expense.investor_fund_amount
+        old_running = prior.running_capital_amount if prior else expense.running_capital_amount
+        has_investor = expense.investor_id is not None or old_fund > 0
+        if has_investor and CompanyModuleCode.INVESTMENT not in revisions:
+            raise DomainConflict(
+                "Expense funding changed; reload before correcting the Vehicle Expense.",
+                code="VEHICLE_EXPENSE_SOURCE_CHANGED",
+            )
+        if amount == old_amount:
+            raise ValidationError({"amount": "The corrected Vehicle Expense must differ from the current amount."})
+        _paid, _refunds, net_paid, _payable = _expense_totals(expense)
+        if amount < net_paid:
+            raise DomainConflict(
+                "Record the actual Vendor refund before correcting cost below the net amount paid.",
+                code="VEHICLE_EXPENSE_CORRECTION_REQUIRES_REFUND",
+            )
+        if expense.investor_id:
+            with localcontext() as context:
+                context.prec = 80
+                credits = list(with_fund_credit_available(with_current_fund_credit_owner(
+                    InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+                )).filter(current_investor_id=expense.investor_id).order_by("effective_at", "id"))
+                available = sum((max(Decimal("0.00"), Decimal(_available_credit(row))) for row in credits), Decimal("0.00"))
+                new_fund = min(Decimal(amount), Decimal(old_fund) + available)
+        else:
+            new_fund = Decimal("0.00")
+        existing_resp = VehicleInvestorResponsibility.objects.select_for_update().filter(
+            tenant=company, vehicle=expense.vehicle,
+        ).first()
+        if existing_resp and existing_resp.status == VehicleInvestorResponsibility.Status.ENDED and new_fund != old_fund:
+            raise DomainConflict(
+                "Investor responsibility for this Vehicle has already ended.",
+                code="INVESTOR_RESPONSIBILITY_ENDED",
+            )
+        if new_fund > old_fund:
+            require_action(
+                locked_actor, "vehicle.expense.fund", company=company,
+                branch=expense.branch, resource=expense,
+            )
+            if expense.investor is not None:
+                locked_investor = Investor.objects.select_for_update().filter(
+                    tenant=company, pk=expense.investor_id, is_active=True
+                ).first()
+                if locked_investor is None:
+                    raise NotFound("Active Investor not found.")
+                from apps.investment.services import assert_investor_accepts_new_funding
+                assert_investor_accepts_new_funding(company=company, investor=locked_investor)
+        with localcontext() as context:
+            context.prec = 80
+            new_running = Decimal(amount) - new_fund
+        investment_revision = revisions.get(CompanyModuleCode.INVESTMENT) if has_investor else None
+        correction = VehicleExpenseCorrection.objects.create(
+            tenant=company, expense=expense, branch=expense.branch,
+            version=(prior.version + 1 if prior else 1),
+            previous_amount=old_amount, amount=amount,
+            previous_investor_fund_amount=old_fund, investor_fund_amount=new_fund,
+            previous_running_capital_amount=old_running, running_capital_amount=new_running,
+            reason=reason, effective_at=expense.effective_at, actor=locked_actor,
+            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            investment_module_revision=investment_revision,
+            accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+        )
+        _apply_fund_use_correction(
+            company=company, correction=correction, expense=expense,
+            investor=expense.investor, old_amount=old_fund, new_amount=new_fund,
+            actor=locked_actor, investment_revision=investment_revision,
+            effective_at=expense.effective_at,
+        )
+        record_event(
+            action="vehicle.expense.correct", actor=locked_actor, subject=locked_actor,
+            company=company, branch=expense.branch, resource=expense,
+            metadata={"expense_id": str(expense.pk), "correction_id": str(correction.pk),
+                      "previous_amount": format(old_amount, ".2f"),
+                      "amount": format(amount, ".2f"),
+                      "investor_fund_amount": format(new_fund, ".2f"),
+                      "running_capital_amount": format(new_running, ".2f")},
+        )
+        return DomainMutationResult(201, {
+            **_expense_data(expense), "correction_id": str(correction.pk),
+            "correction_version": correction.version,
+        })
+
+    return execute_domain_mutation(
+        actor=actor, company_id=company_id, method="POST", path=path, key=key,
+        body=body, action="vehicle.expense.correct",
+        module_codes=tuple(modules),
+        idempotency_model=VehicleIdempotencyRecord, operation=operation,
+        branch_id=preview.branch_id,
+    )
+
+
+def list_sales(*, actor, company_id, branch_id=None, investor_id=None, search=""):
+    company, scope, branch = read_scope(
+        actor=actor, company_id=company_id, action="vehicle.read", branch_id=branch_id
+    )
+    queryset = VehicleSale.objects.filter(tenant=company).select_related("vehicle", "branch", "vehicle__purchase").prefetch_related(
+        "receipts", "refunds", "corrections"
+    )
+    if branch is not None:
+        if not scope.is_company_reader and branch.pk not in scope.allowed_branch_ids:
+            raise NotFound("Branch not found.")
+        queryset = queryset.filter(branch=branch)
+    elif not scope.is_company_reader:
+        queryset = queryset.filter(branch_id__in=scope.allowed_branch_ids)
+    if investor_id is not None:
+        from apps.inventory.models import StockMovement
+
+        returned_expense_qs = StockMovement.objects.filter(
+            vehicle_expense_id=OuterRef("vehicle__direct_expenses__pk"),
+            movement_type=StockMovement.MovementType.RETURN_IN,
+        )
+        queryset = queryset.filter(
+            Q(vehicle__purchase__pk__in=_effective_purchase_investor_ids_qs(investor_id))
+            | (Q(vehicle__direct_expenses__investor_id=investor_id) & ~Exists(returned_expense_qs))
+        ).distinct()
+    if search:
+        cleaned = search.strip()
+        queryset = queryset.filter(
+            Q(vehicle__normalized_registration__icontains=normalize_registration(cleaned))
+            | Q(vehicle__model__icontains=cleaned)
+            | Q(buyer_name__icontains=cleaned)
+            | Q(buyer_phone__icontains=cleaned)
+        )
+    return queryset.order_by("-sold_at", "-id")
+
+
+def operational_summary(*, actor, company_id, branch_id=None):
+    """Return bounded, scoped Vehicle and Sale totals for Main-System KPIs."""
+    company, scope, _ = read_scope(
+        actor=actor, company_id=company_id, action="vehicle.read", branch_id=branch_id,
+    )
+    vehicles = Vehicle.objects.filter(tenant=company, is_active=True).select_related(
+        "current_branch", "confirmed_sale",
+    ).prefetch_related(
+        "confirmed_sale__receipts", "confirmed_sale__refunds", "confirmed_sale__corrections",
+    )
+    vehicles = _queryset_for_scope(vehicles, scope=scope, branch_id=branch_id)
+    vehicle_counts = vehicles.aggregate(
+        total=Count("id"),
+        sold=Count("id", filter=Q(confirmed_sale__isnull=False)),
+    )
+
+    sales = list_sales(actor=actor, company_id=company_id, branch_id=branch_id)
+    money = DecimalField(max_digits=38, decimal_places=2)
+    zero = Value(Decimal("0.00"), output_field=money)
+    latest_price = VehicleSaleCorrection.objects.filter(
+        sale_id=OuterRef("pk")
+    ).order_by("-version", "-id").values("sale_price")[:1]
+    receipts = VehicleSaleReceipt.objects.filter(sale_id=OuterRef("pk"))
+    refunds = VehicleSaleRefund.objects.filter(sale_id=OuterRef("pk"))
+    sales = sales.annotate(
+        current_sale_price=Coalesce(
+            Subquery(latest_price, output_field=money), F("sale_price"), output_field=money
+        ),
+        actual_receipts=Coalesce(
+            Subquery(receipts.order_by().values("sale_id").annotate(total=Sum("amount")).values("total")[:1], output_field=money),
+            zero,
+            output_field=money,
+        ),
+        actual_refunds=Coalesce(
+            Subquery(refunds.order_by().values("sale_id").annotate(total=Sum("amount")).values("total")[:1], output_field=money),
+            zero,
+            output_field=money,
+        ),
+    ).annotate(
+        buyer_due=Greatest(
+            ExpressionWrapper(
+                F("current_sale_price") - F("actual_receipts") + F("actual_refunds"),
+                output_field=money,
+            ),
+            zero,
+            output_field=money,
+        ),
+        refund_obligation=Greatest(
+            ExpressionWrapper(
+                F("actual_receipts") - F("actual_refunds") - F("current_sale_price"),
+                output_field=money,
+            ),
+            zero,
+            output_field=money,
+        ),
+    )
+    sale_totals = sales.aggregate(
+        sales=Count("id"),
+        current_sale_price_sum=Sum("current_sale_price"),
+        buyer_receivable=Sum("buyer_due"),
+        refund_obligation_sum=Sum("refund_obligation"),
+    )
+    sale_ids = sales.order_by().values("id")
+    corrections = VehicleSaleCorrection.objects.filter(sale_id__in=Subquery(sale_ids))
+    correction_count = corrections.count()
+    corrected_sale_count = corrections.values("sale_id").distinct().count()
+    receipt_totals = VehicleSaleReceipt.objects.filter(sale_id__in=Subquery(sale_ids)).aggregate(
+        count=Count("id"), amount=Sum("amount")
+    )
+    refund_totals = VehicleSaleRefund.objects.filter(sale_id__in=Subquery(sale_ids)).aggregate(
+        count=Count("id"), amount=Sum("amount")
+    )
+    receipt_amount = receipt_totals["amount"] or Decimal("0.00")
+    refund_amount = refund_totals["amount"] or Decimal("0.00")
+    with localcontext() as context:
+        context.prec = 80
+        net_receipts = receipt_amount - refund_amount
+    stock_vehicle_ids = vehicles.filter(purchase__isnull=False).order_by().values("id")
+    purchases = VehiclePurchase.objects.filter(tenant=company, vehicle_id__in=Subquery(stock_vehicle_ids))
+    expenses = VehicleExpense.objects.filter(tenant=company, vehicle_id__in=Subquery(stock_vehicle_ids))
+    capital_recoveries = None
+    inaccessible_capital_sources = False
+    if not scope.is_company_reader:
+        allowed = scope.allowed_branch_ids
+        inaccessible_capital_sources = (
+            purchases.exclude(branch_id__in=allowed).exists()
+            or expenses.exclude(branch_id__in=allowed).exists()
+            or VehiclePurchaseCorrection.objects.filter(
+                purchase_id__in=purchases.values("id"),
+            ).exclude(branch_id__in=allowed).exists()
+            or VehicleExpenseCorrection.objects.filter(
+                expense_id__in=expenses.values("id"),
+            ).exclude(branch_id__in=allowed).exists()
+        )
+    if not inaccessible_capital_sources:
+        latest_purchase_capital = VehiclePurchaseCorrection.objects.filter(
+            purchase_id=OuterRef("pk")
+        ).order_by("-version", "-id").values("running_capital_amount")[:1]
+        latest_expense_capital = VehicleExpenseCorrection.objects.filter(
+            expense_id=OuterRef("pk")
+        ).order_by("-version", "-id").values("running_capital_amount")[:1]
+        from apps.inventory.models import StockMovement
+
+        returned_expense_qs = StockMovement.objects.filter(
+            vehicle_expense_id=OuterRef("pk"),
+            movement_type=StockMovement.MovementType.RETURN_IN,
+        )
+        purchase_capital = purchases.annotate(
+            current_capital=Coalesce(Subquery(latest_purchase_capital, output_field=money), F("running_capital_amount"), output_field=money)
+        ).aggregate(total=Sum("current_capital"))["total"] or Decimal("0.00")
+        expense_capital = expenses.filter(~Exists(returned_expense_qs)).annotate(
+            current_capital=Coalesce(Subquery(latest_expense_capital, output_field=money), F("running_capital_amount"), output_field=money)
+        ).aggregate(total=Sum("current_capital"))["total"] or Decimal("0.00")
+        with localcontext() as context:
+            context.prec = 80
+            contributed = Decimal(purchase_capital) + Decimal(expense_capital)
+        from apps.investment.models import VehicleCapitalRecovery
+        capital_recoveries = VehicleCapitalRecovery.objects.filter(
+            tenant=company,
+            sale__vehicle_id__in=Subquery(stock_vehicle_ids),
+        )
+        if not scope.is_company_reader and capital_recoveries.exclude(sale__branch_id__in=allowed).exists():
+            inaccessible_capital_sources = True
+        recovered = capital_recoveries.aggregate(total=Sum("running_capital"))["total"] or Decimal("0.00")
+        recovery_stale = False
+        if not inaccessible_capital_sources and recovered > Decimal("0.00"):
+            recovered_vehicle_ids = list(
+                capital_recoveries.filter(running_capital__gt=Decimal("0.00"))
+                .values_list("sale__vehicle_id", flat=True)
+                .distinct()
+            )
+            recovered_vehicles = list(
+                Vehicle.objects.filter(tenant=company, pk__in=recovered_vehicle_ids)
+                .select_related(
+                    "current_branch",
+                    "purchase",
+                    "purchase__branch",
+                    "purchase__investor",
+                    "purchase__investor_share_agreement",
+                    "confirmed_sale",
+                    "confirmed_sale__branch",
+                    "confirmed_sale__vehicle",
+                )
+                .prefetch_related(
+                    "purchase__corrections",
+                    "purchase__corrections__investor",
+                    "purchase__corrections__investor_share_agreement",
+                    "direct_expenses__branch",
+                    "direct_expenses__corrections",
+                    "confirmed_sale__corrections",
+                    "confirmed_sale__receipts",
+                    "confirmed_sale__refunds",
+                )
+            )
+            recovered_sale_ids = [
+                rec_sale.pk
+                for v in recovered_vehicles
+                if (rec_sale := getattr(v, "confirmed_sale", None)) is not None
+            ]
+            recoveries_by_sale = {}
+            for recovery_row in VehicleCapitalRecovery.objects.filter(
+                tenant=company, sale_id__in=recovered_sale_ids,
+            ).prefetch_related("reviews"):
+                recoveries_by_sale.setdefault(recovery_row.sale_id, []).append(recovery_row)
+            for recovered_vehicle in recovered_vehicles:
+                rec_purchase = getattr(recovered_vehicle, "purchase", None)
+                rec_expenses = list(recovered_vehicle.direct_expenses.all())
+                rec_sale = getattr(recovered_vehicle, "confirmed_sale", None)
+                payload, _, _, _ = _build_vehicle_financial_source_payload(
+                    company=company,
+                    vehicle=recovered_vehicle,
+                    purchase=rec_purchase,
+                    expenses=rec_expenses,
+                    sale=rec_sale,
+                )
+                sale_recoveries = recoveries_by_sale.get(rec_sale.pk, []) if rec_sale else []
+                rec_current = any(
+                    _matches_vehicle_financial_source_version(
+                        stored_version=rec.source_version,
+                        payload=payload,
+                        expenses=rec_expenses,
+                    )
+                    or any(
+                        _matches_vehicle_financial_source_version(
+                            stored_version=rev.source_version,
+                            payload=payload,
+                            expenses=rec_expenses,
+                        )
+                        for rev in rec.reviews.all()
+                    )
+                    for rec in sale_recoveries
+                )
+                with localcontext() as context:
+                    context.prec = 80
+                    inv_recovered = sum((Decimal(rec.investor_principal) for rec in sale_recoveries), Decimal("0.00"))
+                    rc_recovered = sum((Decimal(rec.running_capital) for rec in sale_recoveries), Decimal("0.00"))
+                    if (
+                        not rec_current
+                        or Decimal(payload["buyer_refund_payable"] or "0.00") > Decimal("0.00")
+                        or Decimal(payload["actual_net_collection"]) < (inv_recovered + rc_recovered)
+                        or rc_recovered > Decimal(payload["running_capital_cost"])
+                    ):
+                        recovery_stale = True
+                        break
+        if recovery_stale:
+            recovered = None
+    else:
+        contributed = recovered = None
+    with localcontext() as context:
+        context.prec = 80
+        outstanding = (
+            Decimal(contributed) - Decimal(recovered)
+            if contributed is not None and recovered is not None and Decimal(recovered) <= Decimal(contributed)
+            else None
+        )
+    return {
+        "company_id": str(company_id),
+        "branch_id": str(branch_id) if branch_id else None,
+        "vehicle_count": vehicle_counts["total"] or 0,
+        "unsold_vehicle_count": (vehicle_counts["total"] or 0) - (vehicle_counts["sold"] or 0),
+        "sold_vehicle_count": vehicle_counts["sold"] or 0,
+        "sale_count": sale_totals["sales"] or 0,
+        "current_sale_price_total": format(sale_totals["current_sale_price_sum"] or Decimal("0.00"), ".2f"),
+        "corrected_sale_count": corrected_sale_count,
+        "sale_correction_count": correction_count,
+        "buyer_receipt_count": receipt_totals["count"] or 0,
+        "buyer_receipts_received": format(receipt_amount, ".2f"),
+        "buyer_refunds_paid": format(refund_amount, ".2f"),
+        "buyer_net_receipts": format(net_receipts, ".2f"),
+        "buyer_receivable": format(sale_totals["buyer_receivable"] or Decimal("0.00"), ".2f"),
+        "refund_obligation": format(sale_totals["refund_obligation_sum"] or Decimal("0.00"), ".2f"),
+        "running_capital_contributed": format(contributed, ".2f") if not inaccessible_capital_sources and contributed is not None else None,
+        "running_capital_recovered": format(recovered, ".2f") if not inaccessible_capital_sources and recovered is not None else None,
+        "running_capital_outstanding": format(outstanding, ".2f") if not inaccessible_capital_sources and outstanding is not None else None,
+    }
+
+
+def get_sale(*, actor, company_id, sale_id):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    sale = VehicleSale.objects.filter(tenant=company, pk=sale_id).select_related(
+        "vehicle", "branch", "vehicle__purchase", "vehicle__purchase__investor"
+    ).prefetch_related("receipts", "refunds", "corrections").first()
+    if sale is None:
+        raise NotFound("Vehicle Sale not found.")
+    require_action(actor, "vehicle.read", company=company, branch=sale.branch, resource=sale)
+    return _sale_data(sale)
+
+
+def create_sale(*, actor, company_id, key, path, vehicle_id, branch_id, sale_price,
+                buyer_name, buyer_phone, sold_at=None,
+                initial_receipt_amount=Decimal("0.00"), initial_receipt_account_id=None,
+                initial_receipt_reference=""):
+    sale_price = _money(sale_price)
+    initial_receipt_amount = _money(initial_receipt_amount or Decimal("0.00"))
+    initial_receipt_reference = (initial_receipt_reference or "").strip()
+    buyer_name = (buyer_name or "").strip()
+    buyer_phone = (buyer_phone or "").strip()
+    sold_at_was_supplied = sold_at is not None
+    sold_at = sold_at or timezone.now()
+    body = {
+        "vehicle_id": str(vehicle_id), "branch_id": str(branch_id),
+        "sale_price": format(sale_price, ".2f"), "buyer_name": buyer_name,
+        "buyer_phone": buyer_phone,
+        "sold_at": sold_at.isoformat() if sold_at_was_supplied else None,
+        "initial_receipt_amount": format(initial_receipt_amount, ".2f"),
+        "initial_receipt_account_id": str(initial_receipt_account_id) if initial_receipt_account_id else None,
+        "initial_receipt_reference": initial_receipt_reference,
+    }
+    modules = [CompanyModuleCode.VEHICLE_MANAGEMENT]
+    preview_investor_funded = False
+    if initial_receipt_amount > 0:
+        modules.append(CompanyModuleCode.ACCOUNTING)
+        preview_vehicle = Vehicle.objects.filter(tenant_id=company_id, pk=vehicle_id).select_related("purchase").first()
+        if preview_vehicle is not None and _vehicle_uses_investor_fund(preview_vehicle):
+            preview_investor_funded = True
+            modules.append(CompanyModuleCode.INVESTMENT)
+
+    def operation(company, branch, revisions, locked_actor):
+        vehicle = Vehicle.objects.select_for_update().filter(
+            tenant=company, pk=vehicle_id, current_branch=branch, is_active=True
+        ).first()
+        if vehicle is None:
+            raise NotFound("Active Vehicle not found in this Branch.")
+        if not VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle).exists():
+            raise DomainConflict("Only a recorded Stock Vehicle Purchase can be sold.", code="VEHICLE_PURCHASE_REQUIRED")
+        if VehicleSale.objects.filter(tenant=company, vehicle=vehicle).exists():
+            raise DomainConflict("This Vehicle already has a confirmed Sale.", code="VEHICLE_SALE_EXISTS")
+        require_action(locked_actor, "vehicle.sale.create", company=company, branch=branch, resource=vehicle)
+        if sale_price <= 0 or not buyer_name or not buyer_phone:
+            raise ValidationError({"sale": "A positive Sale price, Buyer name and Buyer phone are required."})
+        if sold_at > timezone.now():
+            raise ValidationError({"sold_at": "Sale date cannot be in the future."})
+        if initial_receipt_amount < 0:
+            raise ValidationError({"initial_receipt_amount": "Initial receipt amount cannot be negative."})
+        if initial_receipt_amount > 0:
+            if initial_receipt_amount > sale_price:
+                raise DomainConflict("Buyer Receipt must not exceed the current Sale receivable.", code="SALE_RECEIVABLE_EXCEEDED")
+            if not initial_receipt_account_id or not initial_receipt_reference:
+                raise ValidationError({"initial_receipt_reference": "Cash/Bank account and external reference are required for an initial receipt."})
+            require_action(locked_actor, "vehicle.sale.receipt", company=company, branch=branch, resource=vehicle)
+            require_action(locked_actor, "accounting.receipt.create", company=company, branch=branch, resource=vehicle)
+            current_investor_funded = _vehicle_uses_investor_fund(vehicle)
+            if current_investor_funded != preview_investor_funded:
+                raise DomainConflict("Sale funding changed; reload before recording the Buyer Receipt.", code="SALE_SOURCE_CHANGED")
+        sale = VehicleSale.objects.create(
+            tenant=company, vehicle=vehicle, branch=branch, sale_price=sale_price,
+            buyer_name=buyer_name, buyer_phone=buyer_phone, sold_at=sold_at,
+            actor=locked_actor,
+            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+        )
+        record_event(
+            action="vehicle.sale.create", actor=locked_actor, subject=locked_actor,
+            company=company, branch=branch, resource=sale,
+            metadata={"sale_id": str(sale.pk), "vehicle_id": str(vehicle.pk),
+                      "sale_price": format(sale_price, ".2f")},
+        )
+        if initial_receipt_amount > 0:
+            account = AccountingAccount.objects.select_for_update().filter(
+                tenant=company, pk=initial_receipt_account_id, is_active=True
+            ).first()
+            if account is None:
+                raise NotFound("Cash/Bank account not found.")
+            receipt = VehicleSaleReceipt.objects.create(
+                tenant=company, sale=sale, branch=branch, amount=initial_receipt_amount, account=account,
+                reference=initial_receipt_reference, effective_at=sold_at, actor=locked_actor,
+                vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+                investment_module_revision=(
+                    revisions[CompanyModuleCode.INVESTMENT] if preview_investor_funded else None
+                ),
+            )
+            event = _save_sale_cash_event(
+                company=company, branch=branch, actor=locked_actor, account=account,
+                amount=initial_receipt_amount, effective_at=sold_at,
+                accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
+                event_type=AccountingEvent.EventType.VEHICLE_SALE_RECEIPT,
+                description=f"Vehicle Sale receipt: {sale.buyer_name}",
+                source_reference=initial_receipt_reference,
+                source_field="vehicle_sale_receipt", source=receipt,
+            )
+            record_event(
+                action="vehicle.sale.receipt", actor=locked_actor, subject=locked_actor,
+                company=company, branch=branch, resource=sale,
+                metadata={
+                    "sale_id": str(sale.pk), "receipt_id": str(receipt.pk),
+                    "accounting_event_id": str(event.pk), "amount": format(initial_receipt_amount, ".2f"),
+                },
+            )
+        return DomainMutationResult(201, _sale_data(sale))
+
+    try:
+        return execute_domain_mutation(
+            actor=actor, company_id=company_id, method="POST", path=path, key=key,
+            body=body, action="vehicle.sale.create",
+            module_codes=tuple(modules),
+            idempotency_model=VehicleIdempotencyRecord, operation=operation,
+            branch_id=branch_id,
+        )
+    except IntegrityError as exc:
+        constraint = getattr(getattr(getattr(exc, "__cause__", None), "diag", None), "constraint_name", None)
+        if constraint == "vehicle_sale_receipt_ref_uq":
+            raise DomainConflict(
+                "This Buyer Receipt reference already exists for this Company account.",
+                code="VEHICLE_SALE_RECEIPT_REFERENCE_DUPLICATE",
+            ) from exc
+        raise
+
+
+def _save_sale_cash_event(*, company, branch, actor, account, amount, effective_at,
+                          accounting_revision, event_type, description, source_reference, source_field, source):
+    event = _event_row(
+        tenant=company, branch=branch, event_type=event_type, amount=amount, actor=actor,
+        revision=accounting_revision, description=description,
+        source_reference=source_reference, effective_at=effective_at,
+    )
+    delta = amount if event_type != AccountingEvent.EventType.VEHICLE_SALE_REFUND else -amount
+    AccountMovement.objects.create(tenant=company, event=event, account=account, delta=delta)
+    AccountingSourceLink.objects.create(
+        tenant=company, event=event, **{source_field: source}
+    )
+    return event
+
+
+def create_sale_receipt(*, actor, company_id, sale_id, key, path, account_id, amount,
+                        reference, effective_at=None):
+    amount = _money(amount)
+    reference = (reference or "").strip()
+    effective_at_was_supplied = effective_at is not None
+    effective_at = effective_at or timezone.now()
+    preview = VehicleSale.objects.filter(tenant_id=company_id, pk=sale_id).select_related(
+        "branch", "vehicle__purchase"
+    ).first()
+    if preview is None:
+        raise NotFound("Vehicle Sale not found.")
+    investor_funded = _vehicle_uses_investor_fund(preview.vehicle)
+    body = {"sale_id": str(sale_id), "account_id": str(account_id), "amount": format(amount, ".2f"),
+            "reference": reference,
+            "effective_at": effective_at.isoformat() if effective_at_was_supplied else None}
+    modules = [CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING]
+    if investor_funded:
+        modules.append(CompanyModuleCode.INVESTMENT)
+
+    def operation(company, _branch, revisions, locked_actor):
+        sale = VehicleSale.objects.select_for_update(of=("self",)).filter(tenant=company, pk=sale_id).select_related(
+            "branch", "vehicle__purchase"
+        ).first()
+        if sale is None:
+            raise NotFound("Vehicle Sale not found.")
+        require_action(locked_actor, "vehicle.sale.receipt", company=company,
+                       branch=sale.branch, resource=sale)
+        require_action(locked_actor, "accounting.receipt.create", company=company,
+                       branch=sale.branch, resource=sale)
+        current_investor_funded = _vehicle_uses_investor_fund(sale.vehicle)
+        if current_investor_funded != investor_funded:
+            raise DomainConflict("Sale funding changed; reload before recording the Buyer Receipt.", code="SALE_SOURCE_CHANGED")
+        if not reference or effective_at > timezone.now():
+            raise ValidationError({"reference": "A required reference and actual past/equal receipt date are needed."})
+        current_price = sale.corrections.order_by("-version", "-id").values_list("sale_price", flat=True).first() or sale.sale_price
+        received = sale.receipts.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        refunded = sale.refunds.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        with localcontext() as context:
+            context.prec = 80
+            outstanding = Decimal(current_price) - Decimal(received) + Decimal(refunded)
+        if amount <= 0 or amount > outstanding:
+            raise DomainConflict("Buyer Receipt must not exceed the current Sale receivable.", code="SALE_RECEIVABLE_EXCEEDED")
+        account = AccountingAccount.objects.select_for_update().filter(tenant=company, pk=account_id, is_active=True).first()
+        if account is None:
+            raise NotFound("Cash/Bank account not found.")
+        receipt = VehicleSaleReceipt.objects.create(
+            tenant=company, sale=sale, branch=sale.branch, amount=amount, account=account,
+            reference=reference, effective_at=effective_at, actor=locked_actor,
+            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            investment_module_revision=(
+                revisions[CompanyModuleCode.INVESTMENT] if current_investor_funded else None
+            ),
+        )
+        event = _save_sale_cash_event(
+            company=company, branch=sale.branch, actor=locked_actor, account=account,
+            amount=amount, effective_at=effective_at,
+            accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            event_type=AccountingEvent.EventType.VEHICLE_SALE_RECEIPT,
+            description=f"Vehicle Sale receipt: {sale.buyer_name}", source_reference=reference,
+            source_field="vehicle_sale_receipt", source=receipt,
+        )
+        record_event(action="vehicle.sale.receipt", actor=locked_actor, subject=locked_actor,
+                     company=company, branch=sale.branch, resource=sale,
+                     metadata={"sale_id": str(sale.pk), "receipt_id": str(receipt.pk),
+                               "accounting_event_id": str(event.pk), "amount": format(amount, ".2f")})
+        return DomainMutationResult(201, {**_sale_data(sale), "receipt_id": str(receipt.pk),
+                                          "accounting_event_id": str(event.pk),
+                                          "received_now": format(amount, ".2f")})
+
+    try:
+        return execute_domain_mutation(
+            actor=actor, company_id=company_id, method="POST", path=path, key=key, body=body,
+            action="vehicle.sale.receipt", module_codes=tuple(modules),
+            idempotency_model=VehicleIdempotencyRecord, operation=operation,
+            branch_id=preview.branch_id,
+        )
+    except IntegrityError as exc:
+        constraint = getattr(getattr(getattr(exc, "__cause__", None), "diag", None), "constraint_name", None)
+        if constraint == "vehicle_sale_receipt_ref_uq":
+            raise DomainConflict("This Buyer Receipt reference already exists for this Company account.",
+                                 code="VEHICLE_SALE_RECEIPT_REFERENCE_DUPLICATE") from exc
+        raise
+
+
+def create_sale_refund(*, actor, company_id, sale_id, key, path, account_id, amount, effective_at=None,
+                       investor_principal_amount=None):
+    amount = _money(amount)
+    effective_at_was_supplied = effective_at is not None
+    effective_at = effective_at or timezone.now()
+    preview = VehicleSale.objects.filter(tenant_id=company_id, pk=sale_id).select_related("branch").first()
+    if preview is None:
+        raise NotFound("Vehicle Sale not found.")
+    body = {"sale_id": str(sale_id), "account_id": str(account_id), "amount": format(amount, ".2f"),
+            "effective_at": effective_at.isoformat() if effective_at_was_supplied else None}
+    if investor_principal_amount is not None:
+        investor_principal_amount = _money(investor_principal_amount)
+        body["investor_principal_amount"] = format(investor_principal_amount, ".2f")
+
+    def operation(company, _branch, revisions, locked_actor):
+        sale = VehicleSale.objects.select_for_update().filter(tenant=company, pk=sale_id).select_related("branch").first()
+        if sale is None:
+            raise NotFound("Vehicle Sale not found.")
+        require_action(locked_actor, "vehicle.sale.refund", company=company, branch=sale.branch, resource=sale)
+        require_action(locked_actor, "accounting.payment.create", company=company, branch=sale.branch, resource=sale)
+        if effective_at > timezone.now():
+            raise ValidationError({"effective_at": "An actual Buyer refund cannot be future-dated."})
+        received = sale.receipts.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        refunded = sale.refunds.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        current_price = sale.corrections.order_by("-version", "-id").values_list(
+            "sale_price", flat=True
+        ).first() or sale.sale_price
+        with localcontext() as context:
+            context.prec = 80
+            refund_payable = max(Decimal("0.00"), Decimal(received) - Decimal(refunded) - Decimal(current_price))
+        if amount <= 0 or amount > refund_payable:
+            raise DomainConflict(
+                "Buyer refund cannot exceed the current Sale refund payable.",
+                code="SALE_REFUND_EXCEEDS_NET_RECEIVED",
+            )
+        from apps.investment.fund_position import prepare_principal_refund, record_principal_refund
+        principal_plan = prepare_principal_refund(
+            company=company, sale=sale, actor=locked_actor,
+            refund_amount=amount, principal_amount=investor_principal_amount,
+        )
+        account = AccountingAccount.objects.select_for_update().filter(tenant=company, pk=account_id, is_active=True).first()
+        if account is None:
+            raise NotFound("Cash/Bank account not found.")
+        refund = VehicleSaleRefund.objects.create(
+            tenant=company, sale=sale, branch=sale.branch, amount=amount, account=account,
+            effective_at=effective_at, actor=locked_actor,
+            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+        )
+        record_principal_refund(company=company, refund=refund, actor=locked_actor, plan=principal_plan)
+        event = _save_sale_cash_event(
+            company=company, branch=sale.branch, actor=locked_actor, account=account,
+            amount=amount, effective_at=effective_at,
+            accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            event_type=AccountingEvent.EventType.VEHICLE_SALE_REFUND,
+            description=f"Vehicle Sale refund: {sale.buyer_name}",
+            source_reference=f"SALE-REFUND-{refund.pk}",
+            source_field="vehicle_sale_refund", source=refund,
+        )
+        record_event(action="vehicle.sale.refund", actor=locked_actor, subject=locked_actor,
+                     company=company, branch=sale.branch, resource=sale,
+                     metadata={"sale_id": str(sale.pk), "refund_id": str(refund.pk),
+                               "accounting_event_id": str(event.pk), "amount": format(amount, ".2f")})
+        return DomainMutationResult(201, {**_sale_data(sale), "refund_id": str(refund.pk),
+                                          "accounting_event_id": str(event.pk),
+                                          "refunded_now": format(amount, ".2f")})
+
+    return execute_domain_mutation(
+        actor=actor, company_id=company_id, method="POST", path=path, key=key, body=body,
+        action="vehicle.sale.refund",
+        module_codes=(CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING),
+        idempotency_model=VehicleIdempotencyRecord, operation=operation,
+        branch_id=preview.branch_id,
+    )
+
+
+def correct_sale(*, actor, company_id, sale_id, key, path, sale_price, reason):
+    sale_price = _money(sale_price)
+    reason = (reason or "").strip()
+    preview = VehicleSale.objects.filter(tenant_id=company_id, pk=sale_id).select_related("branch").first()
+    if preview is None:
+        raise NotFound("Vehicle Sale not found.")
+    body = {"sale_id": str(sale_id), "sale_price": format(sale_price, ".2f"), "reason": reason}
+
+    def operation(company, _branch, revisions, locked_actor):
+        sale = VehicleSale.objects.select_for_update().filter(tenant=company, pk=sale_id).select_related("branch").first()
+        if sale is None:
+            raise NotFound("Vehicle Sale not found.")
+        require_action(locked_actor, "vehicle.sale.correct", company=company, branch=sale.branch, resource=sale)
+        prior = sale.corrections.order_by("-version", "-id").first()
+        old_price = prior.sale_price if prior else sale.sale_price
+        if sale_price <= 0 or not reason or sale_price == old_price:
+            raise ValidationError({"sale_price": "A different positive Sale price and correction reason are required."})
+        correction = VehicleSaleCorrection.objects.create(
+            tenant=company, sale=sale, branch=sale.branch,
+            version=(prior.version + 1 if prior else 1), previous_sale_price=old_price,
+            sale_price=sale_price, reason=reason, effective_at=sale.sold_at,
+            actor=locked_actor,
+            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+        )
+        record_event(action="vehicle.sale.correct", actor=locked_actor, subject=locked_actor,
+                     company=company, branch=sale.branch, resource=sale,
+                     metadata={"sale_id": str(sale.pk), "correction_id": str(correction.pk),
+                               "previous_price": format(old_price, ".2f"),
+                               "sale_price": format(sale_price, ".2f")})
+        return DomainMutationResult(201, {**_sale_data(sale), "correction_id": str(correction.pk),
+                                          "correction_version": correction.version})
+
+    return execute_domain_mutation(
+        actor=actor, company_id=company_id, method="POST", path=path, key=key, body=body,
+        action="vehicle.sale.correct",
+        module_codes=(CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING),
+        idempotency_model=VehicleIdempotencyRecord, operation=operation,
+        branch_id=preview.branch_id,
+    )
+
+
+def end_vehicle_investor_responsibility(*, actor, company_id, vehicle_id, reason, key, path):
+    """Explicitly transition Vehicle Investor responsibility from ACTIVE to ENDED."""
+    from apps.garage.models import GarageJob
+
+    reason = (reason or "").strip()
+    if len(reason) < 3:
+        raise ValidationError({"reason": "A reason of at least 3 characters is required."})
+    preview = Vehicle.objects.filter(tenant_id=company_id, pk=vehicle_id, is_active=True).first()
+    if preview is None:
+        raise NotFound("Vehicle not found.")
+    body = {"vehicle_id": str(vehicle_id), "reason": reason}
+
+    def operation(company, _branch, revisions, locked_actor):
+        vehicle = Vehicle.objects.select_for_update().filter(
+            tenant=company, pk=vehicle_id, is_active=True,
+        ).select_related("current_branch").first()
+        if vehicle is None:
+            raise NotFound("Vehicle not found.")
+        require_action(
+            locked_actor,
+            "investment.vehicle_result.confirm",
+            company=company,
+            branch=vehicle.current_branch,
+            resource=vehicle,
+        )
+        existing_investors = _vehicle_investor_ids(company=company, vehicle=vehicle)
+        if not existing_investors:
+            raise DomainConflict(
+                "This Vehicle has no Investor responsibility to end.",
+                code="INVESTOR_RESPONSIBILITY_NOT_FOUND",
+            )
+        resp = VehicleInvestorResponsibility.objects.select_for_update().filter(
+            tenant=company, vehicle=vehicle,
+        ).first()
+        if resp is not None and resp.status == VehicleInvestorResponsibility.Status.ENDED:
+            raise DomainConflict(
+                "Investor responsibility for this Vehicle has already ended.",
+                code="INVESTOR_RESPONSIBILITY_ALREADY_ENDED",
+            )
+        if GarageJob.objects.filter(
+            tenant=company,
+            vehicle=vehicle,
+            context=GarageJob.Context.STOCK,
+            status=GarageJob.Status.OPEN,
+        ).exists():
+            raise DomainConflict(
+                "Complete open Stock Garage Jobs before ending Investor responsibility.",
+                code="GARAGE_STOCK_JOB_OPEN",
+            )
+        position = get_vehicle_financial_position(
+            actor=locked_actor, company_id=company.pk, vehicle_id=vehicle.pk,
+        )
+        confirmed = position.get("confirmed_result")
+        buyer_receivable = Decimal(position.get("buyer_receivable") or "0.00")
+        buyer_refund = Decimal(position.get("buyer_refund_payable") or "0.00")
+        investor_fund_cost = Decimal(position.get("investor_fund_cost") or "0.00")
+        recovery_complete = bool((position.get("capital_recovery") or {}).get("is_complete"))
+        if (
+            not position.get("sale_id")
+            or buyer_receivable != Decimal("0.00")
+            or buyer_refund != Decimal("0.00")
+            or not confirmed
+            or not confirmed.get("is_current")
+            or (
+                confirmed.get("result_kind") != "LOSS"
+                and investor_fund_cost > Decimal("0.00")
+                and not recovery_complete
+            )
+        ):
+            raise DomainConflict(
+                "Settle Sale, Buyer balances, Vehicle confirmation, and capital recovery before ending Investor responsibility.",
+                code="INVESTOR_RESPONSIBILITY_NOT_SETTLED",
+            )
+        now = timezone.now()
+        if resp is None:
+            investor = Investor.objects.filter(tenant=company, pk=next(iter(existing_investors))).first()
+            purchase = VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle).first()
+            resp = VehicleInvestorResponsibility.objects.create(
+                tenant=company,
+                vehicle=vehicle,
+                investor=investor,
+                status=VehicleInvestorResponsibility.Status.ENDED,
+                started_at=purchase.purchased_at if purchase else vehicle.created_at,
+                started_by=purchase.actor if purchase else vehicle.created_by,
+                ended_at=now,
+                ended_by=locked_actor,
+                end_reason=reason,
+                vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                end_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            )
+        else:
+            resp.status = VehicleInvestorResponsibility.Status.ENDED
+            resp.ended_at = now
+            resp.ended_by = locked_actor
+            resp.end_reason = reason
+            resp.end_module_revision = revisions[CompanyModuleCode.VEHICLE_MANAGEMENT]
+            resp.save()
+        record_event(
+            action="vehicle.investor_responsibility.end",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=vehicle.current_branch,
+            resource=vehicle,
+            reason=reason,
+            metadata={
+                "vehicle_id": str(vehicle.pk),
+                "investor_id": str(resp.investor_id),
+                "responsibility_id": str(resp.pk),
+                "ended_at": now.isoformat(),
+            },
+        )
+        return DomainMutationResult(
+            200,
+            _vehicle_investor_responsibility_data(company=company, vehicle=vehicle),
+        )
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="investment.vehicle_result.confirm",
+        module_codes=(CompanyModuleCode.VEHICLE_MANAGEMENT,),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+        branch_id=preview.current_branch_id,
+    )

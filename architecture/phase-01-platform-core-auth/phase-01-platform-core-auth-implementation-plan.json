@@ -1,15 +1,15 @@
 {
   "title": "VIRMS Architecture Phase 1 — Platform Core + Authentication Foundation",
-  "version": "1.0",
+  "version": "1.1",
   "observed_at": "2026-10-30 Asia/Calcutta",
   "mode": "PLAN_ONLY",
   "risk": "HIGH-RISK",
-  "status": "PROPOSED FOR REVIEW; explicit implementation approval and affected decision gates remain required",
+  "status": "PLAN DOCUMENTATION UPDATED FOR ONE-COMPANY-PER-ACCOUNT IDENTITY; code/migrations/database unchanged.",
   "objective": "Extend the existing Django modular monolith into a secure PostgreSQL-backed Company/Branch account and authorization foundation. Reuse existing identity and Tenant models; implement no business modules in Phase 1.",
   "authorization": [
-    "This operation writes only these two requested plan artifacts. No application code, dependency, database, credential, frontend, canonical document or handoff change is authorized.",
-    "No commit, push, merge, pull, branch switch, deployment or production/staging mutation. Preserve all pre-existing dirty work.",
-    "Implementation is a separate approval. A plan approval cannot resolve a BUSINESS DECISION REQUIRED by implication. No Phase 2 planning."
+    "This revision changes only the two local plan artifacts. No implementation, credential/user creation, migration execution, baseline commit/PR, push, merge, deployment, frontend or Phase2 work.",
+    "Prior publication authorization does not carry into this explicitly revision-only run.",
+    "Preserve all other dirty work; implementation requires separate approval and reproducible foundation gate."
   ],
   "verified_repository": {
     "root": "D:/VIRMS",
@@ -144,6 +144,11 @@
       "id": "S7",
       "url": "https://www.postgresql.org/docs/15/ddl-constraints.html",
       "finding": "FK/check/unique constraints enforce row integrity; cross-table Company equality cannot be implemented as ordinary CHECK. Use narrowly scoped consistency triggers where needed."
+    },
+    {
+      "id": "S8",
+      "url": "https://www.django-rest-framework.org/community/release-notes/",
+      "finding": "Official release notes list3.18.3; reverify latest stable5.2 compatibility and breaking changes at execution."
     }
   ],
   "scope": [
@@ -173,7 +178,7 @@
     "CompanyRoleGrant belongs to membership, with optional Branch. NULL Branch represents an explicit Company-wide grant, never inferred from no assignments. Existing global back_office remains platform role source; legacy global business roles cease to authorize after reviewed cutover.",
     "Extend AccountSecurityEvent as the single administrative/security audit source, not a competing audit ledger.",
     "No persisted business module configuration in Phase 1: typed module hook, unsupported/unknown module default deny, core operations separately registered. No financial permissions or OFF exceptions invented.",
-    "Proposed technical security defaults for approval: minimum password length 12, accept long passphrases, no composition regex; session absolute lifetime 12 hours, idle timeout 30 minutes, configurable shorter Admin sessions. Exact retention/source/global rate budgets require measured operator security configuration before release. These are proposals, not canonical business rules."
+    "Password minimum12, canonical login_id and session lifetimes remain locked. One-Company-per-business-account is the current target; login_id and email remain globally unique. Retention/rate capacity tuning remains operational configuration before release."
   ],
   "impact_report": {
     "frontend": "No change. Inventory actual demo/external consumers before incompatible API changes; later session/CSRF cache integration only.",
@@ -188,7 +193,7 @@
       "Provision/reset/status and lost temporary delivery",
       "Grant changes during active sessions",
       "Company/Tenant list/detail privacy/pagination",
-      "Shared User with different Company/Branch roles",
+      "Separate User UUID accounts for the same human with independent Company/Branch roles",
       "Future/finite/ended intervals",
       "Raw Admin, bulk actions, search, autocomplete and FK widgets"
     ],
@@ -218,39 +223,43 @@
     }
   ],
   "identity_authentication": {
-    "identity": "Keep UUID User, unique login_id/email and existing manager. Do not change login normalization, case uniqueness or email requirement without a decision. No generated human Login ID.",
+    "identity": "Keep UUID User and required unique email. login_id is the only login key, operator chosen, strip leading/trailing whitespace then lowercase identically at provisioning, bootstrap, login and Admin. Email is not a login alias. Collision preflight before data normalization; never merge accounts.",
     "bootstrap": "After approved isolated migrations/rehearsal: python manage.py createsuperuser --email mullas313@gmail.com; operator supplies login_id and password interactively. No execution now, no password fixture/migration/source/shell argument. Existing create_superuser sets must_change_password=False for private interactive bootstrap. Validate password through supported command/admin validators. Superuser is break-glass system identity, not an automatic Company business grant.",
     "flows": [
       "CSRF GET → login POST → rotated backend session → minimal me. First-login session only csrf/me/logout/password change; same gate for Admin deep links and password paths.",
       "Own change: lock fresh User, validate current password/status/epoch, new confirmation/validators/new!=current; commit hash/flag/epoch/audit atomically, preserve only current session with refreshed hash/epoch.",
       "Provision: authorize approved Company/Branch/role, atomically create User/grants/audit, generate temporary credential in memory, persist hash only and deliver once to authorized initiator in no-store response over secure transport. No credential retrieval API or response-body logging.",
       "Reset: verify business identity by controlled operator procedure, require safe reason, lock target and reauthorize global lifecycle permission; rotate credential/epoch, require private replacement, invalidate old sessions.",
-      "Deactivate: global authority under BDR-03, inactive/unusable credential/epoch bump, preserve grants/history. Reactivation alone cannot restore old sessions/credential; fresh reset required.",
+      "Deactivate: lock the exact Company User account and verify authorized control-plane scope for its Company; make only that credential unusable, bump only its epoch and preserve its grants/history. Reactivation alone cannot restore old sessions or credentials; fresh reset required.",
       "Compromise revoke: explicit authorized reasoned command increments epoch without mandatory password mutation; next protected request rejects prior sessions."
     ],
     "hashing": "Use supported Django PBKDF2 and current cost defaults after framework upgrade, retain old-hash upgrade compatibility. Common/similarity/minimum validators; no predictable composition rules. set_password alone does not validate: services/Admin/API must validate. Never reveal permanent plaintext/hash.",
     "session_login_race": "Login and self-change must not stamp a fresh epoch onto a stale authenticated User. Verify credentials/activity/epoch against locked fresh User; concurrent reset/revoke/deactivate serialized before session issuance. A session from old credentials cannot inherit new epoch.",
-    "security_policy_gate": "Accept proposed expiry/minimum length and operator temporary-delivery/retention policy during plan review. No new email/phone verification or public recovery flow."
+    "security_policy_gate": "Locked minimum12, common/similarity/same-as-current rejection, long passphrase/password-manager acceptance, no composition regex or periodic expiry. Temporary generated secrets use secrets.token_urlsafe(24) already present (32 URL-safe characters, exceeding recommended20); keep at least this unpredictability. User chooses permanent private password. Retention policy separately recorded before release.",
+    "admin_flow": "All normal Admin provision/reset forms call system-generated temporary-credential commands; remove operator-entered temporary password1/password2 workflows. One-time no-store result, hash-only storage, no later retrieval; lost delivery requires fresh reset. Interactive createsuperuser private bootstrap password is the explicit technical bootstrap exception, not ordinary account provisioning.",
+    "bootstrap_command": "After interactive createsuperuser, bootstrap_platform_admin is a narrowly scoped management-command design using explicit existing User UUID and Company UUID, or explicit first-Company creation mode/name. No implicit first User/Company selection, no password/token argument. Lock stable parents and atomically ensure one active back_office role and explicitly requested membership with sanitized event. Matching retry is no-op, conflicting intent fails; no duplicate grants/event. Company creation alone never grants membership; membership comes only from separate explicit bootstrap intent. Console operator execution under controlled DB/OS access is break-glass boundary; normal web/API cannot invoke it. Standard policy/commands after bootstrap; Company-less technical recovery remains separately documented and audited. First-create mode requires caller-supplied stable non-secret bootstrap operation UUID, distinct from User identity. Persist it uniquely on successful bootstrap audit with actor, safe intent digest and resulting Company UUID in the same transaction. Same authorized operation UUID/same intent returns original result without duplicate Company/grant/event; different intent conflicts. Unique conflict rolls back tentative Company/grants and reconciles existing success outside failed transaction. Lost response never falls back to matching Company name. No credential in intent digest/metadata."
   },
   "company_branch_authorization": {
     "company": "Reuse Tenant UUID/name/slug/is_active; inactive means operational suspension, no delete/merge. Normal activity denies; specifically authorized Platform recovery/activation uses separate audited control-plane policy, never private-finance wildcard access.",
-    "membership": "Effective interval proposed [from, until), null means open. Active User/Company additionally required. Close/append rows, immutable user/company/start. Existing finite-future rows require BDR-01 explicit mapping because current code denies them. Phase1 writes do not create scheduled/future-ending rows; existing finite history retained without granting it implicitly.",
+    "membership": "Effective interval proposed [from, until), null means open. Active User/Company additionally required. Close/append rows, immutable user/company/start. Existing finite-future rows require explicit reviewed data mapping under resolved BDR-01 policy because current code denies them. Phase1 writes do not create scheduled/future-ending rows; existing finite history retained without granting it implicitly.",
     "roles": "CompanyRoleGrant membership + role(owner/accountant/investor/media) + nullable Branch + interval + assigned_by. Company-wide grant explicit. Branch-local action needs both effective grant and effective BranchAssignment in same membership/Company. Global back_office only platform capability; Company access separately scoped. Legacy global non-platform rows preserved for trace, never fallback authorization after cutover.",
-    "branches": "UUID, immutable Tenant PROTECT FK, name and timestamps. No Branch-name identity/uniqueness/coded limit/default Branch. Inactive lifecycle only after BDR-04; identity and assignment foundation can proceed without inactive actions.",
+    "branches": "Phase1: UUID, immutable Tenant PROTECT FK, name/timestamps, assignments/scope only. Branch inactive feature explicitly excluded/deferred, not an implementation blocker. No default Branch, name identity, reparent or coded count limit.",
     "assignments": "BranchAssignment membership/Branch PROTECT FKs, actor and interval. Same-Company enforced for assignment AND scoped role grant in services and PostgreSQL triggers. Cannot reparent Branch/membership or grant foreign Company access.",
     "temporal_integrity": "Effective access is intersection of current User/Company, membership interval, role-grant interval and (for Branch-local action) BranchAssignment interval. Persisted child intervals may outlive a closed parent; they are ineffective and cannot attach to a replacement membership UUID. Ending parent does not rewrite or auto-reopen child history. New grants/assignments must start no earlier than membership and are created now/open; future starts/ends and unsupported overlaps rejected in Phase1 administrative writes under stable parent locks. Legacy finite/overlap rows require approved mapping before any reinterpretation. Do not claim full stored interval containment or an exclusion constraint that has not been implemented.",
     "policy": "authorize(actor, action, company, branch=None, resource=None, fields=None): live account/epoch/password gate → current Company membership → explicit action/role grant → Branch assignment/scope → module hook → object ownership/Company/Branch → field allowlist. Scope queryset before object lookup. Client Company/Branch IDs are not authority. No first-membership selection.",
     "phase1_matrix": [
-      "Self me/logout/password: authenticated self and first-login allowlist.",
-      "Provision: scoped Back Office to Owner/Accountant; scoped Accountant to Investor/Media, matching current baseline. No back_office self-escalation inferred. Other delegation/reset/lifecycle entries require BDR matrix.",
-      "Company/Branch/membership/role administration: specifically authorized Platform Back Office operation; no Company-private-finance read/post implied.",
-      "Company summary: preserve current allowed role cases only with explicit scoped grants; do not add Investor Company-directory visibility. Branch summary limited to granted operational metadata.",
-      "No financial/Investor/Media business operation registered; unknown module/action denies."
+      "Self me/logout/password: authenticated self, restricted first-login allowlist.",
+      "Platform Back Office: Company/Branch/account/membership/approved scoped role administration and security/audit, explicit Company control-plane scope; no finance authority. No ordinary web grant of global back_office/staff/superuser; initial/recovery platform capability uses reviewed bootstrap procedure.",
+      "Owner: authorized Company read/monitor/audit, no write/delegation.",
+      "Accountant: Investor/Media provision only within own explicit Company/Branch scope; no platform admin or global lifecycle.",
+      "Investor: own permitted Company relationship, no other-user admin. Media: explicit Company/Branch only, no financial admin.",
+      "Business permissions for unimplemented modules deny; later phases must grant explicitly. All unlisted action/delegation combinations deny."
     ],
     "platform_admin": "Django groups/user_permissions/is_superuser/is_staff do not confer business action authority. Bootstrap break-glass can establish approved initial platform grants by reviewed operator procedure; normal APIs still require scoped policy. No self-service privilege elevation.",
     "module_hook": "Typed core operation registry plus optional module identifier/operation class. No persistent business-module-state implementation. Unsupported module denies; future provider distinguishes ordinary writes, authorized history and separately approved open-obligation actions, never wildcard OFF bypass.",
     "history": "No consolidation, reparent or historical financial rewrite. Same-Company previous-Branch business-history rules remain a future resource-selector obligation, not permission to read every Branch today.",
-    "platform_scope_representation": "No new platform grant entity: active global RoleAssignment(role=back_office) represents platform identity; explicit current TenantMembership represents authorized Company control-plane scope, combined with the approved core action matrix. CompanyRoleGrant covers only business roles and cannot confer platform powers. This global platform-role plus explicit membership rule is intentional for control-plane administration, not the forbidden legacy global BUSINESS-role Cartesian mapping. Company-specific provisioning/Branch/membership actions require both. company.create and bootstrap establishment are explicitly Company-less platform actions under approved platform action policy; creation never silently grants membership. Initial membership/platform role comes from explicit approved operator bootstrap manifest. Suspension recovery requires current effective explicit Company membership and current platform role plus approved recovery action, ignoring only Company.is_active; historical/ended membership alone never authorizes recovery. No private-data wildcard access. BDR-02 gates matrix/delegation entries."
+    "platform_scope_representation": "No new platform grant entity: active global RoleAssignment(role=back_office) represents platform identity; explicit current TenantMembership represents authorized Company control-plane scope, combined with the approved core action matrix. CompanyRoleGrant covers only business roles and cannot confer platform powers. This global platform-role plus explicit membership rule is intentional for control-plane administration, not the forbidden legacy global BUSINESS-role Cartesian mapping. Company-specific provisioning/Branch/membership actions require both. company.create and bootstrap establishment are explicitly Company-less platform actions under approved platform action policy; creation never silently grants membership. Initial membership/platform role comes from explicit approved operator bootstrap manifest. Suspension recovery requires current effective explicit Company membership and current platform role plus approved recovery action, ignoring only Company.is_active; historical/ended membership alone never authorizes recovery. No private-data wildcard access. The locked v1.1 matrix governs; unlisted delegation denies. Global lifecycle permission is a separate registered platform operation, never a Company business role.",
+    "company_account_lifecycle": "Reset/deactivate/reactivate/revoke acts only on the exact Company User UUID under authorized Company control-plane scope or reviewed technical recovery. Another Company account for the same human remains unaffected. Accountant has no platform lifecycle authority. Unknown, orphan or privileged targets fail closed; lock target User and stable Company membership parents. Technical platform action authority remains separate from ordinary Company business authority; the operator must have explicit authorized control-plane scope for the exact target account Company. Any future differentiated platform permission requires separately approved representation. Unknown/orphan/privileged targets remain reviewed recovery only."
   },
   "concurrency_transaction_idempotency": {
     "linearization": "Sensitive write acquires current actor/target User and scope parent locks, then rechecks credentials/session epoch/current membership/grant/Company state inside transaction. Revocation/suspension/grant end uses the same locks. If revoke wins first, write denies; if an authorized write commits first, revoke applies afterward. Middleware checks alone do not cancel in-flight writes.",
@@ -261,7 +270,7 @@
   "schema_proposal": [
     {
       "entity": "User existing",
-      "change": "auth_epoch PositiveBigInteger default 1 with valid nonnegative constraint; session stores epoch/issued/last-activity. No identity replacement.",
+      "change": "Add auth_epoch PositiveBigInteger default1 and nonnegative constraint. Keep UUID User/email behavior. login_id strip().lower() data normalization only after collision/empty/Unicode preflight. SQL lower(trim()) is a candidate, NOT an accepted equivalent invariant: it misses empty/tab/Unicode cases. Require DB nonempty and canonical invariant exactly equivalent to chosen strip/lower semantics before cutover; no silent alphabet restriction. Verify all create/update/raw SQL paths.",
       "indexes": "Keep PK/login/email, no speculative indexes."
     },
     {
@@ -296,7 +305,7 @@
     },
     {
       "entity": "AccountSecurityEvent existing",
-      "change": "Nullable actor/subject for anonymous/system/non-account target; explicit actor kind, immutable resource type/UUID and scope snapshot, optional Company/Branch refs, occurred_at, request_id, reason, allowlisted before/after. Preserve existing IDs/values; historical tenant_ids legacy only, never authorization.",
+      "change": "Nullable actor/subject for anonymous/system/non-account target; explicit actor kind, immutable resource type/UUID and scope snapshot, optional Company/Branch refs, occurred_at, request_id, reason, allowlisted before/after. Preserve existing IDs/values; historical tenant_ids legacy only, never authorization. Nullable bootstrap_operation_id UUID with unique success-operation constraint for bootstrap idempotence; safe intent digest/result Company UUID, no secret. Existing historical rows null.",
       "indexes": "Company+occurred_at+id and subject+occurred_at+id for bounded operational review; verify query plans."
     },
     {
@@ -307,17 +316,14 @@
   ],
   "audit_architecture": {
     "coverage": [
-      "Account create/activate/deactivate",
-      "Password reset initiation/outcome and self-change",
-      "Session revoke/compromise",
-      "Company/Branch administrative changes",
-      "Membership/grant/Branch assignment add/end",
-      "Protected Admin actions and denied/failed outcomes"
+      "Consequential protected account, Company/Branch, membership/grant and Admin transitions with safe outcome/reason.",
+      "Sensitive administrative denials only when meaningful security evidence; ordinary failed login/anonymous401/probes/malformed traffic use limiter state and safe structured logging, no per-request append-only event."
     ],
-    "write": "Success state/audit atomic; failure/denial audit after rollback in bounded separate transaction. Audit failure makes sensitive mutation fail closed. Denial audit failure never authorizes the action. No dummy User for Company events.",
+    "write": "Success state/audit atomic; failure/denial audit after rollback in bounded separate transaction. Audit failure makes sensitive mutation fail closed. Denial audit failure never authorizes the action. No dummy User for Company events. Durable denial applies only to meaningful sensitive administrative actions; rate-limit/deduplicate denial evidence with bounded cardinality/aggregation. Do not persist an append-only event for every generic rejected request.",
     "append_only": "Application/Admin no update/delete; runtime DB role SELECT/INSERT only on event table, no UPDATE/DELETE/TRUNCATE. Separate migration-owner role, guard triggers for accidental ORM/bulk changes. DB owner can still tamper; do not claim WORM/tamper-proof.",
     "visibility": "Control-plane global account events are operator-only by default. Company reviewers see only explicitly Company-scoped event projections; mixed-Company tenant_ids/before-after data never serialized wholesale. No authorization from JSON tenant_ids. Branch audit reads also scope filtered.",
-    "privacy": "Allowlist actor/resource UUID, UTC time, action/outcome/reason, request ID and minimum safe old/new. Never password/hash/temp credential/session/CSRF token/secret or raw body/object dump. Review Admin LogEntry repr/change message and APM capture. Retention and support access require accepted operator policy, not invented business visibility."
+    "privacy": "Allowlist actor/resource UUID, UTC time, action/outcome/reason, request ID and minimum safe old/new. Never password/hash/temp credential/session/CSRF token/secret or raw body/object dump. Review Admin LogEntry repr/change message and APM capture. Retention and support access require accepted operator policy, not invented business visibility.",
+    "flood_resistance": "Login failure updates bounded/expiring limiter buckets and sampled/aggregated safe security logs. Cap source/global/new-identifier bucket admission and cleanup backlog so rotating identifiers cannot create unlimited rows. Bound security-log volume; deny processing safely if storage/admission budget exhausted. Meaningful protected-command denials have bounded deduplication/aggregation windows; all successful consequential changes retain individual atomic audit evidence."
   },
   "api_foundation": {
     "existing_calls": [
@@ -354,12 +360,12 @@
       {
         "route": "POST /api/v1/auth/accounts/<uuid:user_id>/reset/",
         "class": "CONDITIONAL",
-        "contract": "Explicit recovery; required safe reason, BDR global authority; one-time temporary_password/no-store."
+        "contract": "Explicit recovery; required safe reason, locked global authority; one-time temporary_password/no-store."
       },
       {
         "route": "POST /api/v1/auth/accounts/<uuid:user_id>/status/",
         "class": "CONDITIONAL",
-        "contract": "Explicit lifecycle; is_active boolean/reason, BDR global authority; retain is_active response."
+        "contract": "Explicit lifecycle; is_active boolean/reason, locked global authority; retain is_active response."
       },
       {
         "route": "GET /api/v1/tenants/",
@@ -392,7 +398,7 @@
       {
         "route": "POST /api/v1/auth/accounts/<uuid:user_id>/sessions/revoke/",
         "class": "CONDITIONAL",
-        "contract": "Explicit authorized reasoned compromise revoke; detail response, BDR global authority."
+        "contract": "Explicit authorized reasoned compromise revoke; detail response, locked global authority."
       },
       {
         "route": "GET /health/live/",
@@ -432,17 +438,20 @@
     "tls_proxy": "Non-local secure cookies/redirect/HSTS require verified trusted HTTPS proxy that sanitizes forwarding headers; source IP cannot be trusted from arbitrary X-Forwarded-For. Explicit CSRF origins; hosting provider/domain remain configurable.",
     "versions": "Upgrade proposed to supported Django 5.2 LTS secure patch and compatible supported DRF; resolve exact pins at implementation with official release notes/compatibility checks. Exact runtime/container patch/digest and transitive lock. No unrelated bulk upgrade.",
     "packaging": "Reuse current PostgreSQL devcontainer/volume, no second DB technology or down -v. Verify collectstatic hashed manifest for actual non-local storage and non-root startup, without real secrets or DB connection at build. No automatic migration.",
-    "future_ops": "Production separately requires accepted RPO/RTO, backups/tested restore, limited runtime versus migration DB roles, TLS/secret injection, Admin exposure and incident revoke procedures. No deployment here. Session expiry, retention and rate technical settings require accepted operator policy."
+    "future_ops": "Production separately requires accepted RPO/RTO, backups/tested restore, limited runtime versus migration DB roles, TLS/secret injection, Admin exposure and incident revoke procedures. No deployment here. Session defaults locked12h/60min; retention and measured rate capacity require operator configuration before release.",
+    "trusted_source": "Default REMOTE_ADDR; forwarded IP ignored unless immediate peer is explicitly trusted proxy. Parse only configured header/chain format and trusted hops, reject malformed/ambiguous chains; untrusted injected prefixes cannot select limiter identity. Environment-specific proxy allowlist, test IPv4/IPv6 and Admin paths."
   },
   "local_first_compatibility": {
     "authority": "Django + PostgreSQL alone commit authoritative truth. Same Django APIs for later web/local clients. No client financial posting authority.",
     "reads": "Bounded authorized recent cache can filter/search/sort locally; growing datasets use server pagination/filter/search/sort. Manual/controlled refresh and future TanStack Query, no full growing database fetch or polling added now.",
-    "cache_scope": "Future keys include User UUID, Company UUID, Branch scope, operation/filter/page and context revision. Clear on logout/account/Company switch/session 401/scope change; revalidate before protected activity. Server rejects stale authority independently.",
+    "cache_scope": "Future keys include User UUID, its Company UUID, Branch scope, operation/filter/page and context revision. Clear on logout/account switch/session 401/scope change; revalidate before protected activity. Server rejects stale authority independently.",
     "versions": "Opaque live context revision supports invalidation; entity updated_at/revision supports later conditional reads. This is not a sync protocol and cannot remotely delete offline copies.",
     "privacy_gate": "Persistent private-data caching/offline retention/encryption needs later approval. No SQLite, packaging, queue, drafts/sync/conflict engine implemented in Phase1."
   },
   "migration_sequence": [
+    "Mandatory pre-implementation gate: explicit approved reproducible backend/config/migration/test baseline with branch/HEAD/status, file inventory/hashes/ownership; separate approval before baseline commit/PR. Immutable backup/manifest fallback only if user refuses version control, with reduced review/rollback confidence disclosed.",
     "M0: identify approved local/test DB/roles/version and inspect ledger/schema/row counts/starter history read-only. Stop on ambiguity. No fake-initial/reset/drop/flush/replacement initial migrations.",
+    "Login canonicalization: collision/empty/Unicode equivalence preflight, reviewed UUID mapping, successor migration and canonical uniqueness/check enforcement; no email-login or account merges.",
     "M1: additive successor User epoch/audit/limiter fields, nullable historical scope. Preserve old event values/IDs; unknown stays unknown, never guessed.",
     "M2: tenants Branch then BranchAssignment; accounts CompanyRoleGrant depends on TenantMembership/Branch. Successor cross-app dependencies avoid circular initial migrations. Exact filenames assigned from actual graph, not fabricated here.",
     "M3: checks/partial uniques and named PostgreSQL same-Company/ownership/audit guard triggers plus separate runtime privileges. Validate existing intervals/data before stricter enforcement. No unreviewed extensions.",
@@ -453,33 +462,31 @@
   "business_decisions_required": [
     {
       "id": "BDR-01",
-      "decision": "Map each existing global business role to explicit Company/Branch grants; decide treatment of legacy finite-future/overlapping intervals without auto-activating denied access.",
-      "source": "RoleAssignment and current null-ended helpers versus V2/02,04 explicit historical scope.",
-      "blocks": "Backfill/cutover and authority for existing ambiguous rows; no automatic cross-product."
+      "status": "RESOLVED POLICY; DATA MANIFEST REQUIRED",
+      "decision": "Explicit CompanyRoleGrant per membership/Branch, old global business roles history only, no Cartesian mapping. Actual rows need reviewed manifest; ambiguous finite/overlap rows remain denied.",
+      "blocks": "Data cutover until actual mapping verified; not an unresolved architecture policy."
     },
     {
       "id": "BDR-02",
-      "decision": "Confirm Phase1 Company-wide versus Branch-specific read/admin grant matrix, delegation authority and per-Branch role combinations. Proposed nullable-Branch grant can represent both, but grants no default.",
-      "source": "V2/02 authorized Company-wide views/relevant Branch scope, no exhaustive Phase1 matrix.",
-      "blocks": "Initial production operational grants and unlisted delegation/read behavior."
+      "status": "RESOLVED",
+      "decision": "Use locked v1.1 role/action/scope matrix; explicit Company-wide grants, BranchAssignment where Branch-bound, no Owner delegation, unknown denies."
     },
     {
       "id": "BDR-03",
-      "decision": "Who can reset/deactivate/reactivate/revoke a global User shared across Companies? Does Accountant provisioning authority include these global lifecycle actions, and which other memberships/privileges must the actor control?",
-      "source": "Global User impact versus Company isolation; current all-role×all-Tenant code is implementation, not business approval.",
-      "blocks": "Shared/global account lifecycle authorization. Fail closed for unspecified matrix entries."
+      "status": "RESOLVED",
+      "decision": "Reset/deactivate/reactivate/revoke acts only on the exact Company User UUID under authorized Company control-plane scope or reviewed technical recovery. Another Company account for the same human remains unaffected. Accountant has no platform lifecycle authority. Unknown, orphan or privileged targets fail closed; lock target User and stable Company membership parents."
     },
     {
       "id": "BDR-04",
-      "decision": "Whether Branch may become inactive, permitted actor and effect on assignments/history/open work. Do not infer Branch state semantics from Labour status.",
-      "source": "Prompt says lifecycle only if canonical support; V2 lacks exact Branch inactive semantics.",
-      "blocks": "Inactive lifecycle only; identity/assignment foundation can proceed without it."
+      "status": "DEFERRED OUTSIDE PHASE1",
+      "decision": "No inactive Branch feature; identity/ownership/assignment/scope only.",
+      "blocks": "None for Phase1."
     },
     {
       "id": "BDR-05",
-      "decision": "Existing financial bases/reconciliation/manual Loss/cross-Branch correction, private-finance Platform support beyond assignment and minimum module-OFF settlement actions remain unresolved.",
-      "source": "V2/01,02,04 and architecture/03.",
-      "blocks": "Affected future business actions, outside Phase1; no wildcard exception implemented."
+      "status": "OPEN OUTSIDE PHASE1",
+      "decision": "Canonical financial bases/reconciliation/Loss/cross-Branch correction, private-finance support exceptions and module-OFF settlement remain unresolved.",
+      "blocks": "Affected future business behavior only."
     }
   ],
   "rollback_recovery": [
@@ -512,19 +519,16 @@
       "security_tenant_impact": "Approved Company/Branch/global lifecycle matrix; technical policy accepted",
       "migration_requirement": "No mutation until history verified",
       "implementation_steps": [
-        "Review plan",
-        "resolve BDR-01/02/03",
-        "decide Branch inactive deferral",
-        "inspect starter ledger",
-        "approve mapping manifest",
-        "run baseline only on verified isolated DB"
+        "Record locked v1.1 policies; inactive Branch deferred.",
+        "Inventory exact backend/config/migrations/tests, hashes/ownership, branch/HEAD/status; require approved reproducible baseline before implementation. No baseline commit in plan run.",
+        "Prepare collision/legacy grant/ledger preflight and explicit mapping manifest; fail on ambiguity; verify isolated DB before baseline tests."
       ],
       "focused_tests": [
         "Existing accounts/tenants suite: actual discovery/results recorded"
       ],
       "rollback_or_recovery_notes": "Stop on history/target contradiction",
       "done_when": [
-        "Explicit implementation authorization and required decisions exist"
+        "Explicit implementation approval and approved baseline/accepted immutable fallback, target evidence and mapping preconditions established."
       ]
     },
     {
@@ -554,7 +558,8 @@
         "exact supported pins",
         "related upgrades one at time",
         "lock transitives/runtime/images",
-        "verify custom forms/hash compatibility"
+        "verify custom forms/hash compatibility",
+        "Latest supported Django5.2 patch and latest stable DRF officially supporting5.2 reverified at execution; Python3.12 retained. 5.2.18/3.18.3 are reference values only, not installed claims."
       ],
       "focused_tests": [
         "Baseline versus upgraded suite; check; dry-run drift; dependency security review"
@@ -588,10 +593,12 @@
         "Define actor-kind/action/outcome/legacy unknown contract",
         "atomic success and separate post-rollback denial writer",
         "sanitize metadata",
-        "review LogEntry"
+        "review LogEntry",
+        "Login failure updates bounded/expiring limiter buckets and sampled/aggregated safe security logs. Cap source/global/new-identifier bucket admission and cleanup backlog so rotating identifiers cannot create unlimited rows. Bound security-log volume; deny processing safely if storage/admission budget exhausted. Meaningful protected-command denials have bounded deduplication/aggregation windows; all successful consequential changes retain individual atomic audit evidence."
       ],
       "focused_tests": [
-        "Secret sentinel; rollback/denial; direct SQL append-only; mixed-Company event visibility"
+        "Secret sentinel; rollback/denial; direct SQL append-only; mixed-Company event visibility",
+        "Attack login/probe floods do not grow append-only audit per request; limiter/log/bucket growth bounded; consequential successes individually durable."
       ],
       "rollback_or_recovery_notes": "Forward fix, never delete evidence",
       "done_when": [
@@ -622,10 +629,12 @@
       "implementation_steps": [
         "Add epoch/expiry",
         "apply first-password allowlist across Admin/API",
-        "login rechecks locked fresh credentials/activity/epoch before issuing session"
+        "login rechecks locked fresh credentials/activity/epoch before issuing session",
+        "Locked absolute12h/idle60min with bounded60s touch strategy; no per-request session write. Test independent expiry and concurrent monotonic touches."
       ],
       "focused_tests": [
-        "Two sessions; expiry/revoke; Admin first-password bypass; login versus reset/deactivate/revoke"
+        "Two sessions; expiry/revoke; Admin first-password bypass; login versus reset/deactivate/revoke",
+        "Bound session writes across repeated requests, immutable issued_at and idle timeout at60min, no periodic password expiry."
       ],
       "rollback_or_recovery_notes": "Fail closed; re-login after cutover",
       "done_when": [
@@ -762,7 +771,7 @@
       "implementation_steps": [
         "Create minimal model",
         "protected ownership and audit",
-        "omit inactive field/actions until BDR-04 resolved"
+        "omit inactive field/actions: explicitly deferred outside Phase1"
       ],
       "focused_tests": [
         "Reparent/delete denied; names attributes; no Branch cap"
@@ -875,10 +884,12 @@
         "validators consistently",
         "commit hash/epoch/audit",
         "refresh only current session",
-        "handle CSRF rotation"
+        "handle CSRF rotation",
+        "All normal provision/reset/Admin account flows system-generate one-time temporary credentials, hash only/no-store/no retrieval; user sets permanent password through restricted session. Interactive superuser bootstrap is separate."
       ],
       "focused_tests": [
-        "Wrong/mismatch/weak/same/long password; reset race; other-session revoke; Admin/API parity"
+        "Wrong/mismatch/weak/same/long password; reset race; other-session revoke; Admin/API parity",
+        "Generated temporary secret never stored plaintext/retrievable; first-login allowlist only; same/weak permanent password rejected; lost delivery fresh reset."
       ],
       "rollback_or_recovery_notes": "Rollback on failure; no false success",
       "done_when": [
@@ -912,10 +923,15 @@
         "generate secret in memory",
         "catch uniqueness race after rollback",
         "no-store one-time delivery",
-        "disable body capture"
+        "disable body capture",
+        "All normal provision/reset/Admin account flows system-generate one-time temporary credentials, hash only/no-store/no retrieval; user sets permanent password through restricted session. Interactive superuser bootstrap is separate.",
+        "Canonical strip/lower login_id across manager/API/Admin/login/bootstrap; collision-free successor data migration and DB canonical uniqueness. Email remains required/unique, never login alias."
       ],
       "focused_tests": [
-        "Allowed baseline roles; cross-Company/Branch deny; concurrent duplicate; escalation input; audit failure; no-store"
+        "Allowed baseline roles; cross-Company/Branch deny; concurrent duplicate; escalation input; audit failure; no-store",
+        "Generated temporary secret never stored plaintext/retrievable; first-login allowlist only; same/weak permanent password rejected; lost delivery fresh reset.",
+        "Case/whitespace login equivalence; collision/empty/Unicode preflight stops; UUID preserved; no email login.",
+        "Empty/tab/Unicode normalization versus DB invariant; lower(trim()) alone insufficient; raw noncanonical insert/update rejected."
       ],
       "rollback_or_recovery_notes": "No auto retry; deliberate reset for lost delivery",
       "done_when": [
@@ -949,10 +965,15 @@
         "reset/deactivate/reactivate/revoke",
         "reactivation needs fresh reset",
         "Admin/API same service",
-        "unknown authority denies"
+        "unknown authority denies",
+        "All normal provision/reset/Admin account flows system-generate one-time temporary credentials, hash only/no-store/no retrieval; user sets permanent password through restricted session. Interactive superuser bootstrap is separate.",
+        "Reset/deactivate/reactivate/revoke acts only on the exact Company User UUID under authorized Company control-plane scope or reviewed technical recovery. Another Company account for the same human remains unaffected. Accountant has no platform lifecycle authority. Unknown, orphan or privileged targets fail closed; lock target User and stable Company membership parents.",
+        "Lifecycle action authority is explicit role-to-action predicate plus all-membership coverage, no unstored per-operator flag."
       ],
       "focused_tests": [
-        "Two-Company shared User; each transition session denial; concurrent writes; status no-op; audit failure"
+        "Two independent Company accounts for the same human; lifecycle in A leaves B unchanged; concurrent writes, status no-op, audit failure",
+        "Generated temporary secret never stored plaintext/retrievable; first-login allowlist only; same/weak permanent password rejected; lost delivery fresh reset.",
+        "Accountant platform lifecycle denied; operator must have authorized target Company scope; cross-Company membership insert and unknown target fail closed."
       ],
       "rollback_or_recovery_notes": "No old session resurrection; fresh audited reset recovers",
       "done_when": [
@@ -987,10 +1008,12 @@
         "existing backoff baseline",
         "body bound",
         "bounded cleanup",
-        "success does not clear unrelated source budget"
+        "success does not clear unrelated source budget",
+        "Default REMOTE_ADDR; forwarded IP ignored unless immediate peer is explicitly trusted proxy. Parse only configured header/chain format and trusted hops, reject malformed/ambiguous chains; untrusted injected prefixes cannot select limiter identity. Environment-specific proxy allowlist, test IPv4/IPv6 and Admin paths."
       ],
       "focused_tests": [
-        "Concurrent admission; known/missing/inactive generic; spoofed proxy; window reset; cleanup; multiprocess shared state"
+        "Concurrent admission; known/missing/inactive generic; spoofed proxy; window reset; cleanup; multiprocess shared state",
+        "Spoofed forwarded header ignored from untrusted peer; configured trusted chain extracts source; malformed chains safe; Admin shares limiter; rotating identifiers bounded."
       ],
       "rollback_or_recovery_notes": "No in-memory-only fallback; fail safely",
       "done_when": [
@@ -1062,10 +1085,15 @@
         "histories read-only",
         "restrict staff/superuser/groups/user_permissions to reviewed bootstrap",
         "direct POST policy",
-        "Integrate and test approved Company/Branch lifecycle, membership/grant/assignment administration commands after P1-09; expose no speculative financial/raw mutation paths."
+        "Integrate and test approved Company/Branch lifecycle, membership/grant/assignment administration commands after P1-09; expose no speculative financial/raw mutation paths.",
+        "All normal provision/reset/Admin account flows system-generate one-time temporary credentials, hash only/no-store/no retrieval; user sets permanent password through restricted session. Interactive superuser bootstrap is separate.",
+        "After interactive createsuperuser, bootstrap_platform_admin is a narrowly scoped management-command design using explicit existing User UUID and Company UUID, or explicit first-Company creation mode/name. No implicit first User/Company selection, no password/token argument. Lock stable parents and atomically ensure one active back_office role and explicitly requested membership with sanitized event. Matching retry is no-op, conflicting intent fails; no duplicate grants/event. Company creation alone never grants membership; membership comes only from separate explicit bootstrap intent. Console operator execution under controlled DB/OS access is break-glass boundary; normal web/API cannot invoke it. Standard policy/commands after bootstrap; Company-less technical recovery remains separately documented and audited."
       ],
       "focused_tests": [
-        "Staff/nonstaff/BackOffice/superuser matrix; deep URL/bulk/FK/search attacks; reset parity; no delete; audit scope"
+        "Staff/nonstaff/BackOffice/superuser matrix; deep URL/bulk/FK/search attacks; reset parity; no delete; audit scope",
+        "Generated temporary secret never stored plaintext/retrievable; first-login allowlist only; same/weak permanent password rejected; lost delivery fresh reset.",
+        "Explicit bootstrap IDs/no implicit Company, atomic rollback, repeat no-op/no duplicate privileges, creation alone no membership, safe audit and normal policy after bootstrap.",
+        "Concurrent/lost-response first-Company bootstrap with stable operation UUID creates one Company; same key/different intent409; rollback loses no evidence; Company name not identity."
       ],
       "rollback_or_recovery_notes": "Disable unsafe action fail-closed; documented recovery",
       "done_when": [
@@ -1139,10 +1167,12 @@
         "invalid SQL app-role",
         "mapping rerun safety",
         "restore/forward-fix rehearsal",
-        "Activate all prepared scoped readers/Admin adapters together after approved manifest mapping; revoke old sessions and verify no remaining legacy business-role reader."
+        "Activate all prepared scoped readers/Admin adapters together after approved manifest mapping; revoke old sessions and verify no remaining legacy business-role reader.",
+        "Compute canonical strip().lower() for every existing row; reject empty canonical identifiers and report case/whitespace collisions as BUSINESS DECISION REQUIRED without passwords/PII dumps. No merge/auto suffix. Verify database trim/lower behavior versus Python including Unicode; if not equivalent use DB enforcement with documented matching canonicalization or reject unsupported identifier forms only after explicit identity-policy approval. Rehearse non-ASCII edge cases; do not silently restrict alphabet. Collision-free reviewed UUID→canonical-login mapping, successor data migration and canonical uniqueness enforcement, no initial rewrite."
       ],
       "focused_tests": [
-        "Fresh/upgrade executor; ambiguous manifest stops; intervals/Company guards; session cutover; restore results"
+        "Fresh/upgrade executor; ambiguous manifest stops; intervals/Company guards; session cutover; restore results",
+        "Fresh/upgrade canonical-login mapping, collision stops, immutable baseline evidence, no mixed-role fallback, old sessions revoked."
       ],
       "rollback_or_recovery_notes": "Keep manifest/backup; forward fix after new events",
       "done_when": [
@@ -1211,7 +1241,8 @@
         "independently verify findings",
         "fix A/materialB with focused and batch checks",
         "record final state/decisions",
-        "stop"
+        "stop",
+        "Verify v1.1 audit flood resistance, trusted proxy spoofing, canonical login collisions, repeat-safe bootstrap and reproducible baseline evidence."
       ],
       "focused_tests": [
         "Full PostgreSQL foundation/concurrency/integrity/migration; config/lint/health/Admin smoke"
@@ -1245,8 +1276,8 @@
     },
     {
       "area": "Global lifecycle",
-      "fixtures": "Shared User Company A/B different managers",
-      "assert": "BDR-approved global authority only; reactivation never revives credentials/session",
+      "fixtures": "Two independent User UUID accounts in Companies A/B with separate authorized managers",
+      "assert": "locked global authority only; reactivation never revives credentials/session",
       "tasks": [
         "P1-00",
         "P1-12"
@@ -1334,13 +1365,34 @@
         "P1-15",
         "P1-18"
       ]
+    },
+    {
+      "area": "v1.1 identity/bootstrap",
+      "fixtures": "Case/space/Unicode Login IDs, colliding legacy fixture, explicit bootstrap IDs",
+      "assert": "Canonical login only/no email alias, collision stop/no merge, repeat-safe audited bootstrap/no automatic membership",
+      "tasks": [
+        "P1-00",
+        "P1-11",
+        "P1-15",
+        "P1-17"
+      ]
+    },
+    {
+      "area": "v1.1 abuse/session",
+      "fixtures": "Rotating failed-login IDs, spoofed trusted/untrusted chain, concurrent touches",
+      "assert": "No per-request durable audit flood, bounded bucket/log growth, trusted source only,12h absolute/60min idle without per-request write",
+      "tasks": [
+        "P1-02",
+        "P1-03",
+        "P1-13"
+      ]
     }
   ],
   "single_final_phase_audit": {
     "timing": "One broad final audit after implementation tasks, with focused task tests and related batch regressions. Plan review now is not execution of this audit.",
     "procedure": [
       "Record exact worktree/revision/environment/DB/version and actual test discovery/results.",
-      "Use two Companies, multiple Branches, shared User/different roles, platform versus business identity, inactive/future/finite/ended grants; trace every API/Admin path through session/CSRF/policy/validation/transaction/audit/response.",
+      "Use two Companies, multiple Branches, separate User UUID accounts for the same human with independent roles, platform versus business identity, inactive/future/finite/ended grants; trace every API/Admin path through session/CSRF/policy/validation/transaction/audit/response.",
       "Attempt raw Admin POST/bulk/search/autocomplete/FK/privilege bypass; object/field scope and mixed-Company audit leakage.",
       "Exercise PostgreSQL separate-connection reset/change/login/revoke and membership-end/mutation races, duplicate provision, limiter admission and uncertain retry; assert final rows/audit counts.",
       "Inspect actual FKs/checks/partial uniques/Company triggers/immutable ownership and runtime audit privileges; direct invalid SQL must fail as app role.",
@@ -1355,15 +1407,42 @@
       "C": "Defer with explicit owner/reason/target and no current exit-gate violation",
       "D": "Informational"
     },
-    "exit": "No open A; material B resolved or explicitly accepted; required tests actually discovered/passed on PostgreSQL, final DB state and denial behavior verified. Never substitute static test count or command success for behavior evidence."
+    "exit": "No open A; material B resolved or explicitly accepted; required tests actually discovered/passed on PostgreSQL, final DB state and denial behavior verified. Never substitute static test count or command success for behavior evidence.",
+    "must_verify_v1_1": [
+      "temporary-password first-login flow",
+      "permanent password replacement",
+      "session revocation",
+      "login/reset/deactivate races",
+      "Company isolation",
+      "Branch isolation",
+      "independent accounts for the same human in different Companies",
+      "default deny",
+      "Platform Back Office versus business authority",
+      "Django Admin bypass attempts",
+      "is_staff/superuser privilege boundaries",
+      "audit safety",
+      "audit flood resistance",
+      "rate-limit concurrency",
+      "trusted proxy spoof resistance",
+      "migration fresh replay",
+      "existing-foundation upgrade",
+      "legacy role cutover",
+      "old-session revocation",
+      "secret leakage",
+      "PostgreSQL constraints/triggers/privileges",
+      "API error compatibility",
+      "health/readiness",
+      "query count and bounded pagination",
+      "documentation reproducibility"
+    ]
   },
   "documentation_status": "Only these plan files change now. After verified implementation update affected README/setup and architecture/01–04 current-state sections only. Do not rewrite frozen V2 business docs, create a handoff or claim roadmap completion without evidence.",
   "plan_exit_gate": [
     "All twelve scope items mapped to architecture/tasks/tests; no Phase2 or code implementation.",
     "Admin bootstrap fields and current User/Tenant reuse known; schema, security, migration/history and API compatibility explicit.",
-    "Implementation approval and BDR-01/02/03 remain prerequisites; BDR-04 only if inactive Branch included. Plan is decision-gated, not unconditionally ready.",
     "No financial/support/OFF meaning guessed; local cache never authoritative.",
-    "JSON valid, dependencies acyclic, required task fields complete, Markdown/JSON equivalent and only two requested files added."
+    "JSON valid, dependencies acyclic, required task fields complete, Markdown/JSON equivalent and only two requested files added.",
+    "v1.1 locked policies integrated; no unresolved Phase1 architecture A blocker. PLAN READY FOR IMPLEMENTATION REVIEW. Execution still requires explicit approval, reproducible baseline and collision/schema/mapping preflight."
   ],
   "implementation_exit_gate": [
     "Safe operational Admin/bootstrap and full account/session/password lifecycle verified.",
@@ -1374,13 +1453,14 @@
     "No frontend/business/offline implementation or deployment claimed. Phase1 completion is not whole-system production release."
   ],
   "risks_limitations": [
-    "A: Global-role mapping and shared-account authority are unresolved prerequisites.",
+    "A EXECUTION GATE: ambiguous untracked foundation cannot be modified until approved version-controlled baseline or explicitly accepted immutable backup/manifest fallback. No baseline commit authorized now.",
     "A: Existing password-change race and API-only first-password/Admin gaps must be closed before phase completion; no runtime exploit reproduced in planning.",
     "A: Django 5.1.4 is outside supported table; supported-version migration planned, not performed.",
     "B: DB ledger/data/history unknown and earlier initial-migration replacement warning requires preflight.",
     "B: Backend/config is local untracked and will not exist in another checkout without separately authorized transfer/version-control work.",
     "B: No live remote refresh, application tests, DB/browser/Docker/deployment verification.",
-    "D: Existing architecture headers are stale observation metadata, not current runtime evidence."
+    "D: Existing architecture headers are stale observation metadata, not current runtime evidence.",
+    "Conditional A: actual login canonicalization collision/empty/Unicode mismatch or ambiguous legacy grant/ledger discovered during preflight stops affected migration, not guessed away."
   ],
   "skills_used": [
     "using-agent-skills",
@@ -1395,12 +1475,17 @@
     "code-review-and-quality (plan review)",
     "incremental-implementation (future slices only)"
   ],
-  "review": "Independent same-model review completed in three bounded cycles; substantive findings reconciled, final narrow suspension wording corrected. User chose manual external review after delivery; no cross-model CLI run. This is plan review, not executed Phase1 implementation audit.",
+  "review": "v1.1 independent adversarial review completed; three actionable findings applied: DB nonempty/exact canonicalization, stable bootstrap operation UUID, and explicit registry representation of global lifecycle authority. Prior v1.0 reconciliation below is historical. User opted for manual external review after delivery; no external CLI used.",
   "checks_actually_run": [
-    "Read-only Git identity/status/diffs/cached branch trees and source/config/doc inspection.",
-    "Installed Python/package version query: Python3.12.10/Django5.1.4/DRF3.15.2/psycopg3.2.3/pytest8.3.4/pytest-django4.9.0.",
-    "Configuration-only .venv/Scripts/python.exe -B manage.py check, isolated in-memory local settings and nonexistent loopback DB port9: exit0, no issues/0 silenced. No real .env or DB access.",
-    "Application tests/migrations/makemigrations/browser/Docker/deployment NOT RUN. 17 source test methods is not a pass count."
+    {
+      "scope": "PRIOR v1.0 historical evidence; not rerun for v1.1",
+      "records": [
+        "Read-only Git identity/status/diffs/cached branch trees and source/config/doc inspection.",
+        "Installed Python/package version query: Python3.12.10/Django5.1.4/DRF3.15.2/psycopg3.2.3/pytest8.3.4/pytest-django4.9.0.",
+        "Configuration-only .venv/Scripts/python.exe -B manage.py check, isolated in-memory local settings and nonexistent loopback DB port9: exit0, no issues/0 silenced. No real .env or DB access.",
+        "Application tests/migrations/makemigrations/browser/Docker/deployment NOT RUN. 17 source test methods is not a pass count."
+      ]
+    }
   ],
   "validation_commands_for_implementation": {
     "precondition": "Separate implementation approval and verified isolated PostgreSQL test DB/role; not executed during planning except recorded configuration-only check.",
@@ -1538,9 +1623,380 @@
     }
   ],
   "plan_validation": [
-    "JSON parse, 20 unique tasks, all 15 required fields, ordered acyclic dependencies and 12 scope mappings validated.",
-    "All JSON scalar values checked in rendered Markdown; test-matrix task references valid.",
-    "Final Git tracked diff/stat unchanged from initial inspection; only two requested untracked paths added at top-level status. Same-process hash checks around artifact edits preserved 962 other Git-visible files.",
-    "No application test/migration/runtime/deployment result implied by plan validation."
-  ]
+    "PASS v1.1 JSON parse;20 unique tasks;15 required fields each; ordered acyclic dependencies;12 scope mappings; test/revision task references valid.",
+    "PASS all JSON scalar values present in generated Markdown. Credential-pattern scan passes; no real passwords created/read.",
+    "PASS same-process hashes of962 other Git-visible files unchanged; original tracked diff remains51 files/20 insertions/12950 deletions; staged diff empty.",
+    "No application test, DB/migration/runtime, baseline commit or publication performed in revision run."
+  ],
+  "revision_authority": "User VIRMS-PHASE-01-PLAN-HARDENING-1.1, 2026-10-30; supersedes v1.0 proposals only where explicitly locked. No canonical documents changed.",
+  "locked_decisions_v1_1": {
+    "password_flow": {
+      "account_creation": "Authorized administrator/operator creates the user account.",
+      "temporary_password": "System generates a cryptographically secure temporary password.",
+      "temporary_password_storage": "Persist only the Django password hash. Never persist the plaintext temporary password.",
+      "temporary_password_delivery": "Return/display the temporary password exactly once to the authorized provisioning operator using a no-store response or equivalent controlled one-time delivery.",
+      "credential_retrieval": "There must be no API, Admin screen, log, audit field or database field that can retrieve the temporary plaintext password later.",
+      "lost_temporary_password": "If lost, generate a new temporary password through an authorized reset. Never recover the old one.",
+      "first_login": "Temporary credential may authenticate the user, but the resulting session is restricted.",
+      "mandatory_first_login_change": true,
+      "allowed_before_password_change": [
+        "CSRF/bootstrap endpoint",
+        "current-user/minimal session endpoint",
+        "password change endpoint",
+        "logout"
+      ],
+      "blocked_before_password_change": "All ordinary protected VIRMS business and administration operations.",
+      "successful_change": [
+        "validate the new permanent password",
+        "hash and persist it",
+        "set must_change_password=false",
+        "increment/reconcile session epoch as designed",
+        "invalidate other old sessions",
+        "retain only the safe current session where appropriate",
+        "write sanitized audit evidence"
+      ],
+      "permanent_password_generation": "System does not normally generate a permanent private password. User chooses their own permanent password.",
+      "periodic_password_expiry": false
+    },
+    "password_policy": {
+      "minimum_length": 12,
+      "allow_long_passphrases": true,
+      "allow_password_manager_values": true,
+      "composition_regex_required": false,
+      "reject_common_passwords": true,
+      "reject_password_too_similar_to_identity": true,
+      "reject_same_as_current_password": true,
+      "plaintext_storage": false,
+      "hashing": "Use supported Django password hashing and validators.",
+      "note": "This is a technical security policy, not a business rule. Keep it configurable without weakening canonical security requirements."
+    },
+    "temporary_password_security": {
+      "generator": "Use a cryptographically secure generator such as Python secrets or Django secure random utilities.",
+      "minimum_entropy_goal": "Use a sufficiently long unpredictable generated value; do not generate memorable or pattern-based default passwords.",
+      "recommended_length": 20,
+      "transport": "Never place the temporary password in URL/query strings, Git, migration, fixture, CLI argument, log, audit metadata or source code."
+    },
+    "login_identity": {
+      "primary_login_identity": "login_id",
+      "email_login": false,
+      "login_id_creation": "Human/operator may choose the Login ID. The system must not require random generated Login IDs.",
+      "normalization": "Trim leading/trailing whitespace and store the canonical login_id in lowercase.",
+      "comparison": "Case-insensitive by canonical storage.",
+      "identity_rule": "login_id remains the single account login identity; do not create a second identity system.",
+      "migration_gate": "Before applying normalization to existing rows, scan for case/whitespace collisions. If collisions exist, STOP and report BUSINESS DECISION REQUIRED instead of merging accounts automatically.",
+      "email": "Retain current required/unique email behavior unless repository evidence requires a separate migration decision."
+    },
+    "role_mapping": {
+      "legacy_global_business_roles": "Preserve for history only. After coordinated cutover they must not authorize business access.",
+      "platform_global_role": "back_office may remain a global platform capability source.",
+      "company_business_roles": [
+        "Owner",
+        "Accountant / Operations Admin",
+        "Investor",
+        "Media User"
+      ],
+      "business_role_storage": "Explicit CompanyRoleGrant attached to the relevant Company membership.",
+      "company_wide_access": "Must be an explicit Company-wide grant. Never infer Company-wide access from an empty Branch assignment.",
+      "branch_access": "Requires explicit Branch scope and valid BranchAssignment where the action is Branch-bound.",
+      "automatic_cartesian_mapping": false
+    },
+    "authorization_matrix": {
+      "platform_back_office": [
+        "Company/Tenant administration",
+        "Branch administration",
+        "account and membership administration",
+        "approved scoped role administration",
+        "platform security/audit operations"
+      ],
+      "platform_back_office_financial_authority": false,
+      "owner": {
+        "scope": "Explicit authorized Company scope",
+        "normal_mode": "read/monitor/audit only",
+        "business_write": false,
+        "user_role_delegation": false
+      },
+      "accountant_operations": {
+        "scope": "Explicit Company and optional Branch scope",
+        "future_business_write": "Only operations explicitly granted by later module phases",
+        "phase1_account_provisioning": "May provision Investor and Media accounts only inside the Accountant's own explicit authorized scope where canonical V2 permits it.",
+        "platform_admin": false
+      },
+      "investor": {
+        "scope": "Own explicitly authorized Company relationship",
+        "other_user_admin": false
+      },
+      "media": {
+        "scope": "Explicit Company/Branch grant only",
+        "financial_admin": false
+      },
+      "default": "DENY"
+    },
+    "branch_lifecycle": {
+      "phase1_inactive_branch_feature": false,
+      "decision": "Defer Branch inactive semantics to a later approved phase/decision.",
+      "phase1_branch": "Create stable Branch identity, Company ownership, assignments and authorization scope only."
+    },
+    "django_admin_vs_business_authority": {
+      "is_staff": "Allows entry to Django Admin only when configured.",
+      "is_superuser": "Technical break-glass/bootstrap capability; never ordinary Tenant business authority.",
+      "back_office": "Platform operational capability.",
+      "company_membership": "Required for normal Company-scoped control-plane operations.",
+      "rule": "Django staff/superuser/group/model permissions must never silently bypass VIRMS Company/Branch authorization for ordinary operations."
+    },
+    "company_account_lifecycle": {
+      "problem": "An ordinary Company business User belongs to exactly one Company.",
+      "single_company_user": "Authorized Platform Back Office operator with explicit scope may perform approved reset/revoke/lifecycle actions.",
+      "multi_company_user": "Account lifecycle acts only on the selected User UUID; another Company account for the same human remains unaffected.",
+      "global_reset_deactivate_reactivate_revoke": "Require explicit authorized scope for the target account Company, or a reviewed technical platform recovery procedure.",
+      "accountant_global_lifecycle": false,
+      "unknown_case": "Fail closed."
+    }
+  },
+  "initial_platform_bootstrap": {
+    "goal": "Remove the bootstrap chicken-and-egg problem.",
+    "procedure": [
+      "Create the first Django superuser interactively using createsuperuser.",
+      "Do not place its password in source, fixtures, migrations, prompts, shell arguments or Git.",
+      "Provide an explicit reviewed management-command/bootstrap procedure for establishing the initial Platform Back Office role and first Company membership.",
+      "The bootstrap procedure must use explicit operator-supplied identifiers and must not guess or auto-select a Company.",
+      "It must be atomic, idempotent where safe, audited and protected against accidental privilege duplication.",
+      "Company creation must not silently create memberships or business roles.",
+      "After normal Platform Back Office authority exists, ordinary administration must use the standard policy/command layer rather than raw superuser mutation."
+    ],
+    "preferred_management_command_shape": "A narrowly scoped management command such as bootstrap_platform_admin using explicit existing user/company identifiers or an explicit first-company creation mode.",
+    "security": [
+      "No password command-line argument.",
+      "No embedded credentials.",
+      "No reusable bootstrap token stored in repository.",
+      "Record safe bootstrap audit metadata only."
+    ]
+  },
+  "runtime_upgrade_policy": {
+    "target_django_series": "Django 5.2 LTS",
+    "target_django_patch": "Use latest supported 5.2 patch available at implementation start.",
+    "current_reference_patch": "5.2.18",
+    "target_drf": "Use the latest stable Django REST Framework release officially supporting Django 5.2 after compatibility verification.",
+    "current_reference_drf": "3.18.3",
+    "python": "Retain compatible Python 3.12 unless repository/test evidence justifies a separate upgrade.",
+    "rules": [
+      "Reverify official supported versions immediately before dependency changes.",
+      "Upgrade Django and DRF intentionally, not as an unrelated dependency sweep.",
+      "Read release notes for breaking behavior.",
+      "Run baseline tests before upgrade and regression tests after upgrade.",
+      "Do not rewrite existing initial migrations because of framework upgrade.",
+      "Pin exact production/runtime versions after validation."
+    ]
+  },
+  "session_policy": {
+    "authentication": "Backend-controlled Django session + CSRF.",
+    "absolute_session_lifetime": "12 hours default, environment-configurable.",
+    "idle_timeout": "60 minutes default, environment-configurable.",
+    "note": "Avoid writing last_activity to the database on every request if that would create unnecessary write amplification. Use a bounded/touch strategy or another reviewed implementation.",
+    "password_reset": "Invalidate existing sessions.",
+    "deactivation": "Invalidate/deny existing sessions.",
+    "compromise_revoke": "Invalidate all previous sessions using the approved epoch/revocation mechanism.",
+    "client_token_storage": "No long-lived auth token in localStorage.",
+    "implementation": "Server clock authority; issued_at never extended by activity. Idle last_activity touches at most once per bounded interval (proposed60s) using monotonic max/CAS under concurrent requests; do not save session every request. Compare idle using persisted touch time with documented up-to-touch-interval conservative early timeout, never silently extend beyond configured idle limit. Absolute12h and idle60min remain independent. No sensitive body/session-token logging."
+  },
+  "audit_hardening": {
+    "durable_audit_required_for": [
+      "account provisioning",
+      "password reset",
+      "account activation/deactivation",
+      "session compromise revoke",
+      "Company administration",
+      "Branch administration",
+      "membership changes",
+      "role/grant changes",
+      "sensitive Django Admin commands",
+      "other consequential protected administrative actions"
+    ],
+    "do_not_create_append_only_event_for_every": [
+      "ordinary failed login attempt",
+      "routine anonymous 401",
+      "routine authorization probe",
+      "every malformed request"
+    ],
+    "failed_login_handling": "Use LoginAttempt/rate-limit state and safe structured security logging.",
+    "sensitive_denials": "Record durable denial audit only where it provides meaningful security/administrative evidence.",
+    "anti_abuse": "An attacker must not be able to grow the append-only audit table without practical bound simply by sending login failures.",
+    "secret_rule": "Never record password, temporary password, password hash, session token, CSRF token, request body or secret."
+  },
+  "trusted_proxy_and_rate_limit_policy": {
+    "default_source_address": "REMOTE_ADDR",
+    "forwarded_headers": "Do not trust X-Forwarded-For or similar client-controlled headers by default.",
+    "proxy_rule": "Only parse forwarded client IP information when the immediate peer is a configured trusted proxy/reverse proxy.",
+    "production_configuration": "Trusted proxy configuration must be explicit and environment-specific.",
+    "rate_limit_state": "Shared PostgreSQL-backed limiter is acceptable for Phase 1; no Redis requirement.",
+    "tests": [
+      "spoofed X-Forwarded-For cannot bypass limiter",
+      "trusted proxy path extracts intended source safely",
+      "concurrent admission is bounded",
+      "Admin login cannot bypass limiter"
+    ]
+  },
+  "reproducible_baseline_gate": {
+    "problem": "The current local backend/V2 implementation sources are not fully represented in main and include dirty/untracked work.",
+    "preferred_solution": "Before Phase 1 implementation, create an explicitly approved version-controlled baseline of the exact existing backend/configuration/migrations/tests that Phase 1 will modify.",
+    "important": "Do not commit or push that baseline in this planning run.",
+    "implementation_gate": [
+      "Record exact branch/HEAD.",
+      "Record git status.",
+      "Inventory exact backend/config/migration/test files Phase 1 will touch.",
+      "Record hashes or equivalent immutable baseline evidence.",
+      "Identify pre-existing dirty changes and ownership.",
+      "Obtain explicit user approval before creating any baseline commit/PR.",
+      "Phase 1 implementation must not begin against an ambiguous untracked foundation."
+    ],
+    "fallback_if_user_refuses_version_control_baseline": "Create a complete immutable local backup/manifest and clearly report reduced review/rollback confidence before implementation."
+  },
+  "login_identity_migration": "Compute canonical strip().lower() for every existing row; reject empty canonical identifiers and report case/whitespace collisions as BUSINESS DECISION REQUIRED without passwords/PII dumps. No merge/auto suffix. Verify database trim/lower behavior versus Python including Unicode; if not equivalent use DB enforcement with documented matching canonicalization or reject unsupported identifier forms only after explicit identity-policy approval. Rehearse non-ASCII edge cases; do not silently restrict alphabet. Collision-free reviewed UUID→canonical-login mapping, successor data migration and canonical uniqueness enforcement, no initial rewrite.",
+  "severity": {
+    "A": "Must fix before Phase 1 implementation/completion",
+    "B": "Should fix before Phase 1 completion",
+    "C": "May defer only with owner/reason/target and no safety violation",
+    "D": "Informational"
+  },
+  "changes_v1_1": [
+    {
+      "id": "R1",
+      "change": "Update the existing temporary password design to the locked system-generated temporary-password + mandatory first-login replacement flow.",
+      "task_ids": [
+        10,
+        11,
+        12,
+        15
+      ]
+    },
+    {
+      "id": "R2",
+      "change": "Remove any wording that requires the operator to manually create the temporary password.",
+      "task_ids": [
+        11,
+        15
+      ]
+    },
+    {
+      "id": "R3",
+      "change": "Add explicit initial Platform Admin bootstrap architecture.",
+      "task_ids": [
+        15,
+        18
+      ]
+    },
+    {
+      "id": "R4",
+      "change": "Resolve BDR-01 using explicit CompanyRoleGrant mapping and no Cartesian role mapping.",
+      "task_ids": [
+        6,
+        17
+      ]
+    },
+    {
+      "id": "R5",
+      "change": "Resolve BDR-02 using the authorization matrix in this prompt.",
+      "task_ids": [
+        6,
+        9,
+        15
+      ]
+    },
+    {
+      "id": "R6",
+      "change": "Resolve BDR-03 with one-account lifecycle and separate technical platform identity.",
+      "task_ids": [
+        12
+      ]
+    },
+    {
+      "id": "R7",
+      "change": "Defer BDR-04 Branch inactive lifecycle; do not block Phase 1 identity/assignment work.",
+      "task_ids": [
+        7
+      ]
+    },
+    {
+      "id": "R8",
+      "change": "Add login_id canonicalization/collision preflight as an implementation gate.",
+      "task_ids": [
+        0,
+        11,
+        17
+      ]
+    },
+    {
+      "id": "R9",
+      "change": "Make Django is_staff/is_superuser/back_office/Company business authority distinctions explicit.",
+      "task_ids": [
+        9,
+        15
+      ]
+    },
+    {
+      "id": "R10",
+      "change": "Harden audit-denial strategy so ordinary attack traffic cannot create unbounded append-only audit growth.",
+      "task_ids": [
+        2,
+        13
+      ]
+    },
+    {
+      "id": "R11",
+      "change": "Add trusted-proxy/source-IP extraction rules for login rate limiting.",
+      "task_ids": [
+        13
+      ]
+    },
+    {
+      "id": "R12",
+      "change": "Add reproducible local backend baseline as a mandatory pre-implementation gate.",
+      "task_ids": [
+        0
+      ]
+    },
+    {
+      "id": "R13",
+      "change": "Update runtime dependency plan for supported Django 5.2 LTS + compatible current stable DRF, verified at implementation start.",
+      "task_ids": [
+        1
+      ]
+    },
+    {
+      "id": "R14",
+      "change": "Set configurable session defaults and prevent avoidable per-request DB write amplification.",
+      "task_ids": [
+        3
+      ]
+    }
+  ],
+  "revision_checks_actually_run": [
+    "Read-only current Git/source/config/target-policy reinspection and official version references.",
+    "Plan-only JSON/task/dependency/scope/parity/hash validation; no application tests, DB/migrations, users/credentials, baseline commit, push or deployment in revision run."
+  ],
+  "revision_review_findings": [
+    "VALID/ACTIONABLE: lower(trim()) candidate only, exact Unicode/nonempty enforcement required and tested.",
+    "VALID/ACTIONABLE: first-create retry tied to unique safe operation UUID and atomic audit/result, never Company name.",
+    "VALID/ACTIONABLE: global lifecycle role-to-action registry predicate explicitly represents authority; no hidden permission store inferred."
+  ],
+  "locked_identity_decision_2026_10_31": {
+    "title": "One Company business account per User identity",
+    "rules": [
+      "Each ordinary Company User belongs to exactly one Company/Tenant.",
+      "Same human in multiple Companies has separate backend-generated immutable User UUID accounts with independent password, sessions, roles, Branch scope, auth epoch, audit/security history and data authority.",
+      "Never infer identity from names/email/phone, merge accounts, or manually choose backend UUIDs.",
+      "Technical Django superuser/platform bootstrap is distinct from ordinary Company business identity and grants no implicit Company business authority.",
+      "TenantMembership history may remain; CompanyRoleGrant and BranchAssignment remain within the account Company; one account lifecycle affects only that account."
+    ],
+    "unresolved": [],
+    "migration": "One-Company guard implemented in accounts.0007. Existing ambiguous accounts fail preflight; no automatic split. Login ID and email remain globally unique.",
+    "task_impacts": {
+      "P1-11": "Create a new independent User identity and one Company membership, then scoped role/Branch grants.",
+      "P1-12": "Lifecycle affects only one independent account; other Company account remains unchanged.",
+      "P1-14": "Company User context remains one Company; explicit Branch/object checks still apply.",
+      "P1-15": "Admin must block attaching a Company User to another Company.",
+      "P1-17": "Preflight multi-Company memberships; no automatic account splitting.",
+      "P1-19": "Test separate UUID accounts for one human and isolation of password/session/reset/lifecycle."
+    }
+  },
+  "current_execution_note": "Original planning metadata is historical; see docs/phase1-audit-corrections.md for current audit. Company-scoped Platform lifecycle only; Accountant provisioning does not authorize reset/status/revoke."
 }

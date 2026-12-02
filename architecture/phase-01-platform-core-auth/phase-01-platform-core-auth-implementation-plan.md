@@ -1,10 +1,24 @@
+> Current execution note (2026-10-31): The plan below records the original design/review history. Current implementation and validation are recorded in docs/phase1-audit-corrections.md. Account lifecycle is scoped Platform control-plane authority; Accountant may provision Investor/Media but may not reset, status-change or revoke them. Older references to shared business users or global ordinary lifecycle authority are superseded by the one-Company identity rule above and current scoped policy.
+
+## 2026-10-31 identity decision update — supersedes shared-business-user assumptions below
+
+**Locked target:** Every ordinary Company business account belongs to exactly one Company/Tenant. The same human may have separate accounts in multiple Companies; each account has a distinct backend-generated immutable User UUID and independent password, sessions, roles, Branch scope, auth epoch, audit/security history and data authority. Never infer identity from names, email or phone, merge accounts, or manually assign UUIDs. Django superuser/platform bootstrap identities remain technical accounts, not ordinary Company accounts or implicit business grants.
+
+TenantMembership history may remain, but a normal Company User must never be attached to a second Company. CompanyRoleGrant and BranchAssignment remain within that single Company. Lifecycle of one account affects only that account. Replace earlier shared multi-Company User fixtures and shared-account lifecycle reasoning in this plan with separate-account isolation tests.
+
+**Locked uniqueness:** Login ID and email remain globally unique across independent Company accounts. Login has no Company selector.
+
+**Implementation/migration boundary:** The one-Company invariant is implemented by service policy and accounts.0007 database guards. Existing ambiguous rows fail preflight; never split existing rows automatically. P1-17 must preflight existing multi-Company Users and require an explicit mapping decision before any successor migration or data change. P1-11 creates a new User per Company; P1-12 lifecycle acts on one such account; P1-14/15 enforce the invariant in reads/Admin; P1-19 verifies it.
+
+---
+
 # VIRMS Architecture Phase 1 — Platform Core + Authentication Foundation
 
-> PLAN ONLY: target designs are proposals, not implemented/runtime claims.
+> Version1.1 — PLAN REVISION ONLY. No application implementation or publication authorized.
 
 ## Version
 
-1.0
+1.1
 
 ## Observed At
 
@@ -20,7 +34,7 @@ HIGH-RISK
 
 ## Status
 
-PROPOSED FOR REVIEW; explicit implementation approval and affected decision gates remain required
+PLAN READY FOR IMPLEMENTATION REVIEW — no implementation authorized; reproducible baseline, data preflight and explicit approval required before execution.
 
 ## Objective
 
@@ -28,11 +42,11 @@ Extend the existing Django modular monolith into a secure PostgreSQL-backed Comp
 
 ## Authorization
 
-- This operation writes only these two requested plan artifacts. No application code, dependency, database, credential, frontend, canonical document or handoff change is authorized.
+- This revision changes only the two local plan artifacts. No implementation, credential/user creation, migration execution, baseline commit/PR, push, merge, deployment, frontend or Phase2 work.
 
-- No commit, push, merge, pull, branch switch, deployment or production/staging mutation. Preserve all pre-existing dirty work.
+- Prior publication authorization does not carry into this explicitly revision-only run.
 
-- Implementation is a separate approval. A plan approval cannot resolve a BUSINESS DECISION REQUIRED by implication. No Phase 2 planning.
+- Preserve all other dirty work; implementation requires separate approval and reproducible foundation gate.
 
 ## Verified Repository
 
@@ -200,7 +214,7 @@ Extend the existing Django modular monolith into a secure PostgreSQL-backed Comp
 
 - Backend validates identity, membership, module, role/action, Branch, object and fields. Owner read-only; Accountant ordinary business writer; Investor self-only; Media limited; Platform administration distinct from finance.
 
-- Platform Back Office manages Company/Branch/accounts/membership/modules. Accountant may provision Investor/Media in authorized scope; global shared-account reset authority is not fully specified.
+- Platform Back Office manages Company/Branch/accounts/membership/modules. Accountant may provision Investor/Media in authorized scope; each Company account has an independent lifecycle; global technical account handling remains separate.
 
 - Module OFF preserves records and authorized history/open-obligation actions; exact financial settlement exceptions remain unresolved.
 
@@ -272,6 +286,14 @@ Extend the existing Django modular monolith into a secure PostgreSQL-backed Comp
 
 **Finding:** FK/check/unique constraints enforce row integrity; cross-table Company equality cannot be implemented as ordinary CHECK. Use narrowly scoped consistency triggers where needed.
 
+### S8
+
+**Id:** S8
+
+**Url:** https://www.django-rest-framework.org/community/release-notes/
+
+**Finding:** Official release notes list3.18.3; reverify latest stable5.2 compatibility and breaking changes at execution.
+
 ## Scope
 
 - P1_01 safe Admin/bootstrap
@@ -322,7 +344,7 @@ Extend the existing Django modular monolith into a secure PostgreSQL-backed Comp
 
 - No persisted business module configuration in Phase 1: typed module hook, unsupported/unknown module default deny, core operations separately registered. No financial permissions or OFF exceptions invented.
 
-- Proposed technical security defaults for approval: minimum password length 12, accept long passphrases, no composition regex; session absolute lifetime 12 hours, idle timeout 30 minutes, configurable shorter Admin sessions. Exact retention/source/global rate budgets require measured operator security configuration before release. These are proposals, not canonical business rules.
+- Password minimum12, canonical login_id, 12h absolute/60min idle remain locked decisions. One-Company-per-business-account is locked 2026-10-31; login ID and email remain globally unique. Retention/rate capacity tuning remains operational configuration before release.
 
 ## Impact Report
 
@@ -350,7 +372,7 @@ Extend the existing Django modular monolith into a secure PostgreSQL-backed Comp
 
 - Company/Tenant list/detail privacy/pagination
 
-- Shared User with different Company/Branch roles
+- Separate UUID User accounts for the same human in different Companies; no cross-account state sharing
 
 - Future/finite/ended intervals
 
@@ -409,7 +431,7 @@ flowchart TD
 
 ## Identity Authentication
 
-**Identity:** Keep UUID User, unique login_id/email and existing manager. Do not change login normalization, case uniqueness or email requirement without a decision. No generated human Login ID.
+**Identity:** Keep UUID User and required unique email. login_id is the only login key, operator chosen, strip leading/trailing whitespace then lowercase identically at provisioning, bootstrap, login and Admin. Email is not a login alias. Collision preflight before data normalization; never merge accounts.
 
 **Bootstrap:** After approved isolated migrations/rehearsal: python manage.py createsuperuser --email mullas313@gmail.com; operator supplies login_id and password interactively. No execution now, no password fixture/migration/source/shell argument. Existing create_superuser sets must_change_password=False for private interactive bootstrap. Validate password through supported command/admin validators. Superuser is break-glass system identity, not an automatic Company business grant.
 
@@ -423,7 +445,7 @@ flowchart TD
 
 - Reset: verify business identity by controlled operator procedure, require safe reason, lock target and reauthorize global lifecycle permission; rotate credential/epoch, require private replacement, invalidate old sessions.
 
-- Deactivate: global authority under BDR-03, inactive/unusable credential/epoch bump, preserve grants/history. Reactivation alone cannot restore old sessions/credential; fresh reset required.
+- Deactivate: lock the exact Company User account and verify authorized Company control-plane scope; make its credential unusable, bump its epoch, preserve its grants/history. Another Company account is unaffected. Reactivation alone cannot restore old sessions/credential; fresh reset required.
 
 - Compromise revoke: explicit authorized reasoned command increments epoch without mandatory password mutation; next protected request rejects prior sessions.
 
@@ -431,17 +453,21 @@ flowchart TD
 
 **Session Login Race:** Login and self-change must not stamp a fresh epoch onto a stale authenticated User. Verify credentials/activity/epoch against locked fresh User; concurrent reset/revoke/deactivate serialized before session issuance. A session from old credentials cannot inherit new epoch.
 
-**Security Policy Gate:** Accept proposed expiry/minimum length and operator temporary-delivery/retention policy during plan review. No new email/phone verification or public recovery flow.
+**Security Policy Gate:** Locked minimum12, common/similarity/same-as-current rejection, long passphrase/password-manager acceptance, no composition regex or periodic expiry. Temporary generated secrets use secrets.token_urlsafe(24) already present (32 URL-safe characters, exceeding recommended20); keep at least this unpredictability. User chooses permanent private password. Retention policy separately recorded before release.
+
+**Admin Flow:** All normal Admin provision/reset forms call system-generated temporary-credential commands; remove operator-entered temporary password1/password2 workflows. One-time no-store result, hash-only storage, no later retrieval; lost delivery requires fresh reset. Interactive createsuperuser private bootstrap password is the explicit technical bootstrap exception, not ordinary account provisioning.
+
+**Bootstrap Command:** After interactive createsuperuser, bootstrap_platform_admin is a narrowly scoped management-command design using explicit existing User UUID and Company UUID, or explicit first-Company creation mode/name. No implicit first User/Company selection, no password/token argument. Lock stable parents and atomically ensure one active back_office role and explicitly requested membership with sanitized event. Matching retry is no-op, conflicting intent fails; no duplicate grants/event. Company creation alone never grants membership; membership comes only from separate explicit bootstrap intent. Console operator execution under controlled DB/OS access is break-glass boundary; normal web/API cannot invoke it. Standard policy/commands after bootstrap; Company-less technical recovery remains separately documented and audited. First-create mode requires caller-supplied stable non-secret bootstrap operation UUID, distinct from User identity. Persist it uniquely on successful bootstrap audit with actor, safe intent digest and resulting Company UUID in the same transaction. Same authorized operation UUID/same intent returns original result without duplicate Company/grant/event; different intent conflicts. Unique conflict rolls back tentative Company/grants and reconciles existing success outside failed transaction. Lost response never falls back to matching Company name. No credential in intent digest/metadata.
 
 ## Company Branch Authorization
 
 **Company:** Reuse Tenant UUID/name/slug/is_active; inactive means operational suspension, no delete/merge. Normal activity denies; specifically authorized Platform recovery/activation uses separate audited control-plane policy, never private-finance wildcard access.
 
-**Membership:** Effective interval proposed [from, until), null means open. Active User/Company additionally required. Close/append rows, immutable user/company/start. Existing finite-future rows require BDR-01 explicit mapping because current code denies them. Phase1 writes do not create scheduled/future-ending rows; existing finite history retained without granting it implicitly.
+**Membership:** Effective interval proposed [from, until), null means open. Active User/Company additionally required. Close/append rows, immutable user/company/start. Existing finite-future rows require explicit reviewed data mapping under resolved BDR-01 policy because current code denies them. Phase1 writes do not create scheduled/future-ending rows; existing finite history retained without granting it implicitly.
 
 **Roles:** CompanyRoleGrant membership + role(owner/accountant/investor/media) + nullable Branch + interval + assigned_by. Company-wide grant explicit. Branch-local action needs both effective grant and effective BranchAssignment in same membership/Company. Global back_office only platform capability; Company access separately scoped. Legacy global non-platform rows preserved for trace, never fallback authorization after cutover.
 
-**Branches:** UUID, immutable Tenant PROTECT FK, name and timestamps. No Branch-name identity/uniqueness/coded limit/default Branch. Inactive lifecycle only after BDR-04; identity and assignment foundation can proceed without inactive actions.
+**Branches:** Phase1: UUID, immutable Tenant PROTECT FK, name/timestamps, assignments/scope only. Branch inactive feature explicitly excluded/deferred, not an implementation blocker. No default Branch, name identity, reparent or coded count limit.
 
 **Assignments:** BranchAssignment membership/Branch PROTECT FKs, actor and interval. Same-Company enforced for assignment AND scoped role grant in services and PostgreSQL triggers. Cannot reparent Branch/membership or grant foreign Company access.
 
@@ -451,15 +477,17 @@ flowchart TD
 
 ### Phase1 Matrix
 
-- Self me/logout/password: authenticated self and first-login allowlist.
+- Self me/logout/password: authenticated self, restricted first-login allowlist.
 
-- Provision: scoped Back Office to Owner/Accountant; scoped Accountant to Investor/Media, matching current baseline. No back_office self-escalation inferred. Other delegation/reset/lifecycle entries require BDR matrix.
+- Platform Back Office: Company/Branch/account/membership/approved scoped role administration and security/audit, explicit Company control-plane scope; no finance authority. No ordinary web grant of global back_office/staff/superuser; initial/recovery platform capability uses reviewed bootstrap procedure.
 
-- Company/Branch/membership/role administration: specifically authorized Platform Back Office operation; no Company-private-finance read/post implied.
+- Owner: authorized Company read/monitor/audit, no write/delegation.
 
-- Company summary: preserve current allowed role cases only with explicit scoped grants; do not add Investor Company-directory visibility. Branch summary limited to granted operational metadata.
+- Accountant: Investor/Media provision only within own explicit Company/Branch scope; no platform admin or global lifecycle.
 
-- No financial/Investor/Media business operation registered; unknown module/action denies.
+- Investor: own permitted Company relationship, no other-user admin. Media: explicit Company/Branch only, no financial admin.
+
+- Business permissions for unimplemented modules deny; later phases must grant explicitly. All unlisted action/delegation combinations deny.
 
 **Platform Admin:** Django groups/user_permissions/is_superuser/is_staff do not confer business action authority. Bootstrap break-glass can establish approved initial platform grants by reviewed operator procedure; normal APIs still require scoped policy. No self-service privilege elevation.
 
@@ -467,7 +495,9 @@ flowchart TD
 
 **History:** No consolidation, reparent or historical financial rewrite. Same-Company previous-Branch business-history rules remain a future resource-selector obligation, not permission to read every Branch today.
 
-**Platform Scope Representation:** No new platform grant entity: active global RoleAssignment(role=back_office) represents platform identity; explicit current TenantMembership represents authorized Company control-plane scope, combined with the approved core action matrix. CompanyRoleGrant covers only business roles and cannot confer platform powers. This global platform-role plus explicit membership rule is intentional for control-plane administration, not the forbidden legacy global BUSINESS-role Cartesian mapping. Company-specific provisioning/Branch/membership actions require both. company.create and bootstrap establishment are explicitly Company-less platform actions under approved platform action policy; creation never silently grants membership. Initial membership/platform role comes from explicit approved operator bootstrap manifest. Suspension recovery requires current effective explicit Company membership and current platform role plus approved recovery action, ignoring only Company.is_active; historical/ended membership alone never authorizes recovery. No private-data wildcard access. BDR-02 gates matrix/delegation entries.
+**Platform Scope Representation:** No new platform grant entity: active global RoleAssignment(role=back_office) represents platform identity; explicit current TenantMembership represents authorized Company control-plane scope, combined with the approved core action matrix. CompanyRoleGrant covers only business roles and cannot confer platform powers. This global platform-role plus explicit membership rule is intentional for control-plane administration, not the forbidden legacy global BUSINESS-role Cartesian mapping. Company-specific provisioning/Branch/membership actions require both. company.create and bootstrap establishment are explicitly Company-less platform actions under approved platform action policy; creation never silently grants membership. Initial membership/platform role comes from explicit approved operator bootstrap manifest. Suspension recovery requires current effective explicit Company membership and current platform role plus approved recovery action, ignoring only Company.is_active; historical/ended membership alone never authorizes recovery. No private-data wildcard access. The locked v1.1 matrix governs; unlisted delegation denies. Global lifecycle permission is a separate registered platform operation, never a Company business role.
+
+**Company Account Lifecycle:** Reset/deactivate/reactivate/revoke acts on the exact User UUID only and requires authorized control-plane scope for that account Company. Another Company account held by the same human remains unaffected. Accountant has no platform lifecycle authority. Unknown, orphan or privileged targets fail closed to reviewed platform recovery. Lock the target User and Company membership parents; technical platform identities remain separate.
 
 ## Concurrency Transaction Idempotency
 
@@ -485,7 +515,7 @@ flowchart TD
 
 **Entity:** User existing
 
-**Change:** auth_epoch PositiveBigInteger default 1 with valid nonnegative constraint; session stores epoch/issued/last-activity. No identity replacement.
+**Change:** Add auth_epoch PositiveBigInteger default1 and nonnegative constraint. Keep UUID User/email behavior. login_id strip().lower() data normalization only after collision/empty/Unicode preflight. SQL lower(trim()) is a candidate, NOT an accepted equivalent invariant: it misses empty/tab/Unicode cases. Require DB nonempty and canonical invariant exactly equivalent to chosen strip/lower semantics before cutover; no silent alphabet restriction. Verify all create/update/raw SQL paths.
 
 **Indexes:** Keep PK/login/email, no speculative indexes.
 
@@ -541,7 +571,7 @@ flowchart TD
 
 **Entity:** AccountSecurityEvent existing
 
-**Change:** Nullable actor/subject for anonymous/system/non-account target; explicit actor kind, immutable resource type/UUID and scope snapshot, optional Company/Branch refs, occurred_at, request_id, reason, allowlisted before/after. Preserve existing IDs/values; historical tenant_ids legacy only, never authorization.
+**Change:** Nullable actor/subject for anonymous/system/non-account target; explicit actor kind, immutable resource type/UUID and scope snapshot, optional Company/Branch refs, occurred_at, request_id, reason, allowlisted before/after. Preserve existing IDs/values; historical tenant_ids legacy only, never authorization. Nullable bootstrap_operation_id UUID with unique success-operation constraint for bootstrap idempotence; safe intent digest/result Company UUID, no secret. Existing historical rows null.
 
 **Indexes:** Company+occurred_at+id and subject+occurred_at+id for bounded operational review; verify query plans.
 
@@ -557,19 +587,11 @@ flowchart TD
 
 ### Coverage
 
-- Account create/activate/deactivate
+- Consequential protected account, Company/Branch, membership/grant and Admin transitions with safe outcome/reason.
 
-- Password reset initiation/outcome and self-change
+- Sensitive administrative denials only when meaningful security evidence; ordinary failed login/anonymous401/probes/malformed traffic use limiter state and safe structured logging, no per-request append-only event.
 
-- Session revoke/compromise
-
-- Company/Branch administrative changes
-
-- Membership/grant/Branch assignment add/end
-
-- Protected Admin actions and denied/failed outcomes
-
-**Write:** Success state/audit atomic; failure/denial audit after rollback in bounded separate transaction. Audit failure makes sensitive mutation fail closed. Denial audit failure never authorizes the action. No dummy User for Company events.
+**Write:** Success state/audit atomic; failure/denial audit after rollback in bounded separate transaction. Audit failure makes sensitive mutation fail closed. Denial audit failure never authorizes the action. No dummy User for Company events. Durable denial applies only to meaningful sensitive administrative actions; rate-limit/deduplicate denial evidence with bounded cardinality/aggregation. Do not persist an append-only event for every generic rejected request.
 
 **Append Only:** Application/Admin no update/delete; runtime DB role SELECT/INSERT only on event table, no UPDATE/DELETE/TRUNCATE. Separate migration-owner role, guard triggers for accidental ORM/bulk changes. DB owner can still tamper; do not claim WORM/tamper-proof.
 
@@ -577,11 +599,13 @@ flowchart TD
 
 **Privacy:** Allowlist actor/resource UUID, UTC time, action/outcome/reason, request ID and minimum safe old/new. Never password/hash/temp credential/session/CSRF token/secret or raw body/object dump. Review Admin LogEntry repr/change message and APM capture. Retention and support access require accepted operator policy, not invented business visibility.
 
+**Flood Resistance:** Login failure updates bounded/expiring limiter buckets and sampled/aggregated safe security logs. Cap source/global/new-identifier bucket admission and cleanup backlog so rotating identifiers cannot create unlimited rows. Bound security-log volume; deny processing safely if storage/admission budget exhausted. Meaningful protected-command denials have bounded deduplication/aggregation windows; all successful consequential changes retain individual atomic audit evidence.
+
 ## Api Foundation
 
 ### Existing Calls
 
-#### GET /api/v1/auth/csrf/
+#### 1
 
 **Route:** GET /api/v1/auth/csrf/
 
@@ -589,7 +613,7 @@ flowchart TD
 
 **Contract:** Before first unsafe browser request or after rotation, not before every GET; preserve cookie/detail.
 
-#### POST /api/v1/auth/login/
+#### 2
 
 **Route:** POST /api/v1/auth/login/
 
@@ -597,7 +621,7 @@ flowchart TD
 
 **Contract:** On login intent; login_id/password → must_change_password and session, no bearer token.
 
-#### POST /api/v1/auth/logout/
+#### 3
 
 **Route:** POST /api/v1/auth/logout/
 
@@ -605,7 +629,7 @@ flowchart TD
 
 **Contract:** On signout intent; CSRF, current-session flush, detail.
 
-#### GET /api/v1/auth/me/
+#### 4
 
 **Route:** GET /api/v1/auth/me/
 
@@ -613,7 +637,7 @@ flowchart TD
 
 **Contract:** Session bootstrap/revalidation; keep id/login_id/must_change_password/roles/tenant_ids, add scoped membership/grants/context revision. roles informational only.
 
-#### POST /api/v1/auth/password/change/
+#### 5
 
 **Route:** POST /api/v1/auth/password/change/
 
@@ -621,7 +645,7 @@ flowchart TD
 
 **Contract:** First/private own change; retain current_password/new_password/confirm_password and detail.
 
-#### POST /api/v1/auth/accounts/provision/
+#### 6
 
 **Route:** POST /api/v1/auth/accounts/provision/
 
@@ -629,23 +653,23 @@ flowchart TD
 
 **Contract:** Explicit authorized create; retain login_id/email/role/tenant_id/profile, add approved explicit Branch scope. id/temporary_password delivered once, no-store.
 
-#### POST /api/v1/auth/accounts/<uuid:user_id>/reset/
+#### 7
 
 **Route:** POST /api/v1/auth/accounts/<uuid:user_id>/reset/
 
 **Class:** CONDITIONAL
 
-**Contract:** Explicit recovery; required safe reason, BDR global authority; one-time temporary_password/no-store.
+**Contract:** Explicit recovery; required safe reason, locked global authority; one-time temporary_password/no-store.
 
-#### POST /api/v1/auth/accounts/<uuid:user_id>/status/
+#### 8
 
 **Route:** POST /api/v1/auth/accounts/<uuid:user_id>/status/
 
 **Class:** CONDITIONAL
 
-**Contract:** Explicit lifecycle; is_active boolean/reason, BDR global authority; retain is_active response.
+**Contract:** Explicit lifecycle; is_active boolean/reason, locked global authority; retain is_active response.
 
-#### GET /api/v1/tenants/
+#### 9
 
 **Route:** GET /api/v1/tenants/
 
@@ -653,7 +677,7 @@ flowchart TD
 
 **Contract:** Authorized Company picker; keep count/next/previous/results and stable name,id ordering.
 
-#### GET /api/v1/tenants/<uuid:pk>/
+#### 10
 
 **Route:** GET /api/v1/tenants/<uuid:pk>/
 
@@ -661,7 +685,7 @@ flowchart TD
 
 **Contract:** Company metadata if required; scoped hidden 404.
 
-#### /admin/
+#### 11
 
 **Route:** /admin/
 
@@ -673,7 +697,7 @@ flowchart TD
 
 ### New Calls
 
-#### GET /api/v1/tenants/<uuid:tenant_id>/branches/
+#### 1
 
 **Route:** GET /api/v1/tenants/<uuid:tenant_id>/branches/
 
@@ -681,7 +705,7 @@ flowchart TD
 
 **Contract:** Scoped paginated id/tenant_id/name summaries; allowlisted name search/order, stable UUID tie-breaker.
 
-#### GET /api/v1/tenants/<uuid:tenant_id>/branches/<uuid:pk>/
+#### 2
 
 **Route:** GET /api/v1/tenants/<uuid:tenant_id>/branches/<uuid:pk>/
 
@@ -689,15 +713,15 @@ flowchart TD
 
 **Contract:** Authorized same-Company Branch summary or hidden 404.
 
-#### POST /api/v1/auth/accounts/<uuid:user_id>/sessions/revoke/
+#### 3
 
 **Route:** POST /api/v1/auth/accounts/<uuid:user_id>/sessions/revoke/
 
 **Class:** CONDITIONAL
 
-**Contract:** Explicit authorized reasoned compromise revoke; detail response, BDR global authority.
+**Contract:** Explicit authorized reasoned compromise revoke; detail response, locked global authority.
 
-#### GET /health/live/
+#### 4
 
 **Route:** GET /health/live/
 
@@ -705,7 +729,7 @@ flowchart TD
 
 **Contract:** Process existence only; no DB/secret disclosure.
 
-#### GET /health/ready/
+#### 5
 
 **Route:** GET /health/ready/
 
@@ -761,7 +785,9 @@ flowchart TD
 
 **Packaging:** Reuse current PostgreSQL devcontainer/volume, no second DB technology or down -v. Verify collectstatic hashed manifest for actual non-local storage and non-root startup, without real secrets or DB connection at build. No automatic migration.
 
-**Future Ops:** Production separately requires accepted RPO/RTO, backups/tested restore, limited runtime versus migration DB roles, TLS/secret injection, Admin exposure and incident revoke procedures. No deployment here. Session expiry, retention and rate technical settings require accepted operator policy.
+**Future Ops:** Production separately requires accepted RPO/RTO, backups/tested restore, limited runtime versus migration DB roles, TLS/secret injection, Admin exposure and incident revoke procedures. No deployment here. Session defaults locked12h/60min; retention and measured rate capacity require operator configuration before release.
+
+**Trusted Source:** Default REMOTE_ADDR; forwarded IP ignored unless immediate peer is explicitly trusted proxy. Parse only configured header/chain format and trusted hops, reject malformed/ambiguous chains; untrusted injected prefixes cannot select limiter identity. Environment-specific proxy allowlist, test IPv4/IPv6 and Admin paths.
 
 ## Local First Compatibility
 
@@ -769,7 +795,7 @@ flowchart TD
 
 **Reads:** Bounded authorized recent cache can filter/search/sort locally; growing datasets use server pagination/filter/search/sort. Manual/controlled refresh and future TanStack Query, no full growing database fetch or polling added now.
 
-**Cache Scope:** Future keys include User UUID, Company UUID, Branch scope, operation/filter/page and context revision. Clear on logout/account/Company switch/session 401/scope change; revalidate before protected activity. Server rejects stale authority independently.
+**Cache Scope:** Future keys include User UUID, that account Company UUID, Branch scope, operation/filter/page and context revision. Clear on logout/account switch/session 401/scope change; revalidate before protected activity. Server rejects stale authority independently.
 
 **Versions:** Opaque live context revision supports invalidation; entity updated_at/revision supports later conditional reads. This is not a sync protocol and cannot remotely delete offline copies.
 
@@ -777,7 +803,11 @@ flowchart TD
 
 ## Migration Sequence
 
+- Mandatory pre-implementation gate: explicit approved reproducible backend/config/migration/test baseline with branch/HEAD/status, file inventory/hashes/ownership; separate approval before baseline commit/PR. Immutable backup/manifest fallback only if user refuses version control, with reduced review/rollback confidence disclosed.
+
 - M0: identify approved local/test DB/roles/version and inspect ledger/schema/row counts/starter history read-only. Stop on ambiguity. No fake-initial/reset/drop/flush/replacement initial migrations.
+
+- Login canonicalization: collision/empty/Unicode equivalence preflight, reviewed UUID mapping, successor migration and canonical uniqueness/check enforcement; no email-login or account merges.
 
 - M1: additive successor User epoch/audit/limiter fields, nullable historical scope. Preserve old event values/IDs; unknown stays unknown, never guessed.
 
@@ -797,51 +827,47 @@ flowchart TD
 
 **Id:** BDR-01
 
-**Decision:** Map each existing global business role to explicit Company/Branch grants; decide treatment of legacy finite-future/overlapping intervals without auto-activating denied access.
+**Status:** RESOLVED POLICY; DATA MANIFEST REQUIRED
 
-**Source:** RoleAssignment and current null-ended helpers versus V2/02,04 explicit historical scope.
+**Decision:** Explicit CompanyRoleGrant per membership/Branch, old global business roles history only, no Cartesian mapping. Actual rows need reviewed manifest; ambiguous finite/overlap rows remain denied.
 
-**Blocks:** Backfill/cutover and authority for existing ambiguous rows; no automatic cross-product.
+**Blocks:** Data cutover until actual mapping verified; not an unresolved architecture policy.
 
 ### BDR-02
 
 **Id:** BDR-02
 
-**Decision:** Confirm Phase1 Company-wide versus Branch-specific read/admin grant matrix, delegation authority and per-Branch role combinations. Proposed nullable-Branch grant can represent both, but grants no default.
+**Status:** RESOLVED
 
-**Source:** V2/02 authorized Company-wide views/relevant Branch scope, no exhaustive Phase1 matrix.
-
-**Blocks:** Initial production operational grants and unlisted delegation/read behavior.
+**Decision:** Use locked v1.1 role/action/scope matrix; explicit Company-wide grants, BranchAssignment where Branch-bound, no Owner delegation, unknown denies.
 
 ### BDR-03
 
 **Id:** BDR-03
 
-**Decision:** Who can reset/deactivate/reactivate/revoke a global User shared across Companies? Does Accountant provisioning authority include these global lifecycle actions, and which other memberships/privileges must the actor control?
+**Status:** RESOLVED
 
-**Source:** Global User impact versus Company isolation; current all-role×all-Tenant code is implementation, not business approval.
-
-**Blocks:** Shared/global account lifecycle authorization. Fail closed for unspecified matrix entries.
+**Decision:** Reset/deactivate/reactivate/revoke targets one independent Company User UUID and requires explicit platform control-plane authority for that Company, or a reviewed technical recovery procedure. Accountant has no platform lifecycle authority. Another Company account held by the same human remains unaffected. Unknown, orphan or privileged targets fail closed. Lock the target User and stable Company membership parents.
 
 ### BDR-04
 
 **Id:** BDR-04
 
-**Decision:** Whether Branch may become inactive, permitted actor and effect on assignments/history/open work. Do not infer Branch state semantics from Labour status.
+**Status:** DEFERRED OUTSIDE PHASE1
 
-**Source:** Prompt says lifecycle only if canonical support; V2 lacks exact Branch inactive semantics.
+**Decision:** No inactive Branch feature; identity/ownership/assignment/scope only.
 
-**Blocks:** Inactive lifecycle only; identity/assignment foundation can proceed without it.
+**Blocks:** None for Phase1.
 
 ### BDR-05
 
 **Id:** BDR-05
 
-**Decision:** Existing financial bases/reconciliation/manual Loss/cross-Branch correction, private-finance Platform support beyond assignment and minimum module-OFF settlement actions remain unresolved.
+**Status:** OPEN OUTSIDE PHASE1
 
-**Source:** V2/01,02,04 and architecture/03.
+**Decision:** Canonical financial bases/reconciliation/Loss/cross-Branch correction, private-finance support exceptions and module-OFF settlement remain unresolved.
 
-**Blocks:** Affected future business actions, outside Phase1; no wildcard exception implemented.
+**Blocks:** Affected future business behavior only.
 
 ## Rollback Recovery
 
@@ -897,17 +923,11 @@ flowchart TD
 
 #### Implementation Steps
 
-- Review plan
+- Record locked v1.1 policies; inactive Branch deferred.
 
-- resolve BDR-01/02/03
+- Inventory exact backend/config/migrations/tests, hashes/ownership, branch/HEAD/status; require approved reproducible baseline before implementation. No baseline commit in plan run.
 
-- decide Branch inactive deferral
-
-- inspect starter ledger
-
-- approve mapping manifest
-
-- run baseline only on verified isolated DB
+- Prepare collision/legacy grant/ledger preflight and explicit mapping manifest; fail on ambiguity; verify isolated DB before baseline tests.
 
 #### Focused Tests
 
@@ -917,7 +937,7 @@ flowchart TD
 
 #### Done When
 
-- Explicit implementation authorization and required decisions exist
+- Explicit implementation approval and approved baseline/accepted immutable fallback, target evidence and mapping preconditions established.
 
 ### P1-01
 
@@ -968,6 +988,8 @@ flowchart TD
 - lock transitives/runtime/images
 
 - verify custom forms/hash compatibility
+
+- Latest supported Django5.2 patch and latest stable DRF officially supporting5.2 reverified at execution; Python3.12 retained. 5.2.18/3.18.3 are reference values only, not installed claims.
 
 #### Focused Tests
 
@@ -1023,9 +1045,13 @@ flowchart TD
 
 - review LogEntry
 
+- Login failure updates bounded/expiring limiter buckets and sampled/aggregated safe security logs. Cap source/global/new-identifier bucket admission and cleanup backlog so rotating identifiers cannot create unlimited rows. Bound security-log volume; deny processing safely if storage/admission budget exhausted. Meaningful protected-command denials have bounded deduplication/aggregation windows; all successful consequential changes retain individual atomic audit evidence.
+
 #### Focused Tests
 
 - Secret sentinel; rollback/denial; direct SQL append-only; mixed-Company event visibility
+
+- Attack login/probe floods do not grow append-only audit per request; limiter/log/bucket growth bounded; consequential successes individually durable.
 
 **Rollback Or Recovery Notes:** Forward fix, never delete evidence
 
@@ -1077,9 +1103,13 @@ flowchart TD
 
 - login rechecks locked fresh credentials/activity/epoch before issuing session
 
+- Locked absolute12h/idle60min with bounded60s touch strategy; no per-request session write. Test independent expiry and concurrent monotonic touches.
+
 #### Focused Tests
 
 - Two sessions; expiry/revoke; Admin first-password bypass; login versus reset/deactivate/revoke
+
+- Bound session writes across repeated requests, immutable issued_at and idle timeout at60min, no periodic password expiry.
 
 **Rollback Or Recovery Notes:** Fail closed; re-login after cutover
 
@@ -1299,7 +1329,7 @@ flowchart TD
 
 - protected ownership and audit
 
-- omit inactive field/actions until BDR-04 resolved
+- omit inactive field/actions: explicitly deferred outside Phase1
 
 #### Focused Tests
 
@@ -1485,9 +1515,13 @@ flowchart TD
 
 - handle CSRF rotation
 
+- All normal provision/reset/Admin account flows system-generate one-time temporary credentials, hash only/no-store/no retrieval; user sets permanent password through restricted session. Interactive superuser bootstrap is separate.
+
 #### Focused Tests
 
 - Wrong/mismatch/weak/same/long password; reset race; other-session revoke; Admin/API parity
+
+- Generated temporary secret never stored plaintext/retrievable; first-login allowlist only; same/weak permanent password rejected; lost delivery fresh reset.
 
 **Rollback Or Recovery Notes:** Rollback on failure; no false success
 
@@ -1545,9 +1579,19 @@ flowchart TD
 
 - disable body capture
 
+- All normal provision/reset/Admin account flows system-generate one-time temporary credentials, hash only/no-store/no retrieval; user sets permanent password through restricted session. Interactive superuser bootstrap is separate.
+
+- Canonical strip/lower login_id across manager/API/Admin/login/bootstrap; collision-free successor data migration and DB canonical uniqueness. Email remains required/unique, never login alias.
+
 #### Focused Tests
 
 - Allowed baseline roles; cross-Company/Branch deny; concurrent duplicate; escalation input; audit failure; no-store
+
+- Generated temporary secret never stored plaintext/retrievable; first-login allowlist only; same/weak permanent password rejected; lost delivery fresh reset.
+
+- Case/whitespace login equivalence; collision/empty/Unicode preflight stops; UUID preserved; no email login.
+
+- Empty/tab/Unicode normalization versus DB invariant; lower(trim()) alone insufficient; raw noncanonical insert/update rejected.
 
 **Rollback Or Recovery Notes:** No auto retry; deliberate reset for lost delivery
 
@@ -1605,9 +1649,19 @@ flowchart TD
 
 - unknown authority denies
 
+- All normal provision/reset/Admin account flows system-generate one-time temporary credentials, hash only/no-store/no retrieval; user sets permanent password through restricted session. Interactive superuser bootstrap is separate.
+
+- Reset/deactivate/reactivate/revoke targets one independent Company User UUID and requires explicit platform control-plane authority for that Company, or a reviewed technical recovery procedure. Accountant has no platform lifecycle authority. Another Company account held by the same human remains unaffected. Unknown, orphan or privileged targets fail closed. Lock the target User and stable Company membership parents.
+
+- Lifecycle action authority is explicit role-to-action predicate plus all-membership coverage, no unstored per-operator flag.
+
 #### Focused Tests
 
-- Two-Company shared User; each transition session denial; concurrent writes; status no-op; audit failure
+- Two independent Company accounts for same human; lifecycle in one leaves the other credentials/sessions/data unchanged
+
+- Generated temporary secret never stored plaintext/retrievable; first-login allowlist only; same/weak permanent password rejected; lost delivery fresh reset.
+
+- Accountant platform lifecycle denied; authorized operator must cover the target account Company; cross-Company membership insertion and unknown target fail closed.
 
 **Rollback Or Recovery Notes:** No old session resurrection; fresh audited reset recovers
 
@@ -1667,9 +1721,13 @@ flowchart TD
 
 - success does not clear unrelated source budget
 
+- Default REMOTE_ADDR; forwarded IP ignored unless immediate peer is explicitly trusted proxy. Parse only configured header/chain format and trusted hops, reject malformed/ambiguous chains; untrusted injected prefixes cannot select limiter identity. Environment-specific proxy allowlist, test IPv4/IPv6 and Admin paths.
+
 #### Focused Tests
 
 - Concurrent admission; known/missing/inactive generic; spoofed proxy; window reset; cleanup; multiprocess shared state
+
+- Spoofed forwarded header ignored from untrusted peer; configured trusted chain extracts source; malformed chains safe; Admin shares limiter; rotating identifiers bounded.
 
 **Rollback Or Recovery Notes:** No in-memory-only fallback; fail safely
 
@@ -1789,9 +1847,19 @@ flowchart TD
 
 - Integrate and test approved Company/Branch lifecycle, membership/grant/assignment administration commands after P1-09; expose no speculative financial/raw mutation paths.
 
+- All normal provision/reset/Admin account flows system-generate one-time temporary credentials, hash only/no-store/no retrieval; user sets permanent password through restricted session. Interactive superuser bootstrap is separate.
+
+- After interactive createsuperuser, bootstrap_platform_admin is a narrowly scoped management-command design using explicit existing User UUID and Company UUID, or explicit first-Company creation mode/name. No implicit first User/Company selection, no password/token argument. Lock stable parents and atomically ensure one active back_office role and explicitly requested membership with sanitized event. Matching retry is no-op, conflicting intent fails; no duplicate grants/event. Company creation alone never grants membership; membership comes only from separate explicit bootstrap intent. Console operator execution under controlled DB/OS access is break-glass boundary; normal web/API cannot invoke it. Standard policy/commands after bootstrap; Company-less technical recovery remains separately documented and audited.
+
 #### Focused Tests
 
 - Staff/nonstaff/BackOffice/superuser matrix; deep URL/bulk/FK/search attacks; reset parity; no delete; audit scope
+
+- Generated temporary secret never stored plaintext/retrievable; first-login allowlist only; same/weak permanent password rejected; lost delivery fresh reset.
+
+- Explicit bootstrap IDs/no implicit Company, atomic rollback, repeat no-op/no duplicate privileges, creation alone no membership, safe audit and normal policy after bootstrap.
+
+- Concurrent/lost-response first-Company bootstrap with stable operation UUID creates one Company; same key/different intent409; rollback loses no evidence; Company name not identity.
 
 **Rollback Or Recovery Notes:** Disable unsafe action fail-closed; documented recovery
 
@@ -1915,9 +1983,13 @@ flowchart TD
 
 - Activate all prepared scoped readers/Admin adapters together after approved manifest mapping; revoke old sessions and verify no remaining legacy business-role reader.
 
+- Compute canonical strip().lower() for every existing row; reject empty canonical identifiers and report case/whitespace collisions as BUSINESS DECISION REQUIRED without passwords/PII dumps. No merge/auto suffix. Verify database trim/lower behavior versus Python including Unicode; if not equivalent use DB enforcement with documented matching canonicalization or reject unsupported identifier forms only after explicit identity-policy approval. Rehearse non-ASCII edge cases; do not silently restrict alphabet. Collision-free reviewed UUID→canonical-login mapping, successor data migration and canonical uniqueness enforcement, no initial rewrite.
+
 #### Focused Tests
 
 - Fresh/upgrade executor; ambiguous manifest stops; intervals/Company guards; session cutover; restore results
+
+- Fresh/upgrade canonical-login mapping, collision stops, immutable baseline evidence, no mixed-role fallback, old sessions revoked.
 
 **Rollback Or Recovery Notes:** Keep manifest/backup; forward fix after new events
 
@@ -2031,6 +2103,8 @@ flowchart TD
 
 - stop
 
+- Verify v1.1 audit flood resistance, trusted proxy spoofing, canonical login collisions, repeat-safe bootstrap and reproducible baseline evidence.
+
 #### Focused Tests
 
 - Full PostgreSQL foundation/concurrency/integrity/migration; config/lint/health/Admin smoke
@@ -2079,9 +2153,9 @@ flowchart TD
 
 **Area:** Global lifecycle
 
-**Fixtures:** Shared User Company A/B different managers
+**Fixtures:** Two independent User UUID accounts for the same human in Companies A/B; each manager controls only the authorized Company account
 
-**Assert:** BDR-approved global authority only; reactivation never revives credentials/session
+**Assert:** locked global authority only; reactivation never revives credentials/session
 
 #### Tasks
 
@@ -2223,6 +2297,40 @@ flowchart TD
 
 - P1-18
 
+### v1.1 identity/bootstrap
+
+**Area:** v1.1 identity/bootstrap
+
+**Fixtures:** Case/space/Unicode Login IDs, colliding legacy fixture, explicit bootstrap IDs
+
+**Assert:** Canonical login only/no email alias, collision stop/no merge, repeat-safe audited bootstrap/no automatic membership
+
+#### Tasks
+
+- P1-00
+
+- P1-11
+
+- P1-15
+
+- P1-17
+
+### v1.1 abuse/session
+
+**Area:** v1.1 abuse/session
+
+**Fixtures:** Rotating failed-login IDs, spoofed trusted/untrusted chain, concurrent touches
+
+**Assert:** No per-request durable audit flood, bounded bucket/log growth, trusted source only,12h absolute/60min idle without per-request write
+
+#### Tasks
+
+- P1-02
+
+- P1-03
+
+- P1-13
+
 ## Single Final Phase Audit
 
 **Timing:** One broad final audit after implementation tasks, with focused task tests and related batch regressions. Plan review now is not execution of this audit.
@@ -2231,7 +2339,7 @@ flowchart TD
 
 - Record exact worktree/revision/environment/DB/version and actual test discovery/results.
 
-- Use two Companies, multiple Branches, shared User/different roles, platform versus business identity, inactive/future/finite/ended grants; trace every API/Admin path through session/CSRF/policy/validation/transaction/audit/response.
+- Use two Companies, multiple Branches, separate User UUIDs for the same human with independent roles, platform versus business identity, inactive/future/finite/ended grants; trace every API/Admin path through session/CSRF/policy/validation/transaction/audit/response.
 
 - Attempt raw Admin POST/bulk/search/autocomplete/FK/privilege bypass; object/field scope and mixed-Company audit leakage.
 
@@ -2259,6 +2367,58 @@ flowchart TD
 
 **Exit:** No open A; material B resolved or explicitly accepted; required tests actually discovered/passed on PostgreSQL, final DB state and denial behavior verified. Never substitute static test count or command success for behavior evidence.
 
+### Must Verify V1 1
+
+- temporary-password first-login flow
+
+- permanent password replacement
+
+- session revocation
+
+- login/reset/deactivate races
+
+- Company isolation
+
+- Branch isolation
+
+- independent Company accounts for the same human; no shared business identity
+
+- default deny
+
+- Platform Back Office versus business authority
+
+- Django Admin bypass attempts
+
+- is_staff/superuser privilege boundaries
+
+- audit safety
+
+- audit flood resistance
+
+- rate-limit concurrency
+
+- trusted proxy spoof resistance
+
+- migration fresh replay
+
+- existing-foundation upgrade
+
+- legacy role cutover
+
+- old-session revocation
+
+- secret leakage
+
+- PostgreSQL constraints/triggers/privileges
+
+- API error compatibility
+
+- health/readiness
+
+- query count and bounded pagination
+
+- documentation reproducibility
+
 ## Documentation Status
 
 Only these plan files change now. After verified implementation update affected README/setup and architecture/01–04 current-state sections only. Do not rewrite frozen V2 business docs, create a handoff or claim roadmap completion without evidence.
@@ -2269,11 +2429,11 @@ Only these plan files change now. After verified implementation update affected 
 
 - Admin bootstrap fields and current User/Tenant reuse known; schema, security, migration/history and API compatibility explicit.
 
-- Implementation approval and BDR-01/02/03 remain prerequisites; BDR-04 only if inactive Branch included. Plan is decision-gated, not unconditionally ready.
-
 - No financial/support/OFF meaning guessed; local cache never authoritative.
 
 - JSON valid, dependencies acyclic, required task fields complete, Markdown/JSON equivalent and only two requested files added.
+
+- v1.1 locked policies integrated; no unresolved Phase1 architecture A blocker. PLAN READY FOR IMPLEMENTATION REVIEW. Execution still requires explicit approval, reproducible baseline and collision/schema/mapping preflight.
 
 ## Implementation Exit Gate
 
@@ -2291,7 +2451,7 @@ Only these plan files change now. After verified implementation update affected 
 
 ## Risks Limitations
 
-- A: Global-role mapping and shared-account authority are unresolved prerequisites.
+- A EXECUTION GATE: ambiguous untracked foundation cannot be modified until approved version-controlled baseline or explicitly accepted immutable backup/manifest fallback. No baseline commit authorized now.
 
 - A: Existing password-change race and API-only first-password/Admin gaps must be closed before phase completion; no runtime exploit reproduced in planning.
 
@@ -2304,6 +2464,8 @@ Only these plan files change now. After verified implementation update affected 
 - B: No live remote refresh, application tests, DB/browser/Docker/deployment verification.
 
 - D: Existing architecture headers are stale observation metadata, not current runtime evidence.
+
+- Conditional A: actual login canonicalization collision/empty/Unicode mismatch or ambiguous legacy grant/ledger discovered during preflight stops affected migration, not guessed away.
 
 ## Skills Used
 
@@ -2331,9 +2493,15 @@ Only these plan files change now. After verified implementation update affected 
 
 ## Review
 
-Independent same-model review completed in three bounded cycles; substantive findings reconciled, final narrow suspension wording corrected. User chose manual external review after delivery; no cross-model CLI run. This is plan review, not executed Phase1 implementation audit.
+v1.1 independent adversarial review completed; three actionable findings applied: DB nonempty/exact canonicalization, stable bootstrap operation UUID, and explicit registry representation of global lifecycle authority. Prior v1.0 reconciliation below is historical. User opted for manual external review after delivery; no external CLI used.
 
 ## Checks Actually Run
+
+### 1
+
+**Scope:** PRIOR v1.0 historical evidence; not rerun for v1.1
+
+#### Records
 
 - Read-only Git identity/status/diffs/cached branch trees and source/config/doc inspection.
 
@@ -2559,10 +2727,584 @@ Independent same-model review completed in three bounded cycles; substantive fin
 
 ## Plan Validation
 
-- JSON parse, 20 unique tasks, all 15 required fields, ordered acyclic dependencies and 12 scope mappings validated.
+- PASS v1.1 JSON parse;20 unique tasks;15 required fields each; ordered acyclic dependencies;12 scope mappings; test/revision task references valid.
 
-- All JSON scalar values checked in rendered Markdown; test-matrix task references valid.
+- PASS all JSON scalar values present in generated Markdown. Credential-pattern scan passes; no real passwords created/read.
 
-- Final Git tracked diff/stat unchanged from initial inspection; only two requested untracked paths added at top-level status. Same-process hash checks around artifact edits preserved 962 other Git-visible files.
+- PASS same-process hashes of962 other Git-visible files unchanged; original tracked diff remains51 files/20 insertions/12950 deletions; staged diff empty.
 
-- No application test/migration/runtime/deployment result implied by plan validation.
+- No application test, DB/migration/runtime, baseline commit or publication performed in revision run.
+
+## Revision Authority
+
+User VIRMS-PHASE-01-PLAN-HARDENING-1.1, 2026-10-30; supersedes v1.0 proposals only where explicitly locked. No canonical documents changed.
+
+## Locked Decisions V1 1
+
+### Password Flow
+
+**Account Creation:** Authorized administrator/operator creates the user account.
+
+**Temporary Password:** System generates a cryptographically secure temporary password.
+
+**Temporary Password Storage:** Persist only the Django password hash. Never persist the plaintext temporary password.
+
+**Temporary Password Delivery:** Return/display the temporary password exactly once to the authorized provisioning operator using a no-store response or equivalent controlled one-time delivery.
+
+**Credential Retrieval:** There must be no API, Admin screen, log, audit field or database field that can retrieve the temporary plaintext password later.
+
+**Lost Temporary Password:** If lost, generate a new temporary password through an authorized reset. Never recover the old one.
+
+**First Login:** Temporary credential may authenticate the user, but the resulting session is restricted.
+
+**Mandatory First Login Change:** True
+
+#### Allowed Before Password Change
+
+- CSRF/bootstrap endpoint
+
+- current-user/minimal session endpoint
+
+- password change endpoint
+
+- logout
+
+**Blocked Before Password Change:** All ordinary protected VIRMS business and administration operations.
+
+#### Successful Change
+
+- validate the new permanent password
+
+- hash and persist it
+
+- set must_change_password=false
+
+- increment/reconcile session epoch as designed
+
+- invalidate other old sessions
+
+- retain only the safe current session where appropriate
+
+- write sanitized audit evidence
+
+**Permanent Password Generation:** System does not normally generate a permanent private password. User chooses their own permanent password.
+
+**Periodic Password Expiry:** False
+
+### Password Policy
+
+**Minimum Length:** 12
+
+**Allow Long Passphrases:** True
+
+**Allow Password Manager Values:** True
+
+**Composition Regex Required:** False
+
+**Reject Common Passwords:** True
+
+**Reject Password Too Similar To Identity:** True
+
+**Reject Same As Current Password:** True
+
+**Plaintext Storage:** False
+
+**Hashing:** Use supported Django password hashing and validators.
+
+**Note:** This is a technical security policy, not a business rule. Keep it configurable without weakening canonical security requirements.
+
+### Temporary Password Security
+
+**Generator:** Use a cryptographically secure generator such as Python secrets or Django secure random utilities.
+
+**Minimum Entropy Goal:** Use a sufficiently long unpredictable generated value; do not generate memorable or pattern-based default passwords.
+
+**Recommended Length:** 20
+
+**Transport:** Never place the temporary password in URL/query strings, Git, migration, fixture, CLI argument, log, audit metadata or source code.
+
+### Login Identity
+
+**Primary Login Identity:** login_id
+
+**Email Login:** False
+
+**Login Id Creation:** Human/operator may choose the Login ID. The system must not require random generated Login IDs.
+
+**Normalization:** Trim leading/trailing whitespace and store the canonical login_id in lowercase.
+
+**Comparison:** Case-insensitive by canonical storage.
+
+**Identity Rule:** login_id remains the single account login identity; do not create a second identity system.
+
+**Migration Gate:** Before applying normalization to existing rows, scan for case/whitespace collisions. If collisions exist, STOP and report BUSINESS DECISION REQUIRED instead of merging accounts automatically.
+
+**Email:** Retain current required/unique email behavior unless repository evidence requires a separate migration decision.
+
+### Role Mapping
+
+**Legacy Global Business Roles:** Preserve for history only. After coordinated cutover they must not authorize business access.
+
+**Platform Global Role:** back_office may remain a global platform capability source.
+
+#### Company Business Roles
+
+- Owner
+
+- Accountant / Operations Admin
+
+- Investor
+
+- Media User
+
+**Business Role Storage:** Explicit CompanyRoleGrant attached to the relevant Company membership.
+
+**Company Wide Access:** Must be an explicit Company-wide grant. Never infer Company-wide access from an empty Branch assignment.
+
+**Branch Access:** Requires explicit Branch scope and valid BranchAssignment where the action is Branch-bound.
+
+**Automatic Cartesian Mapping:** False
+
+### Authorization Matrix
+
+#### Platform Back Office
+
+- Company/Tenant administration
+
+- Branch administration
+
+- account and membership administration
+
+- approved scoped role administration
+
+- platform security/audit operations
+
+**Platform Back Office Financial Authority:** False
+
+#### Owner
+
+**Scope:** Explicit authorized Company scope
+
+**Normal Mode:** read/monitor/audit only
+
+**Business Write:** False
+
+**User Role Delegation:** False
+
+#### Accountant Operations
+
+**Scope:** Explicit Company and optional Branch scope
+
+**Future Business Write:** Only operations explicitly granted by later module phases
+
+**Phase1 Account Provisioning:** May provision Investor and Media accounts only inside the Accountant's own explicit authorized scope where canonical V2 permits it.
+
+**Platform Admin:** False
+
+#### Investor
+
+**Scope:** Own explicitly authorized Company relationship
+
+**Other User Admin:** False
+
+#### Media
+
+**Scope:** Explicit Company/Branch grant only
+
+**Financial Admin:** False
+
+**Default:** DENY
+
+### Company Account Lifecycle (2026-10-31 decision)
+
+**Identity:** Each ordinary Company User belongs to one Company only. The same human in another Company receives a distinct backend UUID account with independent credentials, sessions, roles, Branch scope and history.
+
+**Reset/Deactivate/Reactivate/Revoke:** Operate on the selected account only. Another Company's separate account is unaffected. No shared-account coverage or cross-Company takeover rule applies.
+
+**Unresolved:** Login ID and email remain globally unique; login has no Company selector.
+
+**Unknown Case:** Fail closed.
+
+### Branch Lifecycle
+
+**Phase1 Inactive Branch Feature:** False
+
+**Decision:** Defer Branch inactive semantics to a later approved phase/decision.
+
+**Phase1 Branch:** Create stable Branch identity, Company ownership, assignments and authorization scope only.
+
+### Django Admin Vs Business Authority
+
+**Is Staff:** Allows entry to Django Admin only when configured.
+
+**Is Superuser:** Technical break-glass/bootstrap capability; never ordinary Tenant business authority.
+
+**Back Office:** Platform operational capability.
+
+**Company Membership:** Required for normal Company-scoped control-plane operations.
+
+**Rule:** Django staff/superuser/group/model permissions must never silently bypass VIRMS Company/Branch authorization for ordinary operations.
+
+## Initial Platform Bootstrap
+
+**Goal:** Remove the bootstrap chicken-and-egg problem.
+
+### Procedure
+
+- Create the first Django superuser interactively using createsuperuser.
+
+- Do not place its password in source, fixtures, migrations, prompts, shell arguments or Git.
+
+- Provide an explicit reviewed management-command/bootstrap procedure for establishing the initial Platform Back Office role and first Company membership.
+
+- The bootstrap procedure must use explicit operator-supplied identifiers and must not guess or auto-select a Company.
+
+- It must be atomic, idempotent where safe, audited and protected against accidental privilege duplication.
+
+- Company creation must not silently create memberships or business roles.
+
+- After normal Platform Back Office authority exists, ordinary administration must use the standard policy/command layer rather than raw superuser mutation.
+
+**Preferred Management Command Shape:** A narrowly scoped management command such as bootstrap_platform_admin using explicit existing user/company identifiers or an explicit first-company creation mode.
+
+### Security
+
+- No password command-line argument.
+
+- No embedded credentials.
+
+- No reusable bootstrap token stored in repository.
+
+- Record safe bootstrap audit metadata only.
+
+## Runtime Upgrade Policy
+
+**Target Django Series:** Django 5.2 LTS
+
+**Target Django Patch:** Use latest supported 5.2 patch available at implementation start.
+
+**Current Reference Patch:** 5.2.18
+
+**Target Drf:** Use the latest stable Django REST Framework release officially supporting Django 5.2 after compatibility verification.
+
+**Current Reference Drf:** 3.18.3
+
+**Python:** Retain compatible Python 3.12 unless repository/test evidence justifies a separate upgrade.
+
+### Rules
+
+- Reverify official supported versions immediately before dependency changes.
+
+- Upgrade Django and DRF intentionally, not as an unrelated dependency sweep.
+
+- Read release notes for breaking behavior.
+
+- Run baseline tests before upgrade and regression tests after upgrade.
+
+- Do not rewrite existing initial migrations because of framework upgrade.
+
+- Pin exact production/runtime versions after validation.
+
+## Session Policy
+
+**Authentication:** Backend-controlled Django session + CSRF.
+
+**Absolute Session Lifetime:** 12 hours default, environment-configurable.
+
+**Idle Timeout:** 60 minutes default, environment-configurable.
+
+**Note:** Avoid writing last_activity to the database on every request if that would create unnecessary write amplification. Use a bounded/touch strategy or another reviewed implementation.
+
+**Password Reset:** Invalidate existing sessions.
+
+**Deactivation:** Invalidate/deny existing sessions.
+
+**Compromise Revoke:** Invalidate all previous sessions using the approved epoch/revocation mechanism.
+
+**Client Token Storage:** No long-lived auth token in localStorage.
+
+**Implementation:** Server clock authority; issued_at never extended by activity. Idle last_activity touches at most once per bounded interval (proposed60s) using monotonic max/CAS under concurrent requests; do not save session every request. Compare idle using persisted touch time with documented up-to-touch-interval conservative early timeout, never silently extend beyond configured idle limit. Absolute12h and idle60min remain independent. No sensitive body/session-token logging.
+
+## Audit Hardening
+
+### Durable Audit Required For
+
+- account provisioning
+
+- password reset
+
+- account activation/deactivation
+
+- session compromise revoke
+
+- Company administration
+
+- Branch administration
+
+- membership changes
+
+- role/grant changes
+
+- sensitive Django Admin commands
+
+- other consequential protected administrative actions
+
+### Do Not Create Append Only Event For Every
+
+- ordinary failed login attempt
+
+- routine anonymous 401
+
+- routine authorization probe
+
+- every malformed request
+
+**Failed Login Handling:** Use LoginAttempt/rate-limit state and safe structured security logging.
+
+**Sensitive Denials:** Record durable denial audit only where it provides meaningful security/administrative evidence.
+
+**Anti Abuse:** An attacker must not be able to grow the append-only audit table without practical bound simply by sending login failures.
+
+**Secret Rule:** Never record password, temporary password, password hash, session token, CSRF token, request body or secret.
+
+## Trusted Proxy And Rate Limit Policy
+
+**Default Source Address:** REMOTE_ADDR
+
+**Forwarded Headers:** Do not trust X-Forwarded-For or similar client-controlled headers by default.
+
+**Proxy Rule:** Only parse forwarded client IP information when the immediate peer is a configured trusted proxy/reverse proxy.
+
+**Production Configuration:** Trusted proxy configuration must be explicit and environment-specific.
+
+**Rate Limit State:** Shared PostgreSQL-backed limiter is acceptable for Phase 1; no Redis requirement.
+
+### Tests
+
+- spoofed X-Forwarded-For cannot bypass limiter
+
+- trusted proxy path extracts intended source safely
+
+- concurrent admission is bounded
+
+- Admin login cannot bypass limiter
+
+## Reproducible Baseline Gate
+
+**Problem:** The current local backend/V2 implementation sources are not fully represented in main and include dirty/untracked work.
+
+**Preferred Solution:** Before Phase 1 implementation, create an explicitly approved version-controlled baseline of the exact existing backend/configuration/migrations/tests that Phase 1 will modify.
+
+**Important:** Do not commit or push that baseline in this planning run.
+
+### Implementation Gate
+
+- Record exact branch/HEAD.
+
+- Record git status.
+
+- Inventory exact backend/config/migration/test files Phase 1 will touch.
+
+- Record hashes or equivalent immutable baseline evidence.
+
+- Identify pre-existing dirty changes and ownership.
+
+- Obtain explicit user approval before creating any baseline commit/PR.
+
+- Phase 1 implementation must not begin against an ambiguous untracked foundation.
+
+**Fallback If User Refuses Version Control Baseline:** Create a complete immutable local backup/manifest and clearly report reduced review/rollback confidence before implementation.
+
+## Login Identity Migration
+
+Compute canonical strip().lower() for every existing row; reject empty canonical identifiers and report case/whitespace collisions as BUSINESS DECISION REQUIRED without passwords/PII dumps. No merge/auto suffix. Verify database trim/lower behavior versus Python including Unicode; if not equivalent use DB enforcement with documented matching canonicalization or reject unsupported identifier forms only after explicit identity-policy approval. Rehearse non-ASCII edge cases; do not silently restrict alphabet. Collision-free reviewed UUID→canonical-login mapping, successor data migration and canonical uniqueness enforcement, no initial rewrite.
+
+## Severity
+
+**A:** Must fix before Phase 1 implementation/completion
+
+**B:** Should fix before Phase 1 completion
+
+**C:** May defer only with owner/reason/target and no safety violation
+
+**D:** Informational
+
+## Changes V1 1
+
+### R1
+
+**Id:** R1
+
+**Change:** Update the existing temporary password design to the locked system-generated temporary-password + mandatory first-login replacement flow.
+
+#### Task Ids
+
+- 10
+
+- 11
+
+- 12
+
+- 15
+
+### R2
+
+**Id:** R2
+
+**Change:** Remove any wording that requires the operator to manually create the temporary password.
+
+#### Task Ids
+
+- 11
+
+- 15
+
+### R3
+
+**Id:** R3
+
+**Change:** Add explicit initial Platform Admin bootstrap architecture.
+
+#### Task Ids
+
+- 15
+
+- 18
+
+### R4
+
+**Id:** R4
+
+**Change:** Resolve BDR-01 using explicit CompanyRoleGrant mapping and no Cartesian role mapping.
+
+#### Task Ids
+
+- 6
+
+- 17
+
+### R5
+
+**Id:** R5
+
+**Change:** Resolve BDR-02 using the authorization matrix in this prompt.
+
+#### Task Ids
+
+- 6
+
+- 9
+
+- 15
+
+### R6
+
+**Id:** R6
+
+**Change:** Resolve BDR-03 using account-local lifecycle; one Company account action does not affect another Company account.
+
+#### Task Ids
+
+- 12
+
+### R7
+
+**Id:** R7
+
+**Change:** Defer BDR-04 Branch inactive lifecycle; do not block Phase 1 identity/assignment work.
+
+#### Task Ids
+
+- 7
+
+### R8
+
+**Id:** R8
+
+**Change:** Add login_id canonicalization/collision preflight as an implementation gate.
+
+#### Task Ids
+
+- 0
+
+- 11
+
+- 17
+
+### R9
+
+**Id:** R9
+
+**Change:** Make Django is_staff/is_superuser/back_office/Company business authority distinctions explicit.
+
+#### Task Ids
+
+- 9
+
+- 15
+
+### R10
+
+**Id:** R10
+
+**Change:** Harden audit-denial strategy so ordinary attack traffic cannot create unbounded append-only audit growth.
+
+#### Task Ids
+
+- 2
+
+- 13
+
+### R11
+
+**Id:** R11
+
+**Change:** Add trusted-proxy/source-IP extraction rules for login rate limiting.
+
+#### Task Ids
+
+- 13
+
+### R12
+
+**Id:** R12
+
+**Change:** Add reproducible local backend baseline as a mandatory pre-implementation gate.
+
+#### Task Ids
+
+- 0
+
+### R13
+
+**Id:** R13
+
+**Change:** Update runtime dependency plan for supported Django 5.2 LTS + compatible current stable DRF, verified at implementation start.
+
+#### Task Ids
+
+- 1
+
+### R14
+
+**Id:** R14
+
+**Change:** Set configurable session defaults and prevent avoidable per-request DB write amplification.
+
+#### Task Ids
+
+- 3
+
+## Revision Checks Actually Run
+
+- Read-only current Git/source/config/target-policy reinspection and official version references.
+
+- Plan-only JSON/task/dependency/scope/parity/hash validation; no application tests, DB/migrations, users/credentials, baseline commit, push or deployment in revision run.
+
+## Revision Review Findings
+
+- VALID/ACTIONABLE: lower(trim()) candidate only, exact Unicode/nonempty enforcement required and tested.
+
+- VALID/ACTIONABLE: first-create retry tied to unique safe operation UUID and atomic audit/result, never Company name.
+
+- VALID/ACTIONABLE: global lifecycle role-to-action registry predicate explicitly represents authority; no hidden permission store inferred.
