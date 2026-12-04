@@ -106,8 +106,8 @@ export default defineConfig(({ mode }) => ({
         description: 'Mullas Garage Vehicle, Inventory, Garage & Investor Management',
         start_url: '/',
         scope: '/',
-        display: 'fullscreen',
-        display_override: ['fullscreen', 'standalone'],
+        display: 'standalone',
+        display_override: ['standalone'],
         theme_color: '#0f97d0',
         background_color: '#f4f9fd',
         icons: [

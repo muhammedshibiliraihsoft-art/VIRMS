@@ -1,15 +1,7 @@
-import React, { FormEvent, useEffect, useRef, useState } from 'react';
-import { Fingerprint } from 'lucide-react';
+import React, { FormEvent, useState } from 'react';
 import { ApiError } from '../api/apiError';
 import { authApi } from '../api/authApi';
 import { useAuth } from './AuthContext';
-import {
-  enableDeviceBiometricLock,
-  hasDeviceBiometricRegistered,
-  isWebAuthnSupported,
-  prefetchRegisterOptions,
-  registerPasskey,
-} from './webauthnClient';
 import { CarWashLoader } from '../components/shared/CarWashLoader';
 import { useLanguage } from '../i18n/LanguageContext';
 
@@ -62,14 +54,11 @@ export const AuthUnavailablePage: React.FC = () => {
 };
 
 export const LoginPage: React.FC = () => {
-  const { login, loginWithPasskey } = useAuth();
+  const { login } = useAuth();
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [biometricSubmitting, setBiometricSubmitting] = useState(false);
-  const biometricSupported = isWebAuthnSupported();
-  const autoBiometricRef = useRef(false);
   const [forgotMode, setForgotMode] = useState(false);
   const [resetLoginId, setResetLoginId] = useState('');
   const [resetNote, setResetNote] = useState('');
@@ -91,36 +80,6 @@ export const LoginPage: React.FC = () => {
       setSubmitting(false);
     }
   };
-
-  const handleBiometricSignIn = async (isAuto = false) => {
-    if (submitting || biometricSubmitting) return;
-    setBiometricSubmitting(true);
-    setError('');
-    try {
-      await loginWithPasskey(loginId.trim() || undefined);
-    } catch (bioError) {
-      if (bioError instanceof Error && bioError.name === 'NotAllowedError') {
-        if (!isAuto) {
-          setError('Biometric sign-in was cancelled or timed out.');
-        }
-      } else if (bioError instanceof ApiError) {
-        setError(authErrorMessage(bioError, false));
-      } else if (bioError instanceof Error) {
-        if (!isAuto) setError(bioError.message);
-      } else {
-        setError('Biometric sign-in failed. Use your Login ID and password.');
-      }
-    } finally {
-      setBiometricSubmitting(false);
-    }
-  };
-
-  useEffect(() => {
-    if (autoBiometricRef.current || !hasDeviceBiometricRegistered()) return;
-    autoBiometricRef.current = true;
-    void handleBiometricSignIn(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
 
   const handleOpenForgotPassword = () => {
     setResetLoginId(loginId.trim());
@@ -252,7 +211,7 @@ export const LoginPage: React.FC = () => {
                 id="login-id"
                 name="login_id"
                 type="text"
-                autoComplete="username webauthn"
+                autoComplete="username"
                 required
                 value={loginId}
                 onChange={(event) => setLoginId(event.target.value)}
@@ -277,20 +236,9 @@ export const LoginPage: React.FC = () => {
               />
             </div>
             {error && <p id="login-error" className="text-sm text-rose-700 dark:text-rose-300" role="alert">{error}</p>}
-            <button className={primaryButtonClass} type="submit" disabled={submitting || biometricSubmitting || !loginId || !password}>
+            <button className={primaryButtonClass} type="submit" disabled={submitting || !loginId || !password}>
               {submitting ? 'Signing in…' : 'Sign in'}
             </button>
-            {biometricSupported && (
-              <button
-                type="button"
-                onClick={() => void handleBiometricSignIn(false)}
-                disabled={submitting || biometricSubmitting}
-                className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm font-semibold text-gray-800 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-gray-100 dark:hover:bg-zinc-800 cursor-pointer"
-              >
-                <Fingerprint className="h-4 w-4 text-[var(--theme-primary)]" />
-                {biometricSubmitting ? 'Verifying Biometrics…' : 'Sign in with Fingerprint / Face ID'}
-              </button>
-            )}
             <div className="pt-1 text-center">
               <button
                 type="button"
@@ -402,176 +350,3 @@ const PasswordField: React.FC<{
 
 const inputClass = 'h-11 w-full rounded-xl border border-gray-300 bg-white px-3 text-sm text-gray-900 outline-none transition focus:border-[var(--theme-primary)] focus:ring-2 focus:ring-[var(--theme-primary-soft)] dark:border-zinc-700 dark:bg-zinc-800 dark:text-white';
 const primaryButtonClass = 'mt-2 inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-gradient-to-r from-[#0ea5e9] via-[#0f97d0] to-[#0284c7] px-4 py-2 text-sm font-bold text-white shadow-md shadow-sky-500/25 transition hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0f97d0] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer';
-
-export const BiometricLockScreen: React.FC = () => {
-  const { user, unlockWithBiometrics, logout } = useAuth();
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    prefetchRegisterOptions();
-  }, []);
-  const attemptedRef = useRef(false);
-
-  const handleUnlock = async (isAuto = false) => {
-    if (busy) return;
-    setBusy(true);
-    setError('');
-    try {
-      await unlockWithBiometrics();
-    } catch (err) {
-      if (err instanceof Error && err.name === 'NotAllowedError') {
-        if (!isAuto) {
-          setError('Biometric verification was cancelled. Tap below to try again.');
-        }
-      } else if (err instanceof Error) {
-        setError(err.message);
-      } else {
-        setError('Could not verify biometrics. Try again or sign in with password.');
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  useEffect(() => {
-    if (attemptedRef.current) return;
-    attemptedRef.current = true;
-    void handleUnlock(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  return (
-    <AuthFrame>
-      <div className="flex flex-col items-center text-center">
-        <img
-          src="/logo-glass.png"
-          alt="Mullas Garage"
-          className="h-16 w-16 rounded-full shadow-lg shadow-sky-500/25"
-        />
-        <p className="mt-3 text-xs font-bold uppercase tracking-widest text-[#0f97d0]">Mullas Garage</p>
-        <h1 className="mt-1.5 text-xl font-bold text-gray-950 dark:text-white">Unlock with Biometrics</h1>
-        <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">
-          Verify Fingerprint or Face ID to continue as{' '}
-          <span className="font-semibold text-gray-900 dark:text-white">{user?.login_id}</span>.
-        </p>
-
-        {error && (
-          <p className="mt-3 text-xs font-medium text-rose-700 dark:text-rose-300" role="alert">
-            {error}
-          </p>
-        )}
-
-        <button
-          type="button"
-          onClick={() => void handleUnlock()}
-          disabled={busy}
-          className={`${primaryButtonClass} mt-5 gap-2`}
-        >
-          <Fingerprint className="h-5 w-5" />
-          {busy ? 'Verifying Biometrics…' : 'Unlock with Fingerprint / Face ID'}
-        </button>
-
-        <button
-          type="button"
-          onClick={() => void logout()}
-          disabled={busy}
-          className="mt-3 text-xs font-semibold text-gray-500 hover:text-[#0f97d0] dark:text-gray-400 cursor-pointer"
-        >
-          Sign in with password instead
-        </button>
-      </div>
-    </AuthFrame>
-  );
-};
-
-export const BiometricOnboardingPage: React.FC = () => {
-  const { user, dismissBiometricOnboarding } = useAuth();
-  const [deviceName, setDeviceName] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  useEffect(() => {
-    prefetchRegisterOptions();
-  }, []);
-
-  const handleEnable = async () => {
-    if (busy || !user) return;
-    setBusy(true);
-    setError('');
-    try {
-      await registerPasskey(deviceName.trim() || 'Fingerprint / Face ID');
-      enableDeviceBiometricLock(user.id);
-      dismissBiometricOnboarding();
-    } catch (err) {
-      if (err instanceof Error && err.name === 'NotAllowedError') {
-        setError('Biometric setup was cancelled. You can try again or skip for now.');
-      } else if (err instanceof Error) {
-        setError(err.message);
-      } else {
-        setError('Could not register biometric passkey.');
-      }
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <AuthFrame>
-      <div className="flex items-center gap-3">
-        <img src="/logo-glass.png" alt="Mullas Garage" className="h-10 w-10 rounded-full shadow-sm" />
-        <div>
-          <p className="text-xs font-bold uppercase tracking-widest text-[#0f97d0]">Mullas Garage</p>
-          <p className="text-xs text-gray-500 dark:text-gray-400">Quick Security Setup</p>
-        </div>
-      </div>
-
-      <h1 className="mt-4 text-xl font-bold text-gray-950 dark:text-white">Enable Fingerprint / Face ID?</h1>
-      <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">
-        Lock this app with your device biometrics so only you can open Mullas Garage on this device.
-      </p>
-
-      <div className="mt-4 space-y-3">
-        <div>
-          <label htmlFor="onboard-device-name" className="mb-1 block text-xs font-semibold text-gray-700 dark:text-gray-300">
-            Device label (optional)
-          </label>
-          <input
-            id="onboard-device-name"
-            type="text"
-            maxLength={80}
-            value={deviceName}
-            onChange={(e) => setDeviceName(e.target.value)}
-            placeholder="e.g. My Phone, Office Laptop"
-            className={inputClass}
-          />
-        </div>
-
-        {error && (
-          <p className="text-xs font-medium text-rose-700 dark:text-rose-300" role="alert">
-            {error}
-          </p>
-        )}
-
-        <button
-          type="button"
-          onClick={() => void handleEnable()}
-          disabled={busy}
-          className={`${primaryButtonClass} gap-2`}
-        >
-          <Fingerprint className="h-5 w-5" />
-          {busy ? 'Waiting for Biometrics…' : 'Enable Fingerprint / Face ID'}
-        </button>
-
-        <button
-          type="button"
-          onClick={dismissBiometricOnboarding}
-          disabled={busy}
-          className="inline-flex min-h-10 w-full items-center justify-center rounded-xl border border-gray-200 bg-white px-4 py-2 text-sm font-semibold text-gray-700 transition hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200 dark:hover:bg-zinc-700/60 cursor-pointer"
-        >
-          Skip for now
-        </button>
-      </div>
-    </AuthFrame>
-  );
-};

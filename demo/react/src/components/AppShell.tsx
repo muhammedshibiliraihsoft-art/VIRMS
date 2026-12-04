@@ -78,7 +78,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           className="w-full flex-1 flex items-stretch relative"
           style={{
             paddingInline: 'clamp(10px, 1.5vw, 22px)',
-            paddingTop: 'max(2px, env(safe-area-inset-top))',
+            paddingTop: '4px',
             paddingBottom: 'max(clamp(10px, 1vw, 16px), env(safe-area-inset-bottom))',
             gap: 'clamp(12px, 1.5vw, 22px)',
           }}

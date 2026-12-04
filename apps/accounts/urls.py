@@ -18,14 +18,6 @@ from .views import (
     set_account_active,
 )
 from .push_views import push_subscription_view, vapid_key_view
-from .webauthn_views import (
-    webauthn_credential_delete_view,
-    webauthn_credentials_view,
-    webauthn_login_options_view,
-    webauthn_login_verify_view,
-    webauthn_register_options_view,
-    webauthn_register_verify_view,
-)
 
 urlpatterns = [
     path("csrf/", csrf, name="auth-csrf"),
@@ -52,12 +44,6 @@ urlpatterns = [
     path("accounts/provision/", provision_account, name="account-provision"),
     path("push/vapid-key/", vapid_key_view, name="push-vapid-key"),
     path("push/subscriptions/", push_subscription_view, name="push-subscription"),
-    path("webauthn/register/options/", webauthn_register_options_view, name="webauthn-register-options"),
-    path("webauthn/register/verify/", webauthn_register_verify_view, name="webauthn-register-verify"),
-    path("webauthn/login/options/", webauthn_login_options_view, name="webauthn-login-options"),
-    path("webauthn/login/verify/", webauthn_login_verify_view, name="webauthn-login-verify"),
-    path("webauthn/credentials/", webauthn_credentials_view, name="webauthn-credentials"),
-    path("webauthn/credentials/<uuid:credential_pk>/", webauthn_credential_delete_view, name="webauthn-credential-delete"),
     path(
         "accounts/<uuid:user_id>/reset/", reset_account_password, name="account-reset"
     ),
