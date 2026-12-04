@@ -3,11 +3,12 @@ from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from django.db.models import OuterRef, Subquery, Sum
+from django.db.models import Exists, OuterRef, Subquery, Sum
 from django.db.models.functions import Coalesce
 
 from apps.vehicles import services
 from apps.vehicles.models import VehicleExpenseCorrection
+from apps.inventory.models import StockMovement
 from apps.investment import services as investment_services
 from apps.investment.serializers import VehicleResultConfirmationSerializer
 
@@ -29,6 +30,7 @@ from .serializers import (
     VehicleRegisterQuerySerializer,
     StockVehiclePurchaseWriteSerializer,
     VehicleWriteSerializer,
+    VehicleDeactivateSerializer,
     VehicleInvestorResponsibilityEndSerializer,
 )
 
@@ -176,6 +178,21 @@ class VehicleDetailView(VehicleAPIView):
         return Response(result.body, status=result.status)
 
 
+class VehicleDeactivateView(VehicleAPIView):
+    def post(self, request, company_id, vehicle_id):
+        serializer = VehicleDeactivateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.deactivate_vehicle(
+            actor=request.user,
+            company_id=company_id,
+            vehicle_id=vehicle_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
 class VehicleFinancialPositionView(VehicleAPIView):
     def get(self, request, company_id, vehicle_id):
         if request.query_params:
@@ -319,10 +336,14 @@ class VehicleExpenseListCreateView(VehicleAPIView):
             actor=request.user, company_id=company_id,
             vehicle_id=vehicle_id, branch_id=branch_id,
         )
+        returned_expense_qs = StockMovement.objects.filter(
+            vehicle_expense_id=OuterRef("pk"),
+            movement_type=StockMovement.MovementType.RETURN_IN,
+        )
         current_capital = VehicleExpenseCorrection.objects.filter(
             expense_id=OuterRef("pk")
         ).order_by("-version", "-id").values("running_capital_amount")[:1]
-        total = rows.order_by().aggregate(
+        total = rows.filter(~Exists(returned_expense_qs)).order_by().aggregate(
             total=Sum(Coalesce(Subquery(current_capital), "running_capital_amount"))
         )["total"]
         response = self.paginate(rows, services._expense_data)

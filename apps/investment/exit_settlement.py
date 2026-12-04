@@ -240,6 +240,8 @@ def record_exit_principal_payment(*, actor, company_id, investor_id, exit_reques
         ).first()
         if branch is None or account is None:
             raise NotFound("Payment Branch or Cash/Bank account not found.")
+        if not branch.is_active:
+            raise DomainConflict("Inactive Branch cannot accept new operations.", code="BRANCH_INACTIVE")
         credits = list(with_fund_credit_available(with_current_fund_credit_owner(
             InvestorFundCredit.objects.select_for_update().filter(tenant=company, branch=branch)
         )).filter(current_investor_id=investor.pk).order_by("effective_at", "id"))
@@ -354,6 +356,8 @@ def record_exit_loss_application(*, actor, company_id, investor_id, exit_request
         account = AccountingAccount.objects.select_for_update().filter(tenant=company, pk=account_id, is_active=True).first() if account_id else None
         if branch is None or (source == InvestorExitLossApplication.Source.DIRECT_RECEIPT and account is None):
             raise NotFound("Payment Branch or Cash/Bank account not found.")
+        if not branch.is_active:
+            raise DomainConflict("Inactive Branch cannot accept new operations.", code="BRANCH_INACTIVE")
         if source == InvestorExitLossApplication.Source.DIRECT_RECEIPT:
             from apps.investment.fund_position import FundPositionReviewRequired, investor_fund_position
             try:
@@ -467,6 +471,8 @@ def record_exit_profit_payment(*, actor, company_id, investor_id, exit_request_i
         account = AccountingAccount.objects.select_for_update().filter(tenant=company, pk=account_id, is_active=True).first()
         if position is None or branch is None or account is None:
             raise NotFound("Confirmed Profit position, Branch or Cash/Bank account not found.")
+        if not branch.is_active:
+            raise DomainConflict("Inactive Branch cannot accept new operations.", code="BRANCH_INACTIVE")
         require_action(locked_actor, "accounting.payment.create", company=company, branch=branch)
         payment = InvestorExitProfitPayment.objects.create(
             tenant=company, exit_request=exit_request, position=position, branch=branch, account=account,

@@ -8,6 +8,7 @@ from apps.vehicles.urls import urlpatterns as vehicle_management_urlpatterns
 
 from .views import CompanyBranchDetail, CompanyBranchList, TenantDetail, TenantList
 from .views.module_state import CompanyModuleStatesView
+from .report_views import TenantReportView
 
 urlpatterns = [
     path("", TenantList.as_view(), name="tenant-list"),
@@ -43,5 +44,10 @@ urlpatterns += [
     path(
         "<uuid:company_id>/vehicle-management/",
         include((vehicle_management_urlpatterns, "vehicle-management")),
+    ),
+    path(
+        "<uuid:company_id>/reports/<str:report_key>/",
+        TenantReportView.as_view(),
+        name="tenant-report",
     ),
 ]

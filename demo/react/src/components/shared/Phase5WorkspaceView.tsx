@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, ChevronLeft, ChevronRight, Plus, RefreshCw, X } from 'lucide-react';
+import { Bell, ChevronLeft, ChevronRight, Plus, Printer, RefreshCw, X } from 'lucide-react';
+import { FormalPrintModal } from './FormalPrintModal';
 import { useAuth } from '../../auth/AuthContext';
 import { accountingAccounts, accountingCategories, AccountingAccount, AccountingCategory } from '../../api/accountingApi';
 import { authApi } from '../../api/authApi';
@@ -2699,6 +2700,7 @@ function VehiclePanel(props: {
   const runningView = props.routeKey === 'Running Capital';
   const hideRegisterButton = runningView || props.routeKey === 'Sold Vehicles';
   const [viewMode, setViewMode] = useState<EntityViewMode>('cards');
+  const [vehiclePrintMode, setVehiclePrintMode] = useState<'cost' | 'sale' | null>(null);
   return (
     <>
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -2861,6 +2863,14 @@ function VehiclePanel(props: {
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setVehiclePrintMode('cost')}
+                    className="inline-flex h-7 items-center gap-1 rounded-md bg-[#18181b] px-2.5 text-[10px] font-bold text-white cursor-pointer"
+                  >
+                    <Printer className="h-3 w-3" />
+                    Print Cost PDF
+                  </button>
                   {props.canVehicleWrite && (
                     <button
                       type="button"
@@ -3019,7 +3029,7 @@ function VehiclePanel(props: {
 
                 {props.routeKey === 'Running Capital' && !props.detailLoading && props.expenseRunningCapitalTotal !== undefined && <div className="rounded-lg border border-dashed border-[#e2d8ce] p-2.5 text-[11px] text-gray-600 dark:border-zinc-700 dark:text-gray-300"><strong>Vehicle Company Running Capital:</strong> {formatMoney(moneyFromCents(moneyCents(props.purchase?.running_capital_amount ?? '0.00') + moneyCents(props.expenseRunningCapitalTotal)))}. This includes expenses visible under the selected Branch filter.</div>}
 
-                {props.sale && <div className="rounded-lg border border-[#e5ddd4] bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-900"><div className="flex flex-wrap items-center justify-between gap-2"><div><div className="text-[10px] font-bold uppercase text-gray-400">Confirmed Sale · {props.sale.buyer_name}</div><div className="mt-1 text-xs font-extrabold">Sale {formatMoney(props.sale.sale_price)} · Received {formatMoney(props.sale.net_received)} · Receivable {formatMoney(props.sale.receivable)}</div><div className="mt-1 text-[10px] text-gray-500">Buyer refund payable {formatMoney(props.sale.refund_payable)} · Buyer {props.sale.buyer_phone}</div></div><div className="flex flex-wrap gap-1.5"><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (Boolean(props.sale.investor_funded) && !props.canInvestmentWrite) || moneyCents(props.sale.receivable) <= 0n} onClick={() => props.onSaleReceipt(props.sale!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Receipt</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(props.sale.refund_payable) <= 0n} onClick={() => props.onSaleRefund(props.sale!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Refund</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onSaleCorrection(props.sale!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct Sale</button></div></div><SaleCorrectionHistory corrections={props.sale.corrections} /></div>}
+                {props.sale && <div className="rounded-lg border border-[#e5ddd4] bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-900"><div className="flex flex-wrap items-center justify-between gap-2"><div><div className="text-[10px] font-bold uppercase text-gray-400">Confirmed Sale · {props.sale.buyer_name}</div><div className="mt-1 text-xs font-extrabold">Sale {formatMoney(props.sale.sale_price)} · Received {formatMoney(props.sale.net_received)} · Receivable {formatMoney(props.sale.receivable)}</div><div className="mt-1 text-[10px] text-gray-500">Buyer refund payable {formatMoney(props.sale.refund_payable)} · Buyer {props.sale.buyer_phone}</div></div><div className="flex flex-wrap gap-1.5"><button type="button" onClick={() => setVehiclePrintMode('sale')} className="inline-flex h-7 items-center gap-1 rounded-md bg-[#18181b] px-2.5 text-[10px] font-bold text-white cursor-pointer"><Printer className="h-3 w-3" />Print Invoice</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (Boolean(props.sale.investor_funded) && !props.canInvestmentWrite) || moneyCents(props.sale.receivable) <= 0n} onClick={() => props.onSaleReceipt(props.sale!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Receipt</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(props.sale.refund_payable) <= 0n} onClick={() => props.onSaleRefund(props.sale!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Refund</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onSaleCorrection(props.sale!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct Sale</button></div></div><SaleCorrectionHistory corrections={props.sale.corrections} /></div>}
                 {!props.selectedVehicle.is_sold && props.purchase && !runningView && <button type="button" disabled={!props.canVehicleWrite} onClick={() => props.onSale(props.selectedVehicle!)} className="h-8 rounded-md bg-[#18181b] px-3.5 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">Confirm Sale</button>}
               </>
             )}
@@ -3028,6 +3038,90 @@ function VehiclePanel(props: {
         </div>
       )}
       {!props.canVehicleWrite && <Notice>Vehicle Management is OFF. Existing backend records are read-only, except permitted pre-existing payables when Accounting is ON.</Notice>}
+      {vehiclePrintMode && props.selectedVehicle && (
+        <FormalPrintModal
+          spec={
+            vehiclePrintMode === 'sale' && props.sale
+              ? {
+                  companyName: 'VIRMS',
+                  branchName: props.sale.branch_name,
+                  title: 'Vehicle Sale Invoice & Payment Statement',
+                  subtitle: `${props.selectedVehicle.model} · ${props.selectedVehicle.registration}`,
+                  documentCode: `SALE-${props.sale.id.slice(0, 8).toUpperCase()}`,
+                  orientation: 'portrait',
+                  metadata: [
+                    { label: 'Buyer Name', value: props.sale.buyer_name },
+                    { label: 'Buyer Phone', value: props.sale.buyer_phone },
+                    { label: 'Sold Date', value: displayDate(props.sale.sold_at) },
+                    { label: 'Branch', value: props.sale.branch_name },
+                  ],
+                  kpis: [
+                    { label: 'Sale Price', value: formatMoney(props.sale.sale_price) },
+                    { label: 'Net Received', value: formatMoney(props.sale.net_received) },
+                    { label: 'Receivable Balance', value: formatMoney(props.sale.receivable) },
+                  ],
+                  sections: [
+                    {
+                      title: 'Sale & Payment Summary',
+                      columns: [
+                        { key: 'item', label: 'Particulars', align: 'left', format: 'text' },
+                        { key: 'amount', label: 'Amount', align: 'right', format: 'currency' },
+                      ],
+                      rows: [
+                        { item: `Vehicle Sale (${props.selectedVehicle.registration})`, amount: props.sale.sale_price },
+                        { item: 'Net Buyer Receipts', amount: props.sale.net_received },
+                        { item: 'Buyer Refund Payable', amount: props.sale.refund_payable },
+                        { item: 'Outstanding Receivable', amount: props.sale.receivable },
+                      ],
+                    },
+                  ],
+                  signatures: ['Prepared By', 'Accountant', 'Buyer Signature'],
+                }
+              : {
+                  companyName: 'VIRMS',
+                  branchName: props.selectedVehicle.branch_name,
+                  title: 'Vehicle Cost & Financial Position Statement',
+                  subtitle: `${props.selectedVehicle.model} · ${props.selectedVehicle.registration}`,
+                  documentCode: `VEH-${props.selectedVehicle.id.slice(0, 8).toUpperCase()}`,
+                  orientation: 'portrait',
+                  metadata: [
+                    { label: 'Registration', value: props.selectedVehicle.registration },
+                    { label: 'Model', value: props.selectedVehicle.model },
+                    { label: 'Status', value: props.selectedVehicle.is_sold ? 'Sold' : 'Active Stock' },
+                    { label: 'Purchase Cost', value: props.purchase ? formatMoney(props.purchase.purchase_cost) : '—' },
+                  ],
+                  kpis: props.financialPosition
+                    ? [
+                        { label: 'Purchase Cost', value: formatMoney(props.financialPosition.purchase_cost) },
+                        { label: 'Net Expenses', value: formatMoney(props.financialPosition.vehicle_expense_cost) },
+                        { label: 'Total Cost', value: formatMoney(props.financialPosition.total_vehicle_cost) },
+                        { label: 'Sale Price', value: props.financialPosition.sale_price ? formatMoney(props.financialPosition.sale_price) : 'Unsold' },
+                      ]
+                    : [],
+                  sections: [
+                    {
+                      title: 'Vehicle Expenses',
+                      columns: [
+                        { key: 'date', label: 'Date', align: 'center', format: 'text' },
+                        { key: 'description', label: 'Description', align: 'left', format: 'text' },
+                        { key: 'amount', label: 'Amount', align: 'right', format: 'currency' },
+                        { key: 'paid', label: 'Paid', align: 'right', format: 'currency' },
+                      ],
+                      rows: props.expenses.map((exp) => ({
+                        date: displayDate(exp.effective_at),
+                        description: exp.description || 'Expense',
+                        amount: exp.amount,
+                        paid: exp.net_paid,
+                      })),
+                    },
+                  ],
+                  signatures: ['Prepared By', 'Accountant', 'Authorized Signatory'],
+                }
+          }
+          csvFilename={`vehicle-${props.selectedVehicle.registration.toLowerCase().replace(/\s+/g, '-')}`}
+          onClose={() => setVehiclePrintMode(null)}
+        />
+      )}
     </>
   );
 }

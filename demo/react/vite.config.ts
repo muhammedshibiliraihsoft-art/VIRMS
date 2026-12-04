@@ -103,9 +103,10 @@ export default defineConfig(({ mode }) => ({
         description: 'Vehicle, Inventory, Garage & Investor Management Suite',
         start_url: '/',
         scope: '/',
-        display: 'standalone',
-        theme_color: '#18181b',
-        background_color: '#faf7f4',
+        display: 'fullscreen',
+        display_override: ['fullscreen', 'standalone'],
+        theme_color: '#f8fafd',
+        background_color: '#f8fafd',
         icons: [
           { src: '/icons/icon-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
           { src: '/icons/icon-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },

@@ -1,6 +1,8 @@
 import React, { FormEvent, useEffect, useMemo, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Building2, Check, ChevronLeft, ChevronRight, FileText, Plus, Settings2, X } from 'lucide-react';
+import { Building2, Check, ChevronLeft, ChevronRight, Download, FileText, Plus, Printer, Settings2, X } from 'lucide-react';
+import { FormalPrintModal } from './FormalPrintModal';
+import { downloadFormalCsv } from '../../utils/formalPrint';
 import { useAuth } from '../../auth/AuthContext';
 import { useCompanyModuleStates } from '../../api/queries';
 import {
@@ -111,6 +113,7 @@ export const CompanyAccountingView: React.FC<{
   const companyWideRoles = currentCompany?.company_wide_roles ?? [];
   const canAccount = roles.includes('accountant');
   const isCompanyAccountant = companyWideRoles.includes('accountant');
+  const isCompanyWideReader = companyWideRoles.includes('accountant') || companyWideRoles.includes('owner');
   const moduleState = (moduleStatesQuery.data?.modules.find((row) => row.code === 'accounting')?.state ?? 'unknown') as AccountingModuleState;
   const writeStateKnown = moduleStatesQuery.isSuccess && moduleState !== 'unknown';
   const [selectedBranch, setSelectedBranch] = useState('all');
@@ -131,6 +134,7 @@ export const CompanyAccountingView: React.FC<{
   const [toolsEventType, setToolsEventType] = useState<AccountingEventType | undefined>();
   const [toolsPage, setToolsPage] = useState(1);
   const [targetPage, setTargetPage] = useState(1);
+  const [printOpen, setPrintOpen] = useState(false);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -150,14 +154,14 @@ export const CompanyAccountingView: React.FC<{
   const activeAccounts = accounts.filter((account) => account.is_active);
   const activeCategories = categories.filter((category) => category.is_active);
   const branchId = selectedBranch === 'all' ? undefined : selectedBranch;
-  const reportBranchId = isCompanyAccountant
+  const reportBranchId = isCompanyWideReader
     ? branchId
     : branchId ?? (branches.length === 1 ? branches[0].id : undefined);
-  const reportReady = isCompanyAccountant || Boolean(reportBranchId);
+  const reportReady = isCompanyWideReader || Boolean(reportBranchId);
 
   const eventQuery = useAccountingEvents({ page: eventPage, eventType, branchId, search: eventSearch || undefined });
   const isAccountingKpiRoute = routeKey === 'Accounting' || Boolean(registerKpiLabels[routeKey]);
-  const reportQuery = useAccountingResult({ period, year, month: period === 'monthly' ? month : undefined, branchId: reportBranchId, enabled: isAccountingKpiRoute });
+  const reportQuery = useAccountingResult({ period, year, month: period === 'monthly' ? month : undefined, branchId: reportBranchId, enabled: isAccountingKpiRoute && reportReady });
   const selectedEventQuery = useAccountingEvent(selectedEventId);
   const eventDetail = selectedEventQuery.data;
   const selectedApplication = dialog?.mode === 'form' && dialog.action === 'REALLOCATION' && eventDetail
@@ -491,6 +495,46 @@ export const CompanyAccountingView: React.FC<{
               <Plus className="h-3.5 w-3.5 text-[var(--theme-primary)]" /> Record Expense
             </button>
           )}
+          <button
+            type="button"
+            disabled={!eventQuery.data?.results.length}
+            onClick={() => {
+              const rows = (eventQuery.data?.results ?? []).map((ev) => ({
+                date: new Date(ev.effective_at).toLocaleDateString('en-IN'),
+                branch: ev.branch_name ?? 'Company-wide',
+                type: ev.event_type,
+                category: ev.category_name ?? '—',
+                reference: ev.source_reference || '—',
+                description: ev.description || '—',
+                amount: ev.effect_sign === -1 ? `-${ev.amount}` : ev.amount,
+              }));
+              downloadFormalCsv(`accounting-${routeKey.toLowerCase().replace(/\s+/g, '-')}`, [
+                {
+                  columns: [
+                    { key: 'date', label: 'Date', align: 'center', format: 'text' },
+                    { key: 'branch', label: 'Branch', align: 'left', format: 'text' },
+                    { key: 'type', label: 'Type', align: 'left', format: 'text' },
+                    { key: 'category', label: 'Category', align: 'left', format: 'text' },
+                    { key: 'reference', label: 'Reference', align: 'left', format: 'text' },
+                    { key: 'description', label: 'Description', align: 'left', format: 'text' },
+                    { key: 'amount', label: 'Amount', align: 'right', format: 'currency' },
+                  ],
+                  rows,
+                },
+              ]);
+            }}
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#e2d8ce] bg-white px-3 py-2 text-xs font-bold text-gray-800 transition hover:bg-gray-50 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-100 cursor-pointer"
+          >
+            <Download className="h-3.5 w-3.5" /> CSV
+          </button>
+          <button
+            type="button"
+            disabled={!eventQuery.data?.results.length}
+            onClick={() => setPrintOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-[#18181b] px-3.5 py-2 text-xs font-bold text-white transition hover:bg-black disabled:opacity-40 cursor-pointer"
+          >
+            <Printer className="h-3.5 w-3.5" /> Print / PDF
+          </button>
           <button type="button" onClick={() => setDialog({ mode: 'tools' })} className="inline-flex items-center gap-1.5 rounded-full border border-[#e2d8ce] bg-white px-3.5 py-2 text-xs font-bold text-gray-800 transition hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-100 dark:hover:bg-zinc-700">
             <Settings2 className="h-3.5 w-3.5" /> Accounting tools
           </button>
@@ -512,8 +556,8 @@ export const CompanyAccountingView: React.FC<{
 
       {registerKpiLabels[routeKey] && (
         <PageKpiRow
-          status={moduleStatesQuery.isLoading || reportQuery.isPending ? 'loading'
-            : writeStateKnown && moduleState === 'enabled' && reportReady && reportQuery.isSuccess ? 'ready' : 'unavailable'}
+          status={reportQuery.isPending && reportReady ? 'loading'
+            : reportReady && reportQuery.isSuccess ? 'ready' : 'unavailable'}
           items={routeKey === 'Company Income' ? [
             { label: 'Recognized Income', value: formatINR(reportQuery.data?.income_amount) },
             { label: 'Income Events', value: reportQuery.data?.income_event_count?.toLocaleString('en-IN') ?? 'Unavailable' },
@@ -772,6 +816,52 @@ export const CompanyAccountingView: React.FC<{
             </div>
           </form>
         </ModalFrame>
+      )}
+      {printOpen && (
+        <FormalPrintModal
+          spec={{
+            companyName: currentCompany?.name ?? 'VIRMS',
+            branchName: selectedBranch === 'all' ? 'All Authorized Branches' : (branches.find((b) => b.id === selectedBranch)?.name ?? 'Branch'),
+            title: `${routeKey} Statement`,
+            subtitle: eventSearch ? `Search: "${eventSearch}"` : 'Filtered Accounting Ledger',
+            orientation: 'landscape',
+            kpis: reportQuery.data
+              ? [
+                  { label: 'Recognized Income', value: formatINR(reportQuery.data.income_amount) },
+                  { label: 'Recognized Expense', value: formatINR(reportQuery.data.expense_amount) },
+                  { label: 'Cash/Bank Inflow', value: formatINR(reportQuery.data.cash_inflow_amount) },
+                  { label: 'Cash/Bank Outflow', value: formatINR(reportQuery.data.cash_outflow_amount) },
+                  { label: 'Net Movement', value: formatINR(reportQuery.data.net_movement_amount) },
+                ]
+              : [],
+            sections: [
+              {
+                title: 'Accounting Events',
+                columns: [
+                  { key: 'date', label: 'Date', align: 'center', format: 'text' },
+                  { key: 'branch', label: 'Branch', align: 'left', format: 'text' },
+                  { key: 'type', label: 'Type', align: 'left', format: 'text' },
+                  { key: 'category', label: 'Category', align: 'left', format: 'text' },
+                  { key: 'reference', label: 'Reference', align: 'left', format: 'text' },
+                  { key: 'description', label: 'Description', align: 'left', format: 'text' },
+                  { key: 'amount', label: 'Amount', align: 'right', format: 'currency' },
+                ],
+                rows: (eventQuery.data?.results ?? []).map((ev) => ({
+                  date: new Date(ev.effective_at).toLocaleDateString('en-IN'),
+                  branch: ev.branch_name ?? 'Company-wide',
+                  type: ev.event_type,
+                  category: ev.category_name ?? '—',
+                  reference: ev.source_reference || '—',
+                  description: ev.description || '—',
+                  amount: ev.effect_sign === -1 ? `-${ev.amount}` : ev.amount,
+                })),
+              },
+            ],
+            signatures: ['Prepared By', 'Accountant', 'Authorized Signatory'],
+          }}
+          csvFilename={`accounting-${routeKey.toLowerCase().replace(/\s+/g, '-')}`}
+          onClose={() => setPrintOpen(false)}
+        />
       )}
     </div>
   );

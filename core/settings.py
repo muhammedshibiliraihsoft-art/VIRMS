@@ -79,6 +79,7 @@ VIRMS_LOGIN_IDENTIFIER_WINDOW_SECONDS = positive_int_setting(
 )
 
 INSTALLED_APPS = [
+    "unfold",
     "django.contrib.admin",
     "django.contrib.auth",
     "django.contrib.contenttypes",
@@ -242,3 +243,24 @@ VIRMS_SESSION_IDLE_SECONDS = int(os.getenv("VIRMS_SESSION_IDLE_SECONDS", "3600")
 if min(VIRMS_SESSION_ABSOLUTE_SECONDS, VIRMS_SESSION_IDLE_SECONDS) <= 0:
     raise ImproperlyConfigured("Session lifetimes must be positive")
 SESSION_COOKIE_AGE = VIRMS_SESSION_ABSOLUTE_SECONDS
+
+UNFOLD = {
+    "SITE_TITLE": "VIRMS Admin",
+    "SITE_HEADER": "VIRMS Platform Admin",
+    "SITE_SUBHEADER": "Mullas Garage Operations Suite",
+    "COLORS": {
+        "primary": {
+            "50": "239 246 255",
+            "100": "219 234 254",
+            "200": "191 219 254",
+            "300": "147 197 253",
+            "400": "96 165 250",
+            "500": "30 78 140",
+            "600": "23 62 115",
+            "700": "16 45 84",
+            "800": "15 36 68",
+            "900": "12 28 54",
+            "950": "8 18 36",
+        },
+    },
+}

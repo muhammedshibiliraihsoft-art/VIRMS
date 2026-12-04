@@ -1,13 +1,15 @@
-import React, { useMemo, useState } from 'react';
+﻿import React, { useEffect, useMemo, useState } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
   CarFront,
+  ChevronDown,
   Clock3,
   LayoutDashboard,
   PieChart,
+  Printer,
   RefreshCw,
   ShieldCheck,
   TrendingUp,
@@ -20,6 +22,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { VehicleImageSlot } from './VehicleImageSlot';
 import { WebPushToggle } from './WebPushToggle';
+import { FormalPrintModal } from './FormalPrintModal';
 
 type Props = {
   routeKey: string;
@@ -82,7 +85,17 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [cancellationReason, setCancellationReason] = useState('');
   const [selectedVehicle, setSelectedVehicle] = useState<InvestorPortalSnapshot['vehicles'][number] | null>(null);
+  const [selectedFundVehicle, setSelectedFundVehicle] = useState<InvestorPortalSnapshot['vehicles'][number] | null>(null);
   const [recentModalOpen, setRecentModalOpen] = useState(false);
+  const [printOpen, setPrintOpen] = useState(false);
+  const [fundHistoryExpanded, setFundHistoryExpanded] = useState(false);
+  const [navDirection, setNavDirection] = useState<'right' | 'left'>('right');
+  const pageAnimClass = navDirection === 'left' ? 'virms-page-enter-left' : 'virms-page-enter-right';
+
+  useEffect(() => {
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    setFundHistoryExpanded(false);
+  }, [routeKey]);
 
   const queryKey = currentCompany && user
     ? queryKeys.phase5.investorPortal(user.id, currentCompany.id)
@@ -186,7 +199,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
         interimPaidText: '0.00',
         lossSharePaise: 0n,
         utilizationPct: 0,
-        monthlyBars: [] as Array<{ key: string; label: string; totalPaise: bigint }>,
+        monthlyBars: [] as Array<{ key: string; label: string; totalPaise: bigint; soldCount: number }>,
       };
     }
     const grossProfitPaise = profile.profit_periods.reduce((acc, p) => acc + moneyPaise(p.gross_investor_profit), 0n);
@@ -200,12 +213,12 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
 
     // Group last 6 months from interimHistory + vehicle_results
     const now = new Date();
-    const months: Array<{ key: string; label: string; totalPaise: bigint }> = [];
+    const months: Array<{ key: string; label: string; totalPaise: bigint; soldCount: number }> = [];
     for (let i = 5; i >= 0; i -= 1) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       const label = d.toLocaleDateString('en-US', { month: 'short' }).toUpperCase();
-      months.push({ key, label, totalPaise: 0n });
+      months.push({ key, label, totalPaise: 0n, soldCount: 0 });
     }
     for (const p of interimHistory) {
       if (p.is_reversed) continue;
@@ -216,7 +229,10 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
     for (const r of profile.vehicle_results) {
       const monthKey = (r.effective_sale_date || r.confirmed_at || '').slice(0, 7);
       const target = months.find((m) => m.key === monthKey);
-      if (target) target.totalPaise += moneyPaise(r.deal_profit_paid);
+      if (target) {
+        target.totalPaise += moneyPaise(r.deal_profit_paid);
+        target.soldCount += 1;
+      }
     }
 
     return {
@@ -257,6 +273,11 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
   const profile = profileQuery.data;
   const fund = profile.fund_position;
   const goTo = (targetRoute: string) => {
+    const fromIdx = NAV_ITEMS.findIndex((i) => i.key === routeKey);
+    const toIdx = NAV_ITEMS.findIndex((i) => i.key === targetRoute);
+    if (fromIdx !== -1 && toIdx !== -1 && toIdx !== fromIdx) {
+      setNavDirection(toIdx < fromIdx ? 'left' : 'right');
+    }
     if (onNavigateRoute) onNavigateRoute(targetRoute);
   };
 
@@ -271,42 +292,40 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
   const returnedPct = percentOfTotal(returnedNonNegPaise, totalCapitalPaise);
 
   return (
-    <main className="relative mx-auto flex w-full max-w-6xl flex-col gap-3 sm:gap-4 pb-24 lg:pb-8" aria-label="Investor portal">
-      {/* Subtle Ambient Backdrop Glow so Frosted Glass Edges Pop on Light & Dark Surfaces */}
-      <div className="pointer-events-none absolute inset-x-0 -top-6 h-72 -z-10 overflow-hidden opacity-85 dark:opacity-55" aria-hidden="true">
-        <div className="absolute -left-10 top-0 h-56 w-56 rounded-full bg-blue-400/18 blur-3xl dark:bg-blue-500/20" />
-        <div className="absolute left-1/3 -top-6 h-60 w-60 rounded-full bg-orange-400/16 blur-3xl dark:bg-orange-500/15" />
-        <div className="absolute right-0 top-6 h-52 w-52 rounded-full bg-emerald-400/16 blur-3xl dark:bg-emerald-500/15" />
+    <main className="relative mx-auto flex w-full max-w-[1440px] flex-col gap-2 sm:gap-2.5 overflow-x-hidden pb-20 lg:pb-3" aria-label="Investor portal">
+      {/* Full-Viewport Ambient Backdrop Glow — seamless across laptop, tablet & mobile (no cutoff) */}
+      <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden opacity-80 dark:opacity-55" aria-hidden="true">
+        <div className="absolute -left-24 -top-24 h-[420px] w-[420px] rounded-full bg-blue-400/14 blur-3xl dark:bg-blue-500/16" />
+        <div className="absolute left-1/3 top-1/4 h-[460px] w-[460px] rounded-full bg-orange-300/12 blur-3xl dark:bg-indigo-500/14" />
+        <div className="absolute -bottom-24 -right-20 h-[420px] w-[420px] rounded-full bg-emerald-400/12 blur-3xl dark:bg-emerald-500/14" />
       </div>
 
-      {/* Formal Header + Desktop/Tablet Frosted Segmented Navigation */}
-      <header className="virms-glass-card rounded-[22px] px-3.5 py-2.5 sm:px-5 sm:py-3 flex flex-col gap-2.5">
+      {/* Formal Header (no card wrapper, compact) + Desktop/Tablet Frosted Segmented Navigation */}
+      <header className="px-1 pt-0.5 pb-1 flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <p className="text-[10px] font-bold uppercase tracking-widest text-blue-600 dark:text-blue-400 truncate">
               {pageTitle}
             </p>
-            <h1 className="truncate text-base font-extrabold tracking-tight text-gray-950 dark:text-white sm:text-xl">
+            <h1 className="truncate text-base font-extrabold tracking-tight text-gray-950 dark:text-white sm:text-xl leading-tight">
               Hi, {profile.name}
             </h1>
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setPrintOpen(true)}
+              className="inline-flex h-8 sm:h-9 items-center gap-1.5 rounded-full bg-[#18181b] px-3 text-[11px] font-bold text-white cursor-pointer transition"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Print / PDF</span>
+            </button>
             <WebPushToggle
               roleScope="investor"
               companyId={currentCompany?.id}
               authenticated={status === 'authenticated'}
             />
-            <button
-              type="button"
-              onClick={() => void refresh()}
-              disabled={profileQuery.isFetching}
-              aria-label={t('common.refresh')}
-              className="virms-glass-pill inline-flex h-8 sm:h-9 items-center gap-1.5 rounded-full px-3 text-[11px] font-bold text-gray-800 hover:bg-white disabled:opacity-50 dark:text-gray-100 cursor-pointer transition"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${profileQuery.isFetching ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">{t('common.refresh')}</span>
-            </button>
           </div>
         </div>
 
@@ -340,11 +359,111 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
 
       {/* OVERVIEW BENTO DASHBOARD (NO EXIT & SETTLEMENT HERE) */}
       {showOverview && (
-        <div className="space-y-3 sm:space-y-3.5">
-          {/* Row 1: Hero (6 cols) + Profit Card (3 cols) + Committed/Loss Card (3 cols) */}
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+        <div key="overview" className={`${pageAnimClass} flex flex-col gap-2 sm:gap-2.5`}>
+          {/* Row 1: 3-Ring Gauge (4 cols) + Hero Ledger (4 cols) + 2x2 KPIs (4 cols on lg, 4x1 on sm/md) */}
+          <div className="grid grid-cols-1 gap-2 sm:gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
+            {/* Compact Lightweight Glass Concentric 3-Ring Gauge Card */}
+            {(() => {
+              const totalCreditPaise = moneyPaise(fund.credit_total);
+              const ringPct = (raw: string | null) => {
+                const p = moneyPaise(raw);
+                if (p <= 0n) return 0;
+                return Math.min(100, Math.max(4, percentOfTotal(p, totalCreditPaise)));
+              };
+              const committedPct = ringPct(fund.committed_vehicle_total);
+              const availablePct = ringPct(fund.ledger_available_amount);
+              const returnedPct = ringPct(fund.principal_return_total);
+              const rings = [
+                { r: 58, pct: committedPct, color: '#15803d', label: 'Committed', value: money(fund.committed_vehicle_total) },
+                { r: 45, pct: availablePct, color: '#ea580c', label: 'Available', value: money(fund.ledger_available_amount) },
+                { r: 32, pct: returnedPct, color: '#f59e0b', label: 'Returned', value: money(fund.principal_return_total) },
+              ];
+              return (
+                <section className="virms-glass-card rounded-2xl p-3 sm:p-3.5 lg:col-span-4 flex flex-col justify-between ring-1 ring-black/5 dark:ring-white/10">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <h2 className="text-xs sm:text-sm font-extrabold tracking-tight text-gray-900 dark:text-white truncate">{t('inv.capitalUtilization')}</h2>
+                      <p className="text-[10px] font-medium text-gray-500 dark:text-gray-400 truncate">
+                        Against {money(fund.credit_total)} total fund
+                      </p>
+                    </div>
+                    <span className="virms-glass-pill shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold text-gray-700 dark:text-gray-200">
+                      {aggregates.utilizationPct}%
+                    </span>
+                  </div>
+
+                  {/* Compact Concentric 3-Ring Radial Gauge + Right Legend */}
+                  <div className="my-2 flex items-center justify-between gap-3">
+                    <div className="relative flex h-28 w-28 shrink-0 items-center justify-center">
+                      <svg viewBox="0 0 144 144" className="h-full w-full -rotate-90" aria-hidden="true">
+                        {rings.map((ring) => {
+                          const circ = 2 * Math.PI * ring.r;
+                          const offset = circ - (circ * ring.pct) / 100;
+                          return (
+                            <g key={ring.label}>
+                              <circle
+                                cx="72"
+                                cy="72"
+                                r={ring.r}
+                                fill="none"
+                                stroke="currentColor"
+                                strokeWidth="8"
+                                className="text-gray-200/80 dark:text-white/10"
+                              />
+                              <circle
+                                cx="72"
+                                cy="72"
+                                r={ring.r}
+                                fill="none"
+                                stroke={ring.color}
+                                strokeWidth="8"
+                                strokeLinecap="round"
+                                strokeDasharray={circ}
+                                strokeDashoffset={offset}
+                                className="transition-all duration-700 ease-out"
+                              />
+                            </g>
+                          );
+                        })}
+                      </svg>
+                      <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+                        <span className="text-sm font-extrabold tabular-nums text-gray-900 dark:text-white">
+                          {aggregates.utilizationPct}%
+                        </span>
+                        <span className="text-[8px] font-semibold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                          utilized
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-1 flex-col gap-1.5 min-w-0">
+                      {rings.map((ring) => (
+                        <div key={ring.label} className="flex items-center justify-between gap-1.5 text-[11px]">
+                          <span className="flex items-center gap-1.5 truncate text-gray-600 dark:text-gray-300">
+                            <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: ring.color }} />
+                            <span className="truncate">{ring.label}</span>
+                          </span>
+                          <strong className="shrink-0 tabular-nums font-bold text-gray-900 dark:text-white">{ring.value}</strong>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl border border-gray-200/70 bg-white/50 dark:border-white/10 dark:bg-white/[0.04] px-2.5 py-1.5 text-[11px] backdrop-blur-md flex items-center justify-between gap-2">
+                    <span className="text-gray-600 dark:text-zinc-300 truncate">{t('inv.monthlyInterim')}</span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {profile.interim.due_total && moneyPaise(profile.interim.due_total) > 0n && (
+                        <span className="text-[10px] font-bold text-emerald-700 dark:text-lime-400">Due {money(profile.interim.due_total)}</span>
+                      )}
+                      <strong className="tabular-nums text-gray-900 dark:text-white">{money(profile.interim.monthly_amount)}</strong>
+                    </div>
+                  </div>
+                </section>
+              );
+            })()}
+
             {/* C1: Hero Ledger Card */}
-            <section className="virms-glass-card relative overflow-hidden rounded-[24px] p-4 sm:p-5 lg:col-span-6 flex flex-col justify-between">
+            <section className="virms-glass-card relative overflow-hidden rounded-2xl p-3 sm:p-3.5 lg:col-span-4 flex flex-col justify-between">
               <div className="pointer-events-none absolute -right-8 -top-8 h-32 w-32 rounded-full bg-blue-500/10 blur-2xl" aria-hidden="true" />
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
@@ -398,260 +517,261 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
               </div>
             </section>
 
-            {/* Phone/Tablet 2-col pair / Desktop 3+3 cols */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:col-span-6">
-              {/* C2: Green Profit Card */}
-              <section className="virms-glass-card rounded-[24px] p-4 sm:p-5 flex flex-col justify-between">
-                <div className="flex items-center justify-between gap-2 min-w-0">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-emerald-500 text-white shadow-xs">
-                      <TrendingUp className="h-3.5 w-3.5" />
-                    </span>
-                    <span className="truncate text-xs font-bold text-gray-800 dark:text-gray-100">{t('inv.grossProfit')}</span>
-                  </div>
-                  <span className="shrink-0 rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10px] font-bold text-emerald-700 ring-1 ring-emerald-500/20 dark:bg-emerald-500/20 dark:text-emerald-300">
-                    {profile.profit_periods.length} Periods
-                  </span>
-                </div>
-                <div className="my-2.5 sm:my-3">
-                  <p className="text-2xl sm:text-[26px] font-extrabold tracking-tight tabular-nums text-gray-950 dark:text-white">
-                    {money(aggregates.grossProfitText)}
-                  </p>
-                </div>
-                <div className="grid grid-cols-2 gap-2 border-t border-black/6 pt-2.5 text-[11px] dark:border-white/10">
-                  <div className="min-w-0">
-                    <div className="truncate text-[10px] text-gray-500 dark:text-gray-400">{t('inv.dealProfitPaid')}</div>
-                    <div className="mt-0.5 font-extrabold tabular-nums text-gray-950 dark:text-white">{money(aggregates.dealProfitPaidText)}</div>
-                  </div>
-                  <div className="min-w-0">
-                    <div className="truncate text-[10px] text-gray-500 dark:text-gray-400">{t('inv.interimPaid')}</div>
-                    <div className="mt-0.5 font-extrabold tabular-nums text-gray-950 dark:text-white">{money(aggregates.interimPaidText)}</div>
-                  </div>
-                </div>
-              </section>
-
-              {/* C3: Committed & Loss Card */}
-              <section className="virms-glass-card rounded-[24px] p-4 sm:p-5 flex flex-col justify-between">
-                <div className="flex items-center justify-between gap-2 min-w-0">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-rose-500 text-white shadow-xs">
-                      <PieChart className="h-3.5 w-3.5" />
-                    </span>
-                    <span className="truncate text-xs font-bold text-gray-800 dark:text-gray-100">{t('inv.committedVehicles')}</span>
-                  </div>
-                  <span className="shrink-0 rounded-full bg-rose-500/10 px-2 py-0.5 text-[10px] font-bold text-rose-700 ring-1 ring-rose-500/20 dark:bg-rose-500/20 dark:text-rose-300">
-                    {profile.vehicles.length} Vehicles
-                  </span>
-                </div>
-                <div className="my-2.5 sm:my-3">
-                  <p className="text-2xl sm:text-[26px] font-extrabold tracking-tight tabular-nums text-gray-950 dark:text-white">
-                    {money(fund.committed_vehicle_total)}
-                  </p>
-                </div>
-                <div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-black/6 dark:bg-white/10 flex p-0.5">
-                    <div className="h-full rounded-l-full bg-blue-600 transition-all" style={{ width: `${committedPct}%` }} />
-                    <div className="h-full rounded-r-full bg-lime-400 transition-all" style={{ width: `${returnedPct}%` }} />
-                  </div>
-                  <div className="mt-2 flex flex-wrap gap-3 text-[10px] font-semibold text-gray-600 dark:text-gray-300">
-                    <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-blue-600" />Active</span>
-                    <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-full bg-lime-500" />Returned</span>
-                  </div>
-                </div>
-              </section>
+            {/* Uniform Color-Coded 2x2 KPI Grid (4 cols on lg, full-width 4x1 on sm/md, 2x2 on mobile) */}
+            <div className="grid min-w-0 grid-cols-2 gap-2 sm:col-span-2 sm:grid-cols-4 lg:col-span-4 lg:grid-cols-2">
+              <Metric
+                label={t('inv.grossProfit')}
+                value={money(aggregates.grossProfitText)}
+                tone="emerald"
+                icon={<TrendingUp className="h-3.5 w-3.5" />}
+                subtext={`${profile.profit_periods.length} Periods`}
+              />
+              <Metric
+                label={t('inv.committedVehicles')}
+                value={money(fund.committed_vehicle_total)}
+                tone="rose"
+                icon={<CarFront className="h-3.5 w-3.5" />}
+                subtext={`${committedPct}% Active`}
+              />
+              <Metric
+                label={t('inv.activeVehicles')}
+                value={String(profile.vehicles.length)}
+                tone="blue"
+                icon={<CarFront className="h-3.5 w-3.5" />}
+                subtext={`${soldCount} Sold · ${inStockCount} Stock`}
+                onClick={() => goTo('Stock / Investor')}
+              />
+              <Metric
+                label={t('inv.principalReturned')}
+                value={money(fund.principal_return_total)}
+                tone="amber"
+                icon={<Wallet className="h-3.5 w-3.5" />}
+                subtext={`${returnedPct}% Returned`}
+                onClick={() => goTo('Investor Fund')}
+              />
             </div>
           </div>
 
-          {/* Mobile Compact Quick Row (Vehicles + Returned + Interim) */}
-          <div className="grid grid-cols-3 gap-2 lg:hidden">
-            <button
-              type="button"
-              onClick={() => goTo('Stock / Investor')}
-              className="virms-glass-card rounded-2xl p-3 text-left cursor-pointer transition active:scale-[0.98]"
-            >
-              <div className="text-[10px] font-bold text-gray-500 dark:text-gray-400 truncate">{t('inv.activeVehicles')}</div>
-              <div className="mt-1 text-base font-extrabold tabular-nums text-gray-950 dark:text-white">{profile.vehicles.length}</div>
-            </button>
-            <button
-              type="button"
-              onClick={() => goTo('Investor Fund')}
-              className="virms-glass-card rounded-2xl p-3 text-left cursor-pointer transition active:scale-[0.98]"
-            >
-              <div className="text-[10px] font-bold text-gray-500 dark:text-gray-400 truncate">{t('inv.principalReturned')}</div>
-              <div className="mt-1 text-xs sm:text-sm font-extrabold tabular-nums text-gray-950 dark:text-white truncate">{money(fund.principal_return_total)}</div>
-            </button>
-            <button
-              type="button"
-              onClick={() => goTo('Investor Profit & Interim')}
-              className="virms-glass-card rounded-2xl p-3 text-left cursor-pointer transition active:scale-[0.98]"
-            >
-              <div className="text-[10px] font-bold text-gray-500 dark:text-gray-400 truncate">{t('inv.monthlyInterim')}</div>
-              <div className="mt-1 text-xs sm:text-sm font-extrabold tabular-nums text-gray-950 dark:text-white truncate">{money(profile.interim.monthly_amount)}</div>
-            </button>
-          </div>
-
-          {/* Row 2: Dark Frosted Gauge (4 cols) + 6-Month Chart (5 cols) + Right Column (3 cols) */}
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-12">
-            {/* C4: Dark Frosted Gauge Card */}
-            <section className="virms-glass-dark rounded-[24px] p-4 sm:p-5 text-white lg:col-span-4 flex flex-col justify-between">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-bold tracking-tight text-zinc-200">{t('inv.capitalUtilization')}</span>
-                <span className="rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[10px] font-bold text-zinc-100 backdrop-blur-md">
-                  {aggregates.utilizationPct}%
-                </span>
-              </div>
-
-              {/* Semi-circular SVG Gauge */}
-              <div className="my-3.5 flex flex-col items-center">
-                <svg viewBox="0 0 180 100" className="w-44 h-24 overflow-visible" aria-hidden="true">
-                  <path
-                    d="M 15 90 A 75 75 0 0 1 165 90"
-                    fill="none"
-                    stroke="rgba(255,255,255,0.12)"
-                    strokeWidth="12"
-                    strokeLinecap="round"
-                  />
-                  <path
-                    d="M 15 90 A 75 75 0 0 1 165 90"
-                    fill="none"
-                    stroke="#3B82F6"
-                    strokeWidth="12"
-                    strokeLinecap="round"
-                    strokeDasharray="235.6"
-                    strokeDashoffset={235.6 - (235.6 * aggregates.utilizationPct) / 100}
-                  />
-                </svg>
-                <div className="-mt-10 text-center">
-                  <div className="text-lg font-extrabold tabular-nums">{money(fund.committed_vehicle_total)}</div>
-                  <div className="text-[10px] text-zinc-400">/ {money(fund.credit_total)}</div>
+          {/* Row 2: 6-Month Chart (7 cols) + Right Column: Profit Calendar & Recent Activity (5 cols) */}
+          <div className="grid grid-cols-1 gap-2 sm:gap-2.5 sm:grid-cols-2 lg:grid-cols-12 items-start">
+            {/* C5: 6-Month Vehicles Sold Bar Chart — fluid parrot-green bars */}
+            <section className="virms-glass-card rounded-2xl p-3.5 sm:p-4 lg:col-span-7 flex flex-col justify-between">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <div>
+                  <h2 className="text-xs font-extrabold tracking-tight text-gray-900 dark:text-white">6-Month Vehicles Sold</h2>
+                  <p className="text-[10px] font-medium text-gray-500 dark:text-gray-400">
+                    6M Sold: <strong className="tabular-nums text-gray-900 dark:text-white">{aggregates.monthlyBars.reduce((acc, b) => acc + b.soldCount, 0)} Vehicles</strong>
+                  </p>
                 </div>
-              </div>
-
-              <div className="rounded-2xl border border-white/10 bg-white/[0.06] p-3 text-xs backdrop-blur-md">
-                <div className="flex items-center justify-between">
-                  <span className="text-zinc-300">{t('inv.monthlyInterim')}</span>
-                  <strong className="tabular-nums text-white">{money(profile.interim.monthly_amount)}</strong>
-                </div>
-                <div className="mt-1.5 flex items-center justify-between text-[10px] text-zinc-400">
-                  <span>{profile.interim.payout_status.replaceAll('_', ' ')}</span>
-                  {profile.interim.due_total && moneyPaise(profile.interim.due_total) > 0n && (
-                    <span className="font-bold text-lime-400">Due {money(profile.interim.due_total)}</span>
-                  )}
-                </div>
-              </div>
-            </section>
-
-            {/* C5: 6-Month Payout Bar Chart */}
-            <section className="virms-glass-card rounded-[24px] p-4 sm:p-5 lg:col-span-5 flex flex-col justify-between">
-              <div className="flex items-center justify-between gap-2 mb-3">
-                <h2 className="text-xs font-extrabold tracking-tight text-gray-900 dark:text-white">{t('inv.payoutOverview')}</h2>
                 <span className="virms-glass-pill rounded-full px-2.5 py-0.5 text-[10px] font-bold text-gray-600 dark:text-gray-300">
                   6M
                 </span>
               </div>
-              <div className="flex h-40 items-end justify-between gap-2 pt-4">
-                {aggregates.monthlyBars.map((bar) => {
-                  const pct = Math.max(10, percentOfTotal(bar.totalPaise, maxBarPaise));
-                  const hasValue = bar.totalPaise > 0n;
-                  return (
-                    <div key={bar.key} className="flex flex-1 flex-col items-center gap-1.5 h-full justify-end">
-                      <div className="w-full max-w-[38px] flex-1 flex items-end">
-                        <div
-                          title={`${bar.label}: ${money(paiseToMoneyString(bar.totalPaise))}`}
-                          className={`w-full rounded-t-xl transition-all ${
-                            hasValue
-                              ? 'bg-gradient-to-t from-blue-600 to-blue-400 shadow-sm ring-1 ring-blue-400/30'
-                              : 'bg-black/6 dark:bg-white/10'
-                          }`}
-                          style={{ height: `${hasValue ? pct : 18}%` }}
-                        />
+              <div className="flex h-32 lg:h-40 items-end justify-between gap-2.5 pt-2">
+                {(() => {
+                  const maxSold = Math.max(1, ...aggregates.monthlyBars.map((b) => b.soldCount));
+                  return aggregates.monthlyBars.map((bar) => {
+                    const hasValue = bar.soldCount > 0;
+                    const pct = hasValue ? Math.max(22, Math.round((bar.soldCount / maxSold) * 100)) : 18;
+                    return (
+                      <div key={bar.key} className="flex flex-1 flex-col items-center gap-1.5 h-full justify-end">
+                        <span className="text-[9px] font-bold tabular-nums text-gray-500 dark:text-gray-400">
+                          {bar.soldCount}
+                        </span>
+                        <div className="w-full max-w-[40px] flex-1 flex items-end rounded-xl bg-black/[0.03] p-0.5 dark:bg-white/[0.04]">
+                          <div
+                            title={`${bar.label}: ${bar.soldCount} vehicle(s) sold`}
+                            className={`w-full rounded-lg transition-all ${
+                              hasValue
+                                ? 'bg-gradient-to-t from-emerald-500 via-lime-400 to-lime-300 shadow-sm ring-1 ring-lime-400/40'
+                                : 'bg-gradient-to-t from-lime-500/45 to-emerald-400/35 ring-1 ring-lime-500/25 dark:from-lime-500/35 dark:to-emerald-400/25'
+                            }`}
+                            style={{ height: `${pct}%` }}
+                          />
+                        </div>
+                        <span className="text-[10px] font-bold text-gray-500 dark:text-gray-400">{bar.label}</span>
                       </div>
-                      <span className="text-[10px] font-bold text-gray-500 dark:text-gray-400">{bar.label}</span>
-                    </div>
-                  );
-                })}
+                    );
+                  });
+                })()}
               </div>
             </section>
 
-            {/* C6 Banner (Profit Calendar & Interim — NO Exit!) + C7 & C8 Mini Cards */}
-            <div className="flex flex-col gap-3 md:col-span-2 lg:col-span-3">
-              <section className="virms-glass-card rounded-[24px] p-4 flex flex-col justify-between">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="rounded-full bg-blue-600 px-2.5 py-0.5 text-[10px] font-bold text-white shadow-xs">
-                    {profile.profit_calendar.duration_months ? `${profile.profit_calendar.duration_months}M Calendar` : 'Calendar'}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => goTo('Investor Profit & Interim')}
-                    aria-label={t('inv.profitTitle')}
-                    className="flex h-7 w-7 items-center justify-center rounded-full bg-[#18181b] text-white hover:scale-105 transition dark:bg-white dark:text-black cursor-pointer"
-                  >
-                    <ArrowUpRight className="h-3.5 w-3.5" />
-                  </button>
+            {/* C6 Banner (Profit Calendar & Interim) + Recent Activity Preview — both fully clickable */}
+            <div className="flex flex-col gap-2 lg:col-span-5">
+              <button
+                type="button"
+                onClick={() => goTo('Investor Profit & Interim')}
+                aria-label={t('inv.profitTitle')}
+                className="virms-glass-card w-full rounded-2xl p-3.5 flex items-center justify-between gap-3 text-left transition duration-200 hover:-translate-y-0.5 hover:shadow-md active:scale-[0.99] cursor-pointer"
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="rounded-full bg-blue-600 px-2.5 py-0.5 text-[10px] font-bold text-white shadow-xs">
+                      {profile.profit_calendar.duration_months ? `${profile.profit_calendar.duration_months}M Calendar` : 'Calendar'}
+                    </span>
+                    <span className="truncate text-[10px] font-semibold text-gray-500 dark:text-gray-400">
+                      {profile.unassigned_result_count > 0
+                        ? `${profile.unassigned_result_count} awaiting review`
+                        : profile.profit_period_status.replaceAll('_', ' ').toLowerCase()}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-sm font-extrabold tracking-tight text-gray-950 dark:text-white">{t('inv.profitCalendar')}</p>
                 </div>
-                <p className="mt-3 text-sm font-extrabold tracking-tight text-gray-950 dark:text-white">{t('inv.profitCalendar')}</p>
-                <p className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
-                  {profile.unassigned_result_count > 0
-                    ? `${profile.unassigned_result_count} result(s) awaiting review`
-                    : profile.profit_period_status.replaceAll('_', ' ').toLowerCase()}
-                </p>
-              </section>
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#18181b] text-white dark:bg-white dark:text-black">
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                </span>
+              </button>
 
-              <div className="grid grid-cols-2 gap-3 flex-1">
-                <button
-                  type="button"
-                  onClick={() => goTo('Stock / Investor')}
-                  className="virms-glass-card rounded-[22px] p-3.5 text-left flex flex-col justify-between hover:border-blue-400/50 transition cursor-pointer"
-                >
-                  <span className="text-[10px] font-bold text-gray-500 dark:text-gray-400">{t('inv.activeVehicles')}</span>
-                  <div className="mt-2 flex items-baseline justify-between">
-                    <span className="text-2xl font-extrabold text-gray-950 dark:text-white tabular-nums">{profile.vehicles.length}</span>
-                    <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400">{soldCount} / {inStockCount}</span>
+              <button
+                type="button"
+                onClick={() => setRecentModalOpen(true)}
+                aria-label={t('inv.recentActivity')}
+                className="virms-glass-card w-full rounded-2xl p-3.5 space-y-2 text-left transition duration-200 hover:-translate-y-0.5 hover:shadow-md active:scale-[0.99] cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-xl bg-blue-500/12 text-blue-600 ring-1 ring-blue-500/20 dark:bg-blue-500/20 dark:text-blue-400">
+                      <Clock3 className="h-3.5 w-3.5" />
+                    </span>
+                    <div className="min-w-0">
+                      <h2 className="truncate text-xs font-extrabold tracking-tight text-gray-950 dark:text-white">{t('inv.recentActivity')}</h2>
+                      <p className="truncate text-[10px] text-gray-500 dark:text-gray-400">
+                        {fundHistoryQuery.data?.pages[0]?.count ?? 0} Fund · {interimHistoryQuery.data?.pages[0]?.count ?? 0} Interim
+                      </p>
+                    </div>
                   </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => goTo('Investor Fund')}
-                  className="virms-glass-card rounded-[22px] p-3.5 text-left flex flex-col justify-between hover:border-blue-400/50 transition cursor-pointer"
-                >
-                  <span className="text-[10px] font-bold text-gray-500 dark:text-gray-400">{t('inv.principalReturned')}</span>
-                  <div className="mt-2 flex items-baseline justify-between gap-1">
-                    <span className="truncate text-sm font-extrabold text-gray-950 dark:text-white tabular-nums">{money(fund.principal_return_total)}</span>
-                    <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#18181b] px-3 py-1 text-[10px] font-bold text-white shadow-sm dark:bg-white dark:text-black">
+                    <span>{t('dash.viewRecent40')}</span>
+                    <ArrowUpRight className="h-3 w-3" />
+                  </span>
+                </div>
+                {fundHistory.slice(0, 4).length > 0 && (
+                  <div className="space-y-1.5 pt-1.5 border-t border-black/5 dark:border-white/10">
+                    {fundHistory.slice(0, 4).map((entry) => (
+                      <div key={`${entry.activity_type}:${entry.id}`} className="flex items-center justify-between gap-2 text-[11px]">
+                        <div className="min-w-0">
+                          <span className="block truncate font-medium text-gray-700 dark:text-gray-200">
+                            {activityLabel(entry.activity_type)}{entry.vehicle_registration ? ` · ${entry.vehicle_registration}` : ''}
+                          </span>
+                          <span className="block truncate text-[9px] text-gray-400 dark:text-gray-500">{formatDate(entry.effective_at)}</span>
+                        </div>
+                        <strong className="shrink-0 tabular-nums font-bold text-gray-950 dark:text-white">{money(entry.amount)}</strong>
+                      </div>
+                    ))}
                   </div>
-                </button>
-              </div>
+                )}
+              </button>
             </div>
           </div>
 
-          {/* Row 3: Compact Recent Activity Trigger */}
-          <section className="virms-glass-card rounded-[22px] p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <span className="flex h-9 w-9 items-center justify-center rounded-2xl bg-blue-500/12 text-blue-600 ring-1 ring-blue-500/20 dark:bg-blue-500/20 dark:text-blue-400">
-                <Clock3 className="h-4 w-4" />
-              </span>
-              <div>
-                <h2 className="text-sm font-extrabold tracking-tight text-gray-950 dark:text-white">{t('inv.recentActivity')}</h2>
-                <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                  {fundHistoryQuery.data?.pages[0]?.count ?? 0} Fund entries · {interimHistoryQuery.data?.pages[0]?.count ?? 0} Interim entries
-                </p>
-              </div>
+          {/* Portrait-Only Tablet / Foldable / iPad Executive Bento Row (hidden on desktop & normal mobile) */}
+          <div className="virms-portrait-tablet-only space-y-2.5 pt-0.5">
+            {profile.vehicles.length > 0 && (
+              <section className="virms-glass-card rounded-2xl p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="flex h-7 w-7 items-center justify-center rounded-xl bg-blue-500/12 text-blue-600 dark:bg-blue-500/20 dark:text-blue-400">
+                      <CarFront className="h-3.5 w-3.5" />
+                    </span>
+                    <h2 className="text-xs font-extrabold tracking-tight text-gray-950 dark:text-white">
+                      {t('inv.activeVehicles')} ({profile.vehicles.length})
+                    </h2>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => goTo('Stock / Investor')}
+                    className="virms-glass-pill inline-flex items-center gap-1 rounded-full px-3 py-1 text-[10px] font-bold text-gray-800 dark:text-gray-100 cursor-pointer"
+                  >
+                    <span>View all</span>
+                    <ArrowUpRight className="h-3 w-3" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                  {profile.vehicles.slice(0, 4).map((vehicle) => (
+                    <button
+                      key={vehicle.vehicle_id}
+                      type="button"
+                      onClick={() => setSelectedVehicle(vehicle)}
+                      className="virms-glass-subcard group overflow-hidden rounded-xl p-1 text-left transition hover:-translate-y-0.5 cursor-pointer"
+                    >
+                      <div className="relative overflow-hidden rounded-lg">
+                        <VehicleImageSlot
+                          imageUrl={vehicle.image_url}
+                          alt={`${vehicle.registration} · ${vehicle.model}`}
+                          size="card"
+                          className="!rounded-lg"
+                        />
+                      </div>
+                      <div className="px-1.5 py-1.5">
+                        <p className="truncate text-[11px] font-extrabold text-gray-950 dark:text-white">{vehicle.registration}</p>
+                        <p className="truncate text-[9px] font-medium text-gray-500 dark:text-gray-400">
+                          {vehicle.sale_status === 'NOT_SOLD' ? 'In stock' : vehicle.sale_status.replaceAll('_', ' ').toLowerCase()}
+                        </p>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <div className="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => goTo('Investor Profit & Interim')}
+                className="virms-glass-card rounded-2xl p-3.5 text-left flex flex-col justify-between gap-2 transition hover:-translate-y-0.5 cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">Latest Profit Period</span>
+                  <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[9px] font-bold text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                    {profile.profit_periods.length} Periods
+                  </span>
+                </div>
+                {profile.profit_periods[0] ? (
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-sm font-extrabold tabular-nums text-emerald-700 dark:text-emerald-300">
+                      {money(profile.profit_periods[0].gross_investor_profit)}
+                    </span>
+                    <span className="truncate text-[10px] text-gray-500 dark:text-gray-400">
+                      {formatDate(profile.profit_periods[0].period_start)} – {formatDate(profile.profit_periods[0].period_end)}
+                    </span>
+                  </div>
+                ) : (
+                  <span className="text-xs font-semibold text-gray-500 dark:text-gray-400">No active period yet</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => goTo('Investor Profit & Interim')}
+                className="virms-glass-card rounded-2xl p-3.5 text-left flex flex-col justify-between gap-2 transition hover:-translate-y-0.5 cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">{t('inv.monthlyInterim')}</span>
+                  <span className="rounded-full bg-amber-500/12 px-2 py-0.5 text-[9px] font-bold text-amber-700 dark:bg-amber-500/20 dark:text-amber-300">
+                    {profile.interim.payout_status.replaceAll('_', ' ')}
+                  </span>
+                </div>
+                <div className="flex items-baseline justify-between gap-2">
+                  <span className="text-sm font-extrabold tabular-nums text-gray-950 dark:text-white">
+                    {money(profile.interim.monthly_amount)}
+                  </span>
+                  <span className="truncate text-[10px] text-gray-500 dark:text-gray-400">
+                    {profile.interim.due_total && moneyPaise(profile.interim.due_total) > 0n
+                      ? `Due ${money(profile.interim.due_total)}`
+                      : profile.interim.status.replaceAll('_', ' ').toLowerCase()}
+                  </span>
+                </div>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => setRecentModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-[#18181b] hover:bg-black px-4 py-2 text-xs font-bold text-white shadow-sm dark:bg-white dark:text-black cursor-pointer transition"
-            >
-              <span>{t('dash.viewRecent40')}</span>
-              <ArrowUpRight className="h-3.5 w-3.5" />
-            </button>
-          </section>
+          </div>
         </div>
       )}
 
       {/* MY STOCK VEHICLES — CRISP FROSTED IMAGE GALLERY + BOTTOM GRADIENT POPUP */}
+      {/* VEHICLES GALLERY PAGE — Image-First Gallery */}
       {showVehicles && (
-        <section className="space-y-3">
+        <section key="vehicles" className={`${pageAnimClass} space-y-3`}>
           <div className="virms-glass-card flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5">
             <p className="text-xs font-medium text-gray-600 dark:text-gray-300">{t('inv.galleryHint')}</p>
             <span className="virms-glass-pill rounded-full px-3 py-1 text-xs font-bold text-gray-800 dark:text-gray-100">
@@ -660,7 +780,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
           </div>
 
           {profile.vehicles.length === 0 ? (
-            <div className="virms-glass-card rounded-[24px] p-8 text-center text-xs text-gray-500 dark:text-gray-400">
+            <div className="virms-glass-card rounded-2xl p-8 text-center text-xs text-gray-500 dark:text-gray-400">
               No Investor-funded Vehicles are linked to your profile.
             </div>
           ) : (
@@ -671,21 +791,21 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                   type="button"
                   onClick={() => setSelectedVehicle(vehicle)}
                   aria-label={`${vehicle.registration} · ${vehicle.model}`}
-                  className="group relative overflow-hidden rounded-[22px] virms-glass-card p-1.5 text-left transition hover:-translate-y-0.5 hover:shadow-xl cursor-pointer"
+                  className="group relative overflow-hidden rounded-2xl virms-glass-card p-1.5 text-left transition duration-300 hover:-translate-y-0.5 hover:shadow-2xl cursor-pointer"
                 >
-                  <div className="relative overflow-hidden rounded-[16px] ring-1 ring-black/6 dark:ring-white/10">
+                  <div className="relative overflow-hidden rounded-[16px] ring-1 ring-black/6 dark:ring-white/15">
                     <VehicleImageSlot
                       imageUrl={vehicle.image_url}
                       alt={`${vehicle.registration} · ${vehicle.model}`}
                       size="card"
                       className="!rounded-[16px]"
                     />
-                    <div className="flex items-center justify-between gap-2 border-t border-black/5 bg-white/75 px-3 py-2 backdrop-blur-md dark:border-white/10 dark:bg-zinc-900/75">
+                    <div className="flex items-center justify-between gap-2 border-t border-black/5 bg-white/80 px-3 py-2.5 backdrop-blur-xl dark:border-white/10 dark:bg-gradient-to-r dark:from-zinc-900/90 dark:to-slate-900/90">
                       <div className="min-w-0">
                         <p className="truncate text-xs font-extrabold text-gray-950 dark:text-white">{vehicle.registration}</p>
-                        <p className="truncate text-[10px] font-medium text-gray-500 dark:text-gray-400">{vehicle.model} · {vehicle.branch_name}</p>
+                        <p className="truncate text-[10px] font-medium text-gray-500 dark:text-zinc-300">{vehicle.model} · {vehicle.branch_name}</p>
                       </div>
-                      <span className="shrink-0 rounded-full bg-black/5 px-2 py-0.5 text-[9px] font-bold uppercase text-gray-700 dark:bg-white/10 dark:text-gray-200">
+                      <span className="shrink-0 rounded-full bg-black/5 px-2.5 py-0.5 text-[9px] font-bold uppercase text-gray-700 dark:bg-white/15 dark:text-white">
                         {vehicle.sale_status === 'NOT_SOLD' ? 'In stock' : vehicle.sale_status.replaceAll('_', ' ').toLowerCase()}
                       </span>
                     </div>
@@ -700,13 +820,13 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
 
       {/* INVESTOR FUND PAGE */}
       {routeKey === 'Investor Fund' && (
-        <div className="space-y-3 sm:space-y-4">
+        <div key="fund" className={`${pageAnimClass} space-y-3 sm:space-y-4`}>
           <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5" aria-label="Fund summary">
-            <Metric label="Fund credited" value={money(fund.credit_total)} />
-            <Metric label="Principal returned" value={money(fund.principal_return_total)} />
-            <Metric label="Committed to vehicles" value={money(fund.committed_vehicle_total)} />
-            <Metric label="Usage adjustments" value={money(fund.use_adjustment_total)} />
-            <Metric label="Ledger available" value={money(fund.ledger_available_amount)} highlighted className="col-span-2 sm:col-span-1" />
+            <Metric label="Fund credited" value={money(fund.credit_total)} tone="blue" icon={<ArrowDownLeft className="h-3.5 w-3.5" />} />
+            <Metric label="Principal returned" value={money(fund.principal_return_total)} tone="amber" icon={<Wallet className="h-3.5 w-3.5" />} />
+            <Metric label="Committed to vehicles" value={money(fund.committed_vehicle_total)} tone="rose" icon={<CarFront className="h-3.5 w-3.5" />} />
+            <Metric label="Usage adjustments" value={money(fund.use_adjustment_total)} tone="indigo" icon={<PieChart className="h-3.5 w-3.5" />} />
+            <Metric label="Ledger available" value={money(fund.ledger_available_amount)} tone="emerald" highlighted icon={<TrendingUp className="h-3.5 w-3.5" />} className="col-span-2 sm:col-span-1" />
           </section>
 
           {fund.status === 'MANUAL_REVIEW_REQUIRED' && (
@@ -723,9 +843,78 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
             </section>
           )}
 
-          <section className="virms-glass-card rounded-[24px] p-4 sm:p-5">
-            <SectionTitle icon={<ArrowDownLeft className="h-4 w-4 text-blue-600 dark:text-blue-400" />} title="Fund activity history" count={fundHistoryQuery.data?.pages[0]?.count ?? 0} />
-            {fundHistoryQuery.isLoading ? <p className="py-4 text-xs text-gray-500" role="status">Loading your Fund history…</p> : null}
+          {/* Vehicles & Expenses List — Standalone Glass Cards (no outer card wrapper) */}
+          {profile.vehicles.length > 0 && (
+            <section className="space-y-2.5">
+              <div className="px-1">
+                <SectionTitle icon={<CarFront className="h-4 w-4 text-rose-600 dark:text-rose-400" />} title="Vehicles & Expenses" count={profile.vehicles.length} />
+              </div>
+
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {profile.vehicles.map((vehicle) => {
+                  const vehicleEntries = fundHistory.filter((e) => e.vehicle_registration === vehicle.registration);
+                  const totalPaise = vehicleEntries.reduce((acc, e) => acc + moneyPaise(e.amount), 0n);
+                  const hasTotal = vehicleEntries.length > 0;
+                  return (
+                    <button
+                      key={vehicle.vehicle_id}
+                      type="button"
+                      onClick={() => setSelectedFundVehicle(vehicle)}
+                      className="virms-glass-card group flex items-center gap-3 rounded-xl p-3 text-left transition duration-200 hover:-translate-y-0.5 hover:shadow-lg active:scale-[0.99] cursor-pointer"
+                    >
+                      <div className="h-12 w-14 shrink-0 overflow-hidden rounded-xl bg-zinc-100 dark:bg-zinc-800/80 ring-1 ring-black/6 dark:ring-white/10 flex items-center justify-center">
+                        {vehicle.image_url ? (
+                          <img src={vehicle.image_url} alt={vehicle.registration} className="h-full w-full object-cover" />
+                        ) : (
+                          <CarFront className="h-5 w-5 text-[var(--theme-primary)]" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-xs font-extrabold text-gray-950 dark:text-white">{vehicle.registration}</p>
+                        <p className="truncate text-[10px] font-medium text-gray-500 dark:text-gray-400">{vehicle.model} · {vehicle.branch_name}</p>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <span className="inline-block rounded-full bg-rose-500/12 px-2 py-0.5 text-[9px] font-bold text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+                          {vehicleEntries.length} txns
+                        </span>
+                        <p className="mt-1 text-xs font-extrabold tabular-nums text-gray-950 dark:text-white">
+                          {hasTotal ? money(paiseToMoneyString(totalPaise < 0n ? -totalPaise : totalPaise)) : '₹0.00'}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
+
+          <section className="virms-glass-card rounded-2xl p-3.5 sm:p-5">
+            {/* Mobile: Tap-to-expand shrunk header; Desktop: Standard header */}
+            <button
+              type="button"
+              onClick={() => setFundHistoryExpanded((prev) => !prev)}
+              aria-expanded={fundHistoryExpanded}
+              className="flex w-full items-center justify-between gap-2 text-left md:hidden cursor-pointer"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <ArrowDownLeft className="h-4 w-4 shrink-0 text-blue-600 dark:text-blue-400" />
+                <span className="truncate text-sm font-extrabold text-gray-950 dark:text-white">Fund activity history</span>
+                <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-600 dark:bg-zinc-800 dark:text-gray-300">
+                  {fundHistoryQuery.data?.pages[0]?.count ?? 0}
+                </span>
+              </div>
+              <ChevronDown
+                className={`h-4 w-4 shrink-0 text-gray-500 transition-transform duration-200 ${
+                  fundHistoryExpanded ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+            <div className="hidden md:block">
+              <SectionTitle icon={<ArrowDownLeft className="h-4 w-4 text-blue-600 dark:text-blue-400" />} title="Fund activity history" count={fundHistoryQuery.data?.pages[0]?.count ?? 0} />
+            </div>
+
+            <div className={fundHistoryExpanded ? 'block' : 'hidden md:block'}>
+              {fundHistoryQuery.isLoading ? <p className="py-4 text-xs text-gray-500" role="status">Loading your Fund history…</p> : null}
             {fundHistoryQuery.isError && (
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-red-200 bg-red-50/90 px-3.5 py-2.5 text-xs text-red-800 dark:border-red-900 dark:bg-red-950/30 dark:text-red-200" role="alert">
                 <span>Fund history could not be loaded. Retry after checking your connection.</span>
@@ -769,76 +958,75 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 {fundHistoryQuery.isFetchingNextPage ? 'Loading…' : 'Load more'}
               </button>
             )}
+            </div>
           </section>
         </div>
       )}
 
-      {/* PROFIT & INTERIM PAGE */}
+      {/* PROFIT & INTERIM PAGE — Compact KPIs + Scannable Period Cards */}
       {routeKey === 'Investor Profit & Interim' && (
-        <div className="space-y-3 sm:space-y-4">
-          <section className="virms-glass-card rounded-[24px] p-4 sm:p-5 space-y-4">
-            <SectionTitle icon={<TrendingUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />} title="Profit and Interim" count={profile.vehicle_results.length} />
+        <div key="profit" className={`${pageAnimClass} space-y-3 sm:space-y-4`}>
+          <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-4" aria-label="Profit summary">
+            <Metric label={t('inv.grossProfit')} value={money(aggregates.grossProfitText)} tone="emerald" highlighted icon={<TrendingUp className="h-3.5 w-3.5" />} />
+            <Metric label={t('inv.dealProfitPaid')} value={money(aggregates.dealProfitPaidText)} tone="blue" icon={<Wallet className="h-3.5 w-3.5" />} />
+            <Metric label={t('inv.interimPaid')} value={money(aggregates.interimPaidText)} tone="indigo" icon={<ArrowDownLeft className="h-3.5 w-3.5" />} />
+            <Metric label={t('inv.monthlyInterim')} value={money(profile.interim.monthly_amount)} tone="amber" icon={<PieChart className="h-3.5 w-3.5" />} subtext={profile.interim.payout_status.replaceAll('_', ' ')} />
+          </section>
 
-            <div className="rounded-2xl border border-blue-200/80 bg-blue-50/75 px-3.5 py-2.5 text-[11px] leading-relaxed text-blue-950 backdrop-blur-sm dark:border-blue-800/50 dark:bg-blue-950/35 dark:text-blue-100">
-              Vehicle results are grouped by Sale date using your Investor-specific calendar{profile.profit_calendar.duration_months ? ` (${profile.profit_calendar.duration_months} months)` : ''}. Gross Profit, Deal Profit paid, Interim paid, Loss, and applied Loss offset are separate recorded/calculation figures. An Accountant-confirmed snapshot records a reviewed calculation only; it does not establish a payable balance, authorize payment, or close settlement.
+          <section className="virms-glass-card rounded-2xl p-4 sm:p-5 space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <SectionTitle icon={<TrendingUp className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />} title="Profit periods" count={profile.profit_periods.length} />
+              <span className="virms-glass-pill rounded-full px-2.5 py-0.5 text-[10px] font-bold text-gray-700 dark:text-gray-200">
+                {profile.profit_calendar.duration_months ? `${profile.profit_calendar.duration_months}M Calendar` : 'Calendar'} · {profile.profit_period_status.replaceAll('_', ' ').toLowerCase()}
+              </span>
             </div>
 
-            <div className="virms-glass-subcard rounded-2xl p-3.5 sm:p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/5 pb-2.5 dark:border-white/10">
-                <div>
-                  <p className="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
-                    Profit periods · {profile.profit_period_status.replaceAll('_', ' ').toLowerCase()}
-                  </p>
-                  <p className="mt-0.5 text-[11px] text-gray-600 dark:text-gray-300">
-                    {profile.profit_calendar.start_date ? `Starts ${formatDate(profile.profit_calendar.start_date)} · ${profile.profit_calendar.duration_months} months` : 'Calendar starts after the first Fund credit is recorded.'}
-                  </p>
-                </div>
-              </div>
+            {profile.profit_periods.length ? (
+              <ul className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                {profile.profit_periods.map((period) => (
+                  <li key={period.period_start} className="virms-glass-subcard rounded-xl p-3.5 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-gray-950 dark:text-white">
+                        {formatDate(period.period_start)} – {formatDate(period.period_end)}
+                      </span>
+                      <span className="rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[10px] font-bold uppercase text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                        {period.paid_status.replaceAll('_', ' ').toLowerCase()}
+                      </span>
+                    </div>
 
-              {profile.profit_periods.length ? (
-                <ul className="space-y-2.5">
-                  {profile.profit_periods.map((period) => (
-                    <li key={period.period_start} className="rounded-2xl border border-black/6 bg-white/75 p-3 sm:p-3.5 dark:border-white/10 dark:bg-zinc-900/65 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-extrabold text-gray-950 dark:text-white">
-                          {formatDate(period.period_start)} – {formatDate(period.period_end)} · {period.result_count} Vehicle results
-                        </span>
-                        <span className="rounded-full bg-black/5 px-2.5 py-0.5 text-[10px] font-bold uppercase text-gray-600 dark:bg-white/10 dark:text-gray-300">
-                          {period.reconciliation_status.replaceAll('_', ' ').toLowerCase()} · {period.paid_status.replaceAll('_', ' ').toLowerCase()}
-                        </span>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      <div className="rounded-xl bg-black/[0.03] px-2.5 py-1.5 dark:bg-white/[0.04]">
+                        <p className="text-[9px] font-bold uppercase text-gray-500 dark:text-gray-400">Gross</p>
+                        <p className="text-xs font-extrabold tabular-nums text-emerald-700 dark:text-emerald-300">{money(period.gross_investor_profit)}</p>
                       </div>
+                      <div className="rounded-xl bg-black/[0.03] px-2.5 py-1.5 dark:bg-white/[0.04]">
+                        <p className="text-[9px] font-bold uppercase text-gray-500 dark:text-gray-400">Deal Paid</p>
+                        <p className="text-xs font-extrabold tabular-nums text-gray-950 dark:text-white">{money(period.deal_profit_paid)}</p>
+                      </div>
+                      <div className="rounded-xl bg-black/[0.03] px-2.5 py-1.5 dark:bg-white/[0.04]">
+                        <p className="text-[9px] font-bold uppercase text-gray-500 dark:text-gray-400">Interim</p>
+                        <p className="text-xs font-extrabold tabular-nums text-gray-950 dark:text-white">{money(period.interim_paid)}</p>
+                      </div>
+                      <div className="rounded-xl bg-black/[0.03] px-2.5 py-1.5 dark:bg-white/[0.04]">
+                        <p className="text-[9px] font-bold uppercase text-gray-500 dark:text-gray-400">
+                          {period.confirmed_snapshot ? 'Net' : 'Loss'}
+                        </p>
+                        <p className="text-xs font-extrabold tabular-nums text-blue-700 dark:text-blue-300">
+                          {period.confirmed_snapshot ? money(period.confirmed_snapshot.net_position) : money(period.investor_loss_share)}
+                        </p>
+                      </div>
+                    </div>
 
-                      <p className="rounded-xl bg-black/[0.03] px-2.5 py-1.5 text-[11px] font-medium tabular-nums text-gray-800 dark:bg-white/[0.04] dark:text-gray-200">
-                        Gross profit {money(period.gross_investor_profit)} · Deal paid {money(period.deal_profit_paid)} · Interim paid {money(period.interim_paid)} · Loss {money(period.investor_loss_share)} · Offset {money(period.loss_offset_applied)}
+                    {period.reconciliation_status === 'RESTATEMENT_REQUIRED' && period.confirmed_snapshot?.pending_restatement_adjustment !== null && period.confirmed_snapshot && (
+                      <p className="rounded-xl bg-amber-500/12 px-2.5 py-1.5 text-[10px] font-semibold text-amber-800 dark:text-amber-200">
+                        Restatement pending: {money(period.confirmed_snapshot.pending_restatement_adjustment)}
                       </p>
-
-                      {period.confirmed_snapshot && (
-                        <div className="rounded-xl border border-black/6 bg-gray-50/90 px-3 py-2.5 text-[11px] dark:border-white/10 dark:bg-zinc-950/75 space-y-1">
-                          <p className="font-bold text-gray-900 dark:text-white">
-                            Last Accountant-confirmed calculation: {money(period.confirmed_snapshot.net_position)} · version {period.confirmed_snapshot.version} · {formatDate(period.confirmed_snapshot.confirmed_at)}
-                          </p>
-                          {period.confirmed_position && (
-                            <p className="font-medium text-gray-700 dark:text-gray-300">
-                              Confirmed position: {period.confirmed_position.kind.toLowerCase()} {money(period.confirmed_position.amount)} · Repaid/recovered {money(period.confirmed_position.recovery_received)} · Exit paid {money(period.confirmed_position.profit_paid)} · Future profit applied {money(period.confirmed_position.future_profit_applied)}
-                            </p>
-                          )}
-                          {period.reconciliation_status === 'RESTATEMENT_REQUIRED' && period.confirmed_snapshot.pending_restatement_adjustment !== null && (
-                            <p className="rounded-lg bg-amber-500/12 px-2 py-1 font-semibold text-amber-800 dark:text-amber-200">
-                              Source records changed. Difference awaiting review: {money(period.confirmed_snapshot.pending_restatement_adjustment)}. This is not a payment or deduction.
-                            </p>
-                          )}
-                          <p className="text-[10px] text-gray-500 dark:text-gray-400">
-                            {period.confirmed_snapshot.notice ? `${period.confirmed_snapshot.notice} ` : ''}This signed calculation is not a payable or settlement.
-                          </p>
-                        </div>
-                      )}
-                      {!period.confirmed_snapshot && <p className="text-[10px] text-gray-500 dark:text-gray-400">Calculation is not yet Accountant-confirmed.</p>}
-                    </li>
-                  ))}
-                </ul>
-              ) : <Empty>No period calculation is available yet.</Empty>}
-              {profile.unassigned_result_count > 0 && <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">{profile.unassigned_result_count} result(s) need Accountant review and are not included.</p>}
-            </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            ) : <Empty>No period calculation is available yet.</Empty>}
+            {profile.unassigned_result_count > 0 && <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">{profile.unassigned_result_count} result(s) awaiting review.</p>}
 
             <div className="grid gap-3 md:grid-cols-12">
               <div className="virms-glass-subcard rounded-2xl p-3.5 sm:p-4 md:col-span-4 flex flex-col justify-between">
@@ -920,7 +1108,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
 
       {/* EXIT & SETTLEMENT — DEDICATED PAGE ONLY */}
       {showExit && (
-        <section className="virms-glass-card rounded-[24px] p-4 sm:p-5 space-y-4">
+        <section key="exit" className={`${pageAnimClass} virms-glass-card rounded-2xl p-4 sm:p-5 space-y-4`}>
           <SectionTitle icon={<ShieldCheck className="h-4 w-4 text-blue-600 dark:text-blue-400" />} title="Exit request and settlement" count={profile.exit_requests.length} />
 
           <div className="virms-glass-subcard rounded-2xl p-3.5 space-y-1.5 text-[11px] leading-relaxed text-gray-700 dark:text-gray-200">
@@ -1036,6 +1224,72 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
         </section>
       )}
 
+      {/* VEHICLE FUND & EXPENSES POPUP MODAL */}
+      {selectedFundVehicle && (() => {
+        const entries = fundHistory.filter((e) => e.vehicle_registration === selectedFundVehicle.registration);
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-6 backdrop-blur-sm"
+            role="presentation"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setSelectedFundVehicle(null);
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={`${selectedFundVehicle.registration} Expenses`}
+              className="virms-glass-card relative flex max-h-[82vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl p-4 sm:p-5 shadow-2xl"
+            >
+              <div className="flex items-center justify-between gap-3 border-b border-black/6 pb-3 dark:border-white/10">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="h-11 w-13 shrink-0 overflow-hidden rounded-xl bg-zinc-100 dark:bg-zinc-800 ring-1 ring-black/6 dark:ring-white/10 flex items-center justify-center">
+                    {selectedFundVehicle.image_url ? (
+                      <img src={selectedFundVehicle.image_url} alt={selectedFundVehicle.registration} className="h-full w-full object-cover" />
+                    ) : (
+                      <CarFront className="h-5 w-5 text-[var(--theme-primary)]" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="truncate text-sm font-extrabold text-gray-950 dark:text-white">{selectedFundVehicle.registration}</h2>
+                    <p className="truncate text-[11px] text-gray-500 dark:text-gray-400">{selectedFundVehicle.model} · {selectedFundVehicle.branch_name}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  aria-label={t('common.close')}
+                  onClick={() => setSelectedFundVehicle(null)}
+                  className="virms-glass-pill flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-gray-700 dark:text-gray-200 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mt-3 overflow-y-auto space-y-2 pr-0.5">
+                {entries.length === 0 ? (
+                  <p className="py-6 text-center text-xs text-gray-500 dark:text-gray-400">No fund expenses or commitments recorded for this vehicle yet.</p>
+                ) : (
+                  entries.map((entry) => {
+                    const isNeg = entry.amount.startsWith('-');
+                    return (
+                      <div key={`${entry.activity_type}:${entry.id}`} className="virms-glass-subcard flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5">
+                        <div className="min-w-0">
+                          <p className="truncate text-xs font-bold text-gray-950 dark:text-white">{activityLabel(entry.activity_type)}</p>
+                          <p className="text-[10px] text-gray-500 dark:text-gray-400">{formatDate(entry.effective_at)} · {entry.branch_name}</p>
+                        </div>
+                        <strong className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-extrabold tabular-nums ${isNeg ? 'bg-rose-500/10 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300' : 'bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'}`}>
+                          {money(entry.amount)}
+                        </strong>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* VEHICLE GALLERY POPUP MODAL (HIGH-CLARITY IMAGE + SMOOTH BOTTOM GRADIENT DETAILS) */}
       {selectedVehicle && (
         <div
@@ -1049,7 +1303,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
             role="dialog"
             aria-modal="true"
             aria-label={`${selectedVehicle.registration} · ${selectedVehicle.model}`}
-            className="relative w-full max-w-2xl overflow-hidden rounded-[26px] border border-white/20 bg-zinc-950 shadow-2xl ring-1 ring-white/10"
+            className="relative w-full max-w-2xl overflow-hidden rounded-2xl border border-white/20 bg-zinc-950 shadow-2xl ring-1 ring-white/10"
           >
             <button
               type="button"
@@ -1125,7 +1379,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
             role="dialog"
             aria-modal="true"
             aria-label={t('inv.recentActivity')}
-            className="virms-glass-card flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-[24px] p-4 sm:p-5 shadow-2xl"
+            className="virms-glass-card flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl p-4 sm:p-5 shadow-2xl"
           >
             <div className="mb-3 flex items-center justify-between border-b border-black/6 pb-3 dark:border-white/10">
               <h2 className="text-base font-extrabold text-gray-950 dark:text-white">{t('inv.recentActivity')}</h2>
@@ -1149,42 +1403,187 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
         </div>
       )}
 
-      {/* PHONE & TABLET FLOATING BOTTOM NAV BAR (< 768px) — Segmented top bar handles md+ */}
-      {onNavigateRoute && (
-        <nav
-          aria-label="Mobile floating navigation"
-          className="fixed inset-x-3 bottom-3 z-40 mx-auto flex max-w-md items-center justify-around rounded-full border border-white/25 bg-[#18181b]/90 px-2 py-1.5 text-white shadow-2xl ring-1 ring-black/20 backdrop-blur-xl md:hidden"
-        >
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = routeKey === item.key;
-            return (
+      {printOpen && (
+        <FormalPrintModal
+          spec={{
+            companyName: currentCompany?.name ?? 'VIRMS',
+            title: 'Investor Portfolio & Profit Statement',
+            subtitle: `Investor: ${profile.name}`,
+            orientation: 'landscape',
+            kpis: [
+              { label: 'Credit Total', value: money(profile.fund_position.credit_total) },
+              { label: 'Committed to Vehicles', value: money(profile.fund_position.committed_vehicle_total) },
+              { label: 'Available Fund', value: money(profile.fund_position.ledger_available_amount) },
+              { label: 'Gross Profit', value: money(aggregates.grossProfitText) },
+              { label: 'Interim Paid', value: money(aggregates.interimPaidText) },
+            ],
+            sections: [
+              {
+                title: 'Profit Periods',
+                columns: [
+                  { key: 'period', label: 'Period', align: 'left', format: 'text' },
+                  { key: 'status', label: 'Status', align: 'left', format: 'text' },
+                  { key: 'gross', label: 'Gross Profit', align: 'right', format: 'currency' },
+                  { key: 'interim', label: 'Interim Paid', align: 'right', format: 'currency' },
+                  { key: 'loss', label: 'Loss Share', align: 'right', format: 'currency' },
+                  { key: 'net', label: 'Net Position', align: 'right', format: 'currency' },
+                ],
+                rows: profile.profit_periods.map((p) => ({
+                  period: `${p.period_start} → ${p.period_end}`,
+                  status: p.reconciliation_status.replaceAll('_', ' '),
+                  gross: p.gross_investor_profit,
+                  interim: p.interim_paid,
+                  loss: p.investor_loss_share,
+                  net: p.confirmed_position?.amount ?? p.gross_investor_profit,
+                })),
+              },
+            ],
+          }}
+          csvFilename={`investor-statement-${profile.name.toLowerCase().replace(/\s+/g, '-')}`}
+          onClose={() => setPrintOpen(false)}
+        />
+      )}
+
+      {/* PHONE & TABLET FLOATING BOTTOM NAV BAR (< 768px) — Dual Pill Frosted Glass Bar */}
+      {onNavigateRoute && (() => {
+        const primaryItems = NAV_ITEMS.filter((item) => item.key !== 'Reconciliation & Settlement');
+        const exitItem = NAV_ITEMS.find((item) => item.key === 'Reconciliation & Settlement');
+        const exitActive = exitItem ? routeKey === exitItem.key : false;
+        const ExitIcon = exitItem?.icon ?? ShieldCheck;
+        return (
+          <nav
+            aria-label="Mobile floating navigation"
+            className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-40 mx-auto flex max-w-sm items-center justify-center gap-2.5 md:hidden"
+          >
+            {/* Main Frosted Glass Pill (h-14 height, WhatsApp-sized h-5 w-5 icons) */}
+            <div className="flex h-14 flex-1 items-center justify-between rounded-full border border-white/35 bg-zinc-900/35 px-1.5 text-white shadow-[0_8px_28px_rgba(0,0,0,0.22),inset_0_1px_1px_rgba(255,255,255,0.35),inset_0_-1px_4px_rgba(255,255,255,0.1)] backdrop-blur-2xl">
+              {primaryItems.map((item) => {
+                const Icon = item.icon;
+                const active = routeKey === item.key;
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    aria-label={item.shortLabel}
+                    title={item.shortLabel}
+                    onClick={() => goTo(item.key)}
+                    className={`inline-flex h-11 items-center justify-center rounded-full transition-colors duration-200 ease-out active:scale-95 cursor-pointer ${
+                      active
+                        ? 'gap-2 border border-white/35 bg-emerald-600/75 px-4 text-[13px] font-semibold text-white shadow-[0_0_8px_rgba(16,185,129,0.22),inset_0_1px_1px_rgba(255,255,255,0.35)]'
+                        : 'w-11 text-white/85 hover:bg-white/20 hover:text-white hover:scale-105'
+                    }`}
+                  >
+                    <Icon className="h-5 w-5 shrink-0" />
+                    {active && <span className="whitespace-nowrap">{item.shortLabel}</span>}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Separate Circular Exit Button (exact same h-14 height & WhatsApp-sized icon) */}
+            {exitItem && (
               <button
-                key={item.key}
                 type="button"
-                onClick={() => goTo(item.key)}
-                className={`flex flex-col items-center gap-0.5 rounded-full px-3 py-1 text-[10px] font-bold transition cursor-pointer ${
-                  active ? 'bg-white text-black shadow-xs' : 'text-zinc-300 hover:text-white'
+                aria-label={exitItem.shortLabel}
+                title={exitItem.shortLabel}
+                onClick={() => goTo(exitItem.key)}
+                className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-full border backdrop-blur-2xl transition-all duration-200 ease-out active:scale-95 cursor-pointer ${
+                  exitActive
+                    ? 'border-white/35 bg-rose-600/75 text-white shadow-[0_0_8px_rgba(225,29,72,0.22),inset_0_1px_1px_rgba(255,255,255,0.35)]'
+                    : 'border-white/35 bg-zinc-900/35 text-white/90 shadow-[0_8px_28px_rgba(0,0,0,0.22),inset_0_1px_1px_rgba(255,255,255,0.35),inset_0_-1px_4px_rgba(255,255,255,0.1)] hover:bg-rose-600/45 hover:text-white hover:scale-105'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{item.shortLabel}</span>
+                <ExitIcon className="h-5 w-5" />
               </button>
-            );
-          })}
-        </nav>
-      )}
+            )}
+          </nav>
+        );
+      })()}
     </main>
   );
 };
 
-function Metric({ label, value, highlighted = false, className = '' }: { label: string; value: string; highlighted?: boolean; className?: string }) {
-  return (
-    <div className={`virms-glass-card rounded-2xl p-3.5 ${highlighted ? 'ring-1 ring-blue-500/25 dark:ring-blue-400/25' : ''} ${className}`}>
-      <p className="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">{label}</p>
-      <p className={`mt-1.5 text-base sm:text-lg font-extrabold tabular-nums ${highlighted ? 'text-blue-700 dark:text-blue-300' : 'text-gray-950 dark:text-white'}`}>{value}</p>
-    </div>
+type MetricTone = 'blue' | 'emerald' | 'amber' | 'rose' | 'indigo' | 'zinc';
+
+const METRIC_TONE_STYLES: Record<MetricTone, { ring: string; badge: string; value: string }> = {
+  blue: {
+    ring: 'ring-1 ring-blue-500/15 dark:ring-blue-400/20',
+    badge: 'bg-blue-500/12 text-blue-600 dark:bg-blue-500/20 dark:text-blue-300',
+    value: 'text-blue-700 dark:text-blue-300',
+  },
+  emerald: {
+    ring: 'ring-1 ring-emerald-500/15 dark:ring-emerald-400/20',
+    badge: 'bg-emerald-500/12 text-emerald-600 dark:bg-emerald-500/20 dark:text-emerald-300',
+    value: 'text-emerald-700 dark:text-emerald-300',
+  },
+  amber: {
+    ring: 'ring-1 ring-amber-500/15 dark:ring-amber-400/20',
+    badge: 'bg-amber-500/12 text-amber-600 dark:bg-amber-500/20 dark:text-amber-300',
+    value: 'text-amber-700 dark:text-amber-300',
+  },
+  rose: {
+    ring: 'ring-1 ring-rose-500/15 dark:ring-rose-400/20',
+    badge: 'bg-rose-500/12 text-rose-600 dark:bg-rose-500/20 dark:text-rose-300',
+    value: 'text-rose-700 dark:text-rose-300',
+  },
+  indigo: {
+    ring: 'ring-1 ring-indigo-500/15 dark:ring-indigo-400/20',
+    badge: 'bg-indigo-500/12 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300',
+    value: 'text-indigo-700 dark:text-indigo-300',
+  },
+  zinc: {
+    ring: 'ring-1 ring-black/5 dark:ring-white/10',
+    badge: 'bg-zinc-500/10 text-zinc-600 dark:bg-white/10 dark:text-zinc-300',
+    value: 'text-gray-950 dark:text-white',
+  },
+};
+
+function Metric({
+  label,
+  value,
+  highlighted = false,
+  tone = 'zinc',
+  icon,
+  subtext,
+  onClick,
+  className = '',
+}: {
+  label: string;
+  value: string;
+  highlighted?: boolean;
+  tone?: MetricTone;
+  icon?: React.ReactNode;
+  subtext?: string;
+  onClick?: () => void;
+  className?: string;
+}) {
+  const effectiveTone: MetricTone = highlighted && tone === 'zinc' ? 'blue' : tone;
+  const styles = METRIC_TONE_STYLES[effectiveTone];
+  const baseClass = `virms-glass-card rounded-xl p-3 sm:p-3.5 text-left flex flex-col justify-between ${styles.ring} ${onClick ? 'cursor-pointer transition hover:-translate-y-0.5 active:scale-[0.98]' : ''} ${className}`;
+  const content = (
+    <>
+      <div className="flex items-center justify-between gap-2">
+        <p className="truncate text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">{label}</p>
+        {icon && (
+          <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${styles.badge}`}>
+            {icon}
+          </span>
+        )}
+      </div>
+      <div className="mt-1.5">
+        <p className={`truncate text-base sm:text-lg font-extrabold tabular-nums ${highlighted ? styles.value : 'text-gray-950 dark:text-white'}`}>{value}</p>
+        {subtext && <p className="mt-0.5 truncate text-[10px] font-semibold text-gray-500 dark:text-gray-400">{subtext}</p>}
+      </div>
+    </>
   );
+  if (onClick) {
+    return (
+      <button type="button" onClick={onClick} className={baseClass}>
+        {content}
+      </button>
+    );
+  }
+  return <div className={baseClass}>{content}</div>;
 }
 
 function SectionTitle({ icon, title, count }: { icon: React.ReactNode; title: string; count: number }) {

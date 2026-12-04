@@ -326,6 +326,22 @@ class JobDashboardSummaryView(GarageView):
         return Response(services.job_summary(actor=request.user, company_id=company_id, branch_id=branch_id))
 
 
+class JobRevenueSummaryView(GarageView):
+    def get(self, request, company_id):
+        if set(request.query_params) - {"branch_id"}:
+            raise serializers.ValidationError({"query": "Only the Branch filter is supported."})
+        branch_id = request.query_params.get("branch_id")
+        if branch_id:
+            try:
+                from uuid import UUID
+                branch_id = str(UUID(branch_id))
+            except (TypeError, ValueError):
+                raise serializers.ValidationError({"branch_id": "A valid Branch id is required."})
+        else:
+            branch_id = None
+        return Response(services.revenue_summary(actor=request.user, company_id=company_id, branch_id=branch_id))
+
+
 class JobStatusView(GarageView):
     def post(self, request, company_id, job_id):
         serializer = StatusSerializer(data=request.data)
@@ -513,7 +529,7 @@ class JobCustomerCostView(GarageView):
                                  Coalesce(Subquery(adjustments, output_field=amount_field), Value(Decimal("0.00")), output_field=amount_field), output_field=amount_field)
         rows = job.customer_costs.select_related("inventory_product", "cancellation").annotate(calculated_paid=paid,
             calculated_refunded=Coalesce(Subquery(refunds, output_field=amount_field), Value(Decimal("0.00")), output_field=amount_field)
-        ).prefetch_related("corrections").order_by("created_at", "id")
+        ).prefetch_related("corrections", "stock_movements").order_by("created_at", "id")
         page = paginator.paginate_queryset(rows, request, view=self)
         return paginator.get_paginated_response([services.customer_cost_data(cost) for cost in page])
 

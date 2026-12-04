@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { useAuth } from '../../auth/AuthContext';
 import { useAccountingBranches, useAccountingEvents } from '../../api/accountingQueries';
@@ -63,6 +63,12 @@ export const GarageRevenueView: React.FC<GarageRevenueViewProps> = ({ onOpenGara
   const [receiptPage, setReceiptPage] = useState(1);
   const [jobsPage, setJobsPage] = useState(1);
 
+  useEffect(() => {
+    setSelectedBranch('all');
+    setReceiptPage(1);
+    setJobsPage(1);
+  }, [companyId, userId]);
+
   const moduleStatesQuery = useCompanyModuleStates();
   const branchesQuery = useAccountingBranches();
 
@@ -72,6 +78,15 @@ export const GarageRevenueView: React.FC<GarageRevenueViewProps> = ({ onOpenGara
     eventType: 'GARAGE_RECEIPT',
     branchId,
     enabled: canRead,
+  });
+
+  const summaryQuery = useQuery({
+    queryKey: userId && companyId
+      ? ['garage', userId, companyId, 'jobs', 'revenue-summary', branchId ?? 'all']
+      : ['garage', 'unavailable', 'jobs', 'revenue-summary', branchId ?? 'all'],
+    queryFn: ({ signal }) => garageApi.revenueSummary(companyId, branchId, signal),
+    enabled: canRead && typeof garageApi.revenueSummary === 'function',
+    retry: false,
   });
 
   const jobsQuery = useQuery({
@@ -110,30 +125,39 @@ export const GarageRevenueView: React.FC<GarageRevenueViewProps> = ({ onOpenGara
   const detailsPending = detailQueries.some((q) => q.isPending);
   const detailsError = detailQueries.some((q) => q.isError);
 
-  const actualReceiptsPaise = useMemo(
-    () =>
-      receiptEvents.reduce(
-        (sum, row) => sum + parsePaise(row.amount) * BigInt(row.effect_sign),
-        0n,
-      ),
-    [receiptEvents],
-  );
+  const actualReceiptsPaise = useMemo(() => {
+    if (summaryQuery.isSuccess && summaryQuery.data) {
+      return parsePaise(summaryQuery.data.actual_receipts_total);
+    }
+    const pageNet = receiptEvents.reduce(
+      (sum, row) => sum + parsePaise(row.amount) * BigInt(row.effect_sign),
+      0n,
+    );
+    return pageNet < 0n ? 0n : pageNet;
+  }, [summaryQuery.isSuccess, summaryQuery.data, receiptEvents]);
 
   const billedChargesPaise = useMemo(
-    () => externalJobs.reduce((sum, job) => sum + parsePaise(job.customer_charge), 0n),
-    [externalJobs],
+    () =>
+      summaryQuery.isSuccess && summaryQuery.data
+        ? parsePaise(summaryQuery.data.billed_charges_total)
+        : externalJobs.reduce((sum, job) => sum + parsePaise(job.customer_charge), 0n),
+    [summaryQuery.isSuccess, summaryQuery.data, externalJobs],
   );
 
   const outstandingPaise = useMemo(
-    () => externalJobs.reduce((sum, job) => sum + parsePaise(job.outstanding), 0n),
-    [externalJobs],
+    () =>
+      summaryQuery.isSuccess && summaryQuery.data
+        ? parsePaise(summaryQuery.data.outstanding_total)
+        : externalJobs.reduce((sum, job) => sum + parsePaise(job.outstanding), 0n),
+    [summaryQuery.isSuccess, summaryQuery.data, externalJobs],
   );
 
   const garageModuleState = moduleStatesQuery.data?.modules.find((m) => m.code === 'garage')?.state;
   const accountingModuleState = moduleStatesQuery.data?.modules.find((m) => m.code === 'accounting')?.state;
-  const kpiStatus: 'loading' | 'unavailable' | 'ready' = !canRead || eventsQuery.isError || jobsQuery.isError || detailsError
+  const summaryAvailable = typeof garageApi.revenueSummary === 'function';
+  const kpiStatus: 'loading' | 'unavailable' | 'ready' = !canRead || eventsQuery.isError || jobsQuery.isError || detailsError || (summaryAvailable && summaryQuery.isError)
     ? 'unavailable'
-    : eventsQuery.isPending || jobsQuery.isPending || detailsPending
+    : eventsQuery.isPending || jobsQuery.isPending || detailsPending || (summaryAvailable && summaryQuery.isPending)
       ? 'loading'
       : 'ready';
 
@@ -200,10 +224,10 @@ export const GarageRevenueView: React.FC<GarageRevenueViewProps> = ({ onOpenGara
       <PageKpiRow
         status={kpiStatus}
         items={[
-          { label: 'Actual Garage Receipts (Page)', value: kpiStatus === 'loading' ? '—' : formatPaise(actualReceiptsPaise) },
-          { label: 'Customer Job Charges (Page)', value: kpiStatus === 'loading' ? '—' : formatPaise(billedChargesPaise) },
-          { label: 'Outstanding Receivable (Page)', value: kpiStatus === 'loading' ? '—' : formatPaise(outstandingPaise) },
-          { label: 'Garage Receipt Events', value: kpiStatus === 'loading' ? '—' : String(eventsQuery.data?.count ?? 0) },
+          { label: 'Actual Garage Receipts', value: kpiStatus === 'loading' ? '—' : formatPaise(actualReceiptsPaise) },
+          { label: 'Customer Job Charges', value: kpiStatus === 'loading' ? '—' : formatPaise(billedChargesPaise) },
+          { label: 'Outstanding Receivable', value: kpiStatus === 'loading' ? '—' : formatPaise(outstandingPaise) },
+          { label: 'Garage Receipt Events', value: kpiStatus === 'loading' ? '—' : String((summaryQuery.isSuccess ? summaryQuery.data?.receipt_event_count : undefined) ?? eventsQuery.data?.count ?? 0) },
         ]}
       />
 

@@ -397,3 +397,9 @@ class VehicleInvestorResponsibilityEndSerializer(serializers.Serializer):
         if len(cleaned) < 3:
             raise serializers.ValidationError("A reason of at least 3 characters is required.")
         return cleaned
+
+
+class VehicleDeactivateSerializer(serializers.Serializer):
+    reason = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, trim_whitespace=True, default="",
+    )

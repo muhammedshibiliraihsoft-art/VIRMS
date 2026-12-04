@@ -105,8 +105,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         {/* Company Identity Label */}
-        <div className="hidden min-[380px]:flex items-baseline gap-1">
-          <span className="font-extrabold text-base tracking-tight text-gray-950 dark:text-white">
+        <div className="hidden min-[380px]:flex min-w-0 items-baseline gap-1">
+          <span className="truncate font-extrabold text-sm sm:text-base tracking-tight text-gray-950 dark:text-white">
             Mullas Garage
           </span>
           <span className="hidden 2xl:inline text-[10px] font-semibold tracking-wider text-gray-400 uppercase">
@@ -214,8 +214,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             <div aria-hidden="true" className="w-6 h-6 rounded-full bg-gradient-to-tr from-stone-800 to-stone-600 text-white flex items-center justify-center text-[9px] font-bold overflow-hidden shrink-0">
               OP
             </div>
-            <div className="text-left hidden md:block">
-              <div className="text-[10px] font-bold text-gray-900 dark:text-white leading-tight">
+            <div className="text-left hidden md:block min-w-0 max-w-[110px]">
+              <div className="truncate text-[10px] font-bold text-gray-900 dark:text-white leading-tight">
                 {currentGarageName}
               </div>
               <div className="text-[8px] text-gray-600 dark:text-gray-400 leading-tight hidden xl:block">

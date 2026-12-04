@@ -163,7 +163,11 @@ class Part1VehiclesLifecycleRegressionTests(TestCase):
         )
         self.assertEqual(switched.status_code, 201, switched.content)
         resp_row.refresh_from_db()
-        self.assertEqual(str(resp_row.investor_id), inv_b)
+        self.assertEqual(resp_row.status, VehicleInvestorResponsibility.Status.SUPERSEDED)
+        active_b = VehicleInvestorResponsibility.objects.get(
+            tenant=self.company, vehicle=vehicle, status=VehicleInvestorResponsibility.Status.ACTIVE,
+        )
+        self.assertEqual(str(active_b.investor_id), inv_b)
 
         # Investor filter & financial position must follow Beta, not Alpha
         self.client.force_authenticate(user=self.accountant)
@@ -187,7 +191,15 @@ class Part1VehiclesLifecycleRegressionTests(TestCase):
         self.assertEqual(cleared.status_code, 201, cleared.content)
         self.assertEqual(cleared.data["investor_fund_amount"], "0.00")
         self.assertFalse(
-            VehicleInvestorResponsibility.objects.filter(tenant=self.company, vehicle=vehicle).exists()
+            VehicleInvestorResponsibility.objects.filter(
+                tenant=self.company, vehicle=vehicle,
+            ).exclude(status=VehicleInvestorResponsibility.Status.SUPERSEDED).exists()
+        )
+        self.assertEqual(
+            VehicleInvestorResponsibility.objects.filter(
+                tenant=self.company, vehicle=vehicle, status=VehicleInvestorResponsibility.Status.SUPERSEDED,
+            ).count(),
+            2,
         )
 
     def test_bug2_correct_purchase_funding_invariant_latest_split_and_db_constraint(self):

@@ -513,9 +513,9 @@ class PhaseG1ClosureTests(TransactionTestCase):
             ).count(),
             1,
         )
-        # Job detail excludes cancelled cost from total
+        # Job detail excludes cancelled AND full-refund stock-returned costs from total
         detail = self.client.get(f"/api/v1/tenants/{self.company.pk}/garage/jobs/{job['id']}/")
-        self.assertEqual(detail.data["customer_cost_total"], "1000.00")
+        self.assertEqual(detail.data["customer_cost_total"], "0.00")
 
     def test_g1_04_garage_and_labour_flows_included_without_double_counting(self):
         job = self._create_customer_job()
@@ -553,7 +553,7 @@ class PhaseG1ClosureTests(TransactionTestCase):
             ).status_code,
             201,
         )
-        # Refund 120.00: applied=100.00, excess INCOME=20.00 -> net income = 500 + 100 + 20 = 620.00
+        # Refund 120.00: applied=100.00 (offsets expense), excess INCOME=20.00 -> income = 500 + 20 = 520.00, expense = 100 - 100 + 50 = 50.00
         self.assertEqual(
             self.client.post(
                 f"{job_url}customer-costs/{cost.data['id']}/refunds/",
@@ -589,8 +589,8 @@ class PhaseG1ClosureTests(TransactionTestCase):
             f"/api/v1/tenants/{self.company.pk}/accounting/reports/accounting-result/?period=annual&year={now.year}"
         )
         self.assertEqual(res.status_code, 200, res.content)
-        self.assertEqual(res.data["income_amount"], "620.00")
-        self.assertEqual(res.data["expense_amount"], "150.00")
+        self.assertEqual(res.data["income_amount"], "520.00")
+        self.assertEqual(res.data["expense_amount"], "50.00")
         self.assertEqual(res.data["accounting_result_amount"], "470.00")
         self.assertEqual(res.data["net_movement_amount"], "470.00")
 
@@ -599,14 +599,14 @@ class PhaseG1ClosureTests(TransactionTestCase):
         )
         self.assertEqual(trend.status_code, 200, trend.content)
         cur_pt = next(p for p in trend.data["monthly_trend"] if p["period"] == f"{now.year:04d}-{now.month:02d}")
-        self.assertEqual((cur_pt["income_amount"], cur_pt["expense_amount"]), ("620.00", "150.00"))
+        self.assertEqual((cur_pt["income_amount"], cur_pt["expense_amount"]), ("520.00", "50.00"))
 
         inc, exp, cp_res, _ = source_result(
             company=self.company,
             starts_at=now.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0),
             ends_at=now.replace(year=now.year + 1, month=1, day=1, hour=0, minute=0, second=0, microsecond=0),
         )
-        self.assertEqual((inc, exp, cp_res), (Decimal("620.00"), Decimal("150.00"), Decimal("470.00")))
+        self.assertEqual((inc, exp, cp_res), (Decimal("520.00"), Decimal("50.00"), Decimal("470.00")))
 
     def test_g1_05_crashes_enrichment_print_vouchers_guards_and_labour_endpoints(self):
         # 1) Empty ?branch_id= on dashboard-summary returns 200
@@ -789,12 +789,21 @@ class PhaseG1ClosureTests(TransactionTestCase):
 
         # 6) Register summary branch_id filters customer_jobs & checks GarageJob in inaccessible_cost_vehicles
         v_other = self._create_vehicle("KL07G1003", "City", branch=self.other_branch)
-        self._create_customer_job(vehicle=v_other, branch=self.other_branch, contact_name="East Cust")
+        other_job = self._create_customer_job(vehicle=v_other, branch=self.other_branch, contact_name="East Cust")
         reg_branch = self.client.get(
             f"/api/v1/tenants/{self.company.pk}/vehicle-management/register-summary/?branch_id={self.branch.pk}"
         )
         self.assertEqual(reg_branch.status_code, 200, reg_branch.content)
         self.assertEqual(reg_branch.data["summary"]["customer_jobs"], 2)  # Only self.branch jobs!
+
+        # Complete the open job on other_branch before moving v_other to self.branch
+        done_other = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/garage/jobs/{other_job['id']}/status/",
+            {"status": "COMPLETED", "expected_version": other_job["status_version"]},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="g105-complete-other-job",
+        )
+        self.assertEqual(done_other.status_code, 200, done_other.content)
 
         # Move v_other to self.branch so branch_acc sees v_other, while its GarageJob stays on other_branch
         moved = self.client.post(

@@ -1,5 +1,6 @@
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
+from unittest import mock
 from uuid import uuid4
 
 from django.db import IntegrityError, transaction
@@ -210,19 +211,23 @@ class InvestmentApiTests(TestCase):
         )
 
     def test_interim_payment_uses_cycle_configuration_and_midmonth_change_starts_next_month(self):
-        investor_id = self.create_interim_investor()
-        midmonth_rejected = self.post(
-            f"investors/{investor_id}/interim-configurations/",
-            {"amount": "500.00", "effective_date": "2026-10-15"},
-            "interim-midmonth-rejected",
-        )
-        self.assertEqual(midmonth_rejected.status_code, 400, midmonth_rejected.content)
-        changed = self.post(
-            f"investors/{investor_id}/interim-configurations/",
-            {"amount": "500.00", "effective_date": "2026-11-01"},
-            "interim-midmonth-change",
-        )
-        self.assertEqual(changed.status_code, 201, changed.content)
+        with mock.patch(
+            "django.utils.timezone.localdate",
+            return_value=date(2026, 10, 10),
+        ):
+            investor_id = self.create_interim_investor()
+            midmonth_rejected = self.post(
+                f"investors/{investor_id}/interim-configurations/",
+                {"amount": "500.00", "effective_date": "2026-10-15"},
+                "interim-midmonth-rejected",
+            )
+            self.assertEqual(midmonth_rejected.status_code, 400, midmonth_rejected.content)
+            changed = self.post(
+                f"investors/{investor_id}/interim-configurations/",
+                {"amount": "500.00", "effective_date": "2026-11-01"},
+                "interim-midmonth-change",
+            )
+            self.assertEqual(changed.status_code, 201, changed.content)
 
         october = self.interim_payment(
             investor_id, amount="1000.00", period_month="2026-10-01",
