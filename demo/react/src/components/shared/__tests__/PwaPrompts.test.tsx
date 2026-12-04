@@ -109,7 +109,7 @@ describe('PWA Update Popup & Smart Install Prompt', () => {
     });
 
     expect(installEvent.defaultPrevented).toBe(true);
-    expect(screen.getByRole('region', { name: 'Install VIRMS app' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Install Mullas Garage app' })).toBeInTheDocument();
 
     const beforeClick = Date.now();
     await user.click(screen.getByRole('button', { name: 'Install App' }));
@@ -126,13 +126,13 @@ describe('PWA Update Popup & Smart Install Prompt', () => {
     expect(screen.getByText(/Add to Home Screen/i)).toBeInTheDocument();
     expect(screen.getByText(/Tap the/i)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Later' }));
-    expect(screen.queryByRole('region', { name: 'Install VIRMS app' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Install Mullas Garage app' })).not.toBeInTheDocument();
     unmount();
 
     localStorage.clear();
     setStandalone(true, false);
     render(<PwaInstallPrompt />);
-    expect(screen.queryByRole('region', { name: 'Install VIRMS app' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Install Mullas Garage app' })).not.toBeInTheDocument();
   });
 
   it('defers install prompt while the app update popup is visible until dismissed', async () => {
@@ -142,9 +142,9 @@ describe('PWA Update Popup & Smart Install Prompt', () => {
 
     render(<PwaPrompts />);
     expect(screen.getByRole('dialog', { name: 'Your app is updated' })).toBeInTheDocument();
-    expect(screen.queryByRole('region', { name: 'Install VIRMS app' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Install Mullas Garage app' })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: 'OK, Got it' }));
-    expect(screen.getByRole('region', { name: 'Install VIRMS app' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Install Mullas Garage app' })).toBeInTheDocument();
   });
 });

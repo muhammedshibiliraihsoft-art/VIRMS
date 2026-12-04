@@ -7,6 +7,7 @@ interface WebPushToggleProps {
   roleScope: 'investor' | 'owner';
   companyId?: string | null;
   authenticated?: boolean;
+  iconOnly?: boolean;
 }
 
 function urlBase64ToUint8Array(base64String: string): Uint8Array {
@@ -24,6 +25,7 @@ export const WebPushToggle: React.FC<WebPushToggleProps> = ({
   roleScope,
   companyId,
   authenticated = false,
+  iconOnly = false,
 }) => {
   const { t } = useLanguage();
   const [supported] = useState(() => (
@@ -100,15 +102,24 @@ export const WebPushToggle: React.FC<WebPushToggleProps> = ({
       type="button"
       onClick={() => void handleToggle()}
       disabled={busy}
-      className={`virms-glass-pill inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
-        subscribed
-          ? 'border-emerald-300 bg-emerald-50/90 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
-          : 'border-[#e5ddd4] bg-white/80 text-gray-700 hover:bg-white dark:border-zinc-700 dark:bg-zinc-900/80 dark:text-gray-200'
-      }`}
+      className={
+        iconOnly
+          ? `inline-flex h-10 w-10 items-center justify-center rounded-full border backdrop-blur-xl shadow-[0_2px_6px_rgba(15,23,42,0.06),inset_0_1px_1px_rgba(255,255,255,0.7)] transition hover:scale-105 cursor-pointer disabled:opacity-50 ${
+              subscribed
+                ? 'border-emerald-300/75 bg-emerald-400/25 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/20 dark:text-emerald-300'
+                : 'border-[#0f97d0]/20 bg-white/55 text-slate-900 hover:bg-white/80 dark:border-sky-400/20 dark:bg-white/10 dark:text-white'
+            }`
+          : `virms-glass-pill inline-flex h-10 items-center gap-2 rounded-full border px-3.5 text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
+              subscribed
+                ? 'border-emerald-300 bg-emerald-50/90 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
+                : 'border-[#e5ddd4] bg-white/80 text-gray-700 hover:bg-white dark:border-zinc-700 dark:bg-zinc-900/80 dark:text-gray-200'
+            }`
+      }
       title={t('push.title')}
+      aria-label={t('push.title')}
     >
-      {subscribed ? <Bell className="h-3.5 w-3.5" /> : <BellOff className="h-3.5 w-3.5" />}
-      <span className="hidden sm:inline">{subscribed ? t('push.enabled') : t('push.enable')}</span>
+      {subscribed ? <Bell className="h-5 w-5" /> : <BellOff className="h-5 w-5" />}
+      {!iconOnly && <span className="hidden sm:inline">{subscribed ? t('push.enabled') : t('push.enable')}</span>}
     </button>
   );
 };

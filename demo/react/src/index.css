@@ -388,3 +388,88 @@ body {
     display: block;
   }
 }
+
+/* Car Wash Logo Loading Animations */
+@keyframes cwSpinRing {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes cwSpinRingReverse {
+  0% { transform: rotate(360deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes cwGentlePulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.045); }
+}
+
+@keyframes cwFloatBubble {
+  0% { transform: translateY(18px) scale(0.4); opacity: 0; }
+  25% { opacity: 0.9; }
+  80% { opacity: 0.7; }
+  100% { transform: translateY(-65px) scale(1.15); opacity: 0; }
+}
+
+@keyframes cwProgressWave {
+  0% { transform: translateX(-100%); }
+  50% { transform: translateX(0%); }
+  100% { transform: translateX(100%); }
+}
+
+@keyframes cwShineSweep {
+  0% { transform: translateX(-140%) rotate(25deg); }
+  45%, 100% { transform: translateX(220%) rotate(25deg); }
+}
+
+.cw-loader-ring-outer {
+  animation: cwSpinRing 2.2s cubic-bezier(0.55, 0.15, 0.45, 0.85) infinite;
+}
+
+.cw-loader-ring-inner {
+  animation: cwSpinRingReverse 3s linear infinite;
+}
+
+.cw-loader-logo-pulse {
+  animation: cwGentlePulse 2.4s ease-in-out infinite;
+}
+
+.cw-bubble {
+  position: absolute;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.95), rgba(56, 189, 248, 0.45) 60%, rgba(2, 132, 199, 0.7));
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  box-shadow: 0 2px 6px rgba(14, 165, 233, 0.35);
+  pointer-events: none;
+  animation: cwFloatBubble var(--cw-dur, 2.6s) ease-out infinite;
+  animation-delay: var(--cw-delay, 0s);
+}
+
+.cw-progress-bar-fill {
+  animation: cwProgressWave 2s ease-in-out infinite;
+}
+
+.cw-shine-overlay {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.cw-shine-overlay::after {
+  content: '';
+  position: absolute;
+  top: -30%;
+  left: -40%;
+  width: 45%;
+  height: 160%;
+  background: linear-gradient(
+    to right,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.55) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  animation: cwShineSweep 2.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}

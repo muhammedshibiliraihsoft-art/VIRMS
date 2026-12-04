@@ -473,7 +473,7 @@ export const CompanyAccountingView: React.FC<{
     <div className="space-y-4 sm:space-y-5 animate-in fade-in duration-150">
       <div className="flex flex-col gap-3 border-b border-[#f2ebe5] pb-2 md:flex-row md:items-center md:justify-between dark:border-zinc-800">
         <div>
-          <div className="text-[10px] font-extrabold uppercase tracking-widest text-[var(--theme-primary)]">VIRMS ACCOUNTING WORKSPACE</div>
+          <div className="text-[10px] font-extrabold uppercase tracking-widest text-[var(--theme-primary)]">MULLAS GARAGE ACCOUNTING WORKSPACE</div>
           <h1 className="mt-0.5 text-xl font-extrabold tracking-tight text-gray-950 sm:text-2xl dark:text-white">{title}</h1>
           <p className="mt-0.5 text-xs font-medium text-gray-500 dark:text-gray-400">{subtitle}</p>
         </div>

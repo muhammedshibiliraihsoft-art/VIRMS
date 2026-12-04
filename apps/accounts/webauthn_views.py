@@ -20,6 +20,7 @@ from webauthn import (
 )
 from webauthn.helpers import base64url_to_bytes, bytes_to_base64url
 from webauthn.helpers.structs import (
+    AuthenticatorAttachment,
     AuthenticatorSelectionCriteria,
     PublicKeyCredentialDescriptor,
     ResidentKeyRequirement,
@@ -114,7 +115,8 @@ def webauthn_register_options_view(request):
         user_display_name=getattr(user, "display_name", None) or user.login_id,
         exclude_credentials=exclude,
         authenticator_selection=AuthenticatorSelectionCriteria(
-            resident_key=ResidentKeyRequirement.REQUIRED,
+            authenticator_attachment=AuthenticatorAttachment.PLATFORM,
+            resident_key=ResidentKeyRequirement.DISCOURAGED,
             user_verification=UserVerificationRequirement.REQUIRED,
         ),
     )
@@ -178,6 +180,7 @@ def webauthn_register_verify_view(request):
             "registered": True,
             "credential": {
                 "id": str(cred.pk),
+                "credential_id": cred.credential_id,
                 "device_name": cred.device_name,
                 "created_at": cred.created_at.isoformat(),
             },
@@ -196,8 +199,16 @@ def webauthn_login_options_view(request):
 
     rp_id, _ = _resolve_rp_context(request)
     allow_credentials = None
+    raw_cred_id = data.get("credential_id")
     raw_login_id = data.get("login_id")
-    if isinstance(raw_login_id, str) and raw_login_id.strip():
+    if isinstance(raw_cred_id, str) and raw_cred_id.strip():
+        try:
+            allow_credentials = [
+                PublicKeyCredentialDescriptor(id=base64url_to_bytes(raw_cred_id.strip()))
+            ]
+        except Exception:
+            allow_credentials = None
+    elif isinstance(raw_login_id, str) and raw_login_id.strip():
         try:
             identity = canonical_login_id(raw_login_id, allow_empty=True)
         except ValidationError:

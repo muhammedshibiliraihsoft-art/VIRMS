@@ -21,9 +21,7 @@ import { queryKeys } from '../../api/queryKeys';
 import { useAuth } from '../../auth/AuthContext';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { VehicleImageSlot } from './VehicleImageSlot';
-import { WebPushToggle } from './WebPushToggle';
-import { FormalPrintModal } from './FormalPrintModal';
-import { PasskeyToggle } from './PasskeyToggle';
+import { CarWashLoader } from './CarWashLoader';
 
 type Props = {
   routeKey: string;
@@ -248,8 +246,8 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
 
   if (profileQuery.isLoading) {
     return (
-      <div className="virms-glass-card rounded-2xl p-5 text-sm text-gray-500" role="status">
-        Loading your private Investor information…
+      <div className="virms-glass-card rounded-2xl p-6">
+        <CarWashLoader subtitle="Loading your private Investor portfolio…" />
       </div>
     );
   }
@@ -311,23 +309,6 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
             <h1 className="truncate text-base font-extrabold tracking-tight text-gray-950 dark:text-white sm:text-xl leading-tight">
               Hi, {profile.name}
             </h1>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setPrintOpen(true)}
-              className="inline-flex h-8 sm:h-9 items-center gap-1.5 rounded-full bg-[#18181b] px-3 text-[11px] font-bold text-white cursor-pointer transition"
-            >
-              <Printer className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">Print / PDF</span>
-            </button>
-            <PasskeyToggle authenticated={status === 'authenticated'} />
-            <WebPushToggle
-              roleScope="investor"
-              companyId={currentCompany?.id}
-              authenticated={status === 'authenticated'}
-            />
           </div>
         </div>
 
