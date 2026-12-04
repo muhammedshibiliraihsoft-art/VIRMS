@@ -209,11 +209,6 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
     );
   };
 
-  // Synchronize active theme palette with root CSS tokens on mount and change
-  useEffect(() => {
-    applyThemePalette(themePalette);
-  }, [themePalette]);
-
   const handleSelectThemePalette = (paletteId: string) => {
     setThemePalette(paletteId);
     setStoredThemePalette(paletteId);
@@ -290,6 +285,20 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
   const roleNavigation = getRoleNavigation(companyWideRoles, branchScopedRoles);
   const activeRouteAllowed = isRoleRouteVisible(roleNavigation, activeRoute, companyWideRoles);
   const investorOnly = isInvestorOnlyRole(companyWideRoles);
+
+  // Synchronize active theme palette with root CSS tokens (default Investor Portal to Metallic Blue)
+  useEffect(() => {
+    applyThemePalette(investorOnly && themePalette === 'orange' ? 'metallic-blue' : themePalette);
+    document.documentElement.style.colorScheme = theme;
+    const metaColorScheme = document.querySelector('meta[name="color-scheme"]');
+    if (metaColorScheme) {
+      metaColorScheme.setAttribute('content', theme);
+    }
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'dark' ? '#09090b' : '#f8fafd');
+    }
+  }, [themePalette, investorOnly, theme]);
   const allowedDashboardViews = getRoleDashboardViews(companyWideRoles);
   const dashboardViewForRole = allowedDashboardViews.includes(dashboardViewId)
     ? dashboardViewId
@@ -338,11 +347,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
   };
 
   const toggleTheme = () => {
-    setTheme((prev) => {
-      const next = prev === 'light' ? 'dark' : 'light';
-      showStatusMessage('info', `Switched to ${next} theme`, undefined, 2500);
-      return next;
-    });
+    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
   };
 
   const handleSelectRoute = (routeKey: string) => {
@@ -482,9 +487,9 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         <div role="status" className="rounded-xl border border-gray-200 dark:border-zinc-800 p-4 text-sm text-gray-600 dark:text-gray-300">
           This page is not available for the current Company role.
         </div>
-      ) : investorOnly && ['Dashboard', 'Investor Fund', 'Stock / Investor', 'Investor Profit & Interim', 'Reconciliation & Settlement'].includes(activeRoute) ? (
+      ) : investorOnly && ['Dashboard', 'Investor Fund', 'All Vehicles', 'Stock / Investor', 'Investor Profit & Interim', 'Reconciliation & Settlement'].includes(activeRoute) ? (
         <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 bg-white p-4 text-xs text-gray-500 dark:border-zinc-800 dark:bg-zinc-900">Loading your private Investor workspace…</div>}>
-          <InvestorPortalView routeKey={activeRoute} onNavigateRoute={handleSelectRoute} />
+          <InvestorPortalView routeKey={activeRoute === 'All Vehicles' ? 'Stock / Investor' : activeRoute} onNavigateRoute={handleSelectRoute} />
         </React.Suspense>
       ) : isDashboardView && investorOnly ? (
         <PendingViewPlaceholder

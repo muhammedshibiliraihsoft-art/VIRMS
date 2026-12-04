@@ -1,62 +1,150 @@
 {% extends "admin/base_site.html" %}
 
 {% block breadcrumbs %}
-<div class="breadcrumbs">
-  <a href="{% url 'admin:index' %}">Home</a>
-  &rsaquo; <a href="{{ changelist_url }}">Company module states</a>
-  &rsaquo; Configure
+<div class="breadcrumbs mb-4 text-xs text-base-500 dark:text-base-400">
+  <a href="{% url 'admin:index' %}" class="hover:text-primary-600">Home</a>
+  &rsaquo; <a href="{{ changelist_url }}" class="hover:text-primary-600">Company module states</a>
+  &rsaquo; <span>Configure</span>
 </div>
 {% endblock %}
 
 {% block content %}
-<div id="content-main">
-  <p>Module state applies to the Company. Audit capture and retained history remain active in every state.</p>
+<div id="content-main" class="mx-auto max-w-3xl space-y-6">
+  <div class="rounded-default border border-base-200 bg-white p-4 text-sm text-base-700 shadow-xs dark:border-base-800 dark:bg-base-900 dark:text-base-200">
+    Module state applies to the Company. Audit capture and retained history remain active in every state.
+  </div>
 
-  <form method="get" novalidate>
-    <fieldset class="module aligned">
-      <legend>Select Company module</legend>
-      {{ lookup_form.as_p }}
+  {% if batch_company %}
+  <form method="post" novalidate class="rounded-default border border-base-200 bg-white p-6 shadow-xs dark:border-base-800 dark:bg-base-900 space-y-5">
+    {% csrf_token %}
+    <input type="hidden" name="batch_mode" value="1">
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-base-200 dark:border-base-800 pb-3">
+      <div>
+        <h2 class="text-base font-semibold text-base-900 dark:text-white">
+          Batch Module Checklist — {{ batch_company.name }}
+        </h2>
+        <p class="text-xs text-base-500 dark:text-base-400">Tick modules to enable and untick to disable, then save.</p>
+      </div>
+      {% if batch_companies|length > 1 %}
+      <select
+        aria-label="Switch company"
+        onchange="window.location.href='?company=' + encodeURIComponent(this.value)"
+        class="rounded-default border border-base-300 bg-white px-3 py-1.5 text-xs text-base-900 dark:border-base-700 dark:bg-base-800 dark:text-white"
+      >
+        {% for comp in batch_companies %}
+          <option value="{{ comp.pk }}" {% if comp.pk == batch_company.pk %}selected{% endif %}>{{ comp.name }}</option>
+        {% endfor %}
+      </select>
+      {% endif %}
+    </div>
+    <input type="hidden" name="batch_company" value="{{ batch_company.pk }}">
+
+    <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+      {% for mod in batch_modules %}
+      <label class="flex items-center justify-between gap-3 rounded-default border border-base-200 px-3.5 py-2.5 cursor-pointer hover:bg-base-50 dark:border-base-800 dark:hover:bg-base-800/60">
+        <span class="flex items-center gap-2.5">
+          <input
+            type="checkbox"
+            name="enabled_modules"
+            value="{{ mod.code }}"
+            {% if mod.enabled %}checked{% endif %}
+            class="h-4 w-4 rounded accent-primary-600 cursor-pointer"
+          >
+          <span class="text-sm font-medium text-base-900 dark:text-white">{{ mod.label }}</span>
+        </span>
+        <span class="rounded-full px-2 py-0.5 text-[10px] font-bold uppercase {% if mod.enabled %}bg-emerald-500/15 text-emerald-600 dark:text-emerald-400{% else %}bg-base-200/70 text-base-600 dark:bg-base-800 dark:text-base-400{% endif %}">
+          {{ mod.state }} (v{{ mod.version }})
+        </span>
+      </label>
+      {% endfor %}
+    </div>
+
+    <div class="flex flex-col gap-1.5">
+      <label for="id_batch_reason" class="text-xs font-semibold text-base-700 dark:text-base-200">Reason (optional):</label>
+      <input
+        id="id_batch_reason"
+        type="text"
+        name="batch_reason"
+        placeholder="Batch module state update from admin"
+        class="w-full rounded-default border border-base-300 bg-white px-3 py-2 text-sm text-base-900 dark:border-base-700 dark:bg-base-800 dark:text-white"
+      >
+    </div>
+
+    <div class="flex justify-end">
+      <input
+        type="submit"
+        value="Save Selected Modules"
+        class="cursor-pointer rounded-default bg-primary-600 px-4 py-2 text-sm font-semibold text-white hover:bg-primary-700 transition"
+      >
+    </div>
+  </form>
+  {% endif %}
+
+  <form method="get" novalidate class="rounded-default border border-base-200 bg-white p-6 shadow-xs dark:border-base-800 dark:bg-base-900 space-y-5">
+    <fieldset class="space-y-4">
+      <legend class="text-base font-semibold text-base-900 dark:text-white border-b border-base-200 dark:border-base-800 pb-2 w-full">
+        Single Module Lookup
+      </legend>
+      <div class="space-y-4 [&_p]:flex [&_p]:flex-col [&_p]:gap-1.5 [&_label]:text-xs [&_label]:font-semibold [&_label]:text-base-700 dark:[&_label]:text-base-200 [&_select]:w-full [&_select]:rounded-default [&_select]:border [&_select]:border-base-300 [&_select]:bg-white [&_select]:px-3 [&_select]:py-2 [&_select]:text-sm [&_select]:text-base-900 dark:[&_select]:border-base-700 dark:[&_select]:bg-base-800 dark:[&_select]:text-white [&_.errorlist]:text-xs [&_.errorlist]:text-red-500">
+        {{ lookup_form.as_p }}
+      </div>
     </fieldset>
-    <div class="submit-row">
-      <input type="submit" value="Load current state" class="default">
+    <div class="pt-2 flex justify-end">
+      <input
+        type="submit"
+        value="Load current state"
+        class="default cursor-pointer rounded-default bg-primary-600 px-4 py-2 text-sm font-semibold text-white hover:bg-primary-700 transition"
+      >
     </div>
   </form>
 
   {% if selected_company and selected_module_code %}
-    <div class="module">
-      <h2>{{ selected_company.name }} — {{ module_label }}</h2>
-      <p>Current state: <strong>{{ current_state }}</strong></p>
-      <p>Current version: <strong>{{ current_version }}</strong></p>
-      {% if current_revision %}
-        <p>Effective from: {{ current_revision.effective_from }}</p>
-      {% endif %}
+    <div class="rounded-default border border-base-200 bg-white p-5 shadow-xs dark:border-base-800 dark:bg-base-900 space-y-2">
+      <h2 class="text-base font-semibold text-base-900 dark:text-white">
+        {{ selected_company.name }} — {{ module_label }}
+      </h2>
+      <div class="grid grid-cols-1 gap-2 sm:grid-cols-3 text-sm text-base-600 dark:text-base-300">
+        <div>Current state: <strong class="text-base-900 dark:text-white">{{ current_state }}</strong></div>
+        <div>Current version: <strong class="text-base-900 dark:text-white">{{ current_version }}</strong></div>
+        {% if current_revision %}
+          <div>Effective from: <strong class="text-base-900 dark:text-white">{{ current_revision.effective_from }}</strong></div>
+        {% endif %}
+      </div>
     </div>
   {% endif %}
 
   {% if change_form %}
-    <form method="post" novalidate>
+    <form method="post" novalidate class="rounded-default border border-base-200 bg-white p-6 shadow-xs dark:border-base-800 dark:bg-base-900 space-y-5">
       {% csrf_token %}
       {{ change_form.company }}
       {{ change_form.module_code }}
       {{ change_form.expected_version }}
       {% if change_form.non_field_errors %}
-        <div class="errornote">{{ change_form.non_field_errors }}</div>
+        <div class="errornote rounded-default border border-red-300 bg-red-50 p-3 text-xs text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300">
+          {{ change_form.non_field_errors }}
+        </div>
       {% endif %}
-      <fieldset class="module aligned">
-        <legend>Save a new version</legend>
-        <div class="form-row field-state">
+      <fieldset class="space-y-4">
+        <legend class="text-base font-semibold text-base-900 dark:text-white border-b border-base-200 dark:border-base-800 pb-2 w-full">
+          Save a new version
+        </legend>
+        <div class="form-row field-state flex flex-col gap-1.5 [&_select]:w-full [&_select]:rounded-default [&_select]:border [&_select]:border-base-300 [&_select]:bg-white [&_select]:px-3 [&_select]:py-2 [&_select]:text-sm [&_select]:text-base-900 dark:[&_select]:border-base-700 dark:[&_select]:bg-base-800 dark:[&_select]:text-white [&_.errorlist]:text-xs [&_.errorlist]:text-red-500">
           {{ change_form.state.errors }}
-          <label for="{{ change_form.state.id_for_label }}">Desired state:</label>
+          <label for="{{ change_form.state.id_for_label }}" class="text-xs font-semibold text-base-700 dark:text-base-200">Desired state:</label>
           {{ change_form.state }}
         </div>
-        <div class="form-row field-reason">
+        <div class="form-row field-reason flex flex-col gap-1.5 [&_input]:w-full [&_input]:rounded-default [&_input]:border [&_input]:border-base-300 [&_input]:bg-white [&_input]:px-3 [&_input]:py-2 [&_input]:text-sm [&_input]:text-base-900 dark:[&_input]:border-base-700 dark:[&_input]:bg-base-800 dark:[&_input]:text-white [&_textarea]:w-full [&_textarea]:rounded-default [&_textarea]:border [&_textarea]:border-base-300 [&_textarea]:bg-white [&_textarea]:px-3 [&_textarea]:py-2 [&_textarea]:text-sm [&_textarea]:text-base-900 dark:[&_textarea]:border-base-700 dark:[&_textarea]:bg-base-800 dark:[&_textarea]:text-white [&_.errorlist]:text-xs [&_.errorlist]:text-red-500">
           {{ change_form.reason.errors }}
-          <label for="{{ change_form.reason.id_for_label }}">Reason:</label>
+          <label for="{{ change_form.reason.id_for_label }}" class="text-xs font-semibold text-base-700 dark:text-base-200">Reason:</label>
           {{ change_form.reason }}
         </div>
       </fieldset>
-      <div class="submit-row">
-        <input type="submit" value="Save module state" class="default">
+      <div class="pt-2 flex justify-end">
+        <input
+          type="submit"
+          value="Save module state"
+          class="default cursor-pointer rounded-default bg-primary-600 px-4 py-2 text-sm font-semibold text-white hover:bg-primary-700 transition"
+        >
       </div>
     </form>
   {% endif %}

@@ -573,6 +573,29 @@ class CompanyModuleStateAdmin(admin.ModelAdmin):
         current_revision=None,
         status=200,
     ):
+        batch_company = company
+        if batch_company is None:
+            company_param = request.GET.get("company")
+            if company_param:
+                batch_company = managed_companies(request.user).filter(pk=company_param).first()
+        if batch_company is None:
+            batch_company = managed_companies(request.user).order_by("name").first()
+
+        batch_modules = []
+        if batch_company is not None:
+            for code, label in CompanyModuleCode.choices:
+                rev = self._latest_revision(batch_company, code)
+                state_val = rev.state if rev else "unconfigured"
+                batch_modules.append(
+                    {
+                        "code": code,
+                        "label": label,
+                        "state": state_val,
+                        "version": rev.version if rev else 0,
+                        "enabled": state_val == CompanyModuleState.State.ENABLED,
+                    }
+                )
+
         context = {
             **self.admin_site.each_context(request),
             "opts": self.model._meta,
@@ -586,6 +609,9 @@ class CompanyModuleStateAdmin(admin.ModelAdmin):
             "current_version": current_revision.version if current_revision else 0,
             "module_label": dict(CompanyModuleCode.choices).get(module_code, ""),
             "changelist_url": reverse("admin:tenants_companymodulestate_changelist"),
+            "batch_company": batch_company,
+            "batch_companies": managed_companies(request.user).order_by("name"),
+            "batch_modules": batch_modules,
         }
         response = TemplateResponse(
             request,
@@ -633,6 +659,60 @@ class CompanyModuleStateAdmin(admin.ModelAdmin):
                 module_code=module_code,
                 current_revision=current_revision,
             )
+
+        if request.POST.get("batch_mode") == "1":
+            batch_company = (
+                managed_companies(request.user)
+                .filter(pk=request.POST.get("batch_company"))
+                .first()
+            )
+            if batch_company is None:
+                return HttpResponseForbidden("Not authorized")
+            selected_codes = set(request.POST.getlist("enabled_modules"))
+            reason = (
+                request.POST.get("batch_reason") or ""
+            ).strip() or "Batch module state update from admin"
+            updated_count = 0
+            try:
+                with transaction.atomic():
+                    for code, _label in CompanyModuleCode.choices:
+                        rev = self._latest_revision(batch_company, code)
+                        current_state = rev.state if rev else None
+                        want_enabled = code in selected_codes
+                        desired_state = (
+                            CompanyModuleState.State.ENABLED
+                            if want_enabled
+                            else CompanyModuleState.State.DISABLED
+                        )
+                        if current_state is None and not want_enabled:
+                            continue
+                        if current_state == desired_state:
+                            continue
+                        set_company_module_state(
+                            actor=request.user,
+                            company=batch_company,
+                            module_code=code,
+                            state=desired_state,
+                            expected_version=rev.version if rev else 0,
+                            reason=reason,
+                            request_id=getattr(request, "request_id", None),
+                        )
+                        updated_count += 1
+            except (CompanyModuleStateConflict, ValidationError):
+                messages.error(
+                    request,
+                    "Batch update failed due to a conflict or invalid state. Reload and retry.",
+                )
+            except (PermissionDenied, Tenant.DoesNotExist):
+                return HttpResponseForbidden("Not authorized")
+            else:
+                messages.success(
+                    request,
+                    f"Updated {updated_count} module(s) for {batch_company.name}.",
+                )
+            target = reverse("admin:tenants_companymodulestate_configure")
+            query = urlencode({"company": str(batch_company.pk)})
+            return _private_admin_response(redirect(f"{target}?{query}"))
 
         change_form = CompanyModuleStateChangeForm(
             request.POST,

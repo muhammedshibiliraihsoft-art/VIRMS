@@ -115,7 +115,7 @@ class LifecycleActionForm(ActionForm):
 @admin.register(User)
 class UserAdmin(BaseUserAdmin):
     action_form = LifecycleActionForm
-    list_display = ("login_id", "email", "is_active", "must_change_password")
+    list_display = ("login_id", "email", "is_active", "must_change_password", "password_reset_link")
     list_filter = ("is_active", "must_change_password")
     search_fields = ("login_id", "email")
     ordering = ("login_id", "id")
@@ -126,7 +126,7 @@ class UserAdmin(BaseUserAdmin):
     )
 
     fieldsets = (
-        (None, {"fields": ("login_id", "email", "password")}),
+        (None, {"fields": ("login_id", "email", "password", "password_reset_link")}),
         ("Profile", {"fields": ("first_name", "last_name")}),
         (
             "Account",
@@ -190,7 +190,15 @@ class UserAdmin(BaseUserAdmin):
         return tuple(field.name for field in self.model._meta.fields) + (
             "groups",
             "user_permissions",
+            "password_reset_link",
         )
+
+    @admin.display(description="Reset password")
+    def password_reset_link(self, obj):
+        if obj is None or obj.pk is None:
+            return "-"
+        url = reverse("admin:auth_user_password_change", args=(obj.pk,))
+        return format_html('<a class="button" href="{}">Reset password</a>', url)
 
     def add_view(self, request, form_url="", extra_context=None):
         if not self.has_add_permission(request):

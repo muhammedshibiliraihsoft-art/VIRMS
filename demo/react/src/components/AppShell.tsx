@@ -77,8 +77,9 @@ export const AppShell: React.FC<AppShellProps> = ({
         <div
           className="w-full flex-1 flex items-stretch relative"
           style={{
-            paddingInline: 'clamp(14px, 1.6vw, 24px)',
-            paddingBlock: 'clamp(10px, 1vw, 16px)',
+            paddingInline: 'clamp(12px, 1.6vw, 24px)',
+            paddingTop: 'max(clamp(10px, 1vw, 16px), env(safe-area-inset-top))',
+            paddingBottom: 'max(clamp(10px, 1vw, 16px), env(safe-area-inset-bottom))',
             gap: 'clamp(12px, 1.5vw, 22px)',
           }}
         >
@@ -138,8 +139,8 @@ export const AppShell: React.FC<AppShellProps> = ({
               {children}
             </main>
 
-            {/* 5. Minimal Subtle Footer: mt-auto ensures it sits at bottom on short pages, follows content on long pages */}
-            <footer className="mt-auto pt-8 pb-2 border-t border-gray-200/50 dark:border-zinc-800/60 flex flex-col sm:flex-row items-center justify-between text-[11px] text-gray-400 dark:text-gray-500 gap-2 select-none">
+            {/* 5. Minimal Subtle Footer: hidden on mobile for clean full-screen feel, shown on md+ */}
+            <footer className="mt-auto pt-6 pb-2 border-t border-gray-200/50 dark:border-zinc-800/60 hidden md:flex flex-row items-center justify-between text-[11px] text-gray-400 dark:text-gray-500 gap-2 select-none">
               <div className="flex items-center gap-1.5 font-medium">
                 <span className="font-bold text-gray-700 dark:text-gray-300">Mullas Garage</span>
                 <span>Operations Suite · v2.4</span>
