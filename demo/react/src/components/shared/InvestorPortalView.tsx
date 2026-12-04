@@ -20,8 +20,6 @@ import { queryKeys } from '../../api/queryKeys';
 import { useAuth } from '../../auth/AuthContext';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { VehicleImageSlot } from './VehicleImageSlot';
-import { WebPushToggle } from './WebPushToggle';
-import { PasskeyToggle } from './PasskeyToggle';
 import { CarWashLoader } from './CarWashLoader';
 
 type Props = {
@@ -309,15 +307,6 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
             <h1 className="truncate text-base font-extrabold tracking-tight text-gray-950 dark:text-white sm:text-xl leading-tight">
               Hi, {profile.name}
             </h1>
-          </div>
-
-          <div className="flex items-center gap-1.5 shrink-0">
-            <PasskeyToggle authenticated={status === 'authenticated'} />
-            <WebPushToggle
-              roleScope="investor"
-              companyId={currentCompany?.id}
-              authenticated={status === 'authenticated'}
-            />
           </div>
         </div>
 

@@ -11,6 +11,7 @@ import {
 
 interface PasskeyToggleProps {
   authenticated?: boolean;
+  iconOnly?: boolean;
 }
 
 interface PasskeyItem {
@@ -20,7 +21,7 @@ interface PasskeyItem {
   last_used_at: string | null;
 }
 
-export const PasskeyToggle: React.FC<PasskeyToggleProps> = ({ authenticated = false }) => {
+export const PasskeyToggle: React.FC<PasskeyToggleProps> = ({ authenticated = false, iconOnly = false }) => {
   const auth = useOptionalAuth();
   const [supported] = useState(() => isWebAuthnSupported());
   const [open, setOpen] = useState(false);
@@ -109,10 +110,14 @@ export const PasskeyToggle: React.FC<PasskeyToggleProps> = ({ authenticated = fa
         }}
         title={activeCount > 0 ? 'Fingerprint / Face ID enabled' : 'Set up Fingerprint / Face ID'}
         aria-label="Fingerprint and Face ID settings"
-        className="relative inline-flex h-10 items-center gap-2 rounded-full border border-gray-200/80 bg-white px-3.5 text-xs font-semibold text-gray-700 shadow-2xs transition hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200 dark:hover:bg-zinc-700 cursor-pointer"
+        className={
+          iconOnly
+            ? 'relative inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/50 bg-white/65 text-gray-800 shadow-sm backdrop-blur-md transition hover:scale-105 hover:bg-white/85 dark:border-white/15 dark:bg-zinc-800/70 dark:text-gray-100 cursor-pointer'
+            : 'relative inline-flex h-10 items-center gap-2 rounded-full border border-gray-200/80 bg-white px-3.5 text-xs font-semibold text-gray-700 shadow-2xs transition hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200 dark:hover:bg-zinc-700 cursor-pointer'
+        }
       >
-        <Fingerprint className={`h-5 w-5 ${activeCount > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--theme-primary)]'}`} />
-        <span className="hidden md:inline">{activeCount > 0 ? 'Biometrics On' : 'Face ID / Touch'}</span>
+        <Fingerprint className={`h-5 w-5 ${activeCount > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-[#0f97d0]'}`} />
+        {!iconOnly && <span className="hidden md:inline">{activeCount > 0 ? 'Biometrics On' : 'Face ID / Touch'}</span>}
       </button>
 
       {open && (

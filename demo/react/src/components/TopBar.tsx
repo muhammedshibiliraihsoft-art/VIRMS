@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
 import {
   Search,
-  Bell,
   RefreshCw,
   Sun,
   Moon,
   ChevronDown,
   Check,
   Menu,
+  SlidersHorizontal,
+  X,
 } from 'lucide-react';
 import { Garage } from '../types';
 import type { NavGroup } from '../data/navigationRegistry';
@@ -62,6 +63,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   dataSourceBadge,
 }) => {
   const [garageMenuOpen, setGarageMenuOpen] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const { t, trNav } = useLanguage();
 
   const tabs = getRoleQuickSections(navigationGroups);
@@ -81,7 +83,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const isInvestorOnly = companyWideRoles.length > 0 && companyWideRoles.every((r) => r === 'investor');
 
   return (
-    <header className="flex items-center justify-between w-full h-11 pb-1 select-none">
+    <header className="relative flex items-center justify-between w-full h-11 select-none">
       {/* 1. Left: Mobile Menu Button + Brand Identity */}
       <div className="flex items-center gap-2 shrink-0">
         {!isInvestorOnly && (
@@ -98,15 +100,15 @@ export const TopBar: React.FC<TopBarProps> = ({
         )}
 
         {/* Brand Icon Badge */}
-        <div
+        <img
+          src="/logo-glass.png"
+          alt="Mullas Garage"
           title="Mullas Garage"
-          className="w-8 h-8 rounded-full bg-[var(--theme-primary)] flex items-center justify-center shadow-xs text-white font-extrabold text-sm tracking-tight shrink-0 transition-colors"
-        >
-          M
-        </div>
+          className="w-8 h-8 rounded-full shadow-xs shrink-0"
+        />
 
         {/* Company Identity Label */}
-        <div className="hidden min-[380px]:flex min-w-0 items-baseline gap-1">
+        <div className="flex min-w-0 items-baseline gap-1">
           <span className="truncate font-extrabold text-sm sm:text-base tracking-tight text-gray-950 dark:text-white">
             Mullas Garage
           </span>
@@ -148,63 +150,96 @@ export const TopBar: React.FC<TopBarProps> = ({
       </nav>
       )}
 
-      {/* 3. Right: Utility Controls, Theme, Refresh & Garage Filter */}
-      <div className="flex items-center gap-1.5 shrink-0">
+      {/* 3. Right: Unified Glass Quick-Actions Trigger + Non-Investor Branch Selector */}
+      <div className="flex items-center gap-2 shrink-0">
         {dataSourceBadge}
-        {/* Search Action */}
+
+        {/* Unified Quick-Actions Glass Trigger */}
         <button
-          onClick={onOpenSearch}
-          title="Search"
-          aria-label="Search"
-          className="w-8 h-8 rounded-full bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700 flex items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-zinc-700 transition cursor-pointer shadow-2xs"
+          type="button"
+          onClick={() => setActionsOpen((prev) => !prev)}
+          aria-expanded={actionsOpen}
+          aria-label="Open quick controls"
+          title="Quick controls"
+          className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-white/60 bg-white/75 text-[#0f97d0] shadow-sm backdrop-blur-md transition hover:scale-105 hover:bg-white dark:border-white/15 dark:bg-zinc-800/80 dark:text-sky-400 cursor-pointer"
         >
-          <Search className="w-3.5 h-3.5" />
+          <SlidersHorizontal className="h-5 w-5" />
         </button>
 
-        {/* Refresh Action with Truthful Local Reload State */}
-        <button
-          onClick={onRefresh}
-          disabled={isRefreshing}
-          title={isRefreshing ? 'Refreshing data...' : 'Refresh prototype data'}
-          aria-label="Refresh data"
-          className={`w-8 h-8 rounded-full bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700 flex items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-zinc-700 transition cursor-pointer shadow-2xs ${
-            isRefreshing ? 'opacity-50 cursor-not-allowed' : ''
-          }`}
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-[var(--theme-primary)]' : ''}`} />
-        </button>
+        {/* Right-to-Left Expanding Glass Quick-Actions Popover Bar */}
+        {actionsOpen && (
+          <div
+            role="toolbar"
+            aria-label="Quick controls"
+            className="absolute right-0 top-0 z-[60] flex items-center gap-2 rounded-2xl border border-white/50 bg-white/80 px-2.5 py-1.5 shadow-2xl shadow-sky-900/15 backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/85 animate-in fade-in slide-in-from-right-4 duration-150"
+          >
+            {!isInvestorOnly && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActionsOpen(false);
+                  onOpenSearch?.();
+                }}
+                title="Search"
+                aria-label="Search"
+                className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/50 bg-white/65 text-gray-800 shadow-sm backdrop-blur-md transition hover:scale-105 hover:bg-white/85 dark:border-white/15 dark:bg-zinc-800/70 dark:text-gray-100 cursor-pointer"
+              >
+                <Search className="h-5 w-5" />
+              </button>
+            )}
 
-        {/* Global Theme Selector (Light / Dark) */}
-        <button
-          onClick={onToggleTheme}
-          title={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
-          aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
-          className="w-10 h-10 rounded-full bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700 flex items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-zinc-700 transition cursor-pointer shadow-2xs"
-        >
-          {theme === 'light' ? (
-            <Moon className="w-5 h-5 text-zinc-600" />
-          ) : (
-            <Sun className="w-5 h-5 text-amber-400" />
-          )}
-        </button>
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={isRefreshing}
+              title={isRefreshing ? 'Refreshing data...' : 'Refresh data'}
+              aria-label="Refresh data"
+              className={`inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/50 bg-white/65 text-gray-800 shadow-sm backdrop-blur-md transition hover:scale-105 hover:bg-white/85 dark:border-white/15 dark:bg-zinc-800/70 dark:text-gray-100 cursor-pointer ${
+                isRefreshing ? 'opacity-50 cursor-not-allowed' : ''
+              }`}
+            >
+              <RefreshCw className={`h-5 w-5 ${isRefreshing ? 'animate-spin text-[#0f97d0]' : ''}`} />
+            </button>
 
-        <PasskeyToggle authenticated />
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              title={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
+              aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
+              className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/50 bg-white/65 text-gray-800 shadow-sm backdrop-blur-md transition hover:scale-105 hover:bg-white/85 dark:border-white/15 dark:bg-zinc-800/70 dark:text-gray-100 cursor-pointer"
+            >
+              {theme === 'light' ? (
+                <Moon className="h-5 w-5 text-slate-700" />
+              ) : (
+                <Sun className="h-5 w-5 text-amber-400" />
+              )}
+            </button>
 
-        {companyWideRoles.includes('owner') && companyId && (
-          <WebPushToggle roleScope="owner" companyId={companyId} authenticated />
+            <PasskeyToggle authenticated iconOnly />
+
+            {companyId && (
+              <WebPushToggle
+                roleScope={isInvestorOnly ? 'investor' : 'owner'}
+                companyId={companyId}
+                authenticated
+                iconOnly
+              />
+            )}
+
+            <button
+              type="button"
+              onClick={() => setActionsOpen(false)}
+              aria-label="Close quick controls"
+              title="Close"
+              className="inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/50 bg-white/55 text-gray-600 shadow-sm backdrop-blur-md transition hover:scale-105 hover:bg-white/85 hover:text-gray-900 dark:border-white/15 dark:bg-zinc-800/60 dark:text-gray-300 cursor-pointer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+          </div>
         )}
 
-        {/* Notifications Indicator */}
-        <button
-          title="Notifications"
-          aria-label="Notifications"
-          className="relative hidden sm:flex w-10 h-10 rounded-full bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700 items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-zinc-700 transition cursor-pointer shadow-2xs"
-        >
-          <Bell className="w-5 h-5" />
-          <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[var(--theme-primary)] ring-2 ring-white dark:ring-zinc-800" />
-        </button>
-
-        {/* Garage Filter Selector Dropdown */}
+        {/* Garage Filter Selector Dropdown (Hidden for Investor-only portal) */}
+        {!isInvestorOnly && (
         <div className="relative">
           <button
             onClick={() => setGarageMenuOpen(!garageMenuOpen)}
@@ -295,6 +330,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             </div>
           )}
         </div>
+        )}
       </div>
     </header>
   );
