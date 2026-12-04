@@ -3,7 +3,12 @@ import { Fingerprint } from 'lucide-react';
 import { ApiError } from '../api/apiError';
 import { authApi } from '../api/authApi';
 import { useAuth } from './AuthContext';
-import { enableDeviceBiometricLock, isWebAuthnSupported, registerPasskey } from './webauthnClient';
+import {
+  enableDeviceBiometricLock,
+  hasDeviceBiometricRegistered,
+  isWebAuthnSupported,
+  registerPasskey,
+} from './webauthnClient';
 import { CarWashLoader } from '../components/shared/CarWashLoader';
 import { useLanguage } from '../i18n/LanguageContext';
 
@@ -63,6 +68,7 @@ export const LoginPage: React.FC = () => {
   const [submitting, setSubmitting] = useState(false);
   const [biometricSubmitting, setBiometricSubmitting] = useState(false);
   const biometricSupported = isWebAuthnSupported();
+  const autoBiometricRef = useRef(false);
   const [forgotMode, setForgotMode] = useState(false);
   const [resetLoginId, setResetLoginId] = useState('');
   const [resetNote, setResetNote] = useState('');
@@ -85,7 +91,7 @@ export const LoginPage: React.FC = () => {
     }
   };
 
-  const handleBiometricSignIn = async () => {
+  const handleBiometricSignIn = async (isAuto = false) => {
     if (submitting || biometricSubmitting) return;
     setBiometricSubmitting(true);
     setError('');
@@ -93,11 +99,13 @@ export const LoginPage: React.FC = () => {
       await loginWithPasskey(loginId.trim() || undefined);
     } catch (bioError) {
       if (bioError instanceof Error && bioError.name === 'NotAllowedError') {
-        setError('Biometric sign-in was cancelled or timed out.');
+        if (!isAuto) {
+          setError('Biometric sign-in was cancelled or timed out.');
+        }
       } else if (bioError instanceof ApiError) {
         setError(authErrorMessage(bioError, false));
       } else if (bioError instanceof Error) {
-        setError(bioError.message);
+        if (!isAuto) setError(bioError.message);
       } else {
         setError('Biometric sign-in failed. Use your Login ID and password.');
       }
@@ -105,6 +113,13 @@ export const LoginPage: React.FC = () => {
       setBiometricSubmitting(false);
     }
   };
+
+  useEffect(() => {
+    if (autoBiometricRef.current || !hasDeviceBiometricRegistered()) return;
+    autoBiometricRef.current = true;
+    void handleBiometricSignIn(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleOpenForgotPassword = () => {
     setResetLoginId(loginId.trim());
@@ -236,7 +251,7 @@ export const LoginPage: React.FC = () => {
                 id="login-id"
                 name="login_id"
                 type="text"
-                autoComplete="username"
+                autoComplete="username webauthn"
                 required
                 value={loginId}
                 onChange={(event) => setLoginId(event.target.value)}
@@ -267,7 +282,7 @@ export const LoginPage: React.FC = () => {
             {biometricSupported && (
               <button
                 type="button"
-                onClick={handleBiometricSignIn}
+                onClick={() => void handleBiometricSignIn(false)}
                 disabled={submitting || biometricSubmitting}
                 className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm font-semibold text-gray-800 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-gray-100 dark:hover:bg-zinc-800 cursor-pointer"
               >
@@ -393,7 +408,7 @@ export const BiometricLockScreen: React.FC = () => {
   const [error, setError] = useState('');
   const attemptedRef = useRef(false);
 
-  const handleUnlock = async () => {
+  const handleUnlock = async (isAuto = false) => {
     if (busy) return;
     setBusy(true);
     setError('');
@@ -401,7 +416,9 @@ export const BiometricLockScreen: React.FC = () => {
       await unlockWithBiometrics();
     } catch (err) {
       if (err instanceof Error && err.name === 'NotAllowedError') {
-        setError('Biometric verification was cancelled. Tap below to try again.');
+        if (!isAuto) {
+          setError('Biometric verification was cancelled. Tap below to try again.');
+        }
       } else if (err instanceof Error) {
         setError(err.message);
       } else {
@@ -415,10 +432,7 @@ export const BiometricLockScreen: React.FC = () => {
   useEffect(() => {
     if (attemptedRef.current) return;
     attemptedRef.current = true;
-    const timer = window.setTimeout(() => {
-      void handleUnlock();
-    }, 200);
-    return () => window.clearTimeout(timer);
+    void handleUnlock(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

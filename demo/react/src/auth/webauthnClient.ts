@@ -39,6 +39,15 @@ export function isDeviceBiometricLockEnabledFor(userId: string): boolean {
   }
 }
 
+export function hasDeviceBiometricRegistered(): boolean {
+  if (!isWebAuthnSupported()) return false;
+  try {
+    return Boolean(window.localStorage.getItem(BIOMETRIC_LOCK_USER_KEY));
+  } catch {
+    return false;
+  }
+}
+
 export function isBiometricSessionUnlockedFor(userId: string): boolean {
   try {
     return window.sessionStorage.getItem(BIOMETRIC_UNLOCKED_SESSION_KEY) === userId;
