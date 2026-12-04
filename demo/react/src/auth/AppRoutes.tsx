@@ -5,8 +5,6 @@ import { useCompanyModuleStates } from '../api/queries';
 import {
   AuthLoadingPage,
   AuthUnavailablePage,
-  BiometricLockScreen,
-  BiometricOnboardingPage,
   FirstPasswordPage,
   LoginPage,
 } from './AuthPages';
@@ -14,7 +12,6 @@ import { authScopeFingerprint, AuthProvider, isPlatformUser, useAuth } from './A
 import { BackOfficePage } from './BackOfficePage';
 import { NotFoundPage } from './NotFoundPage';
 import { CarWashLoader } from '../components/shared/CarWashLoader';
-import { hasDeviceBiometricRegistered, prefetchLoginOptions } from './webauthnClient';
 
 const INITIAL_SPLASH_KEY = 'mullas_initial_splash_done';
 
@@ -29,12 +26,6 @@ export const AppRoutes: React.FC<{ protectedApp?: React.ReactNode }> = ({ protec
 
   if (auth.status === 'loading') return <AuthLoadingPage />;
   if (auth.status === 'error') return <AuthUnavailablePage />;
-  if (auth.status === 'authenticated' && auth.biometricOnboardingPending) {
-    return <BiometricOnboardingPage />;
-  }
-  if (auth.status === 'authenticated' && auth.biometricLocked) {
-    return <BiometricLockScreen />;
-  }
   if (auth.status === 'authenticated' && isPlatformUser(auth.user)) {
     return <BackOfficePage onLogout={handleLogout} />;
   }
@@ -118,9 +109,6 @@ export const AuthenticatedApplication: React.FC<{ protectedApp?: React.ReactNode
   });
 
   useEffect(() => {
-    if (hasDeviceBiometricRegistered()) {
-      prefetchLoginOptions();
-    }
     if (splashDone) return;
     const timer = window.setTimeout(() => {
       try {

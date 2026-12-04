@@ -5,14 +5,6 @@ import { authApi } from '../api/authApi';
 import { SESSION_EXPIRED_EVENT } from '../api/client';
 import { queryKeys } from '../api/queryKeys';
 import { AuthMe, CompanySummary } from '../api/types';
-import {
-  authenticateWithPasskey,
-  clearBiometricSessionUnlock,
-  isBiometricSessionUnlockedFor,
-  isDeviceBiometricLockEnabledFor,
-  isWebAuthnSupported,
-  markBiometricSessionUnlocked,
-} from './webauthnClient';
 import { invalidateDashboardCache } from '../services/dashboardCacheService';
 
 export type AuthStatus = 'loading' | 'anonymous' | 'authenticated' | 'password_change_required' | 'error';
@@ -22,12 +14,7 @@ export interface AuthContextValue {
   user: AuthMe | null;
   currentCompany: CompanySummary | null;
   error: unknown;
-  biometricLocked: boolean;
-  biometricOnboardingPending: boolean;
   login: (loginId: string, password: string) => Promise<void>;
-  loginWithPasskey: (loginId?: string) => Promise<void>;
-  unlockWithBiometrics: () => Promise<void>;
-  dismissBiometricOnboarding: () => void;
   changePassword: (currentPassword: string, newPassword: string, confirmPassword: string) => Promise<void>;
   logout: () => Promise<void>;
   retryBootstrap: () => Promise<void>;
@@ -62,8 +49,6 @@ export function isPlatformUser(user: AuthMe | null): boolean {
 export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) => {
   const queryClient = useQueryClient();
   const [forcedAnonymous, setForcedAnonymous] = useState(false);
-  const [biometricOnboardingPending, setBiometricOnboardingPending] = useState(false);
-  const [, setBiometricTick] = useState(0);
   const previousUserId = useRef<string | null>(null);
   const previousScope = useRef<string | null>(null);
   const meQuery = useQuery({
@@ -119,14 +104,12 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
     await authCall();
     setForcedAnonymous(false);
     try {
-      const me = await queryClient.fetchQuery({
+      await queryClient.fetchQuery({
         queryKey: queryKeys.authMe,
         queryFn: ({ signal }) => authApi.me(signal),
         staleTime: 0,
         retry: false,
       });
-      markBiometricSessionUnlocked(me.id);
-      setBiometricTick((n) => n + 1);
     } catch (error) {
       queryClient.clear();
       invalidateDashboardCache();
@@ -140,37 +123,20 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
   const login = (loginId: string, password: string) =>
     beginAuthSession(() => authApi.login(loginId, password));
 
-  const loginWithPasskey = (loginId?: string) =>
-    beginAuthSession(() => authenticateWithPasskey(loginId));
-
-  const unlockWithBiometrics = async () => {
-    if (!user) throw new Error('No active user session.');
-    await authenticateWithPasskey(user.login_id);
-    markBiometricSessionUnlocked(user.id);
-    setBiometricTick((n) => n + 1);
-  };
-
   const changePassword = async (currentPassword: string, newPassword: string, confirmPassword: string) => {
     if (!meQuery.data?.must_change_password) {
       throw new Error('Password change is not required for this session.');
     }
     await authApi.changePassword(currentPassword, newPassword, confirmPassword);
-    const me = await queryClient.fetchQuery({
+    await queryClient.fetchQuery({
       queryKey: queryKeys.authMe,
       queryFn: ({ signal }) => authApi.me(signal),
       staleTime: 0,
       retry: false,
     });
-    markBiometricSessionUnlocked(me.id);
-    if (isWebAuthnSupported() && !isDeviceBiometricLockEnabledFor(me.id)) {
-      setBiometricOnboardingPending(true);
-    }
   };
 
-  const dismissBiometricOnboarding = () => setBiometricOnboardingPending(false);
-
   const logout = async () => {
-    clearBiometricSessionUnlock();
     try {
       await authApi.logout();
       await queryClient.cancelQueries();
@@ -252,24 +218,12 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
         ? user.companies[0]
         : null;
 
-  const biometricLocked = Boolean(
-    status === 'authenticated' &&
-      user &&
-      isDeviceBiometricLockEnabledFor(user.id) &&
-      !isBiometricSessionUnlockedFor(user.id)
-  );
-
   const value: AuthContextValue = {
     status,
     user,
     currentCompany,
     error: invalidCompanyScope ? COMPANY_CONTEXT_ERROR : meQuery.error,
-    biometricLocked,
-    biometricOnboardingPending,
     login,
-    loginWithPasskey,
-    unlockWithBiometrics,
-    dismissBiometricOnboarding,
     changePassword,
     logout,
     retryBootstrap,
