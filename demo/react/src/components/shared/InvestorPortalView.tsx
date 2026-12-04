@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
+﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -87,6 +87,13 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
   const [recentModalOpen, setRecentModalOpen] = useState(false);
   const [fundHistoryExpanded, setFundHistoryExpanded] = useState(false);
   const [navDirection, setNavDirection] = useState<'right' | 'left'>('right');
+  const [swipeOffset, setSwipeOffset] = useState(0);
+  const swipeRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    locked: 'none' | 'horizontal' | 'vertical';
+  } | null>(null);
   const pageAnimClass = navDirection === 'left' ? 'virms-page-enter-left' : 'virms-page-enter-right';
 
   useEffect(() => {
@@ -278,6 +285,68 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
     if (onNavigateRoute) onNavigateRoute(targetRoute);
   };
 
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (!onNavigateRoute || e.touches.length !== 1) return;
+    if (selectedVehicle || selectedFundVehicle || recentModalOpen) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input, textarea, select, [data-no-swipe="true"]')) return;
+    const scroller = target?.closest('.overflow-x-auto') as HTMLElement | null;
+    if (scroller && scroller.scrollWidth > scroller.clientWidth + 4) return;
+    const touch = e.touches[0];
+    swipeRef.current = {
+      startX: touch.clientX,
+      startY: touch.clientY,
+      startTime: Date.now(),
+      locked: 'none',
+    };
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    const state = swipeRef.current;
+    if (!state || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    const dx = touch.clientX - state.startX;
+    const dy = touch.clientY - state.startY;
+    if (state.locked === 'none') {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      if (Math.abs(dx) > Math.abs(dy) * 1.2) {
+        state.locked = 'horizontal';
+      } else {
+        state.locked = 'vertical';
+        return;
+      }
+    }
+    if (state.locked !== 'horizontal') return;
+    const currentIdx = NAV_ITEMS.findIndex((i) => i.key === routeKey);
+    const atStart = currentIdx <= 0 && dx > 0;
+    const atEnd = currentIdx >= NAV_ITEMS.length - 1 && dx < 0;
+    const damped = atStart || atEnd ? dx * 0.22 : dx * 0.55;
+    setSwipeOffset(Math.max(-96, Math.min(96, damped)));
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const state = swipeRef.current;
+    swipeRef.current = null;
+    if (!state || state.locked !== 'horizontal') {
+      setSwipeOffset(0);
+      return;
+    }
+    const touch = e.changedTouches[0];
+    const dx = touch ? touch.clientX - state.startX : 0;
+    const elapsed = Math.max(1, Date.now() - state.startTime);
+    const velocity = Math.abs(dx) / elapsed;
+    const currentIdx = NAV_ITEMS.findIndex((i) => i.key === routeKey);
+    setSwipeOffset(0);
+    if (currentIdx === -1) return;
+    if (Math.abs(dx) > 52 || (Math.abs(dx) > 24 && velocity > 0.32)) {
+      if (dx < 0 && currentIdx < NAV_ITEMS.length - 1) {
+        goTo(NAV_ITEMS[currentIdx + 1].key);
+      } else if (dx > 0 && currentIdx > 0) {
+        goTo(NAV_ITEMS[currentIdx - 1].key);
+      }
+    }
+  };
+
   const maxBarPaise = aggregates.monthlyBars.reduce((mx, b) => (b.totalPaise > mx ? b.totalPaise : mx), 1n);
   const soldCount = profile.vehicles.filter((v) => v.sale_status !== 'NOT_SOLD').length;
   const inStockCount = profile.vehicles.length - soldCount;
@@ -338,6 +407,22 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
         )}
       </header>
 
+      {/* SWIPEABLE PAGE CONTENT (WhatsApp-style horizontal swipe between sections) */}
+      <div
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={() => {
+          swipeRef.current = null;
+          setSwipeOffset(0);
+        }}
+        style={{
+          touchAction: 'pan-y',
+          transform: swipeOffset !== 0 ? `translate3d(${swipeOffset}px, 0, 0)` : undefined,
+          opacity: swipeOffset !== 0 ? Math.max(0.74, 1 - Math.abs(swipeOffset) / 360) : undefined,
+          transition: swipeOffset === 0 ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease' : 'none',
+        }}
+      >
       {/* OVERVIEW BENTO DASHBOARD (NO EXIT & SETTLEMENT HERE) */}
       {showOverview && (
         <div key="overview" className={`${pageAnimClass} flex flex-col gap-2 sm:gap-2.5`}>
@@ -1270,6 +1355,8 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
           </div>
         );
       })()}
+
+      </div>
 
       {/* VEHICLE GALLERY POPUP MODAL (HIGH-CLARITY IMAGE + SMOOTH BOTTOM GRADIENT DETAILS) */}
       {selectedVehicle && (
