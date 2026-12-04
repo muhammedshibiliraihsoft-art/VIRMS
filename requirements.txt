@@ -7,3 +7,5 @@ python-dotenv==1.0.1
 gunicorn==23.0.0
 whitenoise==6.8.2
 boto3==1.43.108
+pywebpush==2.5.0
+webauthn==3.0.1

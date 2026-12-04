@@ -21,6 +21,7 @@ import { useAuth } from '../../auth/AuthContext';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { VehicleImageSlot } from './VehicleImageSlot';
 import { WebPushToggle } from './WebPushToggle';
+import { PasskeyToggle } from './PasskeyToggle';
 
 type Props = {
   routeKey: string;
@@ -310,6 +311,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <PasskeyToggle authenticated={status === 'authenticated'} />
             <WebPushToggle
               roleScope="investor"
               companyId={currentCompany?.id}
