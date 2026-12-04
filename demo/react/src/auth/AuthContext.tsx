@@ -5,6 +5,7 @@ import { authApi } from '../api/authApi';
 import { SESSION_EXPIRED_EVENT } from '../api/client';
 import { queryKeys } from '../api/queryKeys';
 import { AuthMe, CompanySummary } from '../api/types';
+import { authenticateWithPasskey } from './webauthnClient';
 import { invalidateDashboardCache } from '../services/dashboardCacheService';
 
 export type AuthStatus = 'loading' | 'anonymous' | 'authenticated' | 'password_change_required' | 'error';
@@ -15,6 +16,7 @@ export interface AuthContextValue {
   currentCompany: CompanySummary | null;
   error: unknown;
   login: (loginId: string, password: string) => Promise<void>;
+  loginWithPasskey: (loginId?: string) => Promise<void>;
   changePassword: (currentPassword: string, newPassword: string, confirmPassword: string) => Promise<void>;
   logout: () => Promise<void>;
   retryBootstrap: () => Promise<void>;
@@ -94,14 +96,14 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
     queryClient.clear();
   }, [meQuery.error, queryClient]);
 
-  const login = async (loginId: string, password: string) => {
+  const beginAuthSession = async (authCall: () => Promise<unknown>) => {
     await queryClient.cancelQueries();
     queryClient.clear();
     invalidateDashboardCache();
     previousUserId.current = null;
     previousScope.current = null;
     setForcedAnonymous(true);
-    await authApi.login(loginId, password);
+    await authCall();
     setForcedAnonymous(false);
     try {
       await queryClient.fetchQuery({
@@ -119,6 +121,12 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
       throw error;
     }
   };
+
+  const login = (loginId: string, password: string) =>
+    beginAuthSession(() => authApi.login(loginId, password));
+
+  const loginWithPasskey = (loginId?: string) =>
+    beginAuthSession(() => authenticateWithPasskey(loginId));
 
   const changePassword = async (currentPassword: string, newPassword: string, confirmPassword: string) => {
     if (!meQuery.data?.must_change_password) {
@@ -221,6 +229,7 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
     currentCompany,
     error: invalidCompanyScope ? COMPANY_CONTEXT_ERROR : meQuery.error,
     login,
+    loginWithPasskey,
     changePassword,
     logout,
     retryBootstrap,

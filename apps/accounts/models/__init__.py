@@ -8,3 +8,4 @@ from .users import (
     SessionActivity,
     User,
 )
+from .webauthn_credentials import WebAuthnCredential

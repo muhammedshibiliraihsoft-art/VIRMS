@@ -15,6 +15,7 @@ import { getRoleQuickSections } from '../data/roleNavigation';
 import type { BranchSummary } from '../api/types';
 import { useLanguage } from '../i18n/LanguageContext';
 import { WebPushToggle } from './shared/WebPushToggle';
+import { PasskeyToggle } from './shared/PasskeyToggle';
 
 export interface TopBarProps {
   activeTab: string;
@@ -186,6 +187,8 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Sun className="w-3.5 h-3.5 text-amber-400" />
           )}
         </button>
+
+        <PasskeyToggle authenticated />
 
         {companyWideRoles.includes('owner') && companyId && (
           <WebPushToggle roleScope="owner" companyId={companyId} authenticated />

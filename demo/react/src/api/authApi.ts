@@ -156,4 +156,38 @@ export const authApi = {
     const query = new URLSearchParams({ page: String(page) });
     return parseBranchPage(await requestApi<unknown>(`tenants/${encodeURIComponent(companyId)}/investment/branches/?${query.toString()}`, { signal }));
   },
+  webauthnRegisterOptions(): Promise<Record<string, unknown>> {
+    return requestApi<Record<string, unknown>>('auth/webauthn/register/options/', { method: 'POST', body: {} });
+  },
+  webauthnRegisterVerify(
+    credential: Record<string, unknown>,
+    deviceName?: string,
+  ): Promise<{ registered: boolean; credential: { id: string; device_name: string; created_at: string } }> {
+    return requestApi('auth/webauthn/register/verify/', {
+      method: 'POST',
+      body: { credential, device_name: deviceName || 'Biometric Passkey' },
+    });
+  },
+  webauthnLoginOptions(loginId?: string): Promise<Record<string, unknown>> {
+    return requestApi<Record<string, unknown>>('auth/webauthn/login/options/', {
+      method: 'POST',
+      body: loginId ? { login_id: loginId } : {},
+    });
+  },
+  webauthnLoginVerify(credential: Record<string, unknown>): Promise<LoginResponse> {
+    return requestApi<LoginResponse>('auth/webauthn/login/verify/', {
+      method: 'POST',
+      body: { credential },
+    });
+  },
+  webauthnListCredentials(): Promise<{
+    credentials: Array<{ id: string; device_name: string; created_at: string; last_used_at: string | null }>;
+  }> {
+    return requestApi('auth/webauthn/credentials/');
+  },
+  webauthnDeleteCredential(credentialId: string): Promise<{ deleted: boolean }> {
+    return requestApi(`auth/webauthn/credentials/${encodeURIComponent(credentialId)}/`, {
+      method: 'DELETE',
+    });
+  },
 };

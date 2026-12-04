@@ -1,7 +1,9 @@
 import React, { FormEvent, useState } from 'react';
+import { Fingerprint } from 'lucide-react';
 import { ApiError } from '../api/apiError';
 import { authApi } from '../api/authApi';
 import { useAuth } from './AuthContext';
+import { isWebAuthnSupported } from './webauthnClient';
 import { useLanguage } from '../i18n/LanguageContext';
 
 function authErrorMessage(error: unknown, login = false): string {
@@ -58,11 +60,13 @@ export const AuthUnavailablePage: React.FC = () => {
 };
 
 export const LoginPage: React.FC = () => {
-  const { login } = useAuth();
+  const { login, loginWithPasskey } = useAuth();
   const [loginId, setLoginId] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [biometricSubmitting, setBiometricSubmitting] = useState(false);
+  const biometricSupported = isWebAuthnSupported();
   const [forgotMode, setForgotMode] = useState(false);
   const [resetLoginId, setResetLoginId] = useState('');
   const [resetNote, setResetNote] = useState('');
@@ -82,6 +86,27 @@ export const LoginPage: React.FC = () => {
       setError(authErrorMessage(loginError, true));
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleBiometricSignIn = async () => {
+    if (submitting || biometricSubmitting) return;
+    setBiometricSubmitting(true);
+    setError('');
+    try {
+      await loginWithPasskey(loginId.trim() || undefined);
+    } catch (bioError) {
+      if (bioError instanceof Error && bioError.name === 'NotAllowedError') {
+        setError('Biometric sign-in was cancelled or timed out.');
+      } else if (bioError instanceof ApiError) {
+        setError(authErrorMessage(bioError, false));
+      } else if (bioError instanceof Error) {
+        setError(bioError.message);
+      } else {
+        setError('Biometric sign-in failed. Use your Login ID and password.');
+      }
+    } finally {
+      setBiometricSubmitting(false);
     }
   };
 
@@ -236,9 +261,20 @@ export const LoginPage: React.FC = () => {
               />
             </div>
             {error && <p id="login-error" className="text-sm text-rose-700 dark:text-rose-300" role="alert">{error}</p>}
-            <button className={primaryButtonClass} type="submit" disabled={submitting || !loginId || !password}>
+            <button className={primaryButtonClass} type="submit" disabled={submitting || biometricSubmitting || !loginId || !password}>
               {submitting ? 'Signing in…' : 'Sign in'}
             </button>
+            {biometricSupported && (
+              <button
+                type="button"
+                onClick={handleBiometricSignIn}
+                disabled={submitting || biometricSubmitting}
+                className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm font-semibold text-gray-800 transition hover:bg-gray-100 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-gray-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <Fingerprint className="h-4 w-4 text-[var(--theme-primary)]" />
+                {biometricSubmitting ? 'Verifying Biometrics…' : 'Sign in with Fingerprint / Face ID'}
+              </button>
+            )}
             <div className="pt-1 text-center">
               <button
                 type="button"

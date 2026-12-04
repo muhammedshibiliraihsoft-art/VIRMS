@@ -23,6 +23,7 @@ import { useLanguage } from '../../i18n/LanguageContext';
 import { VehicleImageSlot } from './VehicleImageSlot';
 import { WebPushToggle } from './WebPushToggle';
 import { FormalPrintModal } from './FormalPrintModal';
+import { PasskeyToggle } from './PasskeyToggle';
 
 type Props = {
   routeKey: string;
@@ -321,6 +322,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
               <Printer className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">Print / PDF</span>
             </button>
+            <PasskeyToggle authenticated={status === 'authenticated'} />
             <WebPushToggle
               roleScope="investor"
               companyId={currentCompany?.id}
