@@ -162,16 +162,19 @@ export const authApi = {
   webauthnRegisterVerify(
     credential: Record<string, unknown>,
     deviceName?: string,
-  ): Promise<{ registered: boolean; credential: { id: string; device_name: string; created_at: string } }> {
+  ): Promise<{ registered: boolean; credential: { id: string; credential_id?: string; device_name: string; created_at: string } }> {
     return requestApi('auth/webauthn/register/verify/', {
       method: 'POST',
       body: { credential, device_name: deviceName || 'Biometric Passkey' },
     });
   },
-  webauthnLoginOptions(loginId?: string): Promise<Record<string, unknown>> {
+  webauthnLoginOptions(loginId?: string, credentialId?: string): Promise<Record<string, unknown>> {
+    const body: Record<string, string> = {};
+    if (loginId) body.login_id = loginId;
+    if (credentialId) body.credential_id = credentialId;
     return requestApi<Record<string, unknown>>('auth/webauthn/login/options/', {
       method: 'POST',
-      body: loginId ? { login_id: loginId } : {},
+      body,
     });
   },
   webauthnLoginVerify(credential: Record<string, unknown>): Promise<LoginResponse> {

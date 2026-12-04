@@ -14,6 +14,7 @@ import { authScopeFingerprint, AuthProvider, isPlatformUser, useAuth } from './A
 import { BackOfficePage } from './BackOfficePage';
 import { NotFoundPage } from './NotFoundPage';
 import { CarWashLoader } from '../components/shared/CarWashLoader';
+import { hasDeviceBiometricRegistered, prefetchLoginOptions } from './webauthnClient';
 
 const INITIAL_SPLASH_KEY = 'mullas_initial_splash_done';
 
@@ -117,6 +118,9 @@ export const AuthenticatedApplication: React.FC<{ protectedApp?: React.ReactNode
   });
 
   useEffect(() => {
+    if (hasDeviceBiometricRegistered()) {
+      prefetchLoginOptions();
+    }
     if (splashDone) return;
     const timer = window.setTimeout(() => {
       try {

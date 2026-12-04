@@ -7,6 +7,7 @@ import {
   disableDeviceBiometricLock,
   enableDeviceBiometricLock,
   isWebAuthnSupported,
+  prefetchRegisterOptions,
   registerPasskey,
 } from '../../auth/webauthnClient';
 
@@ -106,6 +107,7 @@ export const PasskeyToggle: React.FC<PasskeyToggleProps> = ({ authenticated = fa
         onClick={() => {
           setError('');
           setStatusMessage('');
+          prefetchRegisterOptions();
           setOpen(true);
           void loadCredentials();
         }}

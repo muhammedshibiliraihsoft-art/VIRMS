@@ -7,6 +7,7 @@ import {
   enableDeviceBiometricLock,
   hasDeviceBiometricRegistered,
   isWebAuthnSupported,
+  prefetchRegisterOptions,
   registerPasskey,
 } from './webauthnClient';
 import { CarWashLoader } from '../components/shared/CarWashLoader';
@@ -406,6 +407,10 @@ export const BiometricLockScreen: React.FC = () => {
   const { user, unlockWithBiometrics, logout } = useAuth();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    prefetchRegisterOptions();
+  }, []);
   const attemptedRef = useRef(false);
 
   const handleUnlock = async (isAuto = false) => {
@@ -485,6 +490,10 @@ export const BiometricOnboardingPage: React.FC = () => {
   const [deviceName, setDeviceName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    prefetchRegisterOptions();
+  }, []);
 
   const handleEnable = async () => {
     if (busy || !user) return;
