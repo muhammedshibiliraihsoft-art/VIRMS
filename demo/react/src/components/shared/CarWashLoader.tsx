@@ -20,23 +20,6 @@ export const CarWashLoader: React.FC<CarWashLoaderProps> = ({
   const core = (
     <div className="flex flex-col items-center justify-center text-center">
       <div className={`relative flex items-center justify-center ${ringOuterSize}`}>
-        {/* Floating soap bubbles */}
-        <span
-          className="cw-bubble h-2.5 w-2.5 left-1 top-3"
-          style={{ '--cw-dur': '2.4s', '--cw-delay': '0s' } as React.CSSProperties}
-          aria-hidden="true"
-        />
-        <span
-          className="cw-bubble h-2 w-2 right-2 top-5"
-          style={{ '--cw-dur': '2.9s', '--cw-delay': '0.6s' } as React.CSSProperties}
-          aria-hidden="true"
-        />
-        <span
-          className="cw-bubble h-3 w-3 right-4 bottom-3"
-          style={{ '--cw-dur': '2.6s', '--cw-delay': '1.1s' } as React.CSSProperties}
-          aria-hidden="true"
-        />
-
         {/* Outer spinning water/foam ring */}
         <svg
           className={`cw-loader-ring-outer absolute ${ringOuterSize} text-[#0f97d0]`}
