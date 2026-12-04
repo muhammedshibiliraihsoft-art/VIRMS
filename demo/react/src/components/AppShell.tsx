@@ -78,7 +78,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           className="w-full flex-1 flex items-stretch relative"
           style={{
             paddingInline: 'clamp(10px, 1.5vw, 22px)',
-            paddingTop: 'max(6px, env(safe-area-inset-top))',
+            paddingTop: 'max(2px, env(safe-area-inset-top))',
             paddingBottom: 'max(clamp(10px, 1vw, 16px), env(safe-area-inset-bottom))',
             gap: 'clamp(12px, 1.5vw, 22px)',
           }}
@@ -135,7 +135,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             />
 
             {/* Main Content Area: flex-1 expands to fill available vertical space */}
-            <main className="flex-1 min-w-0 flex flex-col gap-2 sm:gap-2.5 pt-1">
+            <main className="flex-1 min-w-0 flex flex-col gap-1.5 sm:gap-2 pt-0">
               {children}
             </main>
 

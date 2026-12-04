@@ -83,7 +83,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   const isInvestorOnly = companyWideRoles.length > 0 && companyWideRoles.every((r) => r === 'investor');
 
   return (
-    <header className="relative flex items-center justify-between w-full h-11 select-none">
+    <header className="relative flex items-center justify-between w-full h-10 select-none">
       {/* 1. Left: Mobile Menu Button + Brand Identity */}
       <div className="flex items-center gap-2 shrink-0">
         {!isInvestorOnly && (
@@ -161,9 +161,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           aria-expanded={actionsOpen}
           aria-label="Open quick controls"
           title="Quick controls"
-          className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-white/65 bg-white/45 text-[#0f97d0] shadow-[0_6px_20px_rgba(15,151,208,0.22),inset_0_1px_1px_rgba(255,255,255,0.75)] backdrop-blur-xl transition hover:scale-110 hover:bg-white/70 dark:border-white/25 dark:bg-white/15 dark:text-sky-400 cursor-pointer"
+          className="inline-flex h-9 w-9 items-center justify-center rounded-full border border-[#0f97d0]/25 bg-white/55 text-[#0f97d0] shadow-[0_2px_8px_rgba(15,23,42,0.06),inset_0_1px_1px_rgba(255,255,255,0.75)] backdrop-blur-xl transition hover:scale-105 hover:bg-white/75 dark:border-sky-400/20 dark:bg-white/10 dark:text-sky-400 cursor-pointer"
         >
-          <SlidersHorizontal className="h-5 w-5" />
+          <SlidersHorizontal className="h-4.5 w-4.5" />
         </button>
 
         {/* Right-to-Left Expanding Glass Quick-Actions Popover Bar */}
@@ -171,7 +171,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           <div
             role="toolbar"
             aria-label="Quick controls"
-            className="absolute right-0 top-0 z-[60] flex items-center gap-2 rounded-full border border-white/60 bg-white/45 px-2.5 py-1.5 shadow-[0_12px_36px_rgba(15,151,208,0.25),inset_0_1px_1px_rgba(255,255,255,0.75)] backdrop-blur-2xl dark:border-white/20 dark:bg-slate-900/65 animate-in fade-in slide-in-from-right-4 duration-150"
+            className="absolute right-0 top-0 z-[60] flex items-center gap-2 rounded-full border border-[#0f97d0]/25 bg-white/60 px-2 py-1 shadow-[0_8px_24px_rgba(15,23,42,0.10),inset_0_1px_1px_rgba(255,255,255,0.75)] backdrop-blur-2xl dark:border-sky-400/20 dark:bg-slate-900/75 animate-in fade-in slide-in-from-right-4 duration-150"
           >
             {!isInvestorOnly && (
               <button
@@ -182,7 +182,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                 }}
                 title="Search"
                 aria-label="Search"
-                className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/60 bg-white/45 text-slate-900 shadow-[0_4px_16px_rgba(15,151,208,0.18),inset_0_1px_1px_rgba(255,255,255,0.7)] backdrop-blur-xl transition hover:scale-110 hover:bg-white/70 dark:border-white/25 dark:bg-white/15 dark:text-white cursor-pointer"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#0f97d0]/20 bg-white/55 text-slate-900 shadow-[0_2px_6px_rgba(15,23,42,0.06),inset_0_1px_1px_rgba(255,255,255,0.7)] backdrop-blur-xl transition hover:scale-105 hover:bg-white/80 dark:border-sky-400/20 dark:bg-white/10 dark:text-white cursor-pointer"
               >
                 <Search className="h-5 w-5" />
               </button>
@@ -194,7 +194,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               disabled={isRefreshing}
               title={isRefreshing ? 'Refreshing data...' : 'Refresh data'}
               aria-label="Refresh data"
-              className={`inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/60 bg-white/45 text-slate-900 shadow-[0_4px_16px_rgba(15,151,208,0.18),inset_0_1px_1px_rgba(255,255,255,0.7)] backdrop-blur-xl transition hover:scale-110 hover:bg-white/70 dark:border-white/25 dark:bg-white/15 dark:text-white cursor-pointer ${
+              className={`inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#0f97d0]/20 bg-white/55 text-slate-900 shadow-[0_2px_6px_rgba(15,23,42,0.06),inset_0_1px_1px_rgba(255,255,255,0.7)] backdrop-blur-xl transition hover:scale-105 hover:bg-white/80 dark:border-sky-400/20 dark:bg-white/10 dark:text-white cursor-pointer ${
                 isRefreshing ? 'opacity-50 cursor-not-allowed' : ''
               }`}
             >
@@ -206,7 +206,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               onClick={onToggleTheme}
               title={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
               aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
-              className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/60 bg-white/45 text-slate-900 shadow-[0_4px_16px_rgba(15,151,208,0.18),inset_0_1px_1px_rgba(255,255,255,0.7)] backdrop-blur-xl transition hover:scale-110 hover:bg-white/70 dark:border-white/25 dark:bg-white/15 dark:text-white cursor-pointer"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#0f97d0]/20 bg-white/55 text-slate-900 shadow-[0_2px_6px_rgba(15,23,42,0.06),inset_0_1px_1px_rgba(255,255,255,0.7)] backdrop-blur-xl transition hover:scale-105 hover:bg-white/80 dark:border-sky-400/20 dark:bg-white/10 dark:text-white cursor-pointer"
             >
               {theme === 'light' ? (
                 <Moon className="h-5 w-5 text-slate-800" />
@@ -231,7 +231,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               onClick={() => setActionsOpen(false)}
               aria-label="Close quick controls"
               title="Close"
-              className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/60 bg-white/35 text-slate-700 shadow-[0_4px_16px_rgba(15,151,208,0.15),inset_0_1px_1px_rgba(255,255,255,0.65)] backdrop-blur-xl transition hover:scale-110 hover:bg-white/65 hover:text-slate-950 dark:border-white/20 dark:bg-white/10 dark:text-gray-200 cursor-pointer"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-[#0f97d0]/20 bg-white/45 text-slate-700 shadow-[0_2px_6px_rgba(15,23,42,0.05),inset_0_1px_1px_rgba(255,255,255,0.65)] backdrop-blur-xl transition hover:scale-105 hover:bg-white/75 hover:text-slate-950 dark:border-sky-400/20 dark:bg-white/10 dark:text-gray-200 cursor-pointer"
             >
               <X className="h-5 w-5" />
             </button>
