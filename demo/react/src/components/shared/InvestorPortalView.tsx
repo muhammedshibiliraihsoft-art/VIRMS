@@ -285,7 +285,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
     if (onNavigateRoute) onNavigateRoute(targetRoute);
   };
 
-  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+  const handleTouchStart = (e: React.TouchEvent<HTMLElement>) => {
     if (!onNavigateRoute || e.touches.length !== 1) return;
     if (selectedVehicle || selectedFundVehicle || recentModalOpen) return;
     const target = e.target as HTMLElement | null;
@@ -301,7 +301,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
     };
   };
 
-  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+  const handleTouchMove = (e: React.TouchEvent<HTMLElement>) => {
     const state = swipeRef.current;
     if (!state || e.touches.length !== 1) return;
     const touch = e.touches[0];
@@ -324,7 +324,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
     setSwipeOffset(Math.max(-96, Math.min(96, damped)));
   };
 
-  const handleTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+  const handleTouchEnd = (e: React.TouchEvent<HTMLElement>) => {
     const state = swipeRef.current;
     swipeRef.current = null;
     if (!state || state.locked !== 'horizontal') {
@@ -358,7 +358,18 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
   const returnedPct = percentOfTotal(returnedNonNegPaise, totalCapitalPaise);
 
   return (
-    <main className="relative mx-auto flex w-full max-w-[1440px] flex-col gap-2 sm:gap-2.5 overflow-x-hidden pb-24" aria-label="Investor portal">
+    <main
+      className="relative mx-auto flex flex-1 min-h-[calc(100dvh-70px)] w-full max-w-[1440px] flex-col gap-2 sm:gap-2.5 overflow-x-hidden pb-24"
+      aria-label="Investor portal"
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={() => {
+        swipeRef.current = null;
+        setSwipeOffset(0);
+      }}
+      style={{ touchAction: 'pan-y' }}
+    >
       {/* Full-Viewport Ambient Backdrop Glow — seamless across laptop, tablet & mobile (no cutoff) */}
       <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden opacity-80 dark:opacity-55" aria-hidden="true">
         <div className="absolute -left-24 -top-24 h-[420px] w-[420px] rounded-full bg-blue-400/14 blur-3xl dark:bg-blue-500/16" />
@@ -382,18 +393,12 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
 
       {/* SWIPEABLE PAGE CONTENT (WhatsApp-style horizontal swipe between sections) */}
       <div
-        onTouchStart={handleTouchStart}
-        onTouchMove={handleTouchMove}
-        onTouchEnd={handleTouchEnd}
-        onTouchCancel={() => {
-          swipeRef.current = null;
-          setSwipeOffset(0);
-        }}
+        className="flex-1 w-full"
         style={{
-          touchAction: 'pan-y',
           transform: swipeOffset !== 0 ? `translate3d(${swipeOffset}px, 0, 0)` : undefined,
-          opacity: swipeOffset !== 0 ? Math.max(0.74, 1 - Math.abs(swipeOffset) / 360) : undefined,
-          transition: swipeOffset === 0 ? 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease' : 'none',
+          opacity: swipeOffset !== 0 ? Math.max(0.72, 1 - Math.abs(swipeOffset) / 340) : undefined,
+          transition: swipeOffset === 0 ? 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease' : 'none',
+          willChange: 'transform, opacity',
         }}
       >
       {/* OVERVIEW BENTO DASHBOARD (NO EXIT & SETTLEMENT HERE) */}
