@@ -68,6 +68,9 @@ export const AppShell: React.FC<AppShellProps> = ({
   const navigationGroups = getRoleNavigation(companyWideRoles, branchScopedRoles);
   const showPageDataSourceBadge = activeRoute !== 'Dashboard' && activeRoute !== 'Overview';
   const activeDataSource = getRouteDataSourceStatus(activeRoute);
+  const isInvestorOnly = Boolean(
+    companyWideRoles?.length && companyWideRoles.every((role) => role === 'investor')
+  );
 
   return (
     <div data-theme={theme} className={theme === 'dark' ? 'dark' : ''}>
@@ -84,29 +87,33 @@ export const AppShell: React.FC<AppShellProps> = ({
           }}
         >
           {/* 1. Layout spacer to reserve sidebar width in normal flow so main does not move under it */}
-          <div className="hidden lg:block w-[58px] sm:w-[62px] shrink-0" aria-hidden="true" />
+          {!isInvestorOnly && (
+            <>
+              <div className="hidden lg:block w-[58px] sm:w-[62px] shrink-0" aria-hidden="true" />
 
-          {/* 2. Modern Narrow 64px Navigation Rail with Nested Flyouts (Fixed to Viewport) */}
-          <SidebarRail
-            navigationGroups={navigationGroups}
-            activeRoute={activeRoute}
-            theme={theme}
-            onToggleTheme={onToggleTheme}
-            onSelectRoute={onSelectRoute}
-            onOpenHelp={onOpenHelp || (() => {})}
-            onLogout={onLogout || (() => {})}
-          />
+              {/* 2. Modern Narrow 64px Navigation Rail with Nested Flyouts (Fixed to Viewport) */}
+              <SidebarRail
+                navigationGroups={navigationGroups}
+                activeRoute={activeRoute}
+                theme={theme}
+                onToggleTheme={onToggleTheme}
+                onSelectRoute={onSelectRoute}
+                onOpenHelp={onOpenHelp || (() => {})}
+                onLogout={onLogout || (() => {})}
+              />
 
-          {/* 3. Responsive Mobile Drawer Navigation */}
-          <MobileDrawer
-            navigationGroups={navigationGroups}
-            isOpen={mobileDrawerOpen}
-            activeRoute={activeRoute}
-            onClose={() => setMobileDrawerOpen(false)}
-            onSelectRoute={onSelectRoute}
-            onOpenHelp={onOpenHelp || (() => {})}
-            onLogout={onLogout || (() => {})}
-          />
+              {/* 3. Responsive Mobile Drawer Navigation */}
+              <MobileDrawer
+                navigationGroups={navigationGroups}
+                isOpen={mobileDrawerOpen}
+                activeRoute={activeRoute}
+                onClose={() => setMobileDrawerOpen(false)}
+                onSelectRoute={onSelectRoute}
+                onOpenHelp={onOpenHelp || (() => {})}
+                onLogout={onLogout || (() => {})}
+              />
+            </>
+          )}
 
           {/* 4. Main Workspace Column: Takes full remaining height and pushes footer cleanly to bottom */}
           <div className="flex-1 min-w-0 flex flex-col self-stretch">
@@ -124,6 +131,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               mobileDrawerOpen={mobileDrawerOpen}
               onOpenSearch={onOpenSearch}
               onOpenMobileMenu={() => setMobileDrawerOpen(true)}
+              onLogout={onLogout}
               loginId={loginId}
               companyId={companyId}
               companyName={companyName}

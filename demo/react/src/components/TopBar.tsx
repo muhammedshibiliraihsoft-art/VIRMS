@@ -8,6 +8,7 @@ import {
   Check,
   Menu,
   SlidersHorizontal,
+  LogOut,
   X,
 } from 'lucide-react';
 import { Garage } from '../types';
@@ -30,6 +31,7 @@ export interface TopBarProps {
   mobileDrawerOpen: boolean;
   onOpenSearch?: () => void;
   onOpenMobileMenu?: () => void;
+  onLogout?: () => void;
   loginId?: string;
   companyId?: string;
   companyName?: string;
@@ -52,6 +54,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   mobileDrawerOpen,
   onOpenSearch,
   onOpenMobileMenu,
+  onLogout,
   loginId = '',
   companyId,
   companyName = '',
@@ -63,6 +66,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const [garageMenuOpen, setGarageMenuOpen] = useState(false);
   const [actionsOpen, setActionsOpen] = useState(false);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const { t, trNav } = useLanguage();
 
   const tabs = getRoleQuickSections(navigationGroups);
@@ -98,22 +102,57 @@ export const TopBar: React.FC<TopBarProps> = ({
         </button>
         )}
 
-        {/* Brand Icon Badge */}
-        <img
-          src="/logo-glass.png"
-          alt="Mullas Garage"
-          title="Mullas Garage"
-          className="w-8 h-8 rounded-full shadow-xs shrink-0"
-        />
+        {/* Brand Icon Badge + Account / Log Out Popover */}
+        <div className="relative flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setAccountMenuOpen((prev) => !prev)}
+            aria-expanded={accountMenuOpen}
+            aria-label="Account menu and Log out"
+            title="Account & Log out"
+            className="flex items-center gap-2 rounded-full pr-2 py-0.5 hover:bg-white/60 dark:hover:bg-zinc-800/60 transition cursor-pointer"
+          >
+            <img
+              src="/logo-glass.png"
+              alt="Mullas Garage"
+              className="w-8 h-8 rounded-full shadow-xs shrink-0"
+            />
+            <span className="truncate font-extrabold text-sm sm:text-base tracking-tight text-gray-950 dark:text-white">
+              Mullas Garage
+            </span>
+          </button>
 
-        {/* Company Identity Label */}
-        <div className="flex min-w-0 items-baseline gap-1">
-          <span className="truncate font-extrabold text-sm sm:text-base tracking-tight text-gray-950 dark:text-white">
-            Mullas Garage
-          </span>
-          <span className="hidden 2xl:inline text-[10px] font-semibold tracking-wider text-gray-400 uppercase">
-            Operations
-          </span>
+          {accountMenuOpen && (
+            <div
+              role="menu"
+              aria-label="Account menu"
+              className="absolute left-0 top-11 z-[60] w-60 rounded-2xl border border-[#0f97d0]/25 bg-white/85 p-3 shadow-2xl backdrop-blur-2xl dark:border-sky-400/20 dark:bg-slate-900/90 animate-in fade-in zoom-in-95 duration-100"
+            >
+              <div className="border-b border-gray-200/70 pb-2.5 dark:border-zinc-800">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-[#0f97d0]">Signed in</div>
+                <div className="mt-0.5 truncate text-sm font-bold text-gray-950 dark:text-white">
+                  {loginId || 'User'}
+                </div>
+                {companyName && (
+                  <div className="truncate text-[11px] text-gray-500 dark:text-gray-400">{companyName}</div>
+                )}
+              </div>
+              {onLogout && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
+                    onLogout();
+                  }}
+                  className="mt-2.5 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-rose-500/10 px-3 py-2 text-xs font-bold text-rose-600 transition hover:bg-rose-500/20 dark:bg-rose-500/15 dark:text-rose-400 cursor-pointer"
+                >
+                  <LogOut className="h-4 w-4" />
+                  <span>Log Out</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -221,6 +260,21 @@ export const TopBar: React.FC<TopBarProps> = ({
                 authenticated
                 iconOnly
               />
+            )}
+
+            {onLogout && (
+              <button
+                type="button"
+                onClick={() => {
+                  setActionsOpen(false);
+                  onLogout();
+                }}
+                aria-label="Log Out"
+                title="Log Out"
+                className="inline-flex h-10 w-10 items-center justify-center rounded-full border border-rose-300/60 bg-rose-50/70 text-rose-600 shadow-[0_2px_6px_rgba(15,23,42,0.05),inset_0_1px_1px_rgba(255,255,255,0.65)] backdrop-blur-xl transition hover:scale-105 hover:bg-rose-100 dark:border-rose-500/30 dark:bg-rose-950/50 dark:text-rose-400 cursor-pointer"
+              >
+                <LogOut className="h-5 w-5" />
+              </button>
             )}
 
             <button
