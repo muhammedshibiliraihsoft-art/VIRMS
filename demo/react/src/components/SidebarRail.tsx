@@ -170,18 +170,18 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
               type="button"
               title="Mullas Garage Operations"
               aria-label="Open Dashboard"
-              className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/15 flex items-center justify-center transition cursor-pointer"
+              className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/15 flex items-center justify-center transition cursor-pointer overflow-hidden"
               onClick={() => onSelectRoute('Dashboard')}
             >
-              <span className="text-[var(--theme-primary)] font-black tracking-tighter text-base transition-colors">//</span>
+              <img src="/logo-glass.png" alt="Mullas Garage" className="w-8 h-8 rounded-lg object-contain" />
             </button>
           ) : (
             <div
               title="Mullas Garage Operations"
               aria-hidden="true"
-              className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center"
+              className="w-9 h-9 rounded-xl bg-white/10 flex items-center justify-center overflow-hidden"
             >
-              <span className="text-[var(--theme-primary)] font-black tracking-tighter text-base transition-colors">//</span>
+              <img src="/logo-glass.png" alt="Mullas Garage" className="w-8 h-8 rounded-lg object-contain" />
             </div>
           )}
 

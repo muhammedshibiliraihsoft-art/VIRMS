@@ -22,6 +22,7 @@ import { useLanguage } from '../../i18n/LanguageContext';
 import { VehicleImageSlot } from './VehicleImageSlot';
 import { WebPushToggle } from './WebPushToggle';
 import { PasskeyToggle } from './PasskeyToggle';
+import { CarWashLoader } from './CarWashLoader';
 
 type Props = {
   routeKey: string;
@@ -245,8 +246,8 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
 
   if (profileQuery.isLoading) {
     return (
-      <div className="virms-glass-card rounded-2xl p-5 text-sm text-gray-500" role="status">
-        Loading your private Investor information…
+      <div className="virms-glass-card rounded-2xl p-6">
+        <CarWashLoader subtitle="Loading your private Investor portfolio…" />
       </div>
     );
   }

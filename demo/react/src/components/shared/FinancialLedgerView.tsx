@@ -481,7 +481,7 @@ export const FinancialLedgerView: React.FC<FinancialLedgerViewProps> = ({
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-2 border-b border-[#f2ebe5] dark:border-zinc-800">
         <div>
           <div className="text-[10px] font-extrabold uppercase tracking-widest text-[var(--theme-primary)]">
-            VIRMS ACCOUNTING WORKSPACE
+            MULLAS GARAGE ACCOUNTING WORKSPACE
           </div>
           <h1 className="text-xl sm:text-2xl font-extrabold text-gray-950 dark:text-white tracking-tight mt-0.5">
             {title}

@@ -39,7 +39,27 @@ export const THEME_REGISTRY: Record<string, ThemeDefinition> = {
     cardNestedBg: '#ffffff',
     cardNestedBorder: '#ede7e1',
     sourceBaseBg: '#fffdfb',
-    description: 'Current baseline VIRMS palette with signature warm wash & orange highlights',
+    description: 'Warm wash & orange highlights',
+  },
+  'mullas-blue': {
+    id: 'mullas-blue',
+    name: 'Mullas Garage Blue',
+    primary: '#0f97d0',
+    primaryHover: '#0284c7',
+    primaryActive: '#0369a1',
+    primarySoft: 'rgba(15, 151, 208, 0.10)',
+    primarySubtle: 'rgba(15, 151, 208, 0.04)',
+    primaryBorder: 'rgba(15, 151, 208, 0.24)',
+    accentGradient: 'linear-gradient(135deg, #0ea5e9 0%, #0284c7 55%, #0369a1 100%)',
+    accentShadow: 'rgba(15, 151, 208, 0.22)',
+    baseBg: '#f4f9fd',
+    bgGradient: `radial-gradient(circle at 24% 16%, rgba(14, 165, 233, 0.10), transparent 38%), radial-gradient(circle at 78% 36%, rgba(15, 151, 208, 0.08), transparent 44%), radial-gradient(circle at 50% 90%, rgba(3, 105, 161, 0.05), transparent 46%), linear-gradient(180deg, #f8fbfe 0%, #eef6fc 100%)`,
+    cardBg: '#ffffff',
+    cardBorder: '#dceaf5',
+    cardNestedBg: '#f8fbfe',
+    cardNestedBorder: '#e2eef7',
+    sourceBaseBg: '#f4f9fd',
+    description: 'Cerulean sky-blue palette matched to the Mullas Garage emblem',
     isDefault: true,
   },
   'royal-blue': {
@@ -144,7 +164,7 @@ export const THEME_REGISTRY: Record<string, ThemeDefinition> = {
   },
 };
 
-export const DEFAULT_THEME_ID = 'orange';
+export const DEFAULT_THEME_ID = 'mullas-blue';
 
 const STORAGE_KEY = 'virms_theme_palette';
 

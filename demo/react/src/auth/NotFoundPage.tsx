@@ -7,8 +7,9 @@ export const NotFoundPage: React.FC = () => (
       className="w-full max-w-sm rounded-2xl border border-gray-200 bg-white p-6 text-center shadow-xl dark:border-zinc-700 dark:bg-zinc-900"
       aria-label="Page not found"
     >
-      <p className="text-xs font-semibold uppercase tracking-wider text-[var(--theme-primary)]">
-        VIRMS
+      <img src="/logo-glass.png" alt="Mullas Garage" className="mx-auto h-10 w-10 rounded-full shadow-sm" />
+      <p className="mt-2 text-xs font-semibold uppercase tracking-wider text-[var(--theme-primary)]">
+        Mullas Garage
       </p>
       <h1 className="mt-2 text-xl font-bold text-gray-950 dark:text-white">
         404 — Page Not Found

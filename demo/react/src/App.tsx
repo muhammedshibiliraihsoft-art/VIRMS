@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query';
+import { CarWashLoader } from './components/shared/CarWashLoader';
 import { authApi } from './api/authApi';
 import { useAuth } from './auth/AuthContext';
 import { AppShell } from './components/AppShell';
@@ -697,8 +698,26 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         onSuccessMessage={(msg) => showStatusMessage('info', 'Prototype data changed locally only', `${msg} Not saved to the VIRMS backend.`, 5000)}
       />
     </AppShell>
+    <SlowServerWakeupOverlay />
     </RolePresentationProvider>
   );
 }
+
+const SlowServerWakeupOverlay: React.FC = () => {
+  const isFetching = useIsFetching();
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (isFetching === 0) {
+      setVisible(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setVisible(true), 750);
+    return () => window.clearTimeout(timer);
+  }, [isFetching]);
+
+  if (!visible) return null;
+  return <CarWashLoader fullscreen subtitle="Waking up database & syncing…" />;
+};
 
 export default App;

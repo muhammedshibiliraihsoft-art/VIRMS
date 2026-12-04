@@ -54,7 +54,7 @@ export const PwaUpdatePopup: React.FC<{ onDismissed?: () => void }> = ({ onDismi
           Your app is updated
         </h2>
         <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
-          VIRMS refreshed to the latest version ({version}).
+          Mullas Garage refreshed to the latest version ({version}).
         </p>
 
         <div className="mt-5 flex items-center justify-center">
@@ -243,12 +243,12 @@ export const PwaInstallPrompt: React.FC<{ hidden?: boolean }> = ({ hidden = fals
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Install VIRMS app"
+      aria-label="Install Mullas Garage app"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-sm"
     >
       <aside
         role="region"
-        aria-label="Install VIRMS app"
+        aria-label="Install Mullas Garage app"
         className="virms-glass-card relative w-full max-w-xs rounded-2xl p-6 text-center shadow-2xl ring-1 ring-[var(--theme-primary-border)]"
       >
         <button
@@ -263,20 +263,20 @@ export const PwaInstallPrompt: React.FC<{ hidden?: boolean }> = ({ hidden = fals
         <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-[var(--theme-primary-soft)] ring-1 ring-[var(--theme-primary-border)]">
           <img
             src="/icons/icon-192x192.png"
-            alt="VIRMS app icon"
+            alt="Mullas Garage app icon"
             className="h-12 w-12 rounded-xl shadow-sm"
           />
         </div>
 
         <h2 className="mt-4 text-sm font-extrabold text-gray-950 dark:text-white">
-          Install VIRMS App
+          Install Mullas Garage
         </h2>
         <p className="mt-1 text-xs text-gray-600 dark:text-gray-300">
           {canInstallNative
             ? 'Launch faster from your home screen with full-screen workspace view.'
             : showIosGuide
-              ? 'Add VIRMS to your iPhone or iPad Home Screen via Safari.'
-              : 'Add VIRMS to your Home Screen from your browser menu.'}
+              ? 'Add Mullas Garage to your iPhone or iPad Home Screen via Safari.'
+              : 'Add Mullas Garage to your Home Screen from your browser menu.'}
         </p>
 
         {canInstallNative ? (

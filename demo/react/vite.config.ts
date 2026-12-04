@@ -23,7 +23,7 @@ function collectDistPrecacheEntries(distDir: string, existingUrls: Set<string>) 
         !allowedExt.test(name) ||
         relUrl === 'sw.js' ||
         /^workbox-.*\.js$/i.test(relUrl) ||
-        ['favicon.svg', 'sw-push.js', 'icons/apple-touch-icon.png', 'icons/icon-192x192.png', 'icons/icon-512x512.png'].includes(relUrl) ||
+        ['favicon.svg', 'favicon.png', 'logo.png', 'logo-glass.png', 'sw-push.js', 'icons/apple-touch-icon.png', 'icons/icon-192x192.png', 'icons/icon-512x512.png'].includes(relUrl) ||
         existingUrls.has(relUrl)
       ) {
         continue;
@@ -91,22 +91,25 @@ export default defineConfig(({ mode }) => ({
       registerType: 'autoUpdate',
       injectRegister: false,
       includeAssets: [
+        'favicon.png',
         'favicon.svg',
+        'logo.png',
+        'logo-glass.png',
         'icons/icon-192x192.png',
         'icons/icon-512x512.png',
         'icons/apple-touch-icon.png',
         'sw-push.js',
       ],
       manifest: {
-        name: 'VIRMS — Mullas Garage Operations & Finance',
-        short_name: 'VIRMS',
-        description: 'Vehicle, Inventory, Garage & Investor Management Suite',
+        name: 'Mullas Garage — Operations & Finance',
+        short_name: 'Mullas Garage',
+        description: 'Mullas Garage Vehicle, Inventory, Garage & Investor Management',
         start_url: '/',
         scope: '/',
         display: 'fullscreen',
         display_override: ['fullscreen', 'standalone'],
-        theme_color: '#f8fafd',
-        background_color: '#f8fafd',
+        theme_color: '#0f97d0',
+        background_color: '#f4f9fd',
         icons: [
           { src: '/icons/icon-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
           { src: '/icons/icon-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
