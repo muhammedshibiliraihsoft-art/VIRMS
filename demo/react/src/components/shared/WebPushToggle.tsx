@@ -104,10 +104,10 @@ export const WebPushToggle: React.FC<WebPushToggleProps> = ({
       disabled={busy}
       className={
         iconOnly
-          ? `inline-flex h-11 w-11 items-center justify-center rounded-xl border backdrop-blur-md shadow-sm transition hover:scale-105 cursor-pointer disabled:opacity-50 ${
+          ? `inline-flex h-11 w-11 items-center justify-center rounded-full border backdrop-blur-xl shadow-[0_4px_16px_rgba(15,151,208,0.18),inset_0_1px_1px_rgba(255,255,255,0.7)] transition hover:scale-110 cursor-pointer disabled:opacity-50 ${
               subscribed
-                ? 'border-emerald-300/70 bg-emerald-50/75 text-emerald-700 dark:border-emerald-700/60 dark:bg-emerald-950/60 dark:text-emerald-300'
-                : 'border-white/50 bg-white/65 text-gray-800 hover:bg-white/85 dark:border-white/15 dark:bg-zinc-800/70 dark:text-gray-100'
+                ? 'border-emerald-300/75 bg-emerald-400/25 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/20 dark:text-emerald-300'
+                : 'border-white/60 bg-white/45 text-slate-900 hover:bg-white/70 dark:border-white/25 dark:bg-white/15 dark:text-white'
             }`
           : `virms-glass-pill inline-flex h-10 items-center gap-2 rounded-full border px-3.5 text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
               subscribed

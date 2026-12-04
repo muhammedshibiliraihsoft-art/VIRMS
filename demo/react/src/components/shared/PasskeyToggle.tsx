@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Fingerprint, Trash2, X } from 'lucide-react';
 import { authApi } from '../../api/authApi';
 import { useOptionalAuth } from '../../auth/AuthContext';
@@ -112,7 +113,7 @@ export const PasskeyToggle: React.FC<PasskeyToggleProps> = ({ authenticated = fa
         aria-label="Fingerprint and Face ID settings"
         className={
           iconOnly
-            ? 'relative inline-flex h-11 w-11 items-center justify-center rounded-xl border border-white/50 bg-white/65 text-gray-800 shadow-sm backdrop-blur-md transition hover:scale-105 hover:bg-white/85 dark:border-white/15 dark:bg-zinc-800/70 dark:text-gray-100 cursor-pointer'
+            ? 'relative inline-flex h-11 w-11 items-center justify-center rounded-full border border-white/60 bg-white/45 text-slate-900 shadow-[0_4px_16px_rgba(15,151,208,0.18),inset_0_1px_1px_rgba(255,255,255,0.7)] backdrop-blur-xl transition hover:scale-110 hover:bg-white/70 dark:border-white/25 dark:bg-white/15 dark:text-white cursor-pointer'
             : 'relative inline-flex h-10 items-center gap-2 rounded-full border border-gray-200/80 bg-white px-3.5 text-xs font-semibold text-gray-700 shadow-2xs transition hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200 dark:hover:bg-zinc-700 cursor-pointer'
         }
       >
@@ -120,29 +121,32 @@ export const PasskeyToggle: React.FC<PasskeyToggleProps> = ({ authenticated = fa
         {!iconOnly && <span className="hidden md:inline">{activeCount > 0 ? 'Biometrics On' : 'Face ID / Touch'}</span>}
       </button>
 
-      {open && (
+      {open && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-md"
           role="dialog"
           aria-modal="true"
           aria-label="Fingerprint and Face ID Passkeys"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setOpen(false);
+          }}
         >
-          <div className="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="w-full max-w-sm rounded-3xl border border-sky-200/70 bg-white/95 p-5 shadow-2xl shadow-sky-900/25 backdrop-blur-2xl dark:border-sky-900/50 dark:bg-slate-900/95">
             <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-[var(--theme-primary)]/10 text-[var(--theme-primary)]">
+              <div className="flex items-center gap-3">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-sky-400/20 to-[#0f97d0]/25 text-[#0f97d0] ring-1 ring-sky-400/30">
                   <Fingerprint className="h-5 w-5" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <h2 className="text-base font-bold text-gray-950 dark:text-white">Fingerprint &amp; Face ID</h2>
-                  <p className="text-xs text-gray-500 dark:text-gray-400">Sign in faster on this device using biometrics.</p>
+                  <p className="text-xs text-gray-500 dark:text-gray-400">Unlock Mullas Garage faster on this device.</p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setOpen(false)}
                 aria-label="Close"
-                className="rounded-lg p-1 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-zinc-800 dark:hover:text-gray-200 cursor-pointer"
+                className="rounded-full p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-zinc-800 dark:hover:text-gray-200 cursor-pointer shrink-0"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -150,7 +154,7 @@ export const PasskeyToggle: React.FC<PasskeyToggleProps> = ({ authenticated = fa
 
             <div className="mt-4 space-y-3">
               <div>
-                <label htmlFor="passkey-device-name" className="mb-1 block text-xs font-semibold text-gray-700 dark:text-gray-300">
+                <label htmlFor="passkey-device-name" className="mb-1.5 block text-xs font-semibold text-gray-700 dark:text-gray-300">
                   Device label (optional)
                 </label>
                 <input
@@ -159,18 +163,18 @@ export const PasskeyToggle: React.FC<PasskeyToggleProps> = ({ authenticated = fa
                   maxLength={80}
                   value={deviceName}
                   onChange={(e) => setDeviceName(e.target.value)}
-                  placeholder="e.g. iPhone Face ID, MacBook Touch ID"
-                  className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                  placeholder="e.g. My Phone, Office Laptop"
+                  className="h-11 w-full rounded-2xl border border-gray-200 bg-white px-3.5 text-sm text-gray-900 outline-none focus:border-[#0f97d0] focus:ring-2 focus:ring-[#0f97d0]/20 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
                 />
               </div>
               <button
                 type="button"
                 onClick={handleRegister}
                 disabled={busy}
-                className="inline-flex min-h-10 w-full items-center justify-center gap-2 rounded-xl bg-[var(--theme-primary)] px-4 py-2 text-sm font-semibold text-white transition hover:opacity-95 disabled:opacity-50 cursor-pointer"
+                className="inline-flex h-11 w-full items-center justify-center gap-2 whitespace-nowrap rounded-2xl bg-gradient-to-r from-[#0ea5e9] via-[#0f97d0] to-[#0284c7] px-4 text-sm font-bold text-white shadow-lg shadow-sky-500/25 transition hover:brightness-105 disabled:opacity-50 cursor-pointer"
               >
-                <Fingerprint className="h-4 w-4" />
-                {busy ? 'Waiting for Biometrics…' : 'Enable Fingerprint / Face ID'}
+                <Fingerprint className="h-5 w-5 shrink-0" />
+                <span>{busy ? 'Waiting for Biometrics…' : 'Enable Fingerprint / Face ID'}</span>
               </button>
 
               {error && (
@@ -192,11 +196,11 @@ export const PasskeyToggle: React.FC<PasskeyToggleProps> = ({ authenticated = fa
               {credentials.length === 0 ? (
                 <p className="text-xs text-gray-500 dark:text-gray-400">No biometric passkeys registered yet.</p>
               ) : (
-                <ul className="space-y-2 max-h-48 overflow-y-auto">
+                <ul className="space-y-2 max-h-44 overflow-y-auto">
                   {credentials.map((cred) => (
                     <li
                       key={cred.id}
-                      className="flex items-center justify-between gap-2 rounded-xl border border-gray-100 bg-gray-50 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950"
+                      className="flex items-center justify-between gap-2 rounded-2xl border border-gray-100 bg-gray-50 px-3.5 py-2.5 dark:border-zinc-800 dark:bg-zinc-950"
                     >
                       <div className="min-w-0">
                         <div className="truncate text-xs font-semibold text-gray-900 dark:text-white">{cred.device_name}</div>
@@ -209,9 +213,9 @@ export const PasskeyToggle: React.FC<PasskeyToggleProps> = ({ authenticated = fa
                         onClick={() => handleDelete(cred.id)}
                         disabled={busy}
                         aria-label={`Remove ${cred.device_name}`}
-                        className="rounded-lg p-1.5 text-gray-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-300 cursor-pointer"
+                        className="rounded-full p-1.5 text-gray-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-950/40 dark:hover:text-rose-300 cursor-pointer shrink-0"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
+                        <Trash2 className="h-4 w-4" />
                       </button>
                     </li>
                   ))}
@@ -219,7 +223,8 @@ export const PasskeyToggle: React.FC<PasskeyToggleProps> = ({ authenticated = fa
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );
