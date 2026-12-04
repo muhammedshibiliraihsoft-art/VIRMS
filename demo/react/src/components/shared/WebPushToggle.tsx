@@ -100,14 +100,14 @@ export const WebPushToggle: React.FC<WebPushToggleProps> = ({
       type="button"
       onClick={() => void handleToggle()}
       disabled={busy}
-      className={`virms-glass-pill inline-flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
+      className={`virms-glass-pill inline-flex h-10 items-center gap-2 rounded-full border px-3.5 text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
         subscribed
           ? 'border-emerald-300 bg-emerald-50/90 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200'
           : 'border-[#e5ddd4] bg-white/80 text-gray-700 hover:bg-white dark:border-zinc-700 dark:bg-zinc-900/80 dark:text-gray-200'
       }`}
       title={t('push.title')}
     >
-      {subscribed ? <Bell className="h-3.5 w-3.5" /> : <BellOff className="h-3.5 w-3.5" />}
+      {subscribed ? <Bell className="h-5 w-5" /> : <BellOff className="h-5 w-5" />}
       <span className="hidden sm:inline">{subscribed ? t('push.enabled') : t('push.enable')}</span>
     </button>
   );

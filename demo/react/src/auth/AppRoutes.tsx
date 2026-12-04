@@ -1,11 +1,21 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import App from '../App';
 import { useCompanyModuleStates } from '../api/queries';
-import { AuthLoadingPage, AuthUnavailablePage, FirstPasswordPage, LoginPage } from './AuthPages';
+import {
+  AuthLoadingPage,
+  AuthUnavailablePage,
+  BiometricLockScreen,
+  BiometricOnboardingPage,
+  FirstPasswordPage,
+  LoginPage,
+} from './AuthPages';
 import { authScopeFingerprint, AuthProvider, isPlatformUser, useAuth } from './AuthContext';
 import { BackOfficePage } from './BackOfficePage';
 import { NotFoundPage } from './NotFoundPage';
+import { CarWashLoader } from '../components/shared/CarWashLoader';
+
+const INITIAL_SPLASH_KEY = 'mullas_initial_splash_done';
 
 export const AppRoutes: React.FC<{ protectedApp?: React.ReactNode }> = ({ protectedApp }) => {
   const auth = useAuth();
@@ -18,6 +28,12 @@ export const AppRoutes: React.FC<{ protectedApp?: React.ReactNode }> = ({ protec
 
   if (auth.status === 'loading') return <AuthLoadingPage />;
   if (auth.status === 'error') return <AuthUnavailablePage />;
+  if (auth.status === 'authenticated' && auth.biometricOnboardingPending) {
+    return <BiometricOnboardingPage />;
+  }
+  if (auth.status === 'authenticated' && auth.biometricLocked) {
+    return <BiometricLockScreen />;
+  }
   if (auth.status === 'authenticated' && isPlatformUser(auth.user)) {
     return <BackOfficePage onLogout={handleLogout} />;
   }
@@ -90,8 +106,36 @@ const WorkspaceModuleStateBootstrap: React.FC = () => {
   return null;
 };
 
-export const AuthenticatedApplication: React.FC<{ protectedApp?: React.ReactNode }> = ({ protectedApp }) => (
-  <AuthProvider>
-    <AppRoutes protectedApp={protectedApp} />
-  </AuthProvider>
-);
+export const AuthenticatedApplication: React.FC<{ protectedApp?: React.ReactNode }> = ({ protectedApp }) => {
+  const [splashDone, setSplashDone] = useState(() => {
+    if (typeof window === 'undefined') return true;
+    try {
+      return window.sessionStorage.getItem(INITIAL_SPLASH_KEY) === '1';
+    } catch {
+      return true;
+    }
+  });
+
+  useEffect(() => {
+    if (splashDone) return;
+    const timer = window.setTimeout(() => {
+      try {
+        window.sessionStorage.setItem(INITIAL_SPLASH_KEY, '1');
+      } catch {
+        // Ignore storage restrictions
+      }
+      setSplashDone(true);
+    }, 3000);
+    return () => window.clearTimeout(timer);
+  }, [splashDone]);
+
+  return (
+    <AuthProvider>
+      {!splashDone ? (
+        <CarWashLoader fullscreen title="Mullas Garage" subtitle="Preparing your workspace…" />
+      ) : (
+        <AppRoutes protectedApp={protectedApp} />
+      )}
+    </AuthProvider>
+  );
+};

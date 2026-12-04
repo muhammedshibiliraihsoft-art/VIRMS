@@ -179,12 +179,12 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={onToggleTheme}
           title={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
           aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
-          className="w-8 h-8 rounded-full bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700 flex items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-zinc-700 transition cursor-pointer shadow-2xs"
+          className="w-10 h-10 rounded-full bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700 flex items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-zinc-700 transition cursor-pointer shadow-2xs"
         >
           {theme === 'light' ? (
-            <Moon className="w-3.5 h-3.5 text-zinc-600" />
+            <Moon className="w-5 h-5 text-zinc-600" />
           ) : (
-            <Sun className="w-3.5 h-3.5 text-amber-400" />
+            <Sun className="w-5 h-5 text-amber-400" />
           )}
         </button>
 
@@ -198,10 +198,10 @@ export const TopBar: React.FC<TopBarProps> = ({
         <button
           title="Notifications"
           aria-label="Notifications"
-          className="relative hidden sm:flex w-8 h-8 rounded-full bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700 items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-zinc-700 transition cursor-pointer shadow-2xs"
+          className="relative hidden sm:flex w-10 h-10 rounded-full bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700 items-center justify-center text-gray-600 dark:text-gray-300 hover:bg-gray-50 dark:hover:bg-zinc-700 transition cursor-pointer shadow-2xs"
         >
-          <Bell className="w-3.5 h-3.5" />
-          <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[var(--theme-primary)] ring-2 ring-white dark:ring-zinc-800" />
+          <Bell className="w-5 h-5" />
+          <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-[var(--theme-primary)] ring-2 ring-white dark:ring-zinc-800" />
         </button>
 
         {/* Garage Filter Selector Dropdown */}
@@ -214,7 +214,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             title={`Signed in as ${loginId || 'user'} · Company: ${companyName || 'unavailable'}`}
             className="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-full bg-white dark:bg-zinc-800 border border-gray-200/80 dark:border-zinc-700 hover:border-gray-300 dark:hover:border-zinc-600 transition cursor-pointer shadow-2xs"
           >
-            <div aria-hidden="true" className="w-6 h-6 rounded-full bg-gradient-to-tr from-stone-800 to-stone-600 text-white flex items-center justify-center text-[9px] font-bold overflow-hidden shrink-0">
+            <div aria-hidden="true" className="w-7 h-7 rounded-full bg-gradient-to-tr from-stone-800 to-stone-600 text-white flex items-center justify-center text-[10px] font-bold overflow-hidden shrink-0">
               OP
             </div>
             <div className="text-left hidden md:block min-w-0 max-w-[110px]">

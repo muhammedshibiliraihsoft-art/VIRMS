@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Fingerprint, Trash2, X } from 'lucide-react';
 import { authApi } from '../../api/authApi';
-import { isWebAuthnSupported, registerPasskey } from '../../auth/webauthnClient';
+import { useOptionalAuth } from '../../auth/AuthContext';
+import {
+  disableDeviceBiometricLock,
+  enableDeviceBiometricLock,
+  isWebAuthnSupported,
+  registerPasskey,
+} from '../../auth/webauthnClient';
 
 interface PasskeyToggleProps {
   authenticated?: boolean;
@@ -15,6 +21,7 @@ interface PasskeyItem {
 }
 
 export const PasskeyToggle: React.FC<PasskeyToggleProps> = ({ authenticated = false }) => {
+  const auth = useOptionalAuth();
   const [supported] = useState(() => isWebAuthnSupported());
   const [open, setOpen] = useState(false);
   const [credentials, setCredentials] = useState<PasskeyItem[]>([]);
@@ -47,6 +54,9 @@ export const PasskeyToggle: React.FC<PasskeyToggleProps> = ({ authenticated = fa
     try {
       const label = deviceName.trim() || 'Fingerprint / Face ID';
       await registerPasskey(label);
+      if (auth?.user?.id) {
+        enableDeviceBiometricLock(auth.user.id);
+      }
       setDeviceName('');
       setStatusMessage('Fingerprint / Face ID passkey added for this device.');
       await loadCredentials();
@@ -70,7 +80,13 @@ export const PasskeyToggle: React.FC<PasskeyToggleProps> = ({ authenticated = fa
     setStatusMessage('');
     try {
       await authApi.webauthnDeleteCredential(id);
-      setCredentials((prev) => prev.filter((item) => item.id !== id));
+      setCredentials((prev) => {
+        const next = prev.filter((item) => item.id !== id);
+        if (next.length === 0) {
+          disableDeviceBiometricLock();
+        }
+        return next;
+      });
       setStatusMessage('Passkey removed.');
     } catch {
       setError('Could not remove passkey.');
@@ -93,9 +109,9 @@ export const PasskeyToggle: React.FC<PasskeyToggleProps> = ({ authenticated = fa
         }}
         title={activeCount > 0 ? 'Fingerprint / Face ID enabled' : 'Set up Fingerprint / Face ID'}
         aria-label="Fingerprint and Face ID settings"
-        className="relative inline-flex items-center gap-1.5 rounded-full border border-gray-200/80 bg-white px-2.5 py-1 text-[11px] font-semibold text-gray-700 shadow-2xs transition hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200 dark:hover:bg-zinc-700 cursor-pointer"
+        className="relative inline-flex h-10 items-center gap-2 rounded-full border border-gray-200/80 bg-white px-3.5 text-xs font-semibold text-gray-700 shadow-2xs transition hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200 dark:hover:bg-zinc-700 cursor-pointer"
       >
-        <Fingerprint className={`h-3.5 w-3.5 ${activeCount > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--theme-primary)]'}`} />
+        <Fingerprint className={`h-5 w-5 ${activeCount > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--theme-primary)]'}`} />
         <span className="hidden md:inline">{activeCount > 0 ? 'Biometrics On' : 'Face ID / Touch'}</span>
       </button>
 

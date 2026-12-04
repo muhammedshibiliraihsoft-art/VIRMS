@@ -1,5 +1,8 @@
 import { authApi } from '../api/authApi';
 
+const BIOMETRIC_LOCK_USER_KEY = 'mullas_biometric_lock_user';
+const BIOMETRIC_UNLOCKED_SESSION_KEY = 'mullas_biometric_unlocked';
+
 export function isWebAuthnSupported(): boolean {
   return (
     typeof window !== 'undefined' &&
@@ -7,6 +10,57 @@ export function isWebAuthnSupported(): boolean {
     typeof navigator !== 'undefined' &&
     Boolean(navigator.credentials)
   );
+}
+
+export function enableDeviceBiometricLock(userId: string): void {
+  try {
+    window.localStorage.setItem(BIOMETRIC_LOCK_USER_KEY, userId);
+    window.sessionStorage.setItem(BIOMETRIC_UNLOCKED_SESSION_KEY, userId);
+  } catch {
+    // Ignore storage quota / private mode restrictions
+  }
+}
+
+export function disableDeviceBiometricLock(): void {
+  try {
+    window.localStorage.removeItem(BIOMETRIC_LOCK_USER_KEY);
+    window.sessionStorage.removeItem(BIOMETRIC_UNLOCKED_SESSION_KEY);
+  } catch {
+    // Ignore
+  }
+}
+
+export function isDeviceBiometricLockEnabledFor(userId: string): boolean {
+  if (!isWebAuthnSupported()) return false;
+  try {
+    return window.localStorage.getItem(BIOMETRIC_LOCK_USER_KEY) === userId;
+  } catch {
+    return false;
+  }
+}
+
+export function isBiometricSessionUnlockedFor(userId: string): boolean {
+  try {
+    return window.sessionStorage.getItem(BIOMETRIC_UNLOCKED_SESSION_KEY) === userId;
+  } catch {
+    return false;
+  }
+}
+
+export function markBiometricSessionUnlocked(userId: string): void {
+  try {
+    window.sessionStorage.setItem(BIOMETRIC_UNLOCKED_SESSION_KEY, userId);
+  } catch {
+    // Ignore
+  }
+}
+
+export function clearBiometricSessionUnlock(): void {
+  try {
+    window.sessionStorage.removeItem(BIOMETRIC_UNLOCKED_SESSION_KEY);
+  } catch {
+    // Ignore
+  }
 }
 
 function base64UrlToBuffer(value: string): ArrayBuffer {
