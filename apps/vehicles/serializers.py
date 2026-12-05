@@ -136,6 +136,7 @@ class VehiclePurchaseWriteSerializer(serializers.Serializer):
     initial_payment_account_id = serializers.UUIDField(required=False, allow_null=True)
     initial_payment_effective_at = serializers.DateTimeField(required=False)
     image = serializers.FileField(required=False, allow_null=True)
+    allow_future_date = serializers.BooleanField(required=False, default=False)
 
     def validate_image(self, value):
         return validate_vehicle_image_file(value)
@@ -301,6 +302,7 @@ class VehiclePurchaseCorrectionSerializer(serializers.Serializer):
     seller_phone = serializers.CharField(max_length=40, required=False, allow_blank=True, trim_whitespace=True)
     purchased_at = serializers.DateTimeField(required=False)
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
+    allow_future_date = serializers.BooleanField(required=False, default=False)
 
     def validate_reason(self, value):
         if not value.strip():

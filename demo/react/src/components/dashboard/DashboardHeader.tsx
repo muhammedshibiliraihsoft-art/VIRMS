@@ -98,49 +98,55 @@ export const DashboardHeader: React.FC<DashboardHeaderProps> = ({
             <span>Overview</span>
           </button>}
 
-          {/* View 2: Operations */}
+          {/* View 2: Operations (Mock - Coming Soon) */}
           {canShowView('operations') && <button
+            type="button"
             role="tab"
-            aria-selected={activeView === 'operations'}
-            onClick={() => onSelectView('operations')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition cursor-pointer ${
-              activeView === 'operations'
-                ? 'bg-white dark:bg-zinc-800 text-gray-950 dark:text-white shadow-2xs font-extrabold'
-                : 'text-gray-600 dark:text-gray-400 hover:text-black dark:hover:text-white'
-            }`}
+            aria-selected={false}
+            aria-disabled="true"
+            disabled
+            title="Coming Soon"
+            className="group relative flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold text-gray-400 dark:text-gray-500 opacity-60 cursor-not-allowed"
           >
-            <Wrench className="w-3.5 h-3.5 text-[var(--theme-primary)]" />
+            <Wrench className="w-3.5 h-3.5 text-gray-400 dark:text-gray-500" />
             <span>Operations</span>
+            <span className="pointer-events-none absolute -top-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-gray-900 px-2 py-0.5 text-[10px] font-bold text-white opacity-0 shadow-md transition-opacity group-hover:opacity-100 dark:bg-zinc-100 dark:text-gray-900">
+              Coming Soon
+            </span>
           </button>}
 
-          {/* View 3: Analytics */}
+          {/* View 3: Analytics (Mock - Coming Soon) */}
           {canShowView('analytics') && <button
+            type="button"
             role="tab"
-            aria-selected={activeView === 'analytics'}
-            onClick={() => onSelectView('analytics')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition cursor-pointer ${
-              activeView === 'analytics'
-                ? 'bg-white dark:bg-zinc-800 text-gray-950 dark:text-white shadow-2xs font-extrabold'
-                : 'text-gray-600 dark:text-gray-400 hover:text-black dark:hover:text-white'
-            }`}
+            aria-selected={false}
+            aria-disabled="true"
+            disabled
+            title="Coming Soon"
+            className="group relative flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold text-gray-400 dark:text-gray-500 opacity-60 cursor-not-allowed"
           >
-            <BarChart3 className="w-3.5 h-3.5 text-[var(--theme-primary)]" />
+            <BarChart3 className="w-3.5 h-3.5 text-gray-400 dark:text-gray-500" />
             <span>Analytics</span>
+            <span className="pointer-events-none absolute -top-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-gray-900 px-2 py-0.5 text-[10px] font-bold text-white opacity-0 shadow-md transition-opacity group-hover:opacity-100 dark:bg-zinc-100 dark:text-gray-900">
+              Coming Soon
+            </span>
           </button>}
 
-          {/* View 4: Financial */}
+          {/* View 4: Financial (Mock - Coming Soon) */}
           {canShowView('financial') && <button
+            type="button"
             role="tab"
-            aria-selected={activeView === 'financial'}
-            onClick={() => onSelectView('financial')}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold transition cursor-pointer ${
-              activeView === 'financial'
-                ? 'bg-white dark:bg-zinc-800 text-gray-950 dark:text-white shadow-2xs font-extrabold'
-                : 'text-gray-600 dark:text-gray-400 hover:text-black dark:hover:text-white'
-            }`}
+            aria-selected={false}
+            aria-disabled="true"
+            disabled
+            title="Coming Soon"
+            className="group relative flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold text-gray-400 dark:text-gray-500 opacity-60 cursor-not-allowed"
           >
-            <TrendingUp className="w-3.5 h-3.5 text-[var(--theme-primary)]" />
+            <TrendingUp className="w-3.5 h-3.5 text-gray-400 dark:text-gray-500" />
             <span>Financial</span>
+            <span className="pointer-events-none absolute -top-8 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full bg-gray-900 px-2 py-0.5 text-[10px] font-bold text-white opacity-0 shadow-md transition-opacity group-hover:opacity-100 dark:bg-zinc-100 dark:text-gray-900">
+              Coming Soon
+            </span>
           </button>}
         </div>
 
