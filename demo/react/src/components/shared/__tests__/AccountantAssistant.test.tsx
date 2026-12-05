@@ -18,10 +18,10 @@ describe('AccountantAssistant', () => {
     await user.type(searchInput, 'vandi');
 
     expect(screen.getByText(/നിങ്ങൾ തിരയുന്നത് തിരഞ്ഞെടുക്കൂ/)).toBeInTheDocument();
-    const matchButtons = screen.getAllByRole('button', { name: /പുതിയ വാഹനം ചേർക്കുക/ });
+    const matchButtons = screen.getAllByRole('button', { name: /പുതിയ വാഹനം രജിസ്റ്റർ ചെയ്യുക/ });
     await user.click(matchButtons[0]);
 
     expect(screen.getByText(/എങ്ങനെയാണ് ചെയ്യേണ്ടത്\?/)).toBeInTheDocument();
-    expect(screen.getByText(/Register Stock Vehicle/)).toBeInTheDocument();
+    expect(screen.getAllByText(/\+ Register Vehicle/).length).toBeGreaterThan(0);
   });
 });
