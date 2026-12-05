@@ -648,28 +648,26 @@ class AccountingResultView(AccountingAPIView):
             "expense": expense_expr,
             "income_event_count": Count(
                 "id",
-                filter=(
-                    Q(
-                        event_type__in=(
-                            AccountingEvent.EventType.INCOME,
-                            AccountingEvent.EventType.VEHICLE_COMPANY_SHARE,
-                            AccountingEvent.EventType.GARAGE_RECEIPT,
-                        )
-                    )
-                    | Q(
-                        event_type=AccountingEvent.EventType.GARAGE_COST_REFUND,
-                        garage_customer_cost_refund__applied_amount__gt=0,
-                    )
+                filter=Q(
+                    effect_sign=1,
+                    reversal_rows__isnull=True,
+                    event_type__in=(
+                        AccountingEvent.EventType.INCOME,
+                        AccountingEvent.EventType.VEHICLE_COMPANY_SHARE,
+                        AccountingEvent.EventType.GARAGE_RECEIPT,
+                    ),
                 ),
             ),
             "expense_event_count": Count(
                 "id",
                 filter=Q(
+                    effect_sign=1,
+                    reversal_rows__isnull=True,
                     event_type__in=(
                         AccountingEvent.EventType.EXPENSE,
                         AccountingEvent.EventType.GARAGE_COST_PAYMENT,
                         AccountingEvent.EventType.LABOUR_PAYMENT,
-                    )
+                    ),
                 ),
             ),
             "corrected_event_count": Count("id", filter=Q(replaces_event__isnull=False)),
@@ -728,14 +726,12 @@ class AccountingResultView(AccountingAPIView):
         if branch_id is not None:
             receipt_application_sources = receipt_application_sources.filter(source_event__branch_id=branch_id)
             payment_application_sources = payment_application_sources.filter(source_event__branch_id=branch_id)
-        actual_receipts = AccountMovement.objects.filter(
-            tenant=scope.company,
-            event_id__in=Subquery(receipt_application_sources.values("source_event_id")),
-        ).aggregate(total=Sum("delta", output_field=amount_field))["total"] or Decimal("0.00")
-        actual_payments = AccountMovement.objects.filter(
-            tenant=scope.company,
-            event_id__in=Subquery(payment_application_sources.values("source_event_id")),
-        ).aggregate(total=Sum("delta", output_field=amount_field))["total"] or Decimal("0.00")
+        actual_receipts = receipt_application_sources.aggregate(
+            total=Sum(ExpressionWrapper(F("amount") * F("effect_sign"), output_field=amount_field))
+        )["total"] or Decimal("0.00")
+        actual_payments = payment_application_sources.aggregate(
+            total=Sum(ExpressionWrapper(F("amount") * F("effect_sign"), output_field=amount_field))
+        )["total"] or Decimal("0.00")
         reallocation_event_count = AccountingApplication.objects.filter(
             tenant=scope.company,
             recorded_at__gte=start,
@@ -761,7 +757,7 @@ class AccountingResultView(AccountingAPIView):
                 "income_event_count": aggregate_values["income_event_count"],
                 "expense_event_count": aggregate_values["expense_event_count"],
                 "actual_receipts_amount": format(actual_receipts, ".2f"),
-                "actual_payments_amount": format(-actual_payments, ".2f"),
+                "actual_payments_amount": format(actual_payments, ".2f"),
                 "transaction_event_count": movement_values["transaction_event_count"],
                 "cash_inflow_amount": format(movement_values["cash_inflow"] or Decimal("0.00"), ".2f"),
                 "cash_outflow_amount": format(movement_values["cash_outflow"] or Decimal("0.00"), ".2f"),

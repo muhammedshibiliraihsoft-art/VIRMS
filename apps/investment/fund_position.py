@@ -7,7 +7,7 @@ and Investor when using the result to authorize a financial mutation.
 from dataclasses import dataclass
 from decimal import Decimal, localcontext
 
-from django.db.models import Q, Sum
+from django.db.models import Exists, OuterRef, Q, Sum
 
 from apps.investment.finance import calculate_investor_only_refund_reserve
 from apps.investment.models import (
@@ -44,10 +44,11 @@ def prepare_principal_refund(*, company, sale, actor, refund_amount, principal_a
             raise DomainConflict("No recovered Investor principal backs this refund.",
                                  code="REFUND_PRINCIPAL_EXCEEDS_BALANCE")
         return None
-    require_action(actor, "investment.capital.recovery.confirm", company=company)
     if principal_amount is None:
         raise DomainConflict("Specify the Investor principal portion, including zero.",
                              code="REFUND_PRINCIPAL_CLASSIFICATION_REQUIRED")
+    if principal_amount > 0:
+        require_action(actor, "investment.capital.recovery.confirm", company=company)
     investor_ids = set(recoveries.values_list("investor_id", flat=True))
     if len(investor_ids) != 1:
         raise DomainConflict("Recovery ownership requires review.", code="RECOVERY_FUND_LOT_REVIEW_REQUIRED")
@@ -183,14 +184,19 @@ def investor_fund_position(*, company, investor):
     unclassified_refund_sales = set(VehicleSaleRefund.objects.filter(
         tenant=company, sale_id__in=sale_ids, principal_classification__isnull=True,
     ).values_list("sale_id", flat=True))
+    from apps.inventory.models import StockMovement
     from apps.vehicles.services import _purchase_effective_state
 
     purchases = {row.vehicle_id: row for row in VehiclePurchase.objects.filter(
         tenant=company, vehicle_id__in=vehicle_ids,
     ).prefetch_related("corrections", "corrections__investor")}
+    returned_expense_qs = StockMovement.objects.filter(
+        vehicle_expense_id=OuterRef("pk"),
+        movement_type=StockMovement.MovementType.RETURN_IN,
+    )
     expenses = list(VehicleExpense.objects.filter(
         tenant=company, vehicle_id__in=vehicle_ids,
-    ).prefetch_related("corrections"))
+    ).filter(~Exists(returned_expense_qs)).prefetch_related("corrections"))
     expenses_by_vehicle = {}
     for expense in expenses:
         expenses_by_vehicle.setdefault(expense.vehicle_id, []).append(expense)

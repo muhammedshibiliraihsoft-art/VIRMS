@@ -19,6 +19,41 @@ export const EMPTY_INVENTORY_ATTACHMENT: InventoryAttachmentState = {
   selectedProduct: null,
 };
 
+function parseScaledDecimal(raw: string): { value: bigint; scale: number } | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const match = /^([+-])?(?:(\d+)(?:\.(\d*))?|\.(\d+))$/.exec(trimmed);
+  if (!match) return null;
+  const sign = match[1] === '-' ? -1n : 1n;
+  const whole = match[2] ?? '0';
+  const frac = match[3] ?? match[4] ?? '';
+  return {
+    value: sign * BigInt(`${whole}${frac || ''}` || '0'),
+    scale: frac.length,
+  };
+}
+
+function pow10(exp: number): bigint {
+  let result = 1n;
+  for (let i = 0; i < exp; i += 1) result *= 10n;
+  return result;
+}
+
+function roundHalfUpTo2Decimals(scaled: bigint, scale: number): bigint {
+  if (scale <= 2) return scaled * pow10(2 - scale);
+  const divisor = pow10(scale - 2);
+  const half = divisor / 2n;
+  return scaled >= 0n ? (scaled + half) / divisor : -((-scaled + half) / divisor);
+}
+
+function formatCents(cents: bigint): string {
+  const negative = cents < 0n;
+  const abs = negative ? -cents : cents;
+  const whole = abs / 100n;
+  const frac = String(abs % 100n).padStart(2, '0');
+  return `${negative ? '-' : ''}${whole}.${frac}`;
+}
+
 export function computeInventoryTotal(
   product: InventoryProduct | undefined,
   quantity: string,
@@ -34,26 +69,39 @@ export function computeInventoryTotal(
   if (!product) {
     return { unitPrice: 0, qtyNum: 0, fittingNum: 0, totalStr: null, stockError: null };
   }
-  const unitPrice =
-    priceType === 'RETAIL' ? Number(product.retail_price) : Number(product.purchase_price);
+  const unitPriceRaw = priceType === 'RETAIL' ? product.retail_price : product.purchase_price;
+  const unitPrice = Number(unitPriceRaw);
   const qtyNum = Number(quantity);
-  const fittingNum = fittingCharge === '' ? 0 : Number(fittingCharge);
-  const available = Number(product.stock_qty);
+  const fittingRaw = fittingCharge.trim() === '' ? '0' : fittingCharge;
+  const fittingNum = Number(fittingRaw);
+  const parsedQty = parseScaledDecimal(quantity);
+  const parsedUnit = parseScaledDecimal(unitPriceRaw);
+  const parsedFitting = parseScaledDecimal(fittingRaw);
+  const parsedAvail = parseScaledDecimal(product.stock_qty);
 
   let stockError: string | null = null;
-  if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
+  if (!parsedQty || !Number.isFinite(qtyNum) || parsedQty.value <= 0n) {
     stockError = 'Quantity must be greater than 0.';
-  } else if (qtyNum > available) {
+  } else if (
+    parsedAvail
+      ? parsedQty.value * pow10(Math.max(parsedQty.scale, parsedAvail.scale) - parsedQty.scale) >
+        parsedAvail.value * pow10(Math.max(parsedQty.scale, parsedAvail.scale) - parsedAvail.scale)
+      : qtyNum > Number(product.stock_qty)
+  ) {
     stockError = `Insufficient stock (available ${product.stock_qty} ${product.unit}).`;
-  } else if (!Number.isFinite(fittingNum) || fittingNum < 0) {
+  } else if (!parsedFitting || !Number.isFinite(fittingNum) || parsedFitting.value < 0n) {
     stockError = 'Fitting charge cannot be negative.';
   }
 
-  if (stockError) {
+  if (stockError || !parsedQty || !parsedUnit || !parsedFitting) {
     return { unitPrice, qtyNum, fittingNum, totalStr: null, stockError };
   }
-  const total = Math.round((qtyNum * unitPrice + fittingNum) * 100) / 100;
-  if (total <= 0) {
+  const productScale = parsedQty.scale + parsedUnit.scale;
+  const targetScale = Math.max(2, productScale, parsedFitting.scale);
+  const scaledProduct = (parsedQty.value * parsedUnit.value) * pow10(targetScale - productScale);
+  const scaledFitting = parsedFitting.value * pow10(targetScale - parsedFitting.scale);
+  const totalCents = roundHalfUpTo2Decimals(scaledProduct + scaledFitting, targetScale);
+  if (totalCents <= 0n) {
     return {
       unitPrice,
       qtyNum,
@@ -66,7 +114,7 @@ export function computeInventoryTotal(
     unitPrice,
     qtyNum,
     fittingNum,
-    totalStr: total.toFixed(2),
+    totalStr: formatCents(totalCents),
     stockError: null,
   };
 }

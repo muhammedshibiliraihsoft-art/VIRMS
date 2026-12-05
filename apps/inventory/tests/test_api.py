@@ -248,7 +248,8 @@ class InventoryApiTests(TransactionTestCase):
         )
         self.assertEqual(stock_in_res.status_code, 201, stock_in_res.content)
         self.assertEqual(stock_in_res.data["product"]["stock_qty"], "5.00")
-        self.assertEqual(stock_in_res.data["product"]["purchase_price"], "110.00")
+        self.assertEqual(stock_in_res.data["product"]["purchase_price"], "100.00")
+        self.assertEqual(stock_in_res.data["movement"]["unit_purchase_price"], "110.00")
         self.assertEqual(stock_in_res.data["movement"]["movement_type"], "PURCHASE_IN")
         self.assertEqual(stock_in_res.data["movement"]["balance_after"], "5.00")
 
@@ -324,3 +325,85 @@ class InventoryApiTests(TransactionTestCase):
         )
         self.assertIn(foreign_detail.status_code, (403, 404))
         self.assertEqual(foreign_prod.stock_qty, Decimal("5.00"))
+
+    def test_patch_purchase_price_keeps_oldest_fifo_batch_and_inactive_branch_read_filter(self):
+        created = self.client.post(
+            self.products_url,
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "name": "Clutch Cable",
+                "purchase_price": "100.00",
+                "retail_price": "180.00",
+                "opening_stock": "2.00",
+            },
+            format="json",
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        prod_id = created.data["id"]
+
+        stock_in = self.client.post(
+            f"{self.products_url}{prod_id}/stock-in/",
+            {
+                "company_id": str(self.company.pk),
+                "quantity": "3.00",
+                "purchase_price": "120.00",
+                "reference": "PO-FIFO-1",
+            },
+            format="json",
+        )
+        self.assertEqual(stock_in.status_code, 201, stock_in.content)
+
+        # Updating product while active StockBatch exists must preserve oldest active FIFO batch cost
+        patched = self.client.patch(
+            f"{self.products_url}{prod_id}/?company_id={self.company.pk}",
+            {"purchase_price": "550.00", "retail_price": "220.00"},
+            format="json",
+        )
+        self.assertEqual(patched.status_code, 200, patched.content)
+        self.assertEqual(patched.data["purchase_price"], "100.00")
+        self.assertEqual(patched.data["retail_price"], "220.00")
+
+        # Historical product and movement lists remain filterable by an inactive branch on READs
+        hist_prod = self.client.post(
+            self.products_url,
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.other_branch.pk),
+                "name": "Legacy Gasket",
+                "purchase_price": "50.00",
+                "retail_price": "90.00",
+                "opening_stock": "1.00",
+            },
+            format="json",
+        )
+        self.assertEqual(hist_prod.status_code, 201, hist_prod.content)
+        self.other_branch.is_active = False
+        self.other_branch.save(update_fields=["is_active"])
+
+        prod_list = self.client.get(
+            f"{self.products_url}?company_id={self.company.pk}&branch_id={self.other_branch.pk}"
+        )
+        self.assertEqual(prod_list.status_code, 200, prod_list.content)
+        self.assertEqual(prod_list.data["count"], 1)
+        self.assertEqual(prod_list.data["results"][0]["id"], hist_prod.data["id"])
+
+        mv_list = self.client.get(
+            f"{self.movements_url}?company_id={self.company.pk}&branch_id={self.other_branch.pk}"
+        )
+        self.assertEqual(mv_list.status_code, 200, mv_list.content)
+        self.assertEqual(mv_list.data["count"], 1)
+
+        # Write endpoints still block inactive branches with 404
+        write_blocked = self.client.post(
+            self.products_url,
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.other_branch.pk),
+                "name": "Blocked Part",
+                "purchase_price": "10.00",
+                "retail_price": "20.00",
+            },
+            format="json",
+        )
+        self.assertEqual(write_blocked.status_code, 404)

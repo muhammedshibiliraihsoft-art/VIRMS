@@ -8,7 +8,7 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 from django.db.models import (
-    CharField, Count, DecimalField, ExpressionWrapper, F, Max, Q, Sum, Value,
+    CharField, Count, DecimalField, Exists, ExpressionWrapper, F, Max, OuterRef, Q, Sum, Value,
 )
 from django.db.models.functions import Coalesce
 
@@ -182,10 +182,9 @@ def self_fund_history(*, actor, company_id):
     """Return a paginatable, private activity query for the server-bound Investor."""
     company, binding = _self_portal_context(actor=actor, company_id=company_id)
     investor = binding.investor
-    current_credits = with_current_fund_credit_owner(
+    credit_ids = with_current_fund_credit_owner(
         InvestorFundCredit.objects.filter(tenant=company)
-    ).filter(current_investor_id=investor.pk)
-    credit_ids = current_credits.values("id")
+    ).filter(current_investor_id=investor.pk).values("id")
 
     credits = InvestorFundCredit.objects.filter(
         tenant=company, investor=investor,
@@ -225,6 +224,17 @@ def self_fund_history(*, actor, company_id):
 
     adjustments = InvestorFundUseAdjustment.objects.filter(
         tenant=company, credit_id__in=credit_ids,
+    ).filter(
+        Exists(
+            InvestorFundUse.objects.filter(
+                tenant=company, investor=investor, purchase_id=OuterRef("purchase_correction__purchase_id"),
+            )
+        )
+        | Exists(
+            InvestorFundUse.objects.filter(
+                tenant=company, investor=investor, expense_id=OuterRef("expense_correction__expense_id"),
+            )
+        )
     ).annotate(
         activity_amount=ExpressionWrapper(
             -F("amount_delta"), output_field=DecimalField(max_digits=38, decimal_places=2),
@@ -241,7 +251,7 @@ def self_fund_history(*, actor, company_id):
     )
 
     recoveries = VehicleCapitalRecoveryCreditAllocation.objects.filter(
-        tenant=company, credit_id__in=credit_ids,
+        tenant=company, credit_id__in=credit_ids, recovery__investor=investor,
     ).annotate(
         activity_effective_at=F("recovery__created_at"),
         activity_amount=F("amount"),
@@ -253,7 +263,7 @@ def self_fund_history(*, actor, company_id):
     )
 
     principal_refunds = VehiclePrincipalRefundDebit.objects.filter(
-        tenant=company, fund_credit_id__in=credit_ids,
+        tenant=company, fund_credit_id__in=credit_ids, recovery_allocation__recovery__investor=investor,
     ).annotate(
         activity_effective_at=F("refund__effective_at"),
         activity_amount=ExpressionWrapper(
@@ -267,7 +277,7 @@ def self_fund_history(*, actor, company_id):
     )
 
     exit_losses = InvestorExitLossAllocation.objects.filter(
-        tenant=company, credit_id__in=credit_ids,
+        tenant=company, credit_id__in=credit_ids, application__loss_result__investor=investor,
     ).annotate(
         activity_effective_at=F("application__effective_at"),
         activity_amount=ExpressionWrapper(
@@ -432,10 +442,16 @@ def _investor_portal_snapshot(*, company, binding):
     vehicles = []
     latest_results = []
     has_incomplete_capital_recovery = False
+    confirmed_vehicle_ids = set(
+        VehicleResultConfirmation.objects.filter(
+            tenant=company, investor=investor,
+        ).values_list("vehicle_id", flat=True)
+    )
     portal_vehicles = Vehicle.objects.filter(
         Q(purchase__investor=investor)
         | Q(purchase__corrections__has_investor_override=True, purchase__corrections__investor=investor)
-        | Q(direct_expenses__investor=investor),
+        | Q(direct_expenses__investor=investor)
+        | Q(result_confirmations__investor=investor),
         tenant=company,
     ).select_related("current_branch", "confirmed_sale", "purchase").prefetch_related(
         "purchase__corrections",
@@ -465,7 +481,7 @@ def _investor_portal_snapshot(*, company, binding):
             ) > 0
             for row in vehicle_obj.direct_expenses.all()
         )
-        if not owns_effective_purchase and not owns_active_expense:
+        if not owns_effective_purchase and not owns_active_expense and vehicle_obj.pk not in confirmed_vehicle_ids:
             continue
         position = get_vehicle_financial_position(
             actor=binding.account, company_id=company.pk,

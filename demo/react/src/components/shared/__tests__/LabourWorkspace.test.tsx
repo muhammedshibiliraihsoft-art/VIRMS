@@ -74,4 +74,24 @@ describe('Labour workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save details' }));
     await waitFor(() => expect(garageApi.updatePerson).toHaveBeenCalledWith('company', 'user', 'person', { name: 'Corrected', phone: '', expected_updated_at: person.updated_at }));
   });
+
+  it('refreshes live person version on 409 conflict without closing the modal', async () => {
+    const refreshed = { ...person, is_active: false, status_version: 1, updated_at: '2026-11-19T00:00:00Z' };
+    vi.mocked(garageApi.people)
+      .mockResolvedValueOnce({ count: 1, previous: null, next: null, results: [person] } as never)
+      .mockResolvedValueOnce({ count: 1, previous: null, next: null, results: [refreshed] } as never);
+    vi.mocked(garageApi.setPersonStatus)
+      .mockRejectedValueOnce(new Error('Labour status changed; reload and retry.'))
+      .mockResolvedValueOnce({ ...refreshed, is_active: true, status_version: 2, updated_at: '2026-11-20T00:00:00Z' } as never);
+
+    renderView();
+    fireEvent.click(await screen.findByRole('button', { name: /Worker/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Deactivate' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('reload and retry');
+
+    // Live refetch brings status_version=1 & is_active=false, so button switches to Activate and retries with version 1
+    const activateBtn = await screen.findByRole('button', { name: 'Activate' });
+    fireEvent.click(activateBtn);
+    await waitFor(() => expect(garageApi.setPersonStatus).toHaveBeenLastCalledWith('company', 'user', 'person', true, 1));
+  });
 });

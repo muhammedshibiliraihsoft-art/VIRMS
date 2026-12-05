@@ -1169,7 +1169,7 @@ class VehicleSaleApiTests(TestCase):
         }, "refund-debit-invalid")
         self.assertEqual(invalid.status_code, 409, invalid.content)
         denied = self.post(f"sales/{sale.data['id']}/refunds/", {
-            "account_id": str(self.bank.pk), "amount": "1000.00", "investor_principal_amount": "0.00",
+            "account_id": str(self.bank.pk), "amount": "1000.00", "investor_principal_amount": "100.00",
         }, "refund-debit-denied", self.branch_accountant)
         self.assertEqual(denied.status_code, 403, denied.content)
         partial = self.post(f"sales/{sale.data['id']}/refunds/", {

@@ -8,13 +8,13 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('accounting', '0050_remove_accountingcategory_acct_category_kind_ck_and_more'),
-        ('garage', '0032_cost_payment_correction_refund_and_cancellation_guards'),
+        ('vehicles', '0019_allow_vehicle_deactivation_trigger'),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='garagecustomercost',
+            model_name='vehicleexpense',
             name='category',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='garage_customer_costs', to='accounting.accountingcategory'),
+            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='vehicle_expenses', to='accounting.accountingcategory'),
         ),
     ]

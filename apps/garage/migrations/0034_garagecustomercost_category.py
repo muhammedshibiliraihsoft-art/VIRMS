@@ -8,13 +8,13 @@ class Migration(migrations.Migration):
 
     dependencies = [
         ('accounting', '0050_remove_accountingcategory_acct_category_kind_ck_and_more'),
-        ('inventory', '0003_alter_stockmovement_reference_and_more'),
+        ('garage', '0033_normalized_voucher_references'),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='inventoryproduct',
+            model_name='garagecustomercost',
             name='category',
-            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='inventory_products', to='accounting.accountingcategory'),
+            field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, related_name='garage_customer_costs', to='accounting.accountingcategory'),
         ),
     ]

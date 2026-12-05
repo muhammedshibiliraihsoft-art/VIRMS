@@ -9,6 +9,7 @@ import {
   Clock3,
   LayoutDashboard,
   PieChart,
+  Printer,
   RefreshCw,
   ShieldCheck,
   TrendingUp,
@@ -85,6 +86,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
   const [selectedVehicle, setSelectedVehicle] = useState<InvestorPortalSnapshot['vehicles'][number] | null>(null);
   const [selectedFundVehicle, setSelectedFundVehicle] = useState<InvestorPortalSnapshot['vehicles'][number] | null>(null);
   const [recentModalOpen, setRecentModalOpen] = useState(false);
+  const [printOpen, setPrintOpen] = useState(false);
   const [fundHistoryExpanded, setFundHistoryExpanded] = useState(false);
   const [navDirection, setNavDirection] = useState<'right' | 'left'>('right');
   const [swipeOffset, setSwipeOffset] = useState(0);

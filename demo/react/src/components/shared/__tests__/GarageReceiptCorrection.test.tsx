@@ -30,9 +30,12 @@ describe('Garage receipt correction', () => {
     expect(screen.getByRole('heading', { name: 'Correct receipt ₹30.00' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Confirm correction' })).toBeDisabled();
   });
-  it('requires confirmation and preserves the original timestamp when unchanged', async () => {
+  it('requires confirmation, preserves the original timestamp when unchanged, and invalidates jobs queries', async () => {
     vi.mocked(garageApi.correctReceipt).mockResolvedValue({ id: 'corr', reversal_event_id: 'reverse', replacement_event_id: 'new' });
-    renderForm(); fireEvent.click(screen.getByRole('button', { name: 'Correct receipt' }));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const invalidateSpy = vi.spyOn(client, 'invalidateQueries');
+    render(<QueryClientProvider client={client}><GarageReceiptCorrection companyId="company" userId="user" jobId="job" receipt={receipt} canCorrect onBusyChange={() => {}} /></QueryClientProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'Correct receipt' }));
     expect(screen.getByRole('button', { name: 'Confirm correction' })).toBeDisabled();
     fireEvent.change(screen.getByLabelText('What happened?'), { target: { value: 'REVERSE_AND_REPLACE' } });
     await screen.findByRole('option', { name: 'Cash · CASH' });
@@ -42,6 +45,8 @@ describe('Garage receipt correction', () => {
     fireEvent.click(screen.getByRole('checkbox'));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm correction' }));
     await waitFor(() => expect(garageApi.correctReceipt).toHaveBeenCalledWith('company', 'user', 'job', 'receipt', { expected_event_id: 'event', outcome: 'REVERSE_AND_REPLACE', reason: 'Wrong amount', replacement: { account_id: 'account', amount: '35', effective_at: receipt.effective_at } }));
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['garage', 'user', 'company', 'jobs'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['garage', 'user', 'company', 'receipts', 'job'] });
   });
   it('keeps the correction open after a backend rejection', async () => {
     vi.mocked(garageApi.correctReceipt).mockRejectedValue(new Error('Charge exceeded'));

@@ -13,7 +13,7 @@ from apps.accounting.models import AccountingAccount, AccountingEvent, AccountMo
 from apps.common.domain_mutations import DomainConflict
 from apps.common import domain_mutations
 from apps.garage.models import GarageCustomerReceipt, LabourPerson
-from apps.garage.services import correct_customer_cost_payment, correct_labour_payment, correct_receipt, create_job, create_labour_person, create_labour_payment, create_stock_cost, pay_customer_cost, record_charge, record_receipt, update_labour_person, write_customer_cost
+from apps.garage.services import change_status, correct_customer_cost_payment, correct_labour_payment, correct_receipt, create_job, create_labour_person, create_labour_payment, create_stock_cost, pay_customer_cost, record_charge, record_receipt, update_labour_person, write_customer_cost
 from apps.tenants.models import Branch, BranchAssignment, CompanyModuleState, Tenant
 
 
@@ -98,10 +98,43 @@ class GarageReceiptConcurrencyTests(TransactionTestCase):
         self.assertEqual(AccountMovement.objects.count(), 1)
 
     def test_stock_cost_racing_vehicle_move_keeps_original_branch_or_rolls_back(self):
+        from apps.accounts.audit import record_event
         from apps.garage.models import GarageStockCostLink
-        from apps.vehicles.models import Vehicle, VehicleExpense
+        from apps.vehicles.models import Vehicle, VehicleExpense, VehiclePurchase
         from apps.vehicles.services import move_vehicle
 
+        vm_rev = CompanyModuleState.objects.filter(
+            tenant=self.company, module_code="vehicle_management"
+        ).order_by("-version", "-id").first()
+        with transaction.atomic():
+            purchase = VehiclePurchase.objects.create(
+                tenant=self.company,
+                vehicle_id=self.vehicle_id,
+                branch=self.branch,
+                purchase_cost=Decimal("50000.00"),
+                seller_name="Concurrency Seller",
+                seller_phone="9000000000",
+                purchased_at=timezone.now(),
+                investor_fund_amount=Decimal("0.00"),
+                running_capital_amount=Decimal("50000.00"),
+                actor=self.actors[0],
+                vehicle_module_revision=vm_rev,
+            )
+            record_event(
+                action="vehicle.purchase.create",
+                actor=self.actors[0],
+                subject=self.actors[0],
+                company=self.company,
+                branch=self.branch,
+                resource=purchase,
+                metadata={
+                    "purchase_id": str(purchase.pk),
+                    "vehicle_id": str(self.vehicle_id),
+                    "purchase_cost": str(purchase.purchase_cost),
+                    "investor_fund_amount": str(purchase.investor_fund_amount),
+                    "running_capital_amount": str(purchase.running_capital_amount),
+                },
+            )
         destination = Branch.objects.create(tenant=self.company, name="West")
         stock_job = create_job(actor=self.actors[0], company_id=self.company.pk, branch_id=self.branch.pk,
                                vehicle_id=self.vehicle_id, context="STOCK", contact_name="", contact_phone="",
@@ -116,18 +149,40 @@ class GarageReceiptConcurrencyTests(TransactionTestCase):
                                 to_branch_id=destination.pk, reason="Branch transfer", key="race-move", path="/race/move/")
 
         outcomes = self.run_parallel([cost, move])
-        self.assertIn(outcomes[0][0], ("success", "conflict"), outcomes)
-        self.assertTrue(any(item == ("success", 201) for item in outcomes), outcomes)
-        self.assertFalse(any(item[0] == "error" for item in outcomes), outcomes)
-        self.assertEqual(Vehicle.objects.get(pk=self.vehicle_id).current_branch_id, destination.pk)
+        self.assertEqual(
+            sorted(outcomes, key=lambda item: item[0]),
+            [("conflict", "VEHICLE_OPEN_GARAGE_JOBS"), ("success", 201)],
+            outcomes,
+        )
+        self.assertEqual(Vehicle.objects.get(pk=self.vehicle_id).current_branch_id, self.branch.pk)
         links = GarageStockCostLink.objects.filter(job_id=stock_job.body["id"]).select_related("expense", "job")
         self.assertEqual(VehicleExpense.objects.filter(vehicle_id=self.vehicle_id).count(), links.count())
         for link in links:
             self.assertEqual(link.expense.branch_id, self.branch.pk)
             self.assertEqual(link.job.branch_id, self.branch.pk)
+        change_status(
+            actor=self.actors[0], company_id=self.company.pk, job_id=self.job_id,
+            status="COMPLETED", expected_version=0,
+            key="race-complete-cust-job", path="/race/status/",
+        )
+        change_status(
+            actor=self.actors[0], company_id=self.company.pk, job_id=stock_job.body["id"],
+            status="COMPLETED", expected_version=stock_job.body["status_version"],
+            key="race-complete-job", path="/race/status/",
+        )
+        moved = move_vehicle(
+            actor=self.actors[1], company_id=self.company.pk, vehicle_id=self.vehicle_id,
+            to_branch_id=destination.pk, reason="Branch transfer after completion",
+            key="race-move-after-complete", path="/race/move/",
+        )
+        self.assertEqual(moved.status, 201)
+        self.assertEqual(Vehicle.objects.get(pk=self.vehicle_id).current_branch_id, destination.pk)
         with self.assertRaises(DomainConflict) as rejected:
-            create_stock_cost(actor=self.actors[0], company_id=self.company.pk, job_id=stock_job.body["id"],
-                              amount=Decimal("30.00"), description="After transfer", key="after-move-cost", path="/race/cost/")
+            change_status(
+                actor=self.actors[0], company_id=self.company.pk, job_id=stock_job.body["id"],
+                status="OPEN", expected_version=stock_job.body["status_version"] + 1,
+                key="race-reopen-after-move", path="/race/status/",
+            )
         self.assertEqual(str(rejected.exception.detail["code"]), "GARAGE_VEHICLE_BRANCH_CHANGED")
         self.assertEqual(VehicleExpense.objects.filter(vehicle_id=self.vehicle_id).count(), links.count())
 
@@ -278,7 +333,7 @@ class GarageReceiptConcurrencyTests(TransactionTestCase):
         with patch.object(domain_mutations, "_revision_map", side_effect=observe):
             with transaction.atomic():
                 Tenant.objects.select_for_update().get(pk=self.company.pk)
-                CompanyModuleState.objects.create(tenant=self.company, module_code="garage", state="disabled", version=2, effective_from=timezone.now(), changed_by=self.actors[0])
+                CompanyModuleState.objects.create(tenant=self.company, module_code="accounting", state="disabled", version=2, effective_from=timezone.now(), changed_by=self.actors[0])
                 worker.start()
                 self.assertTrue(observed.wait(timeout=10))
             worker.join(timeout=30)

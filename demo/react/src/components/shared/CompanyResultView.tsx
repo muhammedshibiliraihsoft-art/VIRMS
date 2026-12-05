@@ -67,11 +67,12 @@ export const CompanyResultView: React.FC<{ mode?: 'result' | 'owner' }> = ({ mod
   });
   const report = reportQuery.data;
   const canConfirmPeriod = Boolean(currentCompany?.company_wide_roles?.includes('accountant'));
+  const canReadCompanyPeriods = Boolean(canConfirmPeriod || isCompanyWideReader);
   const periodKey = currentCompany ? ['companies', currentCompany.id, 'company-period-confirmations'] : ['company-period-confirmations-unavailable'];
   const confirmationsQuery = useQuery({
     queryKey: periodKey,
     queryFn: ({ signal }) => currentCompany ? companyPeriodConfirmations(currentCompany.id, signal) : Promise.reject(new Error('Company required.')),
-    enabled: Boolean(currentCompany && canConfirmPeriod), retry: false,
+    enabled: Boolean(currentCompany && canReadCompanyPeriods), retry: false,
   });
   const [distributable, setDistributable] = useState('');
   const [liabilityReviewReason, setLiabilityReviewReason] = useState('');
@@ -170,8 +171,8 @@ export const CompanyResultView: React.FC<{ mode?: 'result' | 'owner' }> = ({ mod
         <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
           {formatDate(report.period_start)} through {formatDate(report.period_end)} (exclusive), {report.timezone}. This is the Accounting Income − Expense result; it is not the final distributable Company Profit and does not include an unrecognized Vehicle Company Share or Garage Revenue.
         </p>
-        {canConfirmPeriod && period !== 'monthly' && <section className="rounded-xl border border-gray-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900" aria-label="Company period distributable confirmation">
-          <h2 className="text-sm font-bold">Confirm Company distributable amount</h2>
+        {canReadCompanyPeriods && period !== 'monthly' && <section className="rounded-xl border border-gray-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900" aria-label="Company period distributable confirmation">
+          <h2 className="text-sm font-bold">{canConfirmPeriod ? 'Confirm Company distributable amount' : 'Owner distribution summary'}</h2>
           <p className="mt-1 text-[11px] text-gray-600 dark:text-gray-300">Accountant reviews liabilities and records the amount available after prior Company Loss. This confirmation creates no payment.</p>
           {maxDistributable !== undefined && <p className="mt-1 text-[11px]">Prior Loss: <strong>{formatINR(priorConfirmation?.loss_carried_forward ?? '0.00')}</strong> · maximum after Loss: <strong>{formatINR(maxDistributable)}</strong></p>}
           {confirmationsQuery.isError && <p role="alert" className="mt-2 text-xs text-red-700">Company period history could not be loaded.</p>}

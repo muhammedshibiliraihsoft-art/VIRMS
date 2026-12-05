@@ -1607,3 +1607,52 @@ class AccountingApiTests(TestCase):
         self.assertEqual(current_only.status_code, 200, current_only.data)
         self.assertEqual(current_only.data["count"], 1)
         self.assertEqual([row["id"] for row in current_only.data["results"]], [older_active.data["id"]])
+
+    def test_accounting_result_excludes_reversed_events_from_active_event_counts(self):
+        inc = self.post(
+            "incomes/",
+            {**self.income_payload(amount="100.00", source_reference="INC-CNT-ORIG"), "effective_at": "2026-03-10T10:00:00+05:30"},
+            "cnt-inc-orig",
+        )
+        self.assertEqual(inc.status_code, 201, inc.data)
+        inc_corr = self.post(
+            f"events/{inc.data['id']}/corrections/",
+            {
+                "outcome": "REVERSE_AND_REPLACE",
+                "event_occurred": True,
+                "reason": "Replace income amount",
+                "replacement": {
+                    **self.income_payload(amount="120.00", source_reference="INC-CNT-REPL"),
+                    "effective_at": "2026-03-10T10:00:00+05:30",
+                },
+            },
+            "cnt-inc-corr",
+        )
+        self.assertEqual(inc_corr.status_code, 201, inc_corr.data)
+
+        exp = self.post(
+            "expenses/",
+            {**self.expense_payload(amount="40.00"), "source_reference": "EXP-CNT-ORIG", "effective_at": "2026-03-11T10:00:00+05:30"},
+            "cnt-exp-orig",
+        )
+        self.assertEqual(exp.status_code, 201, exp.data)
+        exp_rev = self.post(
+            f"events/{exp.data['id']}/corrections/",
+            {
+                "outcome": "REVERSE_ONLY",
+                "event_occurred": False,
+                "reason": "Reverse duplicate expense",
+            },
+            "cnt-exp-rev",
+        )
+        self.assertEqual(exp_rev.status_code, 201, exp_rev.data)
+
+        self.login()
+        report = self.client.get(self.path("reports/accounting-result/?period=annual&year=2026"))
+        self.assertEqual(report.status_code, 200, report.data)
+        self.assertEqual(report.data["income_amount"], "120.00")
+        self.assertEqual(report.data["expense_amount"], "0.00")
+        self.assertEqual(report.data["income_event_count"], 1)
+        self.assertEqual(report.data["expense_event_count"], 0)
+        self.assertEqual(report.data["corrected_event_count"], 1)
+        self.assertEqual(report.data["reversal_event_count"], 2)

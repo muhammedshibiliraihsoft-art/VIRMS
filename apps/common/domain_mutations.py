@@ -58,6 +58,7 @@ def execute_domain_mutation(
     operation,
     branch_id=None,
     authorize_replay=None,
+    require_active_branch=True,
 ):
     """Serialize a Phase 5 domain write with company module-state revisions."""
     if not key or len(key) > 128:
@@ -94,6 +95,11 @@ def execute_domain_mutation(
                 branch = Branch.objects.filter(pk=branch_id, tenant=company).first()
                 if branch is None:
                     raise NotFound("Branch not found.")
+                if require_active_branch and not branch.is_active:
+                    raise DomainConflict(
+                        "Inactive Branch cannot accept new operations.",
+                        code="BRANCH_INACTIVE",
+                    )
             require_action(
                 locked_actor,
                 action,

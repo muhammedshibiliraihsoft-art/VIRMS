@@ -326,6 +326,8 @@ def receive_period_repayment(*, actor, company_id, investor_id, position_id,
         account = AccountingAccount.objects.select_for_update().filter(tenant=company, pk=account_id, is_active=True).first()
         if branch is None or account is None:
             raise NotFound("Repayment Branch or Cash/Bank account not found.")
+        if not branch.is_active:
+            raise DomainConflict("Inactive Branch cannot accept new operations.", code="BRANCH_INACTIVE")
         require_action(locked_actor, "accounting.receipt.create", company=company, branch=branch)
         receipt = InvestorProfitRecoveryReceipt.objects.create(
             tenant=company, position=position, branch=branch, account=account, amount=amount,

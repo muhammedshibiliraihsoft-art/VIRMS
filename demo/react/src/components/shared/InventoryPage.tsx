@@ -228,6 +228,15 @@ export const InventoryPage: React.FC = () => {
   );
 
   const kpis = useMemo(() => {
+    const summary = productsQuery.data?.summary;
+    if (summary) {
+      return {
+        total: summary.total_products,
+        low: summary.low_stock_count,
+        out: summary.out_of_stock_count,
+        value: Number(summary.total_stock_value),
+      };
+    }
     let low = 0;
     let out = 0;
     let value = 0;
@@ -244,7 +253,7 @@ export const InventoryPage: React.FC = () => {
       out,
       value,
     };
-  }, [products, productsQuery.data?.count]);
+  }, [products, productsQuery.data?.count, productsQuery.data?.summary]);
 
   return (
     <div className="space-y-2.5 sm:space-y-3 animate-in fade-in duration-150">
@@ -286,9 +295,9 @@ export const InventoryPage: React.FC = () => {
         status={productsQuery.isPending ? 'loading' : productsQuery.isError ? 'unavailable' : 'ready'}
         items={[
           { label: 'Total Products', value: String(kpis.total) },
-          { label: 'Low Stock (Page, ≤ 5)', value: String(kpis.low) },
-          { label: 'Out of Stock (Page)', value: String(kpis.out) },
-          { label: 'Loaded Page Value', value: formatCurrency(kpis.value) },
+          { label: 'Low Stock (≤ 5)', value: String(kpis.low) },
+          { label: 'Out of Stock', value: String(kpis.out) },
+          { label: 'Total Stock Value', value: formatCurrency(kpis.value) },
         ]}
       />
 

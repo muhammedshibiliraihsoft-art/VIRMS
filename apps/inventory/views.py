@@ -1,7 +1,7 @@
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
 
-from django.db.models import Q
+from django.db.models import DecimalField, ExpressionWrapper, F, Q, Sum
 from rest_framework.exceptions import NotFound, ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
@@ -9,7 +9,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.inventory import services
-from apps.inventory.models import InventoryProduct, StockMovement
+from apps.inventory.models import InventoryProduct, StockBatch, StockMovement
 from apps.inventory.serializers import (
     InventoryProductCreateSerializer,
     InventoryProductUpdateSerializer,
@@ -71,7 +71,10 @@ class InventoryProductListCreateView(InventoryAPIView):
         branch_id = request.query_params.get("branch_id")
         if branch_id:
             branch = services.resolve_authorized_branch(
-                company, scope, _parse_uuid(branch_id, "branch_id")
+                company,
+                scope,
+                _parse_uuid(branch_id, "branch_id"),
+                allow_inactive=True,
             )
             queryset = queryset.filter(branch=branch)
         elif not scope.is_company_reader:
@@ -101,7 +104,29 @@ class InventoryProductListCreateView(InventoryAPIView):
                 raise ValidationError({"low_stock_lte": "Must be a valid number."}) from exc
             queryset = queryset.filter(stock_qty__lte=threshold)
 
-        return self.paginate(queryset.order_by("-created_at", "-id"), services.product_data)
+        total_products = queryset.count()
+        low_stock_count = queryset.filter(stock_qty__gt=0, stock_qty__lte=5).count()
+        out_of_stock_count = queryset.filter(stock_qty__lte=0).count()
+        value_field = DecimalField(max_digits=20, decimal_places=2)
+        total_stock_value = (
+            StockBatch.objects.filter(product__in=queryset, remaining_qty__gt=0).aggregate(
+                total=Sum(
+                    ExpressionWrapper(
+                        F("remaining_qty") * F("unit_purchase_price"),
+                        output_field=value_field,
+                    )
+                )
+            )["total"]
+            or Decimal("0.00")
+        )
+        response = self.paginate(queryset.order_by("-created_at", "-id"), services.product_data)
+        response.data["summary"] = {
+            "total_products": total_products,
+            "low_stock_count": low_stock_count,
+            "out_of_stock_count": out_of_stock_count,
+            "total_stock_value": format(Decimal(total_stock_value).quantize(Decimal("0.01")), ".2f"),
+        }
+        return response
 
     def post(self, request):
         serializer = InventoryProductCreateSerializer(data=request.data)
@@ -233,7 +258,10 @@ class InventoryMovementListView(InventoryAPIView):
         branch_id = request.query_params.get("branch_id")
         if branch_id:
             branch = services.resolve_authorized_branch(
-                company, scope, _parse_uuid(branch_id, "branch_id")
+                company,
+                scope,
+                _parse_uuid(branch_id, "branch_id"),
+                allow_inactive=True,
             )
             queryset = queryset.filter(branch=branch)
         elif not scope.is_company_reader:

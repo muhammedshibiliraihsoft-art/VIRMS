@@ -2,6 +2,9 @@ import React from 'react';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  computeInventoryTotal,
+} from '../InventoryAttachmentSection';
 import { GarageCustomerFinance } from '../GarageCustomerFinance';
 import { garageApi, GarageJob } from '../../../api/garageApi';
 import { inventoryApi } from '../../../api/inventoryApi';
@@ -194,5 +197,16 @@ describe('GarageCustomerFinance inventory auto-price integration', () => {
         reference: 'GC-MANUAL-1',
       }),
     );
+  });
+
+  it('uses exact half-up decimal rounding matching backend lock_and_quote_stock', () => {
+    const calc = computeInventoryTotal(
+      { ...product, purchase_price: '3.35', stock_qty: '10.00' },
+      '0.30',
+      'PURCHASE',
+      '0.00',
+    );
+    expect(calc.stockError).toBeNull();
+    expect(calc.totalStr).toBe('1.01');
   });
 });

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { garageApi, GarageJob, GarageStockCost } from '../../api/garageApi';
 import { useInventoryProducts } from '../../api/inventoryQueries';
@@ -44,6 +44,12 @@ export const GarageStockCosts: React.FC<Props> = ({ companyId, userId, job, canW
     (branchProducts.data?.results ?? []).find((item) => item.id === inventory.productId);
   const invCalc = computeInventoryTotal(selectedInvProduct, inventory.quantity, inventory.priceType, inventory.fittingCharge);
   const isInventoryCost = Boolean(inventory.productId);
+
+  useEffect(() => {
+    if (job.status !== 'OPEN') {
+      setForm(null);
+    }
+  }, [job.status]);
 
   const activeResp = financialPosition.data?.investor_responsibility;
   const lockedInvestorId = activeResp
@@ -130,7 +136,7 @@ export const GarageStockCosts: React.FC<Props> = ({ companyId, userId, job, canW
       <div className="flex gap-3 text-xs"><button type="button" disabled={!costs.data.previous} onClick={() => setPage(p => p - 1)} className="disabled:opacity-40">Previous</button><span>Page {page}</span><button type="button" disabled={!costs.data.next} onClick={() => setPage(p => p + 1)} className="disabled:opacity-40">Next</button></div>
     </>}
     {canWrite && job.status === 'OPEN' && <div className="flex flex-wrap gap-2"><button type="button" disabled={mutation.isPending} onClick={() => choose('create')} className="rounded border border-gray-300 px-3 py-2 text-xs">Add vehicle cost</button><button type="button" disabled={mutation.isPending} onClick={() => choose('link')} className="rounded border border-gray-300 px-3 py-2 text-xs">Link existing expense</button></div>}
-    {canWrite && form && <form onSubmit={event => { event.preventDefault(); if (!mutation.isPending) mutation.mutate(); }} className="space-y-2 rounded border border-gray-200 p-3 dark:border-zinc-800"><fieldset disabled={mutation.isPending} className="space-y-2">
+    {canWrite && job.status === 'OPEN' && form && <form onSubmit={event => { event.preventDefault(); if (!mutation.isPending) mutation.mutate(); }} className="space-y-2 rounded border border-gray-200 p-3 dark:border-zinc-800"><fieldset disabled={mutation.isPending} className="space-y-2">
       {form === 'create' ? <>
         <h4 className="text-xs font-bold">New vehicle cost</h4>
         {branchRestrictedInvestorCost && (

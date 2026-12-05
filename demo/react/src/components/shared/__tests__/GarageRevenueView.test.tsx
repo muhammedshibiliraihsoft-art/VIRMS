@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   useAccountingEvents: vi.fn(),
   garageJobs: vi.fn(),
   garageJob: vi.fn(),
+  revenueSummary: vi.fn(),
 }));
 
 vi.mock('../../../auth/AuthContext', () => ({ useAuth: mocks.useAuth }));
@@ -46,6 +47,7 @@ vi.mock('../../../api/garageApi', async (importOriginal) => {
       ...actual.garageApi,
       jobs: mocks.garageJobs,
       job: mocks.garageJob,
+      revenueSummary: mocks.revenueSummary,
     },
   };
 });
@@ -184,6 +186,14 @@ describe('GarageRevenueView', () => {
       results: [externalJobSummary, stockJob],
     });
     mocks.garageJob.mockResolvedValue(externalJobDetail);
+    mocks.revenueSummary.mockResolvedValue({
+      company_id: ids.company,
+      branch_id: null,
+      actual_receipts_total: '250.00',
+      billed_charges_total: '500.00',
+      outstanding_total: '200.00',
+      receipt_event_count: 2,
+    });
   });
 
   it('hydrates detail amounts and renders signed GARAGE_RECEIPT events separately from external customer charges and outstanding', async () => {
@@ -194,8 +204,8 @@ describe('GarageRevenueView', () => {
     expect(screen.getByText('EXT-RCPT-01')).toBeInTheDocument();
     expect(screen.getByText('Reversal')).toBeInTheDocument();
     expect(screen.getByText('₹250.00')).toBeInTheDocument();
-    expect(await screen.findByLabelText('Customer Job Charges (Page): ₹500.00')).toBeInTheDocument();
-    expect(await screen.findByLabelText('Outstanding Receivable (Page): ₹200.00')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Customer Job Charges: ₹500.00')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Outstanding Receivable: ₹200.00')).toBeInTheDocument();
   });
 
   it('shows Unavailable instead of synthetic zero when the API errors', async () => {
@@ -209,12 +219,17 @@ describe('GarageRevenueView', () => {
     renderView();
 
     expect(await screen.findByText('Actual Garage receipt events are unavailable right now.')).toBeInTheDocument();
-    expect(await screen.findByLabelText('Actual Garage Receipts (Page): Unavailable')).toBeInTheDocument();
+    expect(await screen.findByLabelText('Actual Garage Receipts: Unavailable')).toBeInTheDocument();
   });
 
-  it('passes branch and EXTERNAL_CUSTOMER filters to backend before pagination and resets page', async () => {
+  it('passes branch and EXTERNAL_CUSTOMER filters to backend before pagination and resets on company switch', async () => {
     const user = userEvent.setup();
-    renderView();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const view = render(
+      <QueryClientProvider client={client}>
+        <GarageRevenueView />
+      </QueryClientProvider>,
+    );
 
     await screen.findByText('P9-J04-CUST-01');
     expect(mocks.garageJobs).toHaveBeenCalledWith(ids.company, 1, expect.any(AbortSignal), {
@@ -234,5 +249,48 @@ describe('GarageRevenueView', () => {
       context: 'EXTERNAL_CUSTOMER',
     });
     expect(screen.getByText('No external customer jobs found on this page.')).toBeInTheDocument();
+
+    // Switch company -> branch filter resets back to 'all'
+    const company2 = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    mocks.useAuth.mockReturnValue({
+      status: 'authenticated',
+      user: {
+        id: ids.user,
+        login_id: 'acct-user',
+        company_context_error: null,
+        companies: [{ id: company2, name: 'Second Co', slug: 'second-co', roles: ['accountant'], company_wide_roles: ['accountant'] }],
+      },
+      currentCompany: { id: company2, name: 'Second Co', slug: 'second-co', roles: ['accountant'], company_wide_roles: ['accountant'] },
+    });
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <GarageRevenueView />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByLabelText('Filter by Branch')).toHaveValue('all');
+    expect(mocks.garageJobs).toHaveBeenLastCalledWith(company2, 1, expect.any(AbortSignal), {
+      branchId: undefined,
+      context: 'EXTERNAL_CUSTOMER',
+    });
+  });
+
+  it('never displays negative receipts when a page contains only reversal rows', async () => {
+    mocks.useAccountingEvents.mockReturnValue({
+      isPending: false,
+      isError: false,
+      isSuccess: true,
+      data: { count: 21, next: null, previous: '1', results: [reversalRow] },
+    });
+    mocks.revenueSummary.mockResolvedValue({
+      company_id: ids.company,
+      branch_id: null,
+      actual_receipts_total: '250.00',
+      billed_charges_total: '500.00',
+      outstanding_total: '250.00',
+      receipt_event_count: 21,
+    });
+
+    renderView();
+    expect(await screen.findByLabelText('Actual Garage Receipts: ₹250.00')).toBeInTheDocument();
   });
 });

@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { X } from 'lucide-react';
+import { Printer, X } from 'lucide-react';
 import { phase5Api, type Phase5Investor } from '../../api/phase5Api';
 import { queryKeys } from '../../api/queryKeys';
 import { ProfitCalendarSettings } from './Phase5WorkspaceView';
+import { FormalPrintModal } from './FormalPrintModal';
+import type { FormalDocumentSpec } from '../../utils/formalPrint';
 
 function money(value: string | number | null | undefined) {
   const num = Number(value ?? 0);
@@ -26,6 +28,7 @@ export function InvestorDetailDrawer(props: {
   const queryClient = useQueryClient();
   const [portalLoginId, setPortalLoginId] = useState('');
   const [revokeReason, setRevokeReason] = useState('');
+  const [printOpen, setPrintOpen] = useState(false);
 
   const profileQuery = useQuery({
     queryKey: queryKeys.phase5.investorDetail(props.userId, props.companyId, props.investor.id),
@@ -121,6 +124,14 @@ export function InvestorDetailDrawer(props: {
             </p>
           </div>
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setPrintOpen(true)}
+              className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#18181b] px-2.5 text-xs font-bold text-white cursor-pointer"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              Print Ledger
+            </button>
             <button
               type="button"
               disabled={!props.canProfileWrite}
@@ -334,6 +345,49 @@ export function InvestorDetailDrawer(props: {
           )}
         </div>
       </div>
+      {printOpen && (
+        <FormalPrintModal
+          spec={(() => {
+            const spec: FormalDocumentSpec = {
+              companyName: 'VIRMS',
+              title: `Investor Fund Ledger — ${profile.name}`,
+              subtitle: `Status: ${profile.is_active ? 'Active' : 'Inactive'}`,
+              documentCode: `INV-${profile.id.slice(0, 8).toUpperCase()}`,
+              orientation: 'portrait',
+              metadata: [
+                { label: 'Investor', value: profile.name },
+                { label: 'Status', value: profile.is_active ? 'Active' : 'Inactive' },
+              ],
+              kpis: summary
+                ? [
+                    { label: 'Credit Total', value: money(summary.credit_total) },
+                    { label: 'Used Total', value: money(summary.used_total) },
+                    { label: 'Available Fund', value: money(summary.available_amount) },
+                    { label: 'Principal Returned', value: money(summary.principal_return_total) },
+                    { label: 'Profit Payable', value: money(summary.investor_profit_payable) },
+                  ]
+                : [],
+              sections: [
+                {
+                  title: 'Profit Periods',
+                  columns: [
+                    { key: 'period', label: 'Period', align: 'left', format: 'text' },
+                    { key: 'status', label: 'Reconciliation Status', align: 'left', format: 'text' },
+                  ],
+                  rows: (periodsQuery.data?.periods ?? []).map((p) => ({
+                    period: `${p.period_start} → ${p.period_end}`,
+                    status: p.reconciliation_status.replaceAll('_', ' '),
+                  })),
+                },
+              ],
+              signatures: ['Prepared By', 'Accountant', 'Investor'],
+            };
+            return spec;
+          })()}
+          csvFilename={`investor-ledger-${profile.name.toLowerCase().replace(/\s+/g, '-')}`}
+          onClose={() => setPrintOpen(false)}
+        />
+      )}
     </div>
   );
 }

@@ -51,10 +51,6 @@ def profit_event_expressions():
                 ),
                 then=net_amount,
             ),
-            When(
-                event_type=AccountingEvent.EventType.GARAGE_COST_REFUND,
-                then=refund_applied_net,
-            ),
             default=zero,
             output_field=amount_field,
         )
@@ -68,6 +64,10 @@ def profit_event_expressions():
                     AccountingEvent.EventType.LABOUR_PAYMENT,
                 ),
                 then=net_amount,
+            ),
+            When(
+                event_type=AccountingEvent.EventType.GARAGE_COST_REFUND,
+                then=ExpressionWrapper(-refund_applied_net, output_field=amount_field),
             ),
             default=zero,
             output_field=amount_field,
@@ -120,6 +120,29 @@ def confirmation_data(row):
     }
 
 
+def _prior_loss_for_period(*, company, starts_at, earlier):
+    carryforward_source = max(earlier, key=lambda row: row.period_end) if earlier else None
+    prior_loss = carryforward_source.loss_carried_forward if carryforward_source else Decimal("0.00")
+    unconfirmed_qs = AccountingEvent.objects.filter(
+        tenant=company, effective_at__lt=starts_at,
+    ).exclude(owner_distribution_payment__isnull=False)
+    for confirmed_prior in earlier:
+        _, _, p_start, p_end = period_bounds(confirmed_prior.period_type, confirmed_prior.period_start.year)
+        unconfirmed_qs = unconfirmed_qs.exclude(effective_at__gte=p_start, effective_at__lt=p_end)
+    income_expr, expense_expr = profit_event_expressions()
+    unconfirmed_totals = unconfirmed_qs.aggregate(income=income_expr, expense=expense_expr)
+    unconfirmed_income = unconfirmed_totals["income"] or Decimal("0.00")
+    unconfirmed_expense = unconfirmed_totals["expense"] or Decimal("0.00")
+    from apps.investment.finance import exact_money_difference
+    unconfirmed_result = exact_money_difference(unconfirmed_income, unconfirmed_expense)
+    has_unconfirmed_loss = unconfirmed_result < 0
+    if has_unconfirmed_loss:
+        with localcontext() as context:
+            context.prec = 80
+            prior_loss = Decimal(prior_loss) + (-unconfirmed_result)
+    return carryforward_source, Decimal(prior_loss), has_unconfirmed_loss
+
+
 def current_confirmation_ids(*, company, latest_by_period):
     status, hashes = {}, {}
     from apps.accounting.models import OwnerDistributionConfiguration
@@ -130,20 +153,22 @@ def current_confirmation_ids(*, company, latest_by_period):
             return status[row.pk]
         key = (row.period_start, row.period_end)
         prior = [candidate for interval, candidate in latest_by_period.items()
-                 if interval != key and candidate.period_end <= row.period_start]
+                 if interval != key and candidate.period_end <= row.period_start and candidate.period_start < row.period_start]
         predecessor = max(prior, key=lambda candidate: candidate.period_end) if prior else None
         if predecessor and not current(predecessor):
             status[row.pk] = False
             return False
         source_key = (row.period_type, row.period_start.year)
+        _, _, start_at, end_at = period_bounds(*source_key)
         if source_key not in hashes:
-            _, _, start_at, end_at = period_bounds(*source_key)
             hashes[source_key] = source_result(company=company, starts_at=start_at, ends_at=end_at)[3]
+        _, expected_prior_loss, _ = _prior_loss_for_period(company=company, starts_at=start_at, earlier=prior)
         applicable_split = next((split for split in reversed(owner_splits)
                                  if split["effective_from"] <= row.period_start), None)
         expected_split_id = applicable_split["id"] if row.distributable_amount > 0 and applicable_split else None
         status[row.pk] = (row.source_version == hashes[source_key]
                           and row.carryforward_source_id == (predecessor.pk if predecessor else None)
+                          and row.prior_loss_carried_forward == expected_prior_loss
                           and row.owner_split_configuration_id == expected_split_id)
         return status[row.pk]
     return {row.pk: current(row) for row in latest_by_period.values()}
@@ -228,14 +253,21 @@ def confirm_company_period(*, actor, company_id, period_type, year, expected_sou
         earlier = [row for row in latest_by_period.values() if row.period_end <= start_date and row.period_start < start_date]
         if any(not prior_status.get(row.pk, False) for row in earlier):
             raise DomainConflict("A prior Company period changed and must be reviewed before this period.", code="COMPANY_PERIOD_PRIOR_REVIEW_REQUIRED")
-        carryforward_source = max(earlier, key=lambda row: row.period_end) if earlier else None
-        prior_loss = carryforward_source.loss_carried_forward if carryforward_source else Decimal("0.00")
+        carryforward_source, prior_loss, has_unconfirmed_loss = _prior_loss_for_period(
+            company=company, starts_at=starts_at, earlier=earlier,
+        )
+        if has_unconfirmed_loss:
+            raise DomainConflict(
+                "An unconfirmed prior Company period has a net Loss and must be confirmed before this period.",
+                code="COMPANY_PERIOD_PRIOR_REVIEW_REQUIRED",
+            )
         from apps.accounting.models import OwnerDistributionConfiguration
         owner_split = OwnerDistributionConfiguration.objects.select_for_update().filter(
             tenant=company, effective_from__lte=start_date,
         ).order_by("-effective_from", "-version").first() if amount > 0 else None
         if (previous and previous.source_version == current_source_version
             and previous.carryforward_source_id == (carryforward_source.pk if carryforward_source else None)
+            and previous.prior_loss_carried_forward == prior_loss
             and previous.distributable_amount == amount and previous.owner_split_configuration_id == (owner_split.pk if owner_split else None)
             and previous.liability_review_reason == liability_review_reason
             and previous.reason == reason):
@@ -403,11 +435,18 @@ def pay_owner_distribution(*, actor, company_id, confirmation_id, recipient_id, 
             tenant=company, confirmation__period_start=confirmation.period_start,
             confirmation__period_end=confirmation.period_end, recipient_id=recipient_id,
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        total_period_paid = OwnerDistributionPayment.objects.filter(
+            tenant=company, confirmation__period_start=confirmation.period_start,
+            confirmation__period_end=confirmation.period_end,
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
         with localcontext() as context:
             context.prec = 80
             outstanding = Decimal(allocation["amount"]) - Decimal(paid)
+            period_remaining = Decimal(confirmation.distributable_amount) - Decimal(total_period_paid)
         if amount > outstanding:
             raise DomainConflict("Payment exceeds this Owner's current outstanding allocation.", code="OWNER_PAYMENT_EXCEEDS_OUTSTANDING")
+        if amount > period_remaining:
+            raise DomainConflict("Payment exceeds the period's confirmed distributable amount.", code="OWNER_PAYMENT_EXCEEDS_DISTRIBUTABLE")
         account = AccountingAccount.objects.select_for_update().filter(tenant=company, pk=account_id, is_active=True).first()
         if account is None:
             raise NotFound("Active Cash/Bank account not found.")
@@ -443,5 +482,5 @@ def pay_owner_distribution(*, actor, company_id, confirmation_id, recipient_id, 
             "accounting_event_id": str(event.pk), "movement_id": str(movement.pk)})
 
     return execute_domain_mutation(actor=actor, company_id=company_id, method="POST", path=path, key=key,
-        body=body, action="accounting.payment.create", module_codes=(CompanyModuleCode.ACCOUNTING,),
+        body=body, action="accounting.owner_distribution.pay", module_codes=(CompanyModuleCode.ACCOUNTING,),
         idempotency_model=AccountingIdempotencyRecord, operation=operation, branch_id=branch_id)

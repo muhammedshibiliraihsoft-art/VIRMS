@@ -225,6 +225,67 @@ class StockMovement(TimestampedUUIDModel):
         raise ValidationError("Stock movements are retained.")
 
 
+class StockBatch(TimestampedUUIDModel):
+    """FIFO cost layer for remaining inventory stock."""
+
+    company = models.ForeignKey(
+        "tenants.Tenant",
+        on_delete=models.PROTECT,
+        related_name="inventory_stock_batches",
+    )
+    branch = models.ForeignKey(
+        "tenants.Branch",
+        on_delete=models.PROTECT,
+        related_name="inventory_stock_batches",
+    )
+    product = models.ForeignKey(
+        InventoryProduct,
+        on_delete=models.PROTECT,
+        related_name="batches",
+    )
+    source_movement = models.ForeignKey(
+        StockMovement,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="created_batches",
+    )
+    initial_qty = models.DecimalField(max_digits=12, decimal_places=2)
+    remaining_qty = models.DecimalField(max_digits=12, decimal_places=2)
+    unit_purchase_price = models.DecimalField(max_digits=12, decimal_places=2)
+    unit_retail_price = models.DecimalField(max_digits=12, decimal_places=2)
+    received_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(initial_qty__gt=0),
+                name="inventory_batch_initial_qty_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(remaining_qty__gte=0) & Q(remaining_qty__lte=models.F("initial_qty")),
+                name="inventory_batch_remaining_qty_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(unit_purchase_price__gte=0),
+                name="inventory_batch_purchase_price_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(unit_retail_price__gte=0),
+                name="inventory_batch_retail_price_ck",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("product", "received_at", "id"),
+                name="inventory_batch_fifo_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.product_id} ({self.remaining_qty}/{self.initial_qty} @ {self.unit_purchase_price})"
+
+
 class InventoryIdempotencyRecord(TimestampedUUIDModel):
     tenant = models.ForeignKey(
         "tenants.Tenant", on_delete=models.PROTECT, related_name="inventory_idempotency"
