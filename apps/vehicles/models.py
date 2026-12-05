@@ -21,6 +21,10 @@ def normalize_external_reference(value):
     return (value or "").strip().lower()
 
 
+def normalize_expense_category_label(value):
+    return re.sub(r"\s+", " ", (value or "").strip()).lower()
+
+
 def vehicle_image_upload_path(instance, filename):
     ext = os.path.splitext(filename or "")[1].lower() or ".webp"
     if ext not in {".webp", ".jpg", ".jpeg", ".png"}:
@@ -286,6 +290,56 @@ class VehiclePurchasePayment(TimestampedUUIDModel):
         raise ValidationError("Vehicle Purchase payments are retained.")
 
 
+class VehicleExpenseCategory(TimestampedUUIDModel):
+    """Company-scoped category for direct Stock Vehicle expenses."""
+
+    tenant = models.ForeignKey(
+        "tenants.Tenant",
+        on_delete=models.PROTECT,
+        related_name="vehicle_expense_categories",
+    )
+    label = models.CharField(max_length=100)
+    normalized_label = models.CharField(max_length=100, editable=False)
+    is_default = models.BooleanField(default=False)
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="created_vehicle_expense_categories",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(label__gt="") & Q(normalized_label__gt=""),
+                name="vehicle_exp_cat_label_ck",
+            ),
+            models.UniqueConstraint(
+                fields=("tenant", "normalized_label"),
+                condition=Q(is_active=True),
+                name="vehicle_exp_cat_active_label_uq",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("tenant", "is_active", "label", "id"),
+                name="vehicle_exp_cat_scope_idx",
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        self.label = re.sub(r"\s+", " ", (self.label or "").strip())
+        self.normalized_label = normalize_expense_category_label(self.label)
+        if not self.normalized_label:
+            raise ValidationError("Category label is required.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Vehicle expense categories cannot be deleted.")
+
+
 class VehicleExpense(TimestampedUUIDModel):
     """Approved direct Stock Vehicle cost, separate from Company P&L expense."""
 
@@ -299,6 +353,13 @@ class VehicleExpense(TimestampedUUIDModel):
         "tenants.Branch", on_delete=models.PROTECT, related_name="vehicle_expenses"
     )
     amount = models.DecimalField(max_digits=38, decimal_places=2)
+    category = models.ForeignKey(
+        VehicleExpenseCategory,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="vehicle_expenses",
+    )
     description = models.CharField(max_length=500, blank=True, default="")
     inventory_product = models.ForeignKey(
         "inventory.InventoryProduct",

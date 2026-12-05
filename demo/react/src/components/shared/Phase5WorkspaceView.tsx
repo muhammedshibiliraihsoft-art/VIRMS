@@ -7,7 +7,7 @@ import { accountingAccounts, accountingCategories, AccountingAccount, Accounting
 import { authApi } from '../../api/authApi';
 import { queryKeys } from '../../api/queryKeys';
 import { useCompanyModuleStates, hasCompanyBranchReadRole } from '../../api/queries';
-import { phase5Api, phase5Mutation, InvestorProfitLossOffsetOptions, Phase5Expense, Phase5FundCredit, Phase5InterimDueItem, Phase5InterimOverview, Phase5Investor, Phase5PrincipalReturn, Phase5Purchase, Phase5Sale, Phase5SaleCorrection, Phase5Vehicle, SalePaymentStatus, VehicleFinancialPosition } from '../../api/phase5Api';
+import { phase5Api, phase5Mutation, InvestorProfitLossOffsetOptions, Phase5Expense, Phase5FundCredit, Phase5InterimDueItem, Phase5InterimOverview, Phase5Investor, Phase5PrincipalReturn, Phase5Purchase, Phase5Sale, Phase5SaleCorrection, Phase5Vehicle, SalePaymentStatus, VehicleExpenseCategory, VehicleFinancialPosition } from '../../api/phase5Api';
 import { ApiError } from '../../api/apiError';
 import { BranchListItem, BranchSummary } from '../../api/types';
 import type { CompanyModuleCode } from '../../api/types';
@@ -470,6 +470,9 @@ export const Phase5WorkspaceView: React.FC<{
   const [expenseInventory, setExpenseInventory] = useState<InventoryAttachmentState>(
     EMPTY_INVENTORY_ATTACHMENT,
   );
+  const [newCategoryOpen, setNewCategoryOpen] = useState(false);
+  const [newCategoryLabel, setNewCategoryLabel] = useState('');
+  const [newCategoryError, setNewCategoryError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [fundAllocationEdited, setFundAllocationEdited] = useState(false);
   const [vehicleImageFile, setVehicleImageFile] = useState<File | null>(null);
@@ -670,6 +673,31 @@ export const Phase5WorkspaceView: React.FC<{
     retry: false,
   });
   const incomeCategories = ((categoriesQuery.data ?? []) as AccountingCategory[]).filter((category) => category.kind === 'INCOME' && category.is_active);
+  const vehicleExpenseCategoriesQuery = useQuery({
+    queryKey: currentCompany && user ? queryKeys.phase5.vehicleExpenseCategories(user.id, currentCompany.id) : ['companies', 'unavailable', ...PHASE5_ROOT, 'vehicle-expense-categories'],
+    queryFn: ({ signal }) => currentCompany ? phase5Api.expenseCategories(currentCompany.id, signal) : Promise.reject(new Error('A Company is required.')),
+    enabled: canRead && moduleOn(VEHICLE_MODULE),
+    retry: false,
+  });
+  const vehicleExpenseCategories = (vehicleExpenseCategoriesQuery.data ?? []).filter((category) => category.is_active);
+  const createExpenseCategoryMutation = useMutation({
+    mutationFn: async (label: string) => {
+      if (!currentCompany || !user) throw new Error('A Company and user are required.');
+      return phase5Mutation<VehicleExpenseCategory>(currentCompany.id, user.id, 'vehicle-management', 'expense-categories/', { label });
+    },
+    onSuccess: (created) => {
+      if (currentCompany && user) {
+        queryClient.invalidateQueries({ queryKey: queryKeys.phase5.vehicleExpenseCategories(user.id, currentCompany.id) });
+      }
+      setFormValues((previous) => ({ ...previous, category_id: created.id }));
+      setNewCategoryLabel('');
+      setNewCategoryError(null);
+      setNewCategoryOpen(false);
+    },
+    onError: (err) => {
+      setNewCategoryError(err instanceof Error ? err.message : 'Could not add category.');
+    },
+  });
   const allowedInvestorId = purchase?.investor_id ?? expenses.find((expense) => expense.investor_id)?.investor_id ?? '';
   const visibleInvestors = allowedInvestorId ? investors.filter((investor) => investor.id === allowedInvestorId) : investors;
 
@@ -1076,6 +1104,7 @@ export const Phase5WorkspaceView: React.FC<{
     expense: expenses.find((item) => item.id === formAction.targetId) ?? null,
     fundCredit: fundCreditsQuery.data?.results.find((item) => item.id === formAction.targetId) ?? null,
     incomeCategories,
+    vehicleExpenseCategories,
     companyAccountant,
     investmentOn,
     initialPaymentAmount: formValues.initial_payment_amount || '0.00',
@@ -1319,10 +1348,26 @@ export const Phase5WorkspaceView: React.FC<{
           )}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
             {formFields.map((field) => (
-              <label key={field.key} className="flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
-                <span>{field.label}{field.required ? ' *' : ''}</span>
+              <div key={field.key} className="flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor={`phase5-field-${field.key}`}>{field.label}{field.required ? ' *' : ''}</label>
+                  {formAction.kind === 'expense' && field.key === 'category_id' && !newCategoryOpen && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNewCategoryOpen(true);
+                        setNewCategoryError(null);
+                      }}
+                      className="inline-flex items-center gap-0.5 text-[10px] font-extrabold text-[var(--theme-primary)] hover:underline"
+                    >
+                      <Plus className="h-3 w-3" />
+                      Add category
+                    </button>
+                  )}
+                </div>
                 {field.type === 'select' ? (
                   <select
+                    id={`phase5-field-${field.key}`}
                     required={field.required}
                     value={formValues[field.key] ?? ''}
                     onChange={(event) => {
@@ -1350,6 +1395,7 @@ export const Phase5WorkspaceView: React.FC<{
                   </select>
                 ) : (
                   <input
+                    id={`phase5-field-${field.key}`}
                     required={field.required}
                     type={field.type === 'money' ? 'text' : field.type === 'datetime' ? 'datetime-local' : 'text'}
                     inputMode={field.type === 'money' ? 'decimal' : undefined}
@@ -1377,8 +1423,47 @@ export const Phase5WorkspaceView: React.FC<{
                     className={`h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white${field.key === 'registration' ? ' uppercase' : ''}`}
                   />
                 )}
+                {formAction.kind === 'expense' && field.key === 'category_id' && newCategoryOpen && (
+                  <div className="mt-1 flex flex-col gap-1.5 rounded-lg border border-[#e2d8ce] bg-[var(--theme-card-nested-bg,#ffffff)] p-2 dark:border-zinc-700 dark:bg-zinc-950">
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        aria-label="New expense category name"
+                        maxLength={100}
+                        placeholder="e.g. Alignment & Balancing"
+                        value={newCategoryLabel}
+                        onChange={(event) => {
+                          setNewCategoryLabel(event.target.value);
+                          setNewCategoryError(null);
+                        }}
+                        className="h-8 min-w-0 flex-1 rounded-md border border-[#e2d8ce] bg-white px-2 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                      />
+                      <button
+                        type="button"
+                        disabled={createExpenseCategoryMutation.isPending || !newCategoryLabel.trim()}
+                        onClick={() => createExpenseCategoryMutation.mutate(newCategoryLabel.trim())}
+                        className="h-8 rounded-md bg-[var(--theme-primary)] px-2.5 text-[11px] font-bold text-white disabled:opacity-40"
+                      >
+                        {createExpenseCategoryMutation.isPending ? 'Adding…' : 'Add'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={createExpenseCategoryMutation.isPending}
+                        onClick={() => {
+                          setNewCategoryOpen(false);
+                          setNewCategoryLabel('');
+                          setNewCategoryError(null);
+                        }}
+                        className="h-8 rounded-md border border-[#e2d8ce] px-2 text-[11px] font-semibold text-gray-600 dark:border-zinc-700 dark:text-gray-300"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                    {newCategoryError && <span className="text-[10px] font-semibold text-red-600">{newCategoryError}</span>}
+                  </div>
+                )}
                 {field.help && <span className="font-medium leading-4 text-gray-400">{field.help}</span>}
-              </label>
+              </div>
             ))}
           </div>
           {formAction.kind === 'expenseRefund' && refundHasExcess && refundExcessAmount && (
@@ -1600,7 +1685,7 @@ function formHelp(kind: FormKind): string {
 
 function fieldsForAction(kind: FormAction, context: {
   branches: FieldOption[]; accounts: AccountingAccount[]; investors: Phase5Investor[]; vehicles: Phase5Vehicle[];
-  purchase: Phase5Purchase | null; sale: Phase5Sale | null; expense: Phase5Expense | null; fundCredit: Phase5FundCredit | null; incomeCategories: AccountingCategory[]; companyAccountant: boolean; investmentOn: boolean;
+  purchase: Phase5Purchase | null; sale: Phase5Sale | null; expense: Phase5Expense | null; fundCredit: Phase5FundCredit | null; incomeCategories: AccountingCategory[]; vehicleExpenseCategories: VehicleExpenseCategory[]; companyAccountant: boolean; investmentOn: boolean;
   initialPaymentAmount: string; initialReceiptAmount: string; investorFundAmount: string; refundAmount: string; investorProfitRemaining: string; hideExpenseAmount?: boolean;
 }): FieldSpec[] {
   const branchFields: FieldSpec[] = [{ key: 'branch_id', label: 'Branch', type: 'select', required: true, options: context.branches }];
@@ -1637,7 +1722,7 @@ function fieldsForAction(kind: FormAction, context: {
     case 'purchasePayment': return [...accountFields, money('amount', 'Installment amount'), text('reference', 'Reference', false), date()];
     case 'purchaseRefund': return [...accountFields, money('amount', 'Refund received'), date()];
     case 'purchaseCorrection': return [money('purchase_cost', 'Corrected purchase cost'), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), date('purchased_at', 'Purchase date'), text('reason', 'Reason')];
-    case 'expense': return [...(context.hideExpenseAmount ? [] : [money('amount', 'Total vehicle expense')]), text('description', 'Expense description (optional)', false), ...(context.companyAccountant && context.investmentOn ? [{ key: 'investor_id', label: 'Investor', type: 'select' as const, options: context.investors.map((investor) => ({ value: investor.id, label: investor.name })), help: 'Available Investor Fund is used first; Company Running Capital covers the balance.' }] : []), date()];
+    case 'expense': return [...(context.hideExpenseAmount ? [] : [money('amount', 'Total vehicle expense')]), { key: 'category_id', label: 'Expense category', type: 'select' as const, required: !context.hideExpenseAmount, options: context.vehicleExpenseCategories.map((category) => ({ value: category.id, label: category.label })) }, ...(context.companyAccountant && context.investmentOn ? [{ key: 'investor_id', label: 'Investor', type: 'select' as const, options: context.investors.map((investor) => ({ value: investor.id, label: investor.name })), help: 'Available Investor Fund is used first; Company Running Capital covers the balance.' }] : []), date()];
     case 'expensePayment': return [...accountFields, money('amount', 'Installment amount'), text('reference', 'External reference (bank ID / cash voucher)'), date()];
     case 'expenseRefund': {
       const fields: FieldSpec[] = [...accountFields, money('amount', 'Actual refund received')];
@@ -1760,7 +1845,7 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
       if (!context.selectedVehicle || context.selectedVehicle.id !== action.targetId) throw new Error('Reload the Vehicle before adding an expense.');
       if (context.expenseInventory?.productId) {
         return { module: 'vehicle-management', suffix: `vehicles/${context.selectedVehicle.id}/expenses/`, body: {
-          description: (values.description ?? '').trim(),
+          category_id: values.category_id || null,
           inventory_product_id: context.expenseInventory.productId,
           inventory_quantity: context.expenseInventory.quantity,
           inventory_price_type: context.expenseInventory.priceType,
@@ -1770,7 +1855,7 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
         } };
       }
       return { module: 'vehicle-management', suffix: `vehicles/${context.selectedVehicle.id}/expenses/`, body: {
-        amount, description: (values.description ?? '').trim(), investor_id: values.investor_id || null,
+        amount, category_id: values.category_id || null, investor_id: values.investor_id || null,
         effective_at: toIso(values.effective_at),
       } };
     }
@@ -3021,7 +3106,7 @@ function VehiclePanel(props: {
                             <tr key={expense.id} className="hover:bg-[var(--theme-primary-subtle)]">
                               <td className="px-3 py-2">
                                 <div className="flex flex-wrap items-center gap-1.5 font-bold tabular-nums text-gray-950 dark:text-white">
-                                  <span>{expense.description || expense.inventory_product_name || 'Vehicle expense'} · {formatMoney(expense.amount)}</span>
+                                  <span>{expense.category_label || expense.description || expense.inventory_product_name || 'Vehicle expense'} · {formatMoney(expense.amount)}</span>
                                   {expense.garage_job_id && (
                                     <span className="rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-orange-700 dark:border-orange-900 dark:bg-orange-950/40 dark:text-orange-300">
                                       Garage Job{jobCompleted ? ' · Completed' : ''}

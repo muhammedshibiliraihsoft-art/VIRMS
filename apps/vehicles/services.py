@@ -72,9 +72,11 @@ from apps.vehicles.models import (
     VehicleSaleRefund,
     VehiclePaymentAccountPreference,
     VehicleExpense,
+    VehicleExpenseCategory,
     VehicleExpenseCorrection,
     VehicleExpensePayment,
     VehicleExpenseRefund,
+    normalize_expense_category_label,
     normalize_registration,
 )
 
@@ -447,6 +449,88 @@ def _expense_totals(expense):
         return Decimal(paid), Decimal(applied_refunds), net_paid, max(Decimal("0.00"), amount - net_paid)
 
 
+DEFAULT_VEHICLE_EXPENSE_CATEGORIES = (
+    "Body Work & Painting",
+    "Electrical",
+    "Fuel",
+    "Insurance & Documentation",
+    "Labour & Service",
+    "Mechanical & Repair",
+    "Miscellaneous",
+    "Spare Parts",
+    "Towing & Transport",
+    "Tyre & Wheel",
+    "Wash & Detailing",
+)
+
+
+def _expense_category_data(category):
+    return {
+        "id": str(category.pk),
+        "label": category.label,
+        "is_default": category.is_default,
+        "is_active": category.is_active,
+    }
+
+
+def list_vehicle_expense_categories(*, actor, company_id):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    require_action(actor, "vehicle.read", company=company)
+    if not VehicleExpenseCategory.objects.filter(tenant=company).exists():
+        with transaction.atomic():
+            if not VehicleExpenseCategory.objects.filter(tenant=company).exists():
+                for label in DEFAULT_VEHICLE_EXPENSE_CATEGORIES:
+                    VehicleExpenseCategory.objects.get_or_create(
+                        tenant=company,
+                        normalized_label=normalize_expense_category_label(label),
+                        is_active=True,
+                        defaults={"label": label, "is_default": True},
+                    )
+    return VehicleExpenseCategory.objects.filter(tenant=company, is_active=True).order_by("label", "id")
+
+
+def create_vehicle_expense_category(*, actor, company_id, key, path, label):
+    cleaned_label = " ".join((label or "").split())
+    normalized = normalize_expense_category_label(cleaned_label)
+    if not normalized:
+        raise ValidationError({"label": "Category name is required."})
+    body = {"label": cleaned_label}
+
+    def operation(company, _branch, _revisions, locked_actor):
+        require_action(locked_actor, "vehicle.expense.create", company=company)
+        if VehicleExpenseCategory.objects.filter(
+            tenant=company,
+            normalized_label=normalized,
+            is_active=True,
+        ).exists():
+            raise DomainConflict(
+                "An active vehicle expense category with this name already exists.",
+                code="VEHICLE_EXPENSE_CATEGORY_DUPLICATE",
+            )
+        category = VehicleExpenseCategory.objects.create(
+            tenant=company,
+            label=cleaned_label,
+            is_default=False,
+            created_by=locked_actor,
+        )
+        return DomainMutationResult(201, _expense_category_data(category))
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="vehicle.expense.create",
+        module_codes=(CompanyModuleCode.VEHICLE_MANAGEMENT,),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+    )
+
+
 def _expense_data(expense):
     paid, applied_refunds, net_paid, payable = _expense_totals(expense)
     correction = expense.corrections.order_by("-version", "-id").first()
@@ -475,6 +559,8 @@ def _expense_data(expense):
         "amount": format(amount, ".2f"),
         "original_amount": format(raw_amount, ".2f"),
         "stock_returned": stock_returned,
+        "category_id": str(expense.category_id) if expense.category_id else None,
+        "category_label": expense.category.label if expense.category else None,
         "description": expense.description,
         "inventory_product_id": str(expense.inventory_product_id) if expense.inventory_product_id else None,
         "inventory_product_name": product.name if product else None,
@@ -2775,7 +2861,7 @@ def list_expenses(*, actor, company_id, vehicle_id, branch_id=None):
         actor, "vehicle.read", company=company, branch=vehicle.current_branch, resource=vehicle
     )
     queryset = VehicleExpense.objects.filter(tenant=company, vehicle=vehicle).select_related(
-        "branch", "investor", "inventory_product", "garage_cost_link__job"
+        "branch", "category", "investor", "inventory_product", "garage_cost_link__job"
     ).prefetch_related("payments", "refunds", "stock_movements")
     if branch is not None:
         if not scope.is_company_reader and branch.pk not in scope.allowed_branch_ids:
@@ -2791,7 +2877,7 @@ def get_expense(*, actor, company_id, expense_id):
     if company is None:
         raise NotFound("Company not found.")
     expense = VehicleExpense.objects.filter(tenant=company, pk=expense_id).select_related(
-        "branch", "vehicle", "investor", "inventory_product", "garage_cost_link__job"
+        "branch", "vehicle", "category", "investor", "inventory_product", "garage_cost_link__job"
     ).prefetch_related("payments", "refunds", "stock_movements").first()
     if expense is None:
         raise NotFound("Vehicle Expense not found.")
@@ -2802,7 +2888,7 @@ def get_expense(*, actor, company_id, expense_id):
 
 
 def create_vehicle_expense(
-    *, actor, company_id, vehicle_id, key, path, amount=None, description="",
+    *, actor, company_id, vehicle_id, key, path, amount=None, category_id=None, description="",
     investor_id=None, investor_fund_amount=None,
     running_capital_amount=None, effective_at=None,
     inventory_product_id=None, inventory_quantity=None,
@@ -2833,6 +2919,7 @@ def create_vehicle_expense(
     body = {
         "vehicle_id": str(vehicle_id),
         "amount": format(amount, ".2f") if amount is not None else None,
+        "category_id": str(category_id) if category_id else None,
         "description": description.strip(),
         "inventory_product_id": str(inventory_product_id) if inventory_product_id else None,
         "inventory_quantity": format(inv_qty_input, ".2f") if inv_qty_input is not None else None,
@@ -2884,7 +2971,18 @@ def create_vehicle_expense(
             effective_amount = amount
         if effective_amount is None or effective_amount <= 0:
             raise ValidationError({"amount": "Vehicle Expense must be positive."})
-        expense_description = body["description"] or (inv_product.name if inv_product else "")
+        expense_category = None
+        if category_id:
+            expense_category = VehicleExpenseCategory.objects.filter(
+                tenant=company, pk=category_id, is_active=True
+            ).first()
+            if expense_category is None:
+                raise NotFound("Vehicle expense category not found.")
+        expense_description = (
+            body["description"]
+            or (expense_category.label if expense_category else "")
+            or (inv_product.name if inv_product else "")
+        )
         when = effective_at or timezone.now()
         if when > timezone.now():
             raise ValidationError({"effective_at": "An actual Vehicle Expense cannot be future-dated."})
@@ -2956,6 +3054,7 @@ def create_vehicle_expense(
             vehicle=vehicle,
             branch=branch,
             amount=effective_amount,
+            category=expense_category,
             description=expense_description,
             inventory_product=inv_product,
             inventory_quantity=inv_qty,

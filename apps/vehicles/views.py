@@ -19,6 +19,7 @@ from .serializers import (
     VehiclePurchaseWriteSerializer,
     VehicleExpensePaymentSerializer,
     VehicleExpenseRefundSerializer,
+    VehicleExpenseCategoryCreateSerializer,
     VehicleExpenseWriteSerializer,
     VehicleExpenseCorrectionSerializer,
     VehiclePurchaseRefundSerializer,
@@ -320,6 +321,28 @@ class VehiclePurchaseCorrectionView(VehicleAPIView):
         result = services.correct_purchase(
             actor=request.user, company_id=company_id, purchase_id=purchase_id,
             key=request.headers.get("Idempotency-Key"), path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class VehicleExpenseCategoryListCreateView(VehicleAPIView):
+    def get(self, request, company_id):
+        if set(request.query_params) - {"page"}:
+            raise ValidationError({"query": "Unsupported query parameter."})
+        rows = services.list_vehicle_expense_categories(
+            actor=request.user, company_id=company_id,
+        )
+        return self.paginate(rows, services._expense_category_data)
+
+    def post(self, request, company_id):
+        serializer = VehicleExpenseCategoryCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.create_vehicle_expense_category(
+            actor=request.user,
+            company_id=company_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
             **serializer.validated_data,
         )
         return Response(result.body, status=result.status)

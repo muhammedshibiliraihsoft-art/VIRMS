@@ -25,6 +25,7 @@ const mocks = vi.hoisted(() => ({
     vehicles: vi.fn(),
     vehicleFinancialPosition: vi.fn(),
     purchases: vi.fn(),
+    expenseCategories: vi.fn(),
     expenses: vi.fn(),
     sales: vi.fn(),
     sale: vi.fn(),
@@ -135,6 +136,9 @@ beforeEach(() => {
     purchase_correction_version: 0, expense_correction_versions: [], sale_correction_version: 0,
   });
   mocks.phase5Api.purchases.mockResolvedValue({ count: 0, next: null, previous: null, results: [] });
+  mocks.phase5Api.expenseCategories.mockResolvedValue([
+    { id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', label: 'Mechanical & Repair', is_default: true, is_active: true },
+  ]);
   mocks.phase5Api.expenses.mockResolvedValue({ count: 0, next: null, previous: null, results: [] });
   mocks.phase5Api.sales.mockResolvedValue({ count: 0, next: null, previous: null, results: [] });
   mocks.phase5Api.investors.mockResolvedValue({ count: 0, next: null, previous: null, results: [] });
@@ -642,14 +646,33 @@ describe('Phase 5 Vehicle API workspace', () => {
     await user.click(await screen.findByRole('button', { name: 'Open' }));
     await user.click(await screen.findByRole('button', { name: 'Add expense' }));
     await user.type(screen.getByLabelText('Total vehicle expense *'), '5000');
-    await user.type(screen.getByLabelText('Expense description (optional)'), 'Repair');
+    await user.selectOptions(await screen.findByLabelText('Expense category *'), 'cccccccc-cccc-4ccc-8ccc-cccccccccccc');
     await user.selectOptions(await screen.findByLabelText(/^Investor/), investor.id);
     await user.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalled());
     const body = mocks.phase5Mutation.mock.calls[0][4] as Record<string, unknown>;
     expect(body.investor_id).toBe(investor.id);
+    expect(body.category_id).toBe('cccccccc-cccc-4ccc-8ccc-cccccccccccc');
     expect(body).not.toHaveProperty('investor_fund_amount');
     expect(body).not.toHaveProperty('running_capital_amount');
+  });
+  it('allows creating a new vehicle expense category inline from the expense form', async () => {
+    const user = userEvent.setup();
+    const createdCategory = { id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', label: 'Alignment', is_default: false, is_active: true };
+    mocks.phase5Mutation.mockResolvedValueOnce(createdCategory);
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    await user.click(await screen.findByRole('button', { name: 'Add expense' }));
+    await user.click(await screen.findByRole('button', { name: 'Add category' }));
+    await user.type(screen.getByLabelText('New expense category name'), 'Alignment');
+    await user.click(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledWith(
+      ids.company,
+      ids.user,
+      'vehicle-management',
+      'expense-categories/',
+      { label: 'Alignment' },
+    ));
   });
   it('loads Investor choices beyond the first page', async () => {
     const first = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', company_id: ids.company, name: 'First Investor', is_active: true };

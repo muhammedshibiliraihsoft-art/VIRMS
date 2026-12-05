@@ -580,6 +580,13 @@ export interface Phase5Purchase {
   correction_version: number;
 }
 
+export interface VehicleExpenseCategory {
+  id: string;
+  label: string;
+  is_default: boolean;
+  is_active: boolean;
+}
+
 export interface Phase5Expense {
   id: string;
   vehicle_id: string;
@@ -588,6 +595,8 @@ export interface Phase5Expense {
   amount: string;
   original_amount?: string;
   stock_returned?: boolean;
+  category_id?: string | null;
+  category_label?: string | null;
   description: string;
   inventory_product_id?: string | null;
   inventory_product_name?: string | null;
@@ -1188,6 +1197,15 @@ function parsePurchase(value: unknown): Phase5Purchase {
     !Array.isArray(row.payments) || !Array.isArray(row.refunds) || !Number.isInteger(row.correction_version)
   ) throw new Error('Invalid Vehicle Purchase response.');
   return { ...row, payments: row.payments.map(parsePayment), refunds: row.refunds.map(parseRefund) } as unknown as Phase5Purchase;
+}
+
+function parseVehicleExpenseCategory(value: unknown): VehicleExpenseCategory {
+  const row = requireRecord(value, 'Vehicle Expense Category');
+  requireUuid(row.id, 'Vehicle Expense Category id');
+  if (typeof row.label !== 'string' || typeof row.is_default !== 'boolean' || typeof row.is_active !== 'boolean') {
+    throw new Error('Invalid Vehicle Expense Category response.');
+  }
+  return row as unknown as VehicleExpenseCategory;
 }
 
 function parseExpense(value: unknown): Phase5Expense {
@@ -2323,6 +2341,17 @@ export const phase5Api = {
   purchase(companyId: string, purchaseId: string, signal?: AbortSignal) {
     requireUuid(purchaseId, 'Purchase id');
     return requestApi<unknown>(`${apiBase(companyId, 'vehicle-management')}purchases/${purchaseId}/`, { signal }).then(parsePurchase);
+  },
+  async expenseCategories(companyId: string, signal?: AbortSignal): Promise<VehicleExpenseCategory[]> {
+    const items: VehicleExpenseCategory[] = [];
+    for (let page = 1; page <= 50; page += 1) {
+      const path = queryPath(apiBase(companyId, 'vehicle-management'), 'expense-categories/', { page });
+      const data = await requestApi<unknown>(path, { signal });
+      const parsed = parsePage(data, 'Vehicle Expense Category list', parseVehicleExpenseCategory);
+      items.push(...parsed.results);
+      if (!parsed.next) break;
+    }
+    return items;
   },
   expenses(companyId: string, vehicleId: string, options: { page?: number; branchId?: string } = {}, signal?: AbortSignal) {
     requireUuid(vehicleId, 'Vehicle id');

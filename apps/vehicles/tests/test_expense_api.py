@@ -632,3 +632,43 @@ class VehicleExpenseApiTests(TransactionTestCase):
             "inv-exp-corr-after-return",
         )
         self.assertEqual(corr_after_return.status_code, 409, corr_after_return.content)
+
+    def test_vehicle_expense_categories_defaults_create_and_link(self):
+        self.client.force_authenticate(user=self.company_accountant)
+        listed = self.client.get(self.path("expense-categories/"))
+        self.assertEqual(listed.status_code, 200, listed.content)
+        labels = [row["label"] for row in listed.data["results"]]
+        self.assertIn("Fuel", labels)
+        self.assertIn("Mechanical & Repair", labels)
+
+        created = self.post(
+            "expense-categories/",
+            {"label": "Wheel Alignment"},
+            "exp-cat-create-1",
+            user=self.company_accountant,
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.data["label"], "Wheel Alignment")
+
+        duplicate = self.post(
+            "expense-categories/",
+            {"label": "  wheel   alignment "},
+            "exp-cat-create-dup",
+            user=self.company_accountant,
+        )
+        self.assertEqual(duplicate.status_code, 409, duplicate.content)
+
+        vehicle = self.create_vehicle(self.branch, "KL11CAT1001", "veh-cat-1")
+        expense = self.post(
+            f"vehicles/{vehicle.pk}/expenses/",
+            {
+                "amount": "1250.00",
+                "category_id": created.data["id"],
+            },
+            "exp-with-cat-1",
+            user=self.company_accountant,
+        )
+        self.assertEqual(expense.status_code, 201, expense.content)
+        self.assertEqual(expense.data["category_id"], created.data["id"])
+        self.assertEqual(expense.data["category_label"], "Wheel Alignment")
+        self.assertEqual(expense.data["description"], "Wheel Alignment")

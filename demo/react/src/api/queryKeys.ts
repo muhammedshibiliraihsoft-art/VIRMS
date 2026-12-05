@@ -107,6 +107,8 @@ export const queryKeys = {
       ['companies', userId, companyId, 'phase5', 'accounts'] as const,
     categories: (userId: string, companyId: string) =>
       ['companies', userId, companyId, 'phase5', 'income-categories'] as const,
+    vehicleExpenseCategories: (userId: string, companyId: string) =>
+      ['companies', userId, companyId, 'phase5', 'vehicle-expense-categories'] as const,
     paymentPreference: (userId: string, companyId: string) =>
       ['companies', userId, companyId, 'phase5', 'payment-account-preference'] as const,
   },

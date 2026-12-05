@@ -210,10 +210,21 @@ class VehiclePurchasePaymentSerializer(serializers.Serializer):
         return value
 
 
+class VehicleExpenseCategoryCreateSerializer(serializers.Serializer):
+    label = serializers.CharField(max_length=100, trim_whitespace=True)
+
+    def validate_label(self, value):
+        cleaned = " ".join((value or "").split())
+        if not cleaned:
+            raise serializers.ValidationError("Category name is required.")
+        return cleaned
+
+
 class VehicleExpenseWriteSerializer(serializers.Serializer):
     amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True, default=None
     )
+    category_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     description = serializers.CharField(
         max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True
     )
