@@ -8,6 +8,7 @@ import { authApi } from '../../api/authApi';
 import { queryKeys } from '../../api/queryKeys';
 import { useCompanyModuleStates, hasCompanyBranchReadRole } from '../../api/queries';
 import { phase5Api, phase5Mutation, InvestorProfitLossOffsetOptions, Phase5Expense, Phase5FundCredit, Phase5InterimDueItem, Phase5InterimOverview, Phase5Investor, Phase5PrincipalReturn, Phase5Purchase, Phase5Sale, Phase5SaleCorrection, Phase5Vehicle, SalePaymentStatus, VehicleFinancialPosition } from '../../api/phase5Api';
+import { ApiError } from '../../api/apiError';
 import { BranchListItem, BranchSummary } from '../../api/types';
 import type { CompanyModuleCode } from '../../api/types';
 import { PageKpiRow, PageKpiItem } from './PageKpiRow';
@@ -71,7 +72,20 @@ function displayDateTime(value: string): string {
   return Number.isNaN(parsed.getTime()) ? value : new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(parsed);
 }
 
+function isFutureDateTime(value?: string): boolean {
+  if (!value) return false;
+  const parsed = new Date(value);
+  return !Number.isNaN(parsed.getTime()) && parsed.getTime() > Date.now();
+}
+
 function errorText(error: unknown): string {
+  if (error instanceof ApiError) {
+    const fieldMessages = Object.values(error.fieldErrors).flat().filter(Boolean);
+    if (fieldMessages.length > 0) {
+      return fieldMessages.join(' ');
+    }
+    return error.message;
+  }
   return error instanceof Error ? error.message : 'The request could not be completed. Try again.';
 }
 
@@ -862,7 +876,7 @@ export const Phase5WorkspaceView: React.FC<{
               } : {}),
               seller_name: nextSeller,
               seller_phone: nextPhone,
-              ...(values.purchased_at && values.purchased_at !== prevDate ? { purchased_at: toIso(values.purchased_at) } : {}),
+              ...(values.purchased_at && values.purchased_at !== prevDate ? { purchased_at: toIso(values.purchased_at), allow_future_date: isFutureDateTime(values.purchased_at) } : {}),
               reason,
             };
           }
@@ -1273,6 +1287,11 @@ export const Phase5WorkspaceView: React.FC<{
             <button type="button" aria-label="Close form" onClick={closeForm} className="rounded-full p-1.5 text-gray-500 hover:bg-gray-100 dark:hover:bg-zinc-800"><X className="h-4 w-4" /></button>
           </div>
           {mutation.error && <Notice tone="error">{errorText(mutation.error)}</Notice>}
+          {formAction && ['vehicle', 'purchase', 'vehicleEdit', 'purchaseCorrection'].includes(formAction.kind) && isFutureDateTime(formValues.purchased_at) && (
+            <Notice tone="warning">
+              Purchase date is set in the future ({displayDateTime(formValues.purchased_at)}). Click Confirm & Save if you want to save this date anyway.
+            </Notice>
+          )}
           {formAction.kind === 'expenseRefund' && refundHasExcess && categoriesQuery.isLoading && (
             <Notice>Loading Company Income categories…</Notice>
           )}
@@ -1385,7 +1404,12 @@ export const Phase5WorkspaceView: React.FC<{
           <div className="mt-3 flex items-center justify-end gap-2">
             <button type="button" onClick={closeForm} className="h-9 rounded-lg px-3 text-xs font-bold text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-zinc-800">Cancel</button>
             <button type="submit" disabled={mutation.isPending || !allModuleStatesLoaded || Boolean(refundDestinationBlocked) || (isInventoryExpense && Boolean(expenseInvCalc.stockError))} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#18181b] px-3.5 text-xs font-bold text-white disabled:cursor-wait disabled:opacity-60 dark:bg-white dark:text-black">
-              {mutation.isPending ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : null}{mutation.isPending ? 'Saving…' : 'Save'}
+              {mutation.isPending ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : null}
+              {mutation.isPending
+                ? 'Saving…'
+                : (formAction && ['vehicle', 'purchase', 'vehicleEdit', 'purchaseCorrection'].includes(formAction.kind) && isFutureDateTime(formValues.purchased_at))
+                  ? 'Confirm & Save'
+                  : 'Save'}
             </button>
           </div>
           </form>
@@ -1683,6 +1707,7 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
         investor_id: fundUsed ? values.investor_id : null, investor_fund_amount: investorFund,
         running_capital_amount: runningCapital(values.purchase_cost, investorFund),
         purchased_at: values.purchased_at ? toIso(values.purchased_at) : undefined,
+        allow_future_date: isFutureDateTime(values.purchased_at),
         initial_payment_amount: payment,
         initial_payment_account_id: moneyCents(payment) > 0n ? values.account_id : null,
       } };
@@ -1697,6 +1722,7 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
         investor_id: fundUsed ? values.investor_id : null, investor_fund_amount: investorFund,
         running_capital_amount: runningCapital(values.purchase_cost, investorFund),
         purchased_at: values.purchased_at ? toIso(values.purchased_at) : undefined,
+        allow_future_date: isFutureDateTime(values.purchased_at),
         initial_payment_amount: payment,
         initial_payment_account_id: moneyCents(payment) > 0n ? values.account_id : null,
       } };
@@ -1725,6 +1751,7 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
           seller_name: values.seller_name.trim(),
           seller_phone: (values.seller_phone ?? '').trim(),
           purchased_at: values.purchased_at ? toIso(values.purchased_at) : undefined,
+          allow_future_date: isFutureDateTime(values.purchased_at),
           reason: values.reason,
         },
       };
@@ -1802,8 +1829,14 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
   }
 }
 
-function Notice({ children, tone = 'info' }: { children: React.ReactNode; tone?: 'info' | 'error' | 'success' }) {
-  const colors = tone === 'error' ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300' : tone === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300' : 'border-blue-100 bg-blue-50/70 text-blue-800 dark:border-blue-900 dark:bg-blue-950/20 dark:text-blue-200';
+function Notice({ children, tone = 'info' }: { children: React.ReactNode; tone?: 'info' | 'warning' | 'error' | 'success' }) {
+  const colors = tone === 'error'
+    ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300'
+    : tone === 'warning'
+      ? 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200'
+      : tone === 'success'
+        ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300'
+        : 'border-blue-100 bg-blue-50/70 text-blue-800 dark:border-blue-900 dark:bg-blue-950/20 dark:text-blue-200';
   return <div role={tone === 'error' ? 'alert' : 'status'} className={`rounded-xl border px-3 py-2 text-xs ${colors}`}>{children}</div>;
 }
 
@@ -2860,6 +2893,14 @@ function VehiclePanel(props: {
                       </span>
                     </div>
                     <h2 className="mt-0.5 truncate text-sm font-extrabold text-gray-950 dark:text-white">{props.selectedVehicle.model} · {props.selectedVehicle.registration} <span className="text-xs font-medium text-gray-500">· {props.selectedVehicle.branch_name}</span></h2>
+                    {(props.selectedVehicle.created_at || props.selectedVehicle.updated_at) && (
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-gray-500 dark:text-gray-400">
+                        {props.selectedVehicle.created_at && <span>Added {displayDateTime(props.selectedVehicle.created_at)}</span>}
+                        {props.selectedVehicle.updated_at && props.selectedVehicle.updated_at !== props.selectedVehicle.created_at && (
+                          <span>· Edited {displayDateTime(props.selectedVehicle.updated_at)}</span>
+                        )}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -2931,6 +2972,12 @@ function VehiclePanel(props: {
                             </span>
                           </div>
                           <div className="mt-1 text-[10px] text-gray-500">Investor Fund {formatMoney(props.purchase.investor_fund_amount)} · Running Capital {formatMoney(props.purchase.running_capital_amount)}</div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-gray-500 dark:text-gray-400">
+                            <span>Purchase date {displayDateTime(props.purchase.purchased_at)}</span>
+                            {props.purchase.correction_version > 0 && props.purchase.corrected_at && (
+                              <span>· Edited {displayDateTime(props.purchase.corrected_at)}</span>
+                            )}
+                          </div>
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           {!purchasePaid && (
@@ -2991,6 +3038,10 @@ function VehiclePanel(props: {
                                     {formatInventoryRowSummary(expense)}
                                   </div>
                                 )}
+                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-gray-500 dark:text-gray-400">
+                                  <span>{displayDateTime(expense.effective_at)}</span>
+                                  {expense.corrected_at && <span>· Edited {displayDateTime(expense.corrected_at)}</span>}
+                                </div>
                               </td>
                               <td className="px-3 py-2 text-[10px] tabular-nums text-gray-500">
                                 <div>{isPaid ? `Paid ${formatMoney(expense.paid_total)}` : `Payable ${formatMoney(expense.payable)} · Paid ${formatMoney(expense.paid_total)}`}</div>
@@ -3029,7 +3080,7 @@ function VehiclePanel(props: {
 
                 {props.routeKey === 'Running Capital' && !props.detailLoading && props.expenseRunningCapitalTotal !== undefined && <div className="rounded-lg border border-dashed border-[#e2d8ce] p-2.5 text-[11px] text-gray-600 dark:border-zinc-700 dark:text-gray-300"><strong>Vehicle Company Running Capital:</strong> {formatMoney(moneyFromCents(moneyCents(props.purchase?.running_capital_amount ?? '0.00') + moneyCents(props.expenseRunningCapitalTotal)))}. This includes expenses visible under the selected Branch filter.</div>}
 
-                {props.sale && <div className="rounded-lg border border-[#e5ddd4] bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-900"><div className="flex flex-wrap items-center justify-between gap-2"><div><div className="text-[10px] font-bold uppercase text-gray-400">Confirmed Sale · {props.sale.buyer_name}</div><div className="mt-1 text-xs font-extrabold">Sale {formatMoney(props.sale.sale_price)} · Received {formatMoney(props.sale.net_received)} · Receivable {formatMoney(props.sale.receivable)}</div><div className="mt-1 text-[10px] text-gray-500">Buyer refund payable {formatMoney(props.sale.refund_payable)} · Buyer {props.sale.buyer_phone}</div></div><div className="flex flex-wrap gap-1.5"><button type="button" onClick={() => setVehiclePrintMode('sale')} className="inline-flex h-7 items-center gap-1 rounded-md bg-[#18181b] px-2.5 text-[10px] font-bold text-white cursor-pointer"><Printer className="h-3 w-3" />Print Invoice</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (Boolean(props.sale.investor_funded) && !props.canInvestmentWrite) || moneyCents(props.sale.receivable) <= 0n} onClick={() => props.onSaleReceipt(props.sale!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Receipt</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(props.sale.refund_payable) <= 0n} onClick={() => props.onSaleRefund(props.sale!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Refund</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onSaleCorrection(props.sale!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct Sale</button></div></div><SaleCorrectionHistory corrections={props.sale.corrections} /></div>}
+                {props.sale && <div className="rounded-lg border border-[#e5ddd4] bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-900"><div className="flex flex-wrap items-center justify-between gap-2"><div><div className="text-[10px] font-bold uppercase text-gray-400">Confirmed Sale · {props.sale.buyer_name}</div><div className="mt-1 text-xs font-extrabold">Sale {formatMoney(props.sale.sale_price)} · Received {formatMoney(props.sale.net_received)} · Receivable {formatMoney(props.sale.receivable)}</div><div className="mt-1 text-[10px] text-gray-500">Buyer refund payable {formatMoney(props.sale.refund_payable)} · Buyer {props.sale.buyer_phone}</div><div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-gray-500 dark:text-gray-400"><span>Sold {displayDateTime(props.sale.sold_at)}</span>{props.sale.corrections.length > 0 && <span>· Edited {displayDateTime(props.sale.corrections[props.sale.corrections.length - 1].recorded_at)}</span>}</div></div><div className="flex flex-wrap gap-1.5"><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (Boolean(props.sale.investor_funded) && !props.canInvestmentWrite) || moneyCents(props.sale.receivable) <= 0n} onClick={() => props.onSaleReceipt(props.sale!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Receipt</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(props.sale.refund_payable) <= 0n} onClick={() => props.onSaleRefund(props.sale!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Refund</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onSaleCorrection(props.sale!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct Sale</button></div></div><SaleCorrectionHistory corrections={props.sale.corrections} /></div>}
                 {!props.selectedVehicle.is_sold && props.purchase && !runningView && <button type="button" disabled={!props.canVehicleWrite} onClick={() => props.onSale(props.selectedVehicle!)} className="h-8 rounded-md bg-[#18181b] px-3.5 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">Confirm Sale</button>}
               </>
             )}

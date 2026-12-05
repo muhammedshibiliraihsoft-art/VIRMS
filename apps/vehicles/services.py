@@ -420,6 +420,7 @@ def _purchase_data(purchase):
             for row in purchase.refunds.select_related("account").order_by("effective_at", "id")
         ],
         "correction_version": correction.version if correction else 0,
+        "corrected_at": correction.created_at.isoformat() if correction else None,
     }
     return payload
 
@@ -491,6 +492,7 @@ def _expense_data(expense):
         "payable": format(payable, ".2f"),
         "effective_at": expense.effective_at.isoformat(),
         "created_at": expense.created_at.isoformat(),
+        "corrected_at": correction.created_at.isoformat() if correction else None,
         "garage_job_id": str(garage_link.job_id) if garage_link else None,
         "garage_job_status": garage_link.job.status if garage_link else None,
         "payments": [
@@ -2200,7 +2202,7 @@ def create_purchase(
     seller_name, seller_phone="", investor_id=None, investor_fund_amount="0.00",
     running_capital_amount="0.00", purchased_at=None, initial_payment_amount="0.00",
     initial_payment_account_id=None, initial_payment_effective_at=None,
-    image=None,
+    image=None, allow_future_date=False,
 ):
     purchase_cost = _money(purchase_cost)
     investor_fund_amount = _money(investor_fund_amount)
@@ -2210,7 +2212,7 @@ def create_purchase(
     initial_payment_date_was_supplied = initial_payment_effective_at is not None
     purchased_at = purchased_at or timezone.now()
     initial_payment_effective_at = initial_payment_effective_at or timezone.now()
-    if purchased_at > timezone.now():
+    if not allow_future_date and purchased_at > timezone.now():
         raise ValidationError({"purchased_at": "Purchase date cannot be in the future."})
     if initial_payment_amount < 0 or initial_payment_amount > purchase_cost:
         raise ValidationError({"initial_payment_amount": "Initial payment must be between zero and the purchase cost."})
@@ -2414,7 +2416,7 @@ def create_stock_vehicle_with_purchase(
     investor_fund_amount="0.00", running_capital_amount="0.00",
     purchased_at=None, initial_payment_amount="0.00",
     initial_payment_account_id=None, initial_payment_effective_at=None,
-    image=None,
+    image=None, allow_future_date=False,
 ):
     """Atomically register a Stock Vehicle and record its Purchase in one transaction."""
     registration = registration.strip()
@@ -2432,7 +2434,7 @@ def create_stock_vehicle_with_purchase(
         raise ValidationError({"registration": "A registration number is required."})
     if not model:
         raise ValidationError({"model": "A vehicle model/description is required."})
-    if purchased_at > timezone.now():
+    if not allow_future_date and purchased_at > timezone.now():
         raise ValidationError({"purchased_at": "Purchase date cannot be in the future."})
     if initial_payment_amount < 0 or initial_payment_amount > purchase_cost:
         raise ValidationError({"initial_payment_amount": "Initial payment must be between zero and the purchase cost."})
@@ -3600,6 +3602,7 @@ def correct_purchase(
     seller_name=None,
     seller_phone=None,
     purchased_at=None,
+    allow_future_date=False,
 ):
     from uuid import UUID
 
@@ -3659,7 +3662,7 @@ def correct_purchase(
         )
         if purchase_cost <= 0 or not reason:
             raise ValidationError({"purchase_cost": "A positive corrected Purchase cost and reason are required."})
-        if purchased_at is not None and purchased_at > timezone.now():
+        if not allow_future_date and purchased_at is not None and purchased_at > timezone.now():
             raise ValidationError({"purchased_at": "Purchase date cannot be in the future."})
         effective = _purchase_effective_state(purchase)
         prior = effective["correction"]

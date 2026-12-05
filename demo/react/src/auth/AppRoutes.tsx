@@ -117,7 +117,7 @@ export const AuthenticatedApplication: React.FC<{ protectedApp?: React.ReactNode
         // Ignore storage restrictions
       }
       setSplashDone(true);
-    }, 3000);
+    }, 650);
     return () => window.clearTimeout(timer);
   }, [splashDone]);
 

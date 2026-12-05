@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useState } from 'react';
+﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -89,6 +89,13 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
   const [printOpen, setPrintOpen] = useState(false);
   const [fundHistoryExpanded, setFundHistoryExpanded] = useState(false);
   const [navDirection, setNavDirection] = useState<'right' | 'left'>('right');
+  const [swipeOffset, setSwipeOffset] = useState(0);
+  const swipeRef = useRef<{
+    startX: number;
+    startY: number;
+    startTime: number;
+    locked: 'none' | 'horizontal' | 'vertical';
+  } | null>(null);
   const pageAnimClass = navDirection === 'left' ? 'virms-page-enter-left' : 'virms-page-enter-right';
 
   useEffect(() => {
@@ -280,6 +287,68 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
     if (onNavigateRoute) onNavigateRoute(targetRoute);
   };
 
+  const handleTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+    if (!onNavigateRoute || e.touches.length !== 1) return;
+    if (selectedVehicle || selectedFundVehicle || recentModalOpen) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('input, textarea, select, [data-no-swipe="true"]')) return;
+    const scroller = target?.closest('.overflow-x-auto') as HTMLElement | null;
+    if (scroller && scroller.scrollWidth > scroller.clientWidth + 4) return;
+    const touch = e.touches[0];
+    swipeRef.current = {
+      startX: touch.clientX,
+      startY: touch.clientY,
+      startTime: Date.now(),
+      locked: 'none',
+    };
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLElement>) => {
+    const state = swipeRef.current;
+    if (!state || e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    const dx = touch.clientX - state.startX;
+    const dy = touch.clientY - state.startY;
+    if (state.locked === 'none') {
+      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      if (Math.abs(dx) > Math.abs(dy) * 1.2) {
+        state.locked = 'horizontal';
+      } else {
+        state.locked = 'vertical';
+        return;
+      }
+    }
+    if (state.locked !== 'horizontal') return;
+    const currentIdx = NAV_ITEMS.findIndex((i) => i.key === routeKey);
+    const atStart = currentIdx <= 0 && dx > 0;
+    const atEnd = currentIdx >= NAV_ITEMS.length - 1 && dx < 0;
+    const damped = atStart || atEnd ? dx * 0.22 : dx * 0.55;
+    setSwipeOffset(Math.max(-96, Math.min(96, damped)));
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent<HTMLElement>) => {
+    const state = swipeRef.current;
+    swipeRef.current = null;
+    if (!state || state.locked !== 'horizontal') {
+      setSwipeOffset(0);
+      return;
+    }
+    const touch = e.changedTouches[0];
+    const dx = touch ? touch.clientX - state.startX : 0;
+    const elapsed = Math.max(1, Date.now() - state.startTime);
+    const velocity = Math.abs(dx) / elapsed;
+    const currentIdx = NAV_ITEMS.findIndex((i) => i.key === routeKey);
+    setSwipeOffset(0);
+    if (currentIdx === -1) return;
+    if (Math.abs(dx) > 52 || (Math.abs(dx) > 24 && velocity > 0.32)) {
+      if (dx < 0 && currentIdx < NAV_ITEMS.length - 1) {
+        goTo(NAV_ITEMS[currentIdx + 1].key);
+      } else if (dx > 0 && currentIdx > 0) {
+        goTo(NAV_ITEMS[currentIdx - 1].key);
+      }
+    }
+  };
+
   const maxBarPaise = aggregates.monthlyBars.reduce((mx, b) => (b.totalPaise > mx ? b.totalPaise : mx), 1n);
   const soldCount = profile.vehicles.filter((v) => v.sale_status !== 'NOT_SOLD').length;
   const inStockCount = profile.vehicles.length - soldCount;
@@ -291,7 +360,18 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
   const returnedPct = percentOfTotal(returnedNonNegPaise, totalCapitalPaise);
 
   return (
-    <main className="relative mx-auto flex w-full max-w-[1440px] flex-col gap-2 sm:gap-2.5 overflow-x-hidden pb-20 lg:pb-3" aria-label="Investor portal">
+    <main
+      className="relative mx-auto flex flex-1 min-h-[calc(100dvh-70px)] w-full max-w-[1440px] flex-col gap-2 sm:gap-2.5 overflow-x-hidden pb-24"
+      aria-label="Investor portal"
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
+      onTouchCancel={() => {
+        swipeRef.current = null;
+        setSwipeOffset(0);
+      }}
+      style={{ touchAction: 'pan-y' }}
+    >
       {/* Full-Viewport Ambient Backdrop Glow — seamless across laptop, tablet & mobile (no cutoff) */}
       <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden opacity-80 dark:opacity-55" aria-hidden="true">
         <div className="absolute -left-24 -top-24 h-[420px] w-[420px] rounded-full bg-blue-400/14 blur-3xl dark:bg-blue-500/16" />
@@ -299,8 +379,8 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
         <div className="absolute -bottom-24 -right-20 h-[420px] w-[420px] rounded-full bg-emerald-400/12 blur-3xl dark:bg-emerald-500/14" />
       </div>
 
-      {/* Formal Header (no card wrapper, compact) + Desktop/Tablet Frosted Segmented Navigation */}
-      <header className="px-1 pt-0.5 pb-1 flex flex-col gap-2">
+      {/* Formal Header (no card wrapper, compact) */}
+      <header className="px-1 pt-0.5 pb-1 flex flex-col gap-1">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
             <p className="text-[10px] font-bold uppercase tracking-widest text-blue-600 dark:text-blue-400 truncate">
@@ -311,35 +391,18 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
             </h1>
           </div>
         </div>
-
-        {onNavigateRoute && (
-          <nav
-            aria-label="Investor portal sections"
-            className="hidden md:flex items-center gap-1.5 border-t border-black/5 pt-2 dark:border-white/10 overflow-x-auto hide-scrollbar"
-          >
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = routeKey === item.key;
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => goTo(item.key)}
-                  className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3.5 text-xs font-bold transition cursor-pointer ${
-                    active
-                      ? 'bg-[#18181b] text-white shadow-sm dark:bg-white dark:text-black'
-                      : 'text-gray-600 hover:bg-white/75 hover:text-gray-950 dark:text-gray-300 dark:hover:bg-zinc-800/80 dark:hover:text-white'
-                  }`}
-                >
-                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>{trNav(item.key) || item.shortLabel}</span>
-                </button>
-              );
-            })}
-          </nav>
-        )}
       </header>
 
+      {/* SWIPEABLE PAGE CONTENT (WhatsApp-style horizontal swipe between sections) */}
+      <div
+        className="flex-1 w-full"
+        style={{
+          transform: swipeOffset !== 0 ? `translate3d(${swipeOffset}px, 0, 0)` : undefined,
+          opacity: swipeOffset !== 0 ? Math.max(0.72, 1 - Math.abs(swipeOffset) / 340) : undefined,
+          transition: swipeOffset === 0 ? 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), opacity 240ms ease' : 'none',
+          willChange: 'transform, opacity',
+        }}
+      >
       {/* OVERVIEW BENTO DASHBOARD (NO EXIT & SETTLEMENT HERE) */}
       {showOverview && (
         <div key="overview" className={`${pageAnimClass} flex flex-col gap-2 sm:gap-2.5`}>
@@ -1273,6 +1336,8 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
         );
       })()}
 
+      </div>
+
       {/* VEHICLE GALLERY POPUP MODAL (HIGH-CLARITY IMAGE + SMOOTH BOTTOM GRADIENT DETAILS) */}
       {selectedVehicle && (
         <div
@@ -1386,48 +1451,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
         </div>
       )}
 
-      {printOpen && (
-        <FormalPrintModal
-          spec={{
-            companyName: currentCompany?.name ?? 'VIRMS',
-            title: 'Investor Portfolio & Profit Statement',
-            subtitle: `Investor: ${profile.name}`,
-            orientation: 'landscape',
-            kpis: [
-              { label: 'Credit Total', value: money(profile.fund_position.credit_total) },
-              { label: 'Committed to Vehicles', value: money(profile.fund_position.committed_vehicle_total) },
-              { label: 'Available Fund', value: money(profile.fund_position.ledger_available_amount) },
-              { label: 'Gross Profit', value: money(aggregates.grossProfitText) },
-              { label: 'Interim Paid', value: money(aggregates.interimPaidText) },
-            ],
-            sections: [
-              {
-                title: 'Profit Periods',
-                columns: [
-                  { key: 'period', label: 'Period', align: 'left', format: 'text' },
-                  { key: 'status', label: 'Status', align: 'left', format: 'text' },
-                  { key: 'gross', label: 'Gross Profit', align: 'right', format: 'currency' },
-                  { key: 'interim', label: 'Interim Paid', align: 'right', format: 'currency' },
-                  { key: 'loss', label: 'Loss Share', align: 'right', format: 'currency' },
-                  { key: 'net', label: 'Net Position', align: 'right', format: 'currency' },
-                ],
-                rows: profile.profit_periods.map((p) => ({
-                  period: `${p.period_start} → ${p.period_end}`,
-                  status: p.reconciliation_status.replaceAll('_', ' '),
-                  gross: p.gross_investor_profit,
-                  interim: p.interim_paid,
-                  loss: p.investor_loss_share,
-                  net: p.confirmed_position?.amount ?? p.gross_investor_profit,
-                })),
-              },
-            ],
-          }}
-          csvFilename={`investor-statement-${profile.name.toLowerCase().replace(/\s+/g, '-')}`}
-          onClose={() => setPrintOpen(false)}
-        />
-      )}
-
-      {/* PHONE & TABLET FLOATING BOTTOM NAV BAR (< 768px) — Dual Pill Frosted Glass Bar */}
+      {/* UNIVERSAL FLOATING BOTTOM NAV BAR (Phone, Foldable, Tablet & Desktop) — Dual Pill Frosted Glass Bar */}
       {onNavigateRoute && (() => {
         const primaryItems = NAV_ITEMS.filter((item) => item.key !== 'Reconciliation & Settlement');
         const exitItem = NAV_ITEMS.find((item) => item.key === 'Reconciliation & Settlement');
@@ -1435,11 +1459,11 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
         const ExitIcon = exitItem?.icon ?? ShieldCheck;
         return (
           <nav
-            aria-label="Mobile floating navigation"
-            className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-40 mx-auto flex max-w-sm items-center justify-center gap-2.5 md:hidden"
+            aria-label="Floating bottom navigation"
+            className="fixed inset-x-3 bottom-[max(0.75rem,env(safe-area-inset-bottom))] z-40 mx-auto flex max-w-sm sm:max-w-md md:max-w-2xl items-center justify-center gap-2.5 md:gap-3.5"
           >
-            {/* Main Frosted Glass Pill (h-14 height, WhatsApp-sized h-5 w-5 icons) */}
-            <div className="flex h-14 flex-1 items-center justify-between rounded-full border border-white/35 bg-zinc-900/35 px-1.5 text-white shadow-[0_8px_28px_rgba(0,0,0,0.22),inset_0_1px_1px_rgba(255,255,255,0.35),inset_0_-1px_4px_rgba(255,255,255,0.1)] backdrop-blur-2xl">
+            {/* Main Frosted Glass Pill */}
+            <div className="flex h-14 md:h-16 flex-1 items-center justify-between rounded-full border border-white/35 bg-zinc-900/35 px-1.5 md:px-2.5 text-white shadow-[0_8px_28px_rgba(0,0,0,0.22),inset_0_1px_1px_rgba(255,255,255,0.35),inset_0_-1px_4px_rgba(255,255,255,0.1)] backdrop-blur-2xl">
               {primaryItems.map((item) => {
                 const Icon = item.icon;
                 const active = routeKey === item.key;
@@ -1450,33 +1474,36 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                     aria-label={item.shortLabel}
                     title={item.shortLabel}
                     onClick={() => goTo(item.key)}
-                    className={`inline-flex h-11 items-center justify-center rounded-full transition-colors duration-200 ease-out active:scale-95 cursor-pointer ${
+                    className={`inline-flex h-11 md:h-12 items-center justify-center rounded-full transition-all duration-200 ease-out active:scale-95 cursor-pointer ${
                       active
-                        ? 'gap-2 border border-white/35 bg-emerald-600/75 px-4 text-[13px] font-semibold text-white shadow-[0_0_8px_rgba(16,185,129,0.22),inset_0_1px_1px_rgba(255,255,255,0.35)]'
-                        : 'w-11 text-white/85 hover:bg-white/20 hover:text-white hover:scale-105'
+                        ? 'gap-2 border border-white/35 bg-emerald-600/75 px-4 md:px-5 text-[13px] md:text-sm font-semibold text-white shadow-[0_0_8px_rgba(16,185,129,0.22),inset_0_1px_1px_rgba(255,255,255,0.35)]'
+                        : 'w-11 md:w-auto md:gap-2 md:px-4 text-white/85 md:text-xs md:font-semibold hover:bg-white/20 hover:text-white hover:scale-105'
                     }`}
                   >
                     <Icon className="h-5 w-5 shrink-0" />
-                    {active && <span className="whitespace-nowrap">{item.shortLabel}</span>}
+                    <span className={active ? 'whitespace-nowrap' : 'hidden md:inline whitespace-nowrap'}>
+                      {item.shortLabel}
+                    </span>
                   </button>
                 );
               })}
             </div>
 
-            {/* Separate Circular Exit Button (exact same h-14 height & WhatsApp-sized icon) */}
+            {/* Separate Circular/Pill Exit Button */}
             {exitItem && (
               <button
                 type="button"
                 aria-label={exitItem.shortLabel}
                 title={exitItem.shortLabel}
                 onClick={() => goTo(exitItem.key)}
-                className={`flex h-14 w-14 shrink-0 items-center justify-center rounded-full border backdrop-blur-2xl transition-all duration-200 ease-out active:scale-95 cursor-pointer ${
+                className={`flex h-14 w-14 md:h-16 md:w-auto md:px-5 md:gap-2 shrink-0 items-center justify-center rounded-full border backdrop-blur-2xl transition-all duration-200 ease-out active:scale-95 cursor-pointer ${
                   exitActive
                     ? 'border-white/35 bg-rose-600/75 text-white shadow-[0_0_8px_rgba(225,29,72,0.22),inset_0_1px_1px_rgba(255,255,255,0.35)]'
                     : 'border-white/35 bg-zinc-900/35 text-white/90 shadow-[0_8px_28px_rgba(0,0,0,0.22),inset_0_1px_1px_rgba(255,255,255,0.35),inset_0_-1px_4px_rgba(255,255,255,0.1)] hover:bg-rose-600/45 hover:text-white hover:scale-105'
                 }`}
               >
-                <ExitIcon className="h-5 w-5" />
+                <ExitIcon className="h-5 w-5 shrink-0" />
+                <span className="hidden md:inline text-xs font-semibold whitespace-nowrap">{exitItem.shortLabel}</span>
               </button>
             )}
           </nav>

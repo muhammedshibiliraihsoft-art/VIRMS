@@ -542,6 +542,8 @@ export interface Phase5Vehicle {
   is_sold: boolean;
   sale_id: string | null;
   sale_payment_status?: SalePaymentStatus | null;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface Phase5Payment {
@@ -571,6 +573,8 @@ export interface Phase5Purchase {
   seller_payable: string;
   no_advance_warning: boolean;
   purchased_at: string;
+  created_at?: string;
+  corrected_at?: string | null;
   payments: Phase5Payment[];
   refunds: Phase5Refund[];
   correction_version: number;
@@ -600,6 +604,8 @@ export interface Phase5Expense {
   net_paid: string;
   payable: string;
   effective_at: string;
+  created_at?: string;
+  corrected_at?: string | null;
   garage_job_id?: string | null;
   garage_job_status?: 'OPEN' | 'COMPLETED' | null;
   payments: Phase5Payment[];
