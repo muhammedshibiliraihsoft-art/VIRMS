@@ -1,0 +1,1726 @@
+import React, { useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  ArrowRight,
+  Building2,
+  Car,
+  CheckCircle2,
+  Package,
+  RefreshCw,
+  Search,
+  Sparkles,
+  Wrench,
+  Zap,
+} from 'lucide-react';
+import { useAuth } from '../../auth/AuthContext';
+import { accountingAccounts, accountingCategories, accountingEvents, accountingMutation } from '../../api/accountingApi';
+import { authApi } from '../../api/authApi';
+import { ApiError } from '../../api/apiError';
+import { garageApi } from '../../api/garageApi';
+import { useCreateInventoryProduct, useInventoryProducts, useRecordStockIn } from '../../api/inventoryQueries';
+import { phase5Api, phase5Mutation } from '../../api/phase5Api';
+import { useCompanyModuleStates, hasCompanyBranchReadRole } from '../../api/queries';
+import { queryKeys } from '../../api/queryKeys';
+import type { CompanyModuleCode } from '../../api/types';
+import { GarageNewJob } from './GarageNewJob';
+import {
+  EMPTY_INVENTORY_ATTACHMENT,
+  InventoryAttachmentSection,
+  InventoryAttachmentState,
+} from './InventoryAttachmentSection';
+import { SmartCategorySelect } from './SmartCategorySelect';
+
+type PoolKey = 'investor' | 'company' | 'inventory';
+
+type EntryActionId =
+  | 'fund_credit'
+  | 'register_vehicle'
+  | 'vehicle_expense'
+  | 'pay_seller'
+  | 'confirm_sale'
+  | 'buyer_receipt'
+  | 'return_principal'
+  | 'customer_vehicle'
+  | 'garage_job'
+  | 'garage_cost'
+  | 'garage_receipt'
+  | 'labour_payment'
+  | 'company_income'
+  | 'company_expense'
+  | 'account_transfer'
+  | 'add_product'
+  | 'stock_in';
+
+interface EntryActionSpec {
+  id: EntryActionId;
+  pool: PoolKey;
+  title: string;
+  subtitle: string;
+  badge: string;
+  keywords: string[];
+}
+
+const ENTRY_ACTIONS: EntryActionSpec[] = [
+  // Investor & Vehicle Pool
+  {
+    id: 'fund_credit',
+    pool: 'investor',
+    title: 'Fund Added · Investor Credit',
+    subtitle: 'Record money received from an Investor into Cash/Bank.',
+    badge: 'IN · Investor',
+    keywords: ['fund added', 'credit', 'investor', 'capital', 'in'],
+  },
+  {
+    id: 'register_vehicle',
+    pool: 'investor',
+    title: 'Register Vehicle + Purchase',
+    subtitle: 'Add a new Stock vehicle, purchase cost, seller & funding split.',
+    badge: 'OUT · Purchase',
+    keywords: ['vehicle', 'purchase', 'register', 'vandi', 'buy', 'stock'],
+  },
+  {
+    id: 'vehicle_expense',
+    pool: 'investor',
+    title: 'Vehicle Expense (Repair / Parts)',
+    subtitle: 'Denting, painting, tyres, lights, transport or inventory parts.',
+    badge: 'OUT · Expense',
+    keywords: ['expense', 'repair', 'denting', 'painting', 'tyre', 'parts', 'chelav'],
+  },
+  {
+    id: 'pay_seller',
+    pool: 'investor',
+    title: 'Pay Seller Installment',
+    subtitle: 'Pay pending balance to a vehicle seller.',
+    badge: 'OUT · Seller',
+    keywords: ['seller', 'pay', 'installment', 'payable', 'balance'],
+  },
+  {
+    id: 'confirm_sale',
+    pool: 'investor',
+    title: 'Confirm Vehicle Sale',
+    subtitle: 'Record buyer details, sale price & optional initial receipt.',
+    badge: 'SALE · Vehicle',
+    keywords: ['sale', 'sell', 'vikkan', 'confirm sale', 'buyer'],
+  },
+  {
+    id: 'buyer_receipt',
+    pool: 'investor',
+    title: 'Buyer Received · Sale Receipt',
+    subtitle: 'Collect pending sale balance from a vehicle buyer.',
+    badge: 'IN · Collection',
+    keywords: ['buyer received', 'receipt', 'collection', 'due', 'receivable'],
+  },
+  {
+    id: 'return_principal',
+    pool: 'investor',
+    title: 'Return Unused Principal',
+    subtitle: 'Return unallocated capital back to an Investor.',
+    badge: 'OUT · Principal',
+    keywords: ['return principal', 'investor', 'refund', 'capital'],
+  },
+
+  // Company & Garage Pool
+  {
+    id: 'customer_vehicle',
+    pool: 'company',
+    title: 'Register Customer Vehicle',
+    subtitle: 'Add a customer service vehicle before opening a job card.',
+    badge: 'Customer',
+    keywords: ['customer vehicle', 'service', 'client', 'vandi'],
+  },
+  {
+    id: 'garage_job',
+    pool: 'company',
+    title: 'New Garage Job Card',
+    subtitle: 'Start a repair / service job for Stock or External Customer.',
+    badge: 'Garage Job',
+    keywords: ['garage job', 'job card', 'work order', 'service'],
+  },
+  {
+    id: 'garage_cost',
+    pool: 'company',
+    title: 'Garage Job Cost / Material',
+    subtitle: 'Add direct cost or inventory spares to an open customer job.',
+    badge: 'Job Cost',
+    keywords: ['job cost', 'garage cost', 'spares', 'material', 'voucher'],
+  },
+  {
+    id: 'garage_receipt',
+    pool: 'company',
+    title: 'Garage Customer Receipt',
+    subtitle: 'Collect payment from customer for a billed garage job.',
+    badge: 'IN · Garage',
+    keywords: ['garage receipt', 'bill', 'customer collection'],
+  },
+  {
+    id: 'labour_payment',
+    pool: 'company',
+    title: 'Labour / Mechanic Payment',
+    subtitle: 'Record wage / advance paid to workshop staff.',
+    badge: 'OUT · Labour',
+    keywords: ['labour', 'mechanic', 'salary', 'wage', 'staff'],
+  },
+  {
+    id: 'company_income',
+    pool: 'company',
+    title: 'Company Income',
+    subtitle: 'Record non-vehicle company income with searchable category.',
+    badge: 'IN · Company',
+    keywords: ['company income', 'income', 'other income'],
+  },
+  {
+    id: 'company_expense',
+    pool: 'company',
+    title: 'Company Expense (Rent / Bills)',
+    subtitle: 'Record rent, electricity, salaries or workshop expenses.',
+    badge: 'OUT · Company',
+    keywords: ['company expense', 'rent', 'salary', 'electricity', 'bill'],
+  },
+  {
+    id: 'account_transfer',
+    pool: 'company',
+    title: 'Account Transfer (Cash ↔ Bank)',
+    subtitle: 'Move money between Cash and Bank accounts.',
+    badge: 'Transfer',
+    keywords: ['transfer', 'cash', 'bank', 'contra'],
+  },
+
+  // Shared Inventory Pool
+  {
+    id: 'add_product',
+    pool: 'inventory',
+    title: 'Add Inventory Product',
+    subtitle: 'Add shared parts/supplies usable in both Vehicle & Garage pools.',
+    badge: 'Inventory · New',
+    keywords: ['product', 'item', 'inventory', 'parts', 'spare', 'sku'],
+  },
+  {
+    id: 'stock_in',
+    pool: 'inventory',
+    title: 'Stock In (Add Stock Qty)',
+    subtitle: 'Increase stock quantity and update purchase/retail prices.',
+    badge: 'Inventory · IN',
+    keywords: ['stock in', 'purchase stock', 'inventory', 'refill', 'qty'],
+  },
+];
+
+const INVENTORY_UNITS = ['pcs', 'ltr', 'set', 'box', 'kg', 'mtr', 'pair', 'pack'] as const;
+
+function localDateTime(): string {
+  const date = new Date();
+  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
+  return date.toISOString().slice(0, 16);
+}
+
+function toIso(value: string): string {
+  return value ? new Date(value).toISOString() : new Date().toISOString();
+}
+
+function isFutureDateTime(value?: string): boolean {
+  if (!value) return false;
+  const parsed = new Date(value);
+  return !Number.isNaN(parsed.getTime()) && parsed.getTime() > Date.now();
+}
+
+function formatMoney(value: string | number | null | undefined): string {
+  const num = Number(value ?? 0);
+  if (!Number.isFinite(num)) return String(value ?? '0.00');
+  return new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 2 }).format(num);
+}
+
+function formatDate(value?: string | null): string {
+  if (!value) return '—';
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime())
+    ? value
+    : new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeStyle: 'short' }).format(parsed);
+}
+
+function extractError(error: unknown): string {
+  if (error instanceof ApiError) {
+    const fieldMsgs = Object.values(error.fieldErrors).flat().filter(Boolean);
+    if (fieldMsgs.length > 0) return fieldMsgs.join(' ');
+    return error.message;
+  }
+  return error instanceof Error ? error.message : 'Request failed. Please verify the inputs.';
+}
+
+export interface QuickEntryHubViewProps {
+  onNavigateRoute: (routeKey: string, vehicleId?: string) => void;
+  onSuccess?: (title: string, message?: string) => void;
+}
+
+export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
+  onNavigateRoute,
+  onSuccess,
+}) => {
+  const { user, currentCompany } = useAuth();
+  const queryClient = useQueryClient();
+  const companyId = currentCompany?.id ?? '';
+  const userId = user?.id ?? '';
+  const canRead = Boolean(user && currentCompany && hasCompanyBranchReadRole(user));
+  const companyAccountant = Boolean(currentCompany?.company_wide_roles?.includes('accountant'));
+
+  const [pool, setPool] = useState<PoolKey>('investor');
+  const [actionId, setActionId] = useState<EntryActionId>('fund_credit');
+  const [searchText, setSearchText] = useState('');
+  const [form, setForm] = useState<Record<string, string>>(() => ({
+    effective_at: localDateTime(),
+    purchased_at: localDateTime(),
+    sold_at: localDateTime(),
+    unit: 'pcs',
+    default_fitting_charge: '0.00',
+    opening_stock: '0.00',
+  }));
+  const [invAttachment, setInvAttachment] = useState<InventoryAttachmentState>(EMPTY_INVENTORY_ATTACHMENT);
+  const [statusBanner, setStatusBanner] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+
+  const moduleQuery = useCompanyModuleStates();
+  const modulesMap = useMemo(
+    () => new Map((moduleQuery.data?.modules ?? []).map((m) => [m.code, m.state])),
+    [moduleQuery.data]
+  );
+  const moduleEnabled = (code: CompanyModuleCode) => modulesMap.get(code) === 'enabled';
+
+  // Shared reference data
+  const branchesQuery = useQuery({
+    queryKey: companyId && userId ? queryKeys.phase5.branches(userId, companyId) : ['quick-entry', 'branches'],
+    queryFn: ({ signal }) => authApi.phase5Branches(companyId, 1, signal),
+    enabled: canRead,
+    retry: false,
+  });
+  const branches = useMemo(() => {
+    const paged = branchesQuery.data?.results ?? [];
+    return paged.length > 0 ? paged : (currentCompany?.branches ?? []);
+  }, [branchesQuery.data, currentCompany]);
+
+  const accountsQuery = useQuery({
+    queryKey: companyId && userId ? queryKeys.accountingAccounts(userId, companyId) : ['quick-entry', 'accounts'],
+    queryFn: ({ signal }) => accountingAccounts(companyId, signal),
+    enabled: canRead && moduleEnabled('accounting'),
+    retry: false,
+  });
+  const activeAccounts = useMemo(() => (accountsQuery.data ?? []).filter((a) => a.is_active), [accountsQuery.data]);
+
+  const categoriesQuery = useQuery({
+    queryKey: companyId && userId ? queryKeys.accountingCategories(userId, companyId) : ['quick-entry', 'categories'],
+    queryFn: ({ signal }) => accountingCategories(companyId, signal),
+    enabled: canRead && moduleEnabled('accounting'),
+    retry: false,
+  });
+  const allCategories = categoriesQuery.data ?? [];
+
+  const investorsQuery = useQuery({
+    queryKey: companyId && userId ? ['companies', userId, companyId, 'phase5', 'investors'] : ['quick-entry', 'investors'],
+    queryFn: ({ signal }) => phase5Api.investors(companyId, 1, signal),
+    enabled: canRead && moduleEnabled('investment'),
+    retry: false,
+  });
+  const activeInvestors = useMemo(
+    () => (investorsQuery.data?.results ?? []).filter((i) => i.is_active),
+    [investorsQuery.data]
+  );
+
+  const stockVehiclesQuery = useQuery({
+    queryKey: companyId && userId ? ['companies', userId, companyId, 'phase5', 'vehicles', 'quick-entry-stock'] : ['quick-entry', 'vehicles'],
+    queryFn: ({ signal }) => phase5Api.vehicles(companyId, { page: 1, isSold: false }, signal),
+    enabled: canRead && moduleEnabled('vehicle_management'),
+    retry: false,
+  });
+  const stockVehicles = stockVehiclesQuery.data?.results ?? [];
+
+  const allVehiclesQuery = useQuery({
+    queryKey: companyId && userId ? ['companies', userId, companyId, 'phase5', 'vehicles', 'quick-entry-all'] : ['quick-entry', 'vehicles-all'],
+    queryFn: ({ signal }) => phase5Api.vehicles(companyId, { page: 1 }, signal),
+    enabled: canRead && moduleEnabled('vehicle_management'),
+    retry: false,
+  });
+  const allVehicles = allVehiclesQuery.data?.results ?? [];
+
+  const selectedVehiclePurchaseQuery = useQuery({
+    queryKey: ['quick-entry', companyId, 'purchase-for-vehicle', form.vehicle_id],
+    queryFn: ({ signal }) => phase5Api.purchases(companyId, { page: 1, vehicleId: form.vehicle_id }, signal),
+    enabled: canRead && actionId === 'pay_seller' && Boolean(form.vehicle_id),
+    retry: false,
+  });
+
+  const salesQuery = useQuery({
+    queryKey: companyId && userId ? ['companies', userId, companyId, 'phase5', 'sales', 'quick-entry'] : ['quick-entry', 'sales'],
+    queryFn: ({ signal }) => phase5Api.sales(companyId, { page: 1 }, signal),
+    enabled: canRead && moduleEnabled('vehicle_management'),
+    retry: false,
+  });
+  const salesList = salesQuery.data?.results ?? [];
+
+  const fundCreditsQuery = useQuery({
+    queryKey: companyId && userId ? ['companies', userId, companyId, 'phase5', 'fund-credits', 'quick-entry'] : ['quick-entry', 'fund-credits'],
+    queryFn: ({ signal }) => phase5Api.fundCredits(companyId, { page: 1 }, signal),
+    enabled: canRead && pool === 'investor' && moduleEnabled('investment'),
+    retry: false,
+  });
+
+  const jobsQuery = useQuery({
+    queryKey: companyId && userId ? ['garage', userId, companyId, 'jobs', 'quick-entry'] : ['quick-entry', 'jobs'],
+    queryFn: ({ signal }) => garageApi.jobs(companyId, 1, signal, { status: 'OPEN' }),
+    enabled: canRead && pool === 'company' && moduleEnabled('garage'),
+    retry: false,
+  });
+  const openJobs = jobsQuery.data?.results ?? [];
+
+  const labourPeopleQuery = useQuery({
+    queryKey: companyId && userId ? ['garage', userId, companyId, 'labour-people', 'quick-entry'] : ['quick-entry', 'labour'],
+    queryFn: ({ signal }) => garageApi.people(companyId, 1, signal),
+    enabled: canRead && pool === 'company' && moduleEnabled('labour'),
+    retry: false,
+  });
+  const activeStaff = useMemo(
+    () => (labourPeopleQuery.data?.results ?? []).filter((p) => p.is_active),
+    [labourPeopleQuery.data]
+  );
+
+  const accountingEventsQuery = useQuery({
+    queryKey: companyId && userId ? ['accounting', userId, companyId, 'events', 'quick-entry'] : ['quick-entry', 'acct-events'],
+    queryFn: ({ signal }) => accountingEvents(companyId, { page: 1 }, signal),
+    enabled: canRead && pool === 'company' && moduleEnabled('accounting'),
+    retry: false,
+  });
+
+  const productsQuery = useInventoryProducts(
+    userId,
+    { companyId, isActive: true, page: 1 },
+    { enabled: canRead }
+  );
+  const activeProducts = productsQuery.data?.results ?? [];
+
+  const createProductMutation = useCreateInventoryProduct(userId, companyId);
+  const stockInMutation = useRecordStockIn(userId, companyId);
+
+  const updateField = (key: string, value: string) => {
+    setForm((prev) => ({ ...prev, [key]: value }));
+    setStatusBanner(null);
+  };
+
+  const selectAction = (next: EntryActionSpec) => {
+    setPool(next.pool);
+    setActionId(next.id);
+    setStatusBanner(null);
+    setInvAttachment(EMPTY_INVENTORY_ATTACHMENT);
+    setForm({
+      branch_id: form.branch_id || branches[0]?.id || '',
+      account_id: form.account_id || activeAccounts[0]?.id || '',
+      effective_at: localDateTime(),
+      purchased_at: localDateTime(),
+      sold_at: localDateTime(),
+      unit: 'pcs',
+      default_fitting_charge: '0.00',
+      opening_stock: '0.00',
+      price_type: 'PURCHASE',
+      fitting_charge: '0.00',
+    });
+  };
+
+  const filteredActions = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    if (!q) return ENTRY_ACTIONS.filter((a) => a.pool === pool);
+    return ENTRY_ACTIONS.filter(
+      (a) =>
+        a.title.toLowerCase().includes(q) ||
+        a.subtitle.toLowerCase().includes(q) ||
+        a.keywords.some((k) => k.toLowerCase().includes(q))
+    );
+  }, [pool, searchText]);
+
+  const invalidateAllQuickCaches = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['companies', userId, companyId, 'phase5'] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.accountingBase(userId, companyId) }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.inventory.base(userId, companyId) }),
+      queryClient.invalidateQueries({ queryKey: ['garage', userId, companyId] }),
+      queryClient.invalidateQueries({ queryKey: ['accounting', userId, companyId] }),
+      queryClient.invalidateQueries({ queryKey: ['quick-entry', companyId] }),
+    ]);
+  };
+
+  const submitMutation = useMutation({
+    mutationFn: async () => {
+      if (!companyId || !userId) throw new Error('Select a Company before recording entries.');
+      const branchId = form.branch_id || branches[0]?.id || '';
+      const accountId = form.account_id || activeAccounts[0]?.id || '';
+
+      switch (actionId) {
+        case 'fund_credit': {
+          return phase5Mutation(companyId, userId, 'investment', 'fund/credits/', {
+            investor_id: form.investor_id,
+            branch_id: branchId,
+            account_id: accountId,
+            amount: form.amount,
+            reference: (form.reference ?? '').trim(),
+            effective_at: toIso(form.effective_at),
+          });
+        }
+        case 'return_principal': {
+          return phase5Mutation(companyId, userId, 'investment', 'fund/principal-returns/', {
+            investor_id: form.investor_id,
+            branch_id: branchId,
+            account_id: accountId,
+            amount: form.amount,
+            reference: (form.reference ?? '').trim(),
+            effective_at: toIso(form.effective_at),
+          });
+        }
+        case 'register_vehicle': {
+          const cost = Number(form.purchase_cost || '0');
+          const fund = form.investor_id ? Number(form.investor_fund_amount || form.purchase_cost || '0') : 0;
+          if (!Number.isFinite(cost) || cost <= 0) throw new Error('Enter a valid Purchase cost.');
+          if (fund > cost) throw new Error('Investor Fund allocation cannot exceed Purchase cost.');
+          const running = (cost - fund).toFixed(2);
+          const initPay = Number(form.initial_payment_amount || '0');
+          return phase5Mutation(companyId, userId, 'vehicle-management', 'stock-vehicles/', {
+            registration: (form.registration ?? '').trim().toUpperCase(),
+            model: (form.model ?? '').trim(),
+            branch_id: branchId,
+            purchase_cost: cost.toFixed(2),
+            seller_name: (form.seller_name ?? '').trim(),
+            seller_phone: (form.seller_phone ?? '').trim(),
+            investor_id: fund > 0 ? form.investor_id : null,
+            investor_fund_amount: fund.toFixed(2),
+            running_capital_amount: running,
+            purchased_at: form.purchased_at ? toIso(form.purchased_at) : undefined,
+            allow_future_date: isFutureDateTime(form.purchased_at),
+            initial_payment_amount: initPay.toFixed(2),
+            initial_payment_account_id: initPay > 0 ? accountId : null,
+          });
+        }
+        case 'vehicle_expense': {
+          if (!form.vehicle_id) throw new Error('Select a Vehicle.');
+          if (invAttachment.productId) {
+            return phase5Mutation(companyId, userId, 'vehicle-management', `vehicles/${form.vehicle_id}/expenses/`, {
+              description: (form.description ?? '').trim(),
+              ...(form.category_id ? { category_id: form.category_id } : {}),
+              inventory_product_id: invAttachment.productId,
+              inventory_quantity: invAttachment.quantity,
+              inventory_price_type: invAttachment.priceType,
+              fitting_charge: invAttachment.fittingCharge || '0.00',
+              investor_id: form.investor_id || null,
+              effective_at: toIso(form.effective_at),
+            });
+          }
+          return phase5Mutation(companyId, userId, 'vehicle-management', `vehicles/${form.vehicle_id}/expenses/`, {
+            amount: form.amount,
+            description: (form.description ?? '').trim(),
+            ...(form.category_id ? { category_id: form.category_id } : {}),
+            investor_id: form.investor_id || null,
+            effective_at: toIso(form.effective_at),
+          });
+        }
+        case 'pay_seller': {
+          const purchaseRow = selectedVehiclePurchaseQuery.data?.results?.[0];
+          if (!purchaseRow) throw new Error('No Purchase record found for this Vehicle.');
+          return phase5Mutation(companyId, userId, 'vehicle-management', `purchases/${purchaseRow.id}/installments/`, {
+            account_id: accountId,
+            amount: form.amount,
+            reference: (form.reference ?? '').trim(),
+            effective_at: toIso(form.effective_at),
+          });
+        }
+        case 'confirm_sale': {
+          const v = stockVehicles.find((row) => row.id === form.vehicle_id);
+          if (!v) throw new Error('Select an unsold Stock Vehicle.');
+          const initRec = Number(form.initial_receipt_amount || '0');
+          return phase5Mutation(companyId, userId, 'vehicle-management', 'sales/', {
+            vehicle_id: v.id,
+            branch_id: v.branch_id,
+            sale_price: form.sale_price,
+            buyer_name: (form.buyer_name ?? '').trim(),
+            buyer_phone: (form.buyer_phone ?? '').trim(),
+            sold_at: form.sold_at ? toIso(form.sold_at) : undefined,
+            ...(initRec > 0
+              ? {
+                  initial_receipt_amount: initRec.toFixed(2),
+                  initial_receipt_account_id: accountId,
+                  initial_receipt_reference: (form.initial_receipt_reference ?? '').trim(),
+                }
+              : {}),
+          });
+        }
+        case 'buyer_receipt': {
+          if (!form.sale_id) throw new Error('Select a Sale record.');
+          return phase5Mutation(companyId, userId, 'vehicle-management', `sales/${form.sale_id}/receipts/`, {
+            account_id: accountId,
+            amount: form.amount,
+            reference: (form.reference ?? '').trim(),
+            effective_at: toIso(form.effective_at),
+          });
+        }
+        case 'customer_vehicle': {
+          return phase5Api.createVehicle(companyId, userId, {
+            branch_id: branchId,
+            registration: form.registration ?? '',
+            model: form.model ?? '',
+          });
+        }
+        case 'garage_cost': {
+          if (!form.job_id) throw new Error('Select an Open Garage Job.');
+          if (invAttachment.productId) {
+            return garageApi.customerCost(companyId, userId, form.job_id, {
+              description: (form.description ?? '').trim(),
+              ...(form.category_id ? { category_id: form.category_id } : {}),
+              reference: (form.reference ?? '').trim(),
+              inventory_product_id: invAttachment.productId,
+              inventory_quantity: invAttachment.quantity,
+              inventory_price_type: invAttachment.priceType,
+              fitting_charge: invAttachment.fittingCharge || '0.00',
+            });
+          }
+          return garageApi.customerCost(companyId, userId, form.job_id, {
+            amount: form.amount,
+            description: (form.description ?? '').trim(),
+            ...(form.category_id ? { category_id: form.category_id } : {}),
+            reference: (form.reference ?? '').trim(),
+          });
+        }
+        case 'garage_receipt': {
+          if (!form.job_id) throw new Error('Select an Open Garage Job.');
+          return garageApi.receipt(companyId, userId, form.job_id, {
+            account_id: accountId,
+            amount: form.amount,
+            reference: (form.reference ?? '').trim(),
+            effective_at: toIso(form.effective_at),
+          });
+        }
+        case 'labour_payment': {
+          if (!form.person_id) throw new Error('Select a Staff / Mechanic.');
+          return garageApi.payPerson(companyId, userId, form.person_id, {
+            account_id: accountId,
+            amount: form.amount,
+            effective_at: toIso(form.effective_at),
+            note: (form.note ?? '').trim(),
+          });
+        }
+        case 'company_income': {
+          if (!form.category_id) throw new Error('Select or add an Income category.');
+          return accountingMutation(companyId, userId, 'incomes/', 'POST', {
+            amount: form.amount,
+            branch_id: form.branch_id || null,
+            category_id: form.category_id,
+            description: (form.description ?? '').trim(),
+            source_reference: (form.reference ?? '').trim(),
+            effective_at: toIso(form.effective_at),
+          });
+        }
+        case 'company_expense': {
+          if (!form.category_id) throw new Error('Select or add an Expense category.');
+          return accountingMutation(companyId, userId, 'expenses/', 'POST', {
+            amount: form.amount,
+            branch_id: form.branch_id || null,
+            category_id: form.category_id,
+            description: (form.description ?? '').trim(),
+            source_reference: (form.reference ?? '').trim(),
+            effective_at: toIso(form.effective_at),
+          });
+        }
+        case 'account_transfer': {
+          if (!form.from_account_id || !form.to_account_id) throw new Error('Select both source and destination accounts.');
+          return accountingMutation(companyId, userId, 'transfers/', 'POST', {
+            branch_id: form.branch_id || null,
+            from_account_id: form.from_account_id,
+            to_account_id: form.to_account_id,
+            amount: form.amount,
+            effective_at: toIso(form.effective_at),
+            reason: (form.reason ?? '').trim(),
+            source_reference: (form.reference ?? '').trim(),
+          });
+        }
+        case 'add_product': {
+          return createProductMutation.mutateAsync({
+            company_id: companyId,
+            branch_id: branchId,
+            name: (form.name ?? '').trim(),
+            sku: (form.sku ?? '').trim(),
+            ...(form.category_id ? { category_id: form.category_id } : {}),
+            unit: (form.unit || 'pcs').trim(),
+            purchase_price: form.purchase_price,
+            retail_price: form.retail_price,
+            default_fitting_charge: form.default_fitting_charge || '0.00',
+            opening_stock: form.opening_stock || '0.00',
+            reference: (form.reference ?? '').trim(),
+            note: (form.note ?? '').trim(),
+          });
+        }
+        case 'stock_in': {
+          if (!form.product_id) throw new Error('Select an Inventory Product.');
+          return stockInMutation.mutateAsync({
+            productId: form.product_id,
+            input: {
+              company_id: companyId,
+              quantity: form.quantity,
+              ...(form.purchase_price?.trim() ? { purchase_price: form.purchase_price.trim() } : {}),
+              ...(form.retail_price?.trim() ? { retail_price: form.retail_price.trim() } : {}),
+              reference: (form.reference ?? '').trim(),
+              note: (form.note ?? '').trim(),
+            },
+          });
+        }
+        default:
+          throw new Error('Choose an entry action.');
+      }
+    },
+    onSuccess: async () => {
+      await invalidateAllQuickCaches();
+      const spec = ENTRY_ACTIONS.find((a) => a.id === actionId);
+      const msg = `${spec?.title ?? 'Entry'} saved to ledger.`;
+      setStatusBanner({ tone: 'success', text: msg });
+      onSuccess?.('Saved from Quick Entry', msg);
+      setInvAttachment(EMPTY_INVENTORY_ATTACHMENT);
+      setForm((prev) => ({
+        branch_id: prev.branch_id,
+        account_id: prev.account_id,
+        investor_id: actionId === 'fund_credit' ? prev.investor_id : '',
+        effective_at: localDateTime(),
+        purchased_at: localDateTime(),
+        sold_at: localDateTime(),
+        unit: 'pcs',
+        default_fitting_charge: '0.00',
+        opening_stock: '0.00',
+      }));
+    },
+    onError: (err) => {
+      setStatusBanner({ tone: 'error', text: extractError(err) });
+    },
+  });
+
+  const activeSpec = ENTRY_ACTIONS.find((a) => a.id === actionId) ?? ENTRY_ACTIONS[0];
+  const inputClass =
+    'h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white';
+  const labelClass = 'flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300';
+
+  const selectedVehicleBranch =
+    allVehicles.find((v) => v.id === form.vehicle_id)?.branch_id || form.branch_id || branches[0]?.id || '';
+
+  const selectedJobBranch =
+    openJobs.find((j) => j.id === form.job_id)?.branch_id || form.branch_id || branches[0]?.id || '';
+
+  const purchaseForSelectedVehicle = selectedVehiclePurchaseQuery.data?.results?.[0] ?? null;
+  const futurePurchaseDateWarning = actionId === 'register_vehicle' && isFutureDateTime(form.purchased_at);
+
+  return (
+    <div className="space-y-3 pb-10">
+      {/* Header */}
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f2ebe5] pb-2.5 dark:border-zinc-800">
+        <div>
+          <div className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-widest text-[var(--theme-primary)]">
+            <Zap className="h-3.5 w-3.5" />
+            <span>Centralized Entry Workspace · Backend Synced</span>
+          </div>
+          <h1 className="mt-0.5 text-lg font-extrabold text-gray-950 dark:text-white sm:text-xl">
+            Quick Entry Hub
+          </h1>
+          <p className="text-[11px] text-gray-500 dark:text-gray-400">
+            All Investor Pool, Company / Garage & Shared Inventory entries in one Excel-style workflow — same V2 business rules & audit safety.
+          </p>
+        </div>
+
+        {/* Search across all entry types */}
+        <label className="relative min-w-[220px] sm:w-72">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
+          <input
+            type="text"
+            value={searchText}
+            onChange={(e) => setSearchText(e.target.value)}
+            placeholder="Search entry type... (e.g. vandi, expense, rent, fund)"
+            className="h-9 w-full rounded-full border border-[#e2d8ce] bg-white pl-8 pr-3 text-xs outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+          />
+        </label>
+      </header>
+
+      {/* Pool Switcher Tabs */}
+      <div className="flex flex-wrap items-center gap-2">
+        {(
+          [
+            { id: 'investor', label: 'Investor & Vehicle Pool', icon: Car },
+            { id: 'company', label: 'Company & Garage Pool', icon: Building2 },
+            { id: 'inventory', label: 'Shared Inventory', icon: Package },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon;
+          const active = pool === tab.id && !searchText.trim();
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => {
+                setPool(tab.id);
+                setSearchText('');
+                const firstForPool = ENTRY_ACTIONS.find((a) => a.pool === tab.id);
+                if (firstForPool) selectAction(firstForPool);
+              }}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-extrabold transition cursor-pointer ${
+                active
+                  ? 'bg-[#18181b] text-white shadow-xs dark:bg-white dark:text-black'
+                  : 'border border-[#e2d8ce] bg-white text-gray-700 hover:bg-[#fcfaf8] dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-200'
+              }`}
+            >
+              <Icon className="h-3.5 w-3.5" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Action Selector Cards */}
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+        {filteredActions.map((item) => {
+          const selected = actionId === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => selectAction(item)}
+              className={`flex flex-col justify-between rounded-xl border p-3 text-left transition cursor-pointer ${
+                selected
+                  ? 'border-[var(--theme-primary)] bg-[var(--theme-primary-soft)] shadow-xs ring-1 ring-[var(--theme-primary)]'
+                  : 'border-[#e5ddd4] bg-white hover:border-gray-400 dark:border-zinc-800 dark:bg-zinc-900'
+              }`}
+            >
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="rounded-full border border-[#e2d8ce] bg-[#fcfaf8] px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-wider text-gray-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-300">
+                    {item.badge}
+                  </span>
+                  {selected && <Sparkles className="h-3.5 w-3.5 text-[var(--theme-primary)]" />}
+                </div>
+                <div className="mt-1.5 text-xs font-extrabold text-gray-950 dark:text-white">{item.title}</div>
+                <div className="mt-0.5 line-clamp-2 text-[11px] text-gray-500 dark:text-gray-400">{item.subtitle}</div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Active Entry Form */}
+      {actionId === 'garage_job' ? (
+        <div className="rounded-2xl border border-[#e2d8ce] bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+          <GarageNewJob
+            companyId={companyId}
+            userId={userId}
+            onClose={() => selectAction(ENTRY_ACTIONS.find((a) => a.id === 'garage_cost')!)}
+            onCreated={async (created) => {
+              await invalidateAllQuickCaches();
+              setStatusBanner({
+                tone: 'success',
+                text: `Garage Job created for ${created.vehicle_registration}. You can add costs below or open Garage Jobs.`,
+              });
+              onSuccess?.('Garage Job Created', `${created.vehicle_registration} opened.`);
+            }}
+          />
+        </div>
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!submitMutation.isPending) submitMutation.mutate();
+          }}
+          className="space-y-3 rounded-2xl border border-[#e2d8ce] bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900 sm:p-5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f0e7df] pb-2.5 dark:border-zinc-800">
+            <div>
+              <h2 className="text-sm font-extrabold text-gray-950 dark:text-white">{activeSpec.title}</h2>
+              <p className="text-[11px] text-gray-500 dark:text-gray-400">{activeSpec.subtitle}</p>
+            </div>
+            <span className="rounded-full bg-[#fcfaf8] px-2.5 py-1 text-[10px] font-bold text-gray-500 border border-[#e2d8ce] dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-300">
+              {activeSpec.badge}
+            </span>
+          </div>
+
+          {statusBanner && (
+            <div
+              role={statusBanner.tone === 'error' ? 'alert' : 'status'}
+              className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-semibold ${
+                statusBanner.tone === 'error'
+                  ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300'
+                  : 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300'
+              }`}
+            >
+              <span className="flex items-center gap-1.5">
+                {statusBanner.tone === 'success' && <CheckCircle2 className="h-4 w-4 shrink-0" />}
+                <span>{statusBanner.text}</span>
+              </span>
+            </div>
+          )}
+
+          {futurePurchaseDateWarning && (
+            <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+              Purchase date is set in the future ({formatDate(form.purchased_at)}). Click <strong>Confirm & Save</strong> to save anyway.
+            </div>
+          )}
+
+          {/* Inventory Attachment for Vehicle Expense or Garage Job Cost */}
+          {(actionId === 'vehicle_expense' || actionId === 'garage_cost') && companyId && userId && (
+            <InventoryAttachmentSection
+              companyId={companyId}
+              userId={userId}
+              branchId={actionId === 'vehicle_expense' ? selectedVehicleBranch : selectedJobBranch}
+              value={invAttachment}
+              onChange={setInvAttachment}
+              disabled={submitMutation.isPending}
+              idPrefix={`quick-${actionId}-inv`}
+            />
+          )}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {/* Common Branch Field where needed */}
+            {['fund_credit', 'return_principal', 'register_vehicle', 'customer_vehicle', 'company_income', 'company_expense', 'account_transfer', 'add_product'].includes(actionId) && (
+              <label className={labelClass}>
+                <span>Branch {['company_income', 'company_expense', 'account_transfer'].includes(actionId) ? '(optional)' : '*'}</span>
+                <select
+                  required={!['company_income', 'company_expense', 'account_transfer'].includes(actionId)}
+                  value={form.branch_id ?? branches[0]?.id ?? ''}
+                  onChange={(e) => updateField('branch_id', e.target.value)}
+                  className={inputClass}
+                >
+                  {['company_income', 'company_expense', 'account_transfer'].includes(actionId) && (
+                    <option value="">Company-wide</option>
+                  )}
+                  {branches.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {/* Investor Field */}
+            {['fund_credit', 'return_principal', 'register_vehicle', 'vehicle_expense'].includes(actionId) &&
+              moduleEnabled('investment') && (
+                <label className={labelClass}>
+                  <span>Investor {actionId === 'fund_credit' || actionId === 'return_principal' ? '*' : '(optional)'}</span>
+                  <select
+                    required={actionId === 'fund_credit' || actionId === 'return_principal'}
+                    value={form.investor_id ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setForm((prev) => ({
+                        ...prev,
+                        investor_id: val,
+                        ...(actionId === 'register_vehicle' && val && !prev.investor_fund_amount && prev.purchase_cost
+                          ? { investor_fund_amount: prev.purchase_cost }
+                          : {}),
+                      }));
+                    }}
+                    className={inputClass}
+                  >
+                    <option value="">{actionId === 'fund_credit' || actionId === 'return_principal' ? 'Select investor...' : 'None (Company Running Capital)'}</option>
+                    {activeInvestors.map((inv) => (
+                      <option key={inv.id} value={inv.id}>
+                        {inv.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+            {/* Vehicle Select */}
+            {['vehicle_expense', 'pay_seller', 'confirm_sale'].includes(actionId) && (
+              <label className={labelClass}>
+                <span>Vehicle *</span>
+                <select
+                  required
+                  value={form.vehicle_id ?? ''}
+                  onChange={(e) => updateField('vehicle_id', e.target.value)}
+                  className={inputClass}
+                >
+                  <option value="">Select vehicle...</option>
+                  {(actionId === 'confirm_sale' ? stockVehicles : allVehicles).map((v) => (
+                    <option key={v.id} value={v.id}>
+                      {v.registration} · {v.model} ({v.branch_name}){v.is_sold ? ' · SOLD' : ''}
+                    </option>
+                  ))}
+                </select>
+                {actionId === 'pay_seller' && form.vehicle_id && purchaseForSelectedVehicle && (
+                  <span className="text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                    Seller: {purchaseForSelectedVehicle.seller_name} · Payable {formatMoney(purchaseForSelectedVehicle.seller_payable)}
+                  </span>
+                )}
+              </label>
+            )}
+
+            {/* Sale Select */}
+            {actionId === 'buyer_receipt' && (
+              <label className={labelClass}>
+                <span>Vehicle Sale *</span>
+                <select
+                  required
+                  value={form.sale_id ?? ''}
+                  onChange={(e) => updateField('sale_id', e.target.value)}
+                  className={inputClass}
+                >
+                  <option value="">Select sale...</option>
+                  {salesList.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.vehicle_registration} · {s.buyer_name} · Due {formatMoney(s.receivable)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {/* Garage Job Select */}
+            {['garage_cost', 'garage_receipt'].includes(actionId) && (
+              <label className={labelClass}>
+                <span>Open Garage Job *</span>
+                <select
+                  required
+                  value={form.job_id ?? ''}
+                  onChange={(e) => updateField('job_id', e.target.value)}
+                  className={inputClass}
+                >
+                  <option value="">Select open job...</option>
+                  {openJobs.map((j) => (
+                    <option key={j.id} value={j.id}>
+                      {j.vehicle_registration} · {j.vehicle_model} ({j.context === 'STOCK' ? 'Stock' : j.contact_name || 'Customer'})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {/* Labour Staff Select */}
+            {actionId === 'labour_payment' && (
+              <label className={labelClass}>
+                <span>Staff / Mechanic *</span>
+                <select
+                  required
+                  value={form.person_id ?? ''}
+                  onChange={(e) => updateField('person_id', e.target.value)}
+                  className={inputClass}
+                >
+                  <option value="">Select mechanic / staff...</option>
+                  {activeStaff.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.branch_name})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {/* Inventory Product Select */}
+            {actionId === 'stock_in' && (
+              <label className={labelClass}>
+                <span>Inventory Product *</span>
+                <select
+                  required
+                  value={form.product_id ?? ''}
+                  onChange={(e) => updateField('product_id', e.target.value)}
+                  className={inputClass}
+                >
+                  <option value="">Select product...</option>
+                  {activeProducts.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.stock_qty} {p.unit} in stock)
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {/* Register Vehicle + Purchase / Customer Vehicle fields */}
+            {['register_vehicle', 'customer_vehicle'].includes(actionId) && (
+              <>
+                <label className={labelClass}>
+                  <span>Registration No. *</span>
+                  <input
+                    required
+                    maxLength={40}
+                    value={form.registration ?? ''}
+                    onChange={(e) => updateField('registration', e.target.value.toUpperCase())}
+                    placeholder="e.g. KL11C5626"
+                    className={inputClass}
+                  />
+                </label>
+                <label className={labelClass}>
+                  <span>Model / Description *</span>
+                  <input
+                    required
+                    maxLength={160}
+                    value={form.model ?? ''}
+                    onChange={(e) => updateField('model', e.target.value)}
+                    placeholder="e.g. 2018 Swift VXI"
+                    className={inputClass}
+                  />
+                </label>
+              </>
+            )}
+
+            {actionId === 'register_vehicle' && (
+              <>
+                <label className={labelClass}>
+                  <span>Purchase Cost (₹) *</span>
+                  <input
+                    required
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={form.purchase_cost ?? ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setForm((prev) => ({
+                        ...prev,
+                        purchase_cost: val,
+                        ...(prev.investor_id ? { investor_fund_amount: val } : {}),
+                      }));
+                    }}
+                    className={inputClass}
+                  />
+                </label>
+                <label className={labelClass}>
+                  <span>Seller Name *</span>
+                  <input
+                    required
+                    maxLength={160}
+                    value={form.seller_name ?? ''}
+                    onChange={(e) => updateField('seller_name', e.target.value)}
+                    className={inputClass}
+                  />
+                </label>
+                <label className={labelClass}>
+                  <span>Seller Phone</span>
+                  <input
+                    maxLength={40}
+                    value={form.seller_phone ?? ''}
+                    onChange={(e) => updateField('seller_phone', e.target.value)}
+                    className={inputClass}
+                  />
+                </label>
+                {form.investor_id && companyAccountant && (
+                  <label className={labelClass}>
+                    <span>Investor Fund Allocation (₹)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={form.investor_fund_amount ?? ''}
+                      onChange={(e) => updateField('investor_fund_amount', e.target.value)}
+                      className={inputClass}
+                    />
+                  </label>
+                )}
+                <label className={labelClass}>
+                  <span>Initial Seller Payment (0 allowed)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={form.initial_payment_amount ?? ''}
+                    onChange={(e) => updateField('initial_payment_amount', e.target.value)}
+                    placeholder="0.00"
+                    className={inputClass}
+                  />
+                </label>
+              </>
+            )}
+
+            {/* Confirm Sale Fields */}
+            {actionId === 'confirm_sale' && (
+              <>
+                <label className={labelClass}>
+                  <span>Sale Price (₹) *</span>
+                  <input
+                    required
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={form.sale_price ?? ''}
+                    onChange={(e) => updateField('sale_price', e.target.value)}
+                    className={inputClass}
+                  />
+                </label>
+                <label className={labelClass}>
+                  <span>Buyer Name *</span>
+                  <input
+                    required
+                    maxLength={160}
+                    value={form.buyer_name ?? ''}
+                    onChange={(e) => updateField('buyer_name', e.target.value)}
+                    className={inputClass}
+                  />
+                </label>
+                <label className={labelClass}>
+                  <span>Buyer Phone *</span>
+                  <input
+                    required
+                    maxLength={40}
+                    value={form.buyer_phone ?? ''}
+                    onChange={(e) => updateField('buyer_phone', e.target.value)}
+                    className={inputClass}
+                  />
+                </label>
+                <label className={labelClass}>
+                  <span>Initial Receipt at Sale (0 allowed)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={form.initial_receipt_amount ?? ''}
+                    onChange={(e) => updateField('initial_receipt_amount', e.target.value)}
+                    placeholder="0.00"
+                    className={inputClass}
+                  />
+                </label>
+                {Number(form.initial_receipt_amount || '0') > 0 && (
+                  <label className={labelClass}>
+                    <span>Receipt Reference *</span>
+                    <input
+                      required
+                      maxLength={200}
+                      value={form.initial_receipt_reference ?? ''}
+                      onChange={(e) => updateField('initial_receipt_reference', e.target.value)}
+                      className={inputClass}
+                    />
+                  </label>
+                )}
+              </>
+            )}
+
+            {/* Add Product Fields */}
+            {actionId === 'add_product' && (
+              <>
+                <label className={labelClass}>
+                  <span>Product Name *</span>
+                  <input
+                    required
+                    maxLength={160}
+                    value={form.name ?? ''}
+                    onChange={(e) => updateField('name', e.target.value)}
+                    placeholder="e.g. Brake Pad Set"
+                    className={inputClass}
+                  />
+                </label>
+                <label className={labelClass}>
+                  <span>SKU (auto if blank)</span>
+                  <input
+                    maxLength={64}
+                    value={form.sku ?? ''}
+                    onChange={(e) => updateField('sku', e.target.value)}
+                    className={inputClass}
+                  />
+                </label>
+                <label className={labelClass}>
+                  <span>Unit</span>
+                  <select
+                    value={form.unit ?? 'pcs'}
+                    onChange={(e) => updateField('unit', e.target.value)}
+                    className={inputClass}
+                  >
+                    {INVENTORY_UNITS.map((u) => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className={labelClass}>
+                  <span>Purchase Price (₹) *</span>
+                  <input
+                    required
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={form.purchase_price ?? ''}
+                    onChange={(e) => updateField('purchase_price', e.target.value)}
+                    className={inputClass}
+                  />
+                </label>
+                <label className={labelClass}>
+                  <span>Retail Price (₹) *</span>
+                  <input
+                    required
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={form.retail_price ?? ''}
+                    onChange={(e) => updateField('retail_price', e.target.value)}
+                    className={inputClass}
+                  />
+                </label>
+                <label className={labelClass}>
+                  <span>Opening Stock</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={form.opening_stock ?? '0.00'}
+                    onChange={(e) => updateField('opening_stock', e.target.value)}
+                    className={inputClass}
+                  />
+                </label>
+              </>
+            )}
+
+            {/* Stock In Fields */}
+            {actionId === 'stock_in' && (
+              <>
+                <label className={labelClass}>
+                  <span>Quantity to Add *</span>
+                  <input
+                    required
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    value={form.quantity ?? ''}
+                    onChange={(e) => updateField('quantity', e.target.value)}
+                    className={inputClass}
+                  />
+                </label>
+                <label className={labelClass}>
+                  <span>Updated Purchase Price (optional)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={form.purchase_price ?? ''}
+                    onChange={(e) => updateField('purchase_price', e.target.value)}
+                    className={inputClass}
+                  />
+                </label>
+                <label className={labelClass}>
+                  <span>Updated Retail Price (optional)</span>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={form.retail_price ?? ''}
+                    onChange={(e) => updateField('retail_price', e.target.value)}
+                    className={inputClass}
+                  />
+                </label>
+              </>
+            )}
+
+            {/* Smart Searchable DB Categories */}
+            {['vehicle_expense', 'garage_cost', 'company_income', 'company_expense', 'add_product'].includes(actionId) && (
+              <SmartCategorySelect
+                companyId={companyId}
+                userId={userId}
+                kind={
+                  actionId === 'vehicle_expense'
+                    ? 'VEHICLE_EXPENSE'
+                    : actionId === 'garage_cost'
+                      ? 'GARAGE_COST'
+                      : actionId === 'company_income'
+                        ? 'INCOME'
+                        : actionId === 'company_expense'
+                          ? 'EXPENSE'
+                          : 'INVENTORY_PRODUCT'
+                }
+                label={
+                  ['company_income', 'company_expense'].includes(actionId)
+                    ? 'Category *'
+                    : 'Category (Search or press Enter to add)'
+                }
+                required={['company_income', 'company_expense'].includes(actionId)}
+                allowClear={!['company_income', 'company_expense'].includes(actionId)}
+                categories={allCategories}
+                canManage={companyAccountant && moduleEnabled('accounting')}
+                value={form.category_id ?? ''}
+                onChange={(catId, catLabel) => {
+                  setForm((prev) => ({
+                    ...prev,
+                    category_id: catId,
+                    ...(catLabel && !prev.description ? { description: catLabel } : {}),
+                  }));
+                }}
+              />
+            )}
+
+            {/* Amount Field for direct monetary actions */}
+            {(['fund_credit', 'return_principal', 'pay_seller', 'buyer_receipt', 'garage_receipt', 'labour_payment', 'company_income', 'company_expense', 'account_transfer'].includes(actionId) ||
+              (['vehicle_expense', 'garage_cost'].includes(actionId) && !invAttachment.productId)) && (
+              <label className={labelClass}>
+                <span>Amount (₹) *</span>
+                <input
+                  required
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={form.amount ?? ''}
+                  onChange={(e) => updateField('amount', e.target.value)}
+                  className={inputClass}
+                />
+              </label>
+            )}
+
+            {/* Cash / Bank Account Field */}
+            {(['fund_credit', 'return_principal', 'pay_seller', 'buyer_receipt', 'garage_receipt', 'labour_payment'].includes(actionId) ||
+              (actionId === 'register_vehicle' && Number(form.initial_payment_amount || '0') > 0) ||
+              (actionId === 'confirm_sale' && Number(form.initial_receipt_amount || '0') > 0)) && (
+              <label className={labelClass}>
+                <span>Cash / Bank Account *</span>
+                <select
+                  required
+                  value={form.account_id ?? activeAccounts[0]?.id ?? ''}
+                  onChange={(e) => updateField('account_id', e.target.value)}
+                  className={inputClass}
+                >
+                  <option value="">Select account...</option>
+                  {activeAccounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.label} ({acc.account_type})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {/* Transfer From / To Accounts */}
+            {actionId === 'account_transfer' && (
+              <>
+                <label className={labelClass}>
+                  <span>From Account *</span>
+                  <select
+                    required
+                    value={form.from_account_id ?? ''}
+                    onChange={(e) => updateField('from_account_id', e.target.value)}
+                    className={inputClass}
+                  >
+                    <option value="">Select source...</option>
+                    {activeAccounts.map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.label} ({acc.account_type})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className={labelClass}>
+                  <span>To Account *</span>
+                  <select
+                    required
+                    value={form.to_account_id ?? ''}
+                    onChange={(e) => updateField('to_account_id', e.target.value)}
+                    className={inputClass}
+                  >
+                    <option value="">Select destination...</option>
+                    {activeAccounts
+                      .filter((a) => a.id !== form.from_account_id)
+                      .map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.label} ({acc.account_type})
+                        </option>
+                      ))}
+                  </select>
+                </label>
+              </>
+            )}
+
+            {/* Description / Reason / Note / Reference */}
+            {['vehicle_expense', 'garage_cost', 'company_income', 'company_expense'].includes(actionId) && (
+              <label className={labelClass}>
+                <span>Description {['company_income', 'company_expense'].includes(actionId) ? '*' : '(optional)'}</span>
+                <input
+                  required={['company_income', 'company_expense'].includes(actionId)}
+                  maxLength={500}
+                  value={form.description ?? ''}
+                  onChange={(e) => updateField('description', e.target.value)}
+                  placeholder="Optional note or detail..."
+                  className={inputClass}
+                />
+              </label>
+            )}
+
+            {actionId === 'account_transfer' && (
+              <label className={labelClass}>
+                <span>Reason *</span>
+                <input
+                  required
+                  maxLength={300}
+                  value={form.reason ?? ''}
+                  onChange={(e) => updateField('reason', e.target.value)}
+                  className={inputClass}
+                />
+              </label>
+            )}
+
+            {['labour_payment', 'add_product', 'stock_in'].includes(actionId) && (
+              <label className={labelClass}>
+                <span>Note (optional)</span>
+                <input
+                  maxLength={300}
+                  value={form.note ?? ''}
+                  onChange={(e) => updateField('note', e.target.value)}
+                  className={inputClass}
+                />
+              </label>
+            )}
+
+            {['fund_credit', 'return_principal', 'pay_seller', 'buyer_receipt', 'garage_cost', 'garage_receipt', 'company_income', 'company_expense', 'account_transfer', 'add_product', 'stock_in'].includes(actionId) && (
+              <label className={labelClass}>
+                <span>
+                  Reference / Voucher{' '}
+                  {['fund_credit', 'return_principal', 'buyer_receipt', 'garage_cost', 'garage_receipt', 'company_income', 'company_expense', 'account_transfer'].includes(actionId)
+                    ? '*'
+                    : '(optional)'}
+                </span>
+                <input
+                  required={['fund_credit', 'return_principal', 'buyer_receipt', 'garage_cost', 'garage_receipt', 'company_income', 'company_expense', 'account_transfer'].includes(actionId)}
+                  maxLength={200}
+                  value={form.reference ?? ''}
+                  onChange={(e) => updateField('reference', e.target.value)}
+                  placeholder="Voucher / receipt / ref no."
+                  className={inputClass}
+                />
+              </label>
+            )}
+
+            {/* Date Picker */}
+            {actionId === 'register_vehicle' && (
+              <label className={labelClass}>
+                <span>Purchase Date *</span>
+                <input
+                  required
+                  type="datetime-local"
+                  value={form.purchased_at ?? localDateTime()}
+                  onChange={(e) => updateField('purchased_at', e.target.value)}
+                  className={inputClass}
+                />
+              </label>
+            )}
+            {actionId === 'confirm_sale' && (
+              <label className={labelClass}>
+                <span>Sold Date *</span>
+                <input
+                  required
+                  type="datetime-local"
+                  value={form.sold_at ?? localDateTime()}
+                  onChange={(e) => updateField('sold_at', e.target.value)}
+                  className={inputClass}
+                />
+              </label>
+            )}
+            {['fund_credit', 'return_principal', 'vehicle_expense', 'pay_seller', 'buyer_receipt', 'garage_receipt', 'labour_payment', 'company_income', 'company_expense', 'account_transfer'].includes(actionId) && (
+              <label className={labelClass}>
+                <span>Date & Time *</span>
+                <input
+                  required
+                  type="datetime-local"
+                  value={form.effective_at ?? localDateTime()}
+                  onChange={(e) => updateField('effective_at', e.target.value)}
+                  className={inputClass}
+                />
+              </label>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+            <span className="text-[11px] text-gray-500 dark:text-gray-400">
+              Need full edit/reversal tools? Open the target workspace anytime from the table below.
+            </span>
+            <button
+              type="submit"
+              disabled={submitMutation.isPending}
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#18181b] px-5 text-xs font-extrabold text-white transition hover:bg-black disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
+            >
+              {submitMutation.isPending ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5" />}
+              <span>
+                {submitMutation.isPending
+                  ? 'Saving Entry...'
+                  : futurePurchaseDateWarning
+                    ? 'Confirm & Save Entry'
+                    : 'Save Entry'}
+              </span>
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Live Ledger / Recent Entries Preview (Excel-style bottom view + 1-click Edit in Workspace) */}
+      <div className="rounded-2xl border border-[#e5ddd4] bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-xs font-extrabold uppercase tracking-wider text-gray-800 dark:text-gray-200">
+              {pool === 'investor'
+                ? 'Live Investor & Vehicle Records'
+                : pool === 'company'
+                  ? 'Recent Company Accounting & Open Garage Jobs'
+                  : 'Shared Inventory Stock'}
+            </h3>
+            <p className="text-[11px] text-gray-500 dark:text-gray-400">
+              Click any item to open its full edit, correction, or payment controls in its main workspace.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() =>
+              onNavigateRoute(
+                pool === 'investor' ? 'Stock / Investor' : pool === 'company' ? 'Garage Jobs' : 'Inventory'
+              )
+            }
+            className="inline-flex items-center gap-1 rounded-full border border-[#e2d8ce] px-3 py-1.5 text-[11px] font-bold text-gray-700 hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
+          >
+            <span>Open Full Page</span>
+            <ArrowRight className="h-3 w-3" />
+          </button>
+        </div>
+
+        {pool === 'investor' && (
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <div>
+              <div className="mb-1.5 text-[11px] font-extrabold text-gray-600 dark:text-gray-300">Recent Vehicles</div>
+              <div className="divide-y divide-[#f0e7df] rounded-xl border border-[#efe7df] dark:divide-zinc-800 dark:border-zinc-800">
+                {allVehicles.slice(0, 6).map((v) => (
+                  <div key={v.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="truncate font-bold text-gray-950 dark:text-white">
+                        {v.registration} · {v.model}
+                      </div>
+                      <div className="text-[10px] text-gray-500">
+                        {v.branch_name} · {v.is_sold ? 'Sold' : 'In Stock'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateRoute(v.is_sold ? 'Sold Vehicles' : 'Stock / Investor', v.id)}
+                      className="shrink-0 rounded-lg border border-[#e2d8ce] px-2.5 py-1 text-[10px] font-bold hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      Open / Edit
+                    </button>
+                  </div>
+                ))}
+                {allVehicles.length === 0 && (
+                  <div className="p-3 text-center text-xs text-gray-400">No vehicles recorded yet.</div>
+                )}
+              </div>
+            </div>
+            <div>
+              <div className="mb-1.5 text-[11px] font-extrabold text-gray-600 dark:text-gray-300">Recent Investor Fund Credits</div>
+              <div className="divide-y divide-[#f0e7df] rounded-xl border border-[#efe7df] dark:divide-zinc-800 dark:border-zinc-800">
+                {(fundCreditsQuery.data?.results ?? []).slice(0, 6).map((fc) => {
+                  const invName = activeInvestors.find((i) => i.id === fc.investor_id)?.name ?? 'Investor';
+                  return (
+                  <div key={fc.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="truncate font-bold text-gray-950 dark:text-white">
+                        {invName} · {formatMoney(fc.amount)}
+                      </div>
+                      <div className="text-[10px] text-gray-500">
+                        Ref: {fc.reference || '—'} · {formatDate(fc.effective_at)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateRoute('Investor Fund')}
+                      className="shrink-0 rounded-lg border border-[#e2d8ce] px-2.5 py-1 text-[10px] font-bold hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      Open Fund
+                    </button>
+                  </div>
+                  );
+                })}
+                {(fundCreditsQuery.data?.results ?? []).length === 0 && (
+                  <div className="p-3 text-center text-xs text-gray-400">No investor fund credits yet.</div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {pool === 'company' && (
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <div>
+              <div className="mb-1.5 flex items-center gap-1.5 text-[11px] font-extrabold text-gray-600 dark:text-gray-300">
+                <Wrench className="h-3.5 w-3.5" />
+                <span>Open Garage Jobs</span>
+              </div>
+              <div className="divide-y divide-[#f0e7df] rounded-xl border border-[#efe7df] dark:divide-zinc-800 dark:border-zinc-800">
+                {openJobs.slice(0, 6).map((j) => (
+                  <div key={j.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="truncate font-bold text-gray-950 dark:text-white">
+                        {j.vehicle_registration} · {j.vehicle_model}
+                      </div>
+                      <div className="text-[10px] text-gray-500">
+                        {j.context === 'STOCK' ? 'Stock Vehicle' : j.contact_name || 'Customer'} · Due {formatMoney(j.outstanding)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateRoute('Garage Jobs')}
+                      className="shrink-0 rounded-lg border border-[#e2d8ce] px-2.5 py-1 text-[10px] font-bold hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      Open Job
+                    </button>
+                  </div>
+                ))}
+                {openJobs.length === 0 && (
+                  <div className="p-3 text-center text-xs text-gray-400">No open garage jobs right now.</div>
+                )}
+              </div>
+            </div>
+            <div>
+              <div className="mb-1.5 text-[11px] font-extrabold text-gray-600 dark:text-gray-300">Recent Accounting Entries</div>
+              <div className="divide-y divide-[#f0e7df] rounded-xl border border-[#efe7df] dark:divide-zinc-800 dark:border-zinc-800">
+                {(accountingEventsQuery.data?.results ?? []).slice(0, 6).map((ev) => (
+                  <div key={ev.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                    <div className="min-w-0">
+                      <div className="truncate font-bold text-gray-950 dark:text-white">
+                        {ev.description || ev.event_type} · {formatMoney(ev.amount)}
+                      </div>
+                      <div className="text-[10px] text-gray-500">
+                        {ev.event_type}{ev.category_name ? ` · ${ev.category_name}` : ''} · {formatDate(ev.effective_at)}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigateRoute('Transactions')}
+                      className="shrink-0 rounded-lg border border-[#e2d8ce] px-2.5 py-1 text-[10px] font-bold hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      Transactions
+                    </button>
+                  </div>
+                ))}
+                {(accountingEventsQuery.data?.results ?? []).length === 0 && (
+                  <div className="p-3 text-center text-xs text-gray-400">No recent accounting events.</div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {pool === 'inventory' && (
+          <div className="divide-y divide-[#f0e7df] rounded-xl border border-[#efe7df] dark:divide-zinc-800 dark:border-zinc-800">
+            {activeProducts.slice(0, 8).map((p) => (
+              <div key={p.id} className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 font-bold text-gray-950 dark:text-white">
+                    <span className="truncate">{p.name}</span>
+                    {p.category_name && (
+                      <span className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-sky-700 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300">
+                        {p.category_name}
+                      </span>
+                    )}
+                  </div>
+                  <div className="text-[10px] text-gray-500">
+                    Stock: {p.stock_qty} {p.unit} · Purchase {formatMoney(p.purchase_price)} · Retail {formatMoney(p.retail_price)}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    selectAction(ENTRY_ACTIONS.find((a) => a.id === 'stock_in')!);
+                    updateField('product_id', p.id);
+                  }}
+                  className="shrink-0 rounded-lg border border-[#e2d8ce] px-2.5 py-1 text-[10px] font-bold hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  Stock In
+                </button>
+              </div>
+            ))}
+            {activeProducts.length === 0 && (
+              <div className="p-3 text-center text-xs text-gray-400">No inventory products recorded yet.</div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

@@ -300,6 +300,13 @@ class VehicleExpense(TimestampedUUIDModel):
     )
     amount = models.DecimalField(max_digits=38, decimal_places=2)
     description = models.CharField(max_length=500, blank=True, default="")
+    category = models.ForeignKey(
+        "accounting.AccountingCategory",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="vehicle_expenses",
+    )
     inventory_product = models.ForeignKey(
         "inventory.InventoryProduct",
         null=True,

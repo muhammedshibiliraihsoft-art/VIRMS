@@ -445,6 +445,7 @@ def _expense_data(expense):
     payments.sort(key=lambda row: (row.effective_at, row.pk))
     refunds.sort(key=lambda row: (row.effective_at, row.pk))
     product = expense.inventory_product
+    expense_category = getattr(expense, "category", None)
     try:
         garage_link = expense.garage_cost_link
     except ObjectDoesNotExist:
@@ -458,6 +459,8 @@ def _expense_data(expense):
         "original_amount": format(raw_amount, ".2f"),
         "stock_returned": stock_returned,
         "description": expense.description,
+        "category_id": str(expense.category_id) if expense.category_id else None,
+        "category_name": expense_category.label if expense_category else None,
         "inventory_product_id": str(expense.inventory_product_id) if expense.inventory_product_id else None,
         "inventory_product_name": product.name if product else None,
         "inventory_product_unit": product.unit if product else None,
@@ -2553,7 +2556,7 @@ def get_expense(*, actor, company_id, expense_id):
 
 def create_vehicle_expense(
     *, actor, company_id, vehicle_id, key, path, amount=None, description="",
-    investor_id=None, investor_fund_amount=None,
+    category_id=None, investor_id=None, investor_fund_amount=None,
     running_capital_amount=None, effective_at=None,
     inventory_product_id=None, inventory_quantity=None,
     inventory_price_type=None, fitting_charge=Decimal("0.00"),
@@ -2582,6 +2585,7 @@ def create_vehicle_expense(
         "vehicle_id": str(vehicle_id),
         "amount": format(amount, ".2f") if amount is not None else None,
         "description": description.strip(),
+        "category_id": str(category_id) if category_id else None,
         "inventory_product_id": str(inventory_product_id) if inventory_product_id else None,
         "inventory_quantity": format(inv_qty_input, ".2f") if inv_qty_input is not None else None,
         "inventory_price_type": inv_price_type_input,
@@ -2632,7 +2636,21 @@ def create_vehicle_expense(
             effective_amount = amount
         if effective_amount is None or effective_amount <= 0:
             raise ValidationError({"amount": "Vehicle Expense must be positive."})
-        expense_description = body["description"] or (inv_product.name if inv_product else "")
+        expense_category = None
+        if category_id is not None:
+            expense_category = AccountingCategory.objects.filter(
+                tenant=company,
+                pk=category_id,
+                kind=AccountingCategory.Kind.VEHICLE_EXPENSE,
+                is_active=True,
+            ).first()
+            if expense_category is None:
+                raise ValidationError({"category_id": "Select an active Vehicle Expense category."})
+        expense_description = (
+            body["description"]
+            or (expense_category.label if expense_category else "")
+            or (inv_product.name if inv_product else "")
+        )
         when = effective_at or timezone.now()
         if when > timezone.now():
             raise ValidationError({"effective_at": "An actual Vehicle Expense cannot be future-dated."})
@@ -2699,6 +2717,7 @@ def create_vehicle_expense(
             branch=branch,
             amount=effective_amount,
             description=expense_description,
+            category=expense_category,
             inventory_product=inv_product,
             inventory_quantity=inv_qty,
             inventory_price_type=inv_price_type,

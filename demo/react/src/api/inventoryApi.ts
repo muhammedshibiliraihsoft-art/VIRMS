@@ -17,6 +17,8 @@ export interface InventoryProduct {
   branch_id: string;
   name: string;
   sku: string;
+  category_id?: string | null;
+  category_name?: string | null;
   unit: string;
   purchase_price: string;
   retail_price: string;
@@ -62,6 +64,7 @@ export interface CreateInventoryProductInput {
   branch_id: string;
   name: string;
   sku?: string;
+  category_id?: string | null;
   unit?: string;
   purchase_price: string;
   retail_price: string;
@@ -74,6 +77,7 @@ export interface CreateInventoryProductInput {
 export interface UpdateInventoryProductInput {
   name?: string;
   sku?: string;
+  category_id?: string | null;
   unit?: string;
   purchase_price?: string;
   retail_price?: string;

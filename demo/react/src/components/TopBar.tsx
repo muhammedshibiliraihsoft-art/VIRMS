@@ -10,6 +10,7 @@ import {
   SlidersHorizontal,
   LogOut,
   X,
+  Zap,
 } from 'lucide-react';
 import { Garage } from '../types';
 import type { NavGroup } from '../data/navigationRegistry';
@@ -188,8 +189,24 @@ export const TopBar: React.FC<TopBarProps> = ({
       </nav>
       )}
 
-      {/* 3. Right: Unified Glass Quick-Actions Trigger + Non-Investor Branch Selector */}
+      {/* 3. Right: Quick Entry Trigger + Unified Glass Quick-Actions Trigger + Non-Investor Branch Selector */}
       <div className="flex items-center gap-2 shrink-0">
+        {!isInvestorOnly && navigationGroups.some((g) => g.children.some((c) => c.routeKey === 'Quick Entry')) && (
+          <button
+            type="button"
+            onClick={() => onSelectTab('Quick Entry')}
+            title="Open Centralized Quick Entry Hub"
+            className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[11px] font-extrabold transition cursor-pointer ${
+              activeTab === 'Quick Entry'
+                ? 'bg-[#18181b] text-white shadow-xs dark:bg-white dark:text-black'
+                : 'border border-sky-300/70 bg-sky-50/90 text-sky-700 hover:bg-sky-100 dark:border-sky-500/30 dark:bg-sky-950/50 dark:text-sky-300'
+            }`}
+          >
+            <Zap className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Quick Entry</span>
+            <span className="sm:hidden">Entry</span>
+          </button>
+        )}
         {dataSourceBadge}
 
         {/* Unified Quick-Actions Glass Trigger */}

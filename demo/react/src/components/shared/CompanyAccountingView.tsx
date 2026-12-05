@@ -24,6 +24,7 @@ type Action = 'INCOME' | 'EXPENSE' | 'RECEIPT' | 'PAYMENT' | 'OPENING_BALANCE' |
 type DialogState = { mode: 'tools' } | { mode: 'form'; action: Action; eventId?: string; applicationId?: string };
 import { PageKpiRow } from './PageKpiRow';
 import { LockedTableShell, LOCKED_TABLE_THEAD_CLASS, LOCKED_TABLE_TBODY_CLASS } from './LockedTableShell';
+import { SmartCategorySelect } from './SmartCategorySelect';
 
 const registerKpiLabels: Record<string, string[]> = {
   'Company Income': ['Recognized Income', 'Income Events', 'Actual Receipts'],
@@ -241,7 +242,7 @@ export const CompanyAccountingView: React.FC<{
       outcome: '',
       event_occurred: '',
       account_id: event?.account_id ?? activeAccounts[0]?.id ?? '',
-      category_id: event?.category_id ?? activeCategories.find((category) => category.is_active)?.id ?? '',
+      category_id: event?.category_id ?? activeCategories.find((category) => category.is_active && (action === 'INCOME' || action === 'EXPENSE' ? category.kind === action : true))?.id ?? '',
       target_event_id: '',
       new_target_event_id: '',
       from_account_id: event?.from_account_id ?? activeAccounts[0]?.id ?? '',
@@ -684,7 +685,18 @@ export const CompanyAccountingView: React.FC<{
             {error && <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300">{error}</p>}
             {(dialog.action === 'INCOME' || dialog.action === 'EXPENSE') && <>
               {renderInput('amount', 'Amount (₹)', form.amount, 'number', { min: '0.01', step: '0.01' })}
-              {renderSelect('category_id', 'Company category', form.category_id, activeCategories.filter((category) => category.kind === dialog.action).map((category) => ({ id: category.id, label: category.label })))}
+              <SmartCategorySelect
+                companyId={companyId}
+                userId={userId}
+                kind={dialog.action}
+                label="Company category"
+                required
+                allowClear={false}
+                categories={categories}
+                canManage={isCompanyAccountant && moduleState === 'enabled'}
+                value={form.category_id}
+                onChange={(categoryId) => update('category_id', categoryId)}
+              />
               {renderBranchField()}
               {renderInput('description', 'Description', form.description)}
               {renderInput('source_reference', 'Source / reference', form.source_reference)}
@@ -719,7 +731,13 @@ export const CompanyAccountingView: React.FC<{
             </>}
             {(dialog.action === 'ACCOUNT' || dialog.action === 'CATEGORY') && <>
               {dialog.action === 'ACCOUNT' && renderSelect('account_type', 'Account type', form.account_type, [{ id: 'CASH', label: 'Cash' }, { id: 'BANK', label: 'Bank' }])}
-              {dialog.action === 'CATEGORY' && renderSelect('kind', 'Category type', form.kind, [{ id: 'INCOME', label: 'Income' }, { id: 'EXPENSE', label: 'Expense' }])}
+              {dialog.action === 'CATEGORY' && renderSelect('kind', 'Category type', form.kind, [
+                { id: 'INCOME', label: 'Company Income' },
+                { id: 'EXPENSE', label: 'Company Expense' },
+                { id: 'VEHICLE_EXPENSE', label: 'Vehicle Expense' },
+                { id: 'GARAGE_COST', label: 'Garage Cost' },
+                { id: 'INVENTORY_PRODUCT', label: 'Inventory Product' },
+              ])}
               {renderInput('label', 'Name', form.label)}
             </>}
             {dialog.action === 'CORRECTION' && eventDetail && <>
@@ -739,7 +757,20 @@ export const CompanyAccountingView: React.FC<{
               </fieldset>
               {form.outcome === 'REVERSE_AND_REPLACE' && <>
                 {renderInput('amount', eventDetail.event_type === 'OPENING_BALANCE' ? 'Replacement signed amount (₹)' : 'Replacement amount (₹)', form.amount, 'number', { min: eventDetail.event_type === 'OPENING_BALANCE' ? '-999999999999999999999999999999999999.99' : '0.01', max: eventDetail.event_type === 'OPENING_BALANCE' ? '999999999999999999999999999999999999.99' : undefined, step: '0.01' })}
-                {(eventDetail.event_type === 'INCOME' || eventDetail.event_type === 'EXPENSE') && renderSelect('category_id', 'Replacement Company category', form.category_id, activeCategories.filter((category) => category.kind === eventDetail.event_type).map((category) => ({ id: category.id, label: category.label })))}
+                {(eventDetail.event_type === 'INCOME' || eventDetail.event_type === 'EXPENSE') && (
+                  <SmartCategorySelect
+                    companyId={companyId}
+                    userId={userId}
+                    kind={eventDetail.event_type}
+                    label="Replacement Company category"
+                    required
+                    allowClear={false}
+                    categories={categories}
+                    canManage={isCompanyAccountant && moduleState === 'enabled'}
+                    value={form.category_id}
+                    onChange={(categoryId) => update('category_id', categoryId)}
+                  />
+                )}
                 {(eventDetail.event_type === 'RECEIPT' || eventDetail.event_type === 'PAYMENT') && <>
                   {renderSelect('account_id', 'Replacement Cash / Bank account', form.account_id, activeAccounts.map((account) => ({ id: account.id, label: `${account.label} (${account.account_type})` })))}
                   {renderInput('effective_at', 'Correct actual date and time', form.effective_at, 'datetime-local')}

@@ -30,6 +30,8 @@ export interface GarageCustomerCost {
   id: string;
   version: number;
   description: string;
+  category_id?: string | null;
+  category_name?: string | null;
   amount: string;
   paid: string;
   refunded: string;
@@ -332,6 +334,7 @@ export const garageApi = {
     jobId: string,
     body: {
       description: string;
+      category_id?: string;
       amount?: string;
       reference?: string;
       inventory_product_id?: string;

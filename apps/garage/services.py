@@ -482,7 +482,10 @@ def customer_cost_data(cost):
             context.prec = 80
             payable = Decimal(raw_amount) - Decimal(paid) + Decimal(refunded)
     product = cost.inventory_product
+    cost_category = getattr(cost, "category", None)
     return {"id": str(cost.pk), "description": cost.description, "reference": cost.reference,
+            "category_id": str(cost.category_id) if cost.category_id else None,
+            "category_name": cost_category.label if cost_category else None,
             "amount": format(effective_amount, ".2f"),
             "original_amount": format(raw_amount, ".2f"),
             "is_cancelled": cancellation is not None,
@@ -500,7 +503,7 @@ def customer_cost_data(cost):
             "version": correction.version if correction else 0, "actor_id": str(cost.actor_id), "created_at": cost.created_at.isoformat()}
 
 
-def write_customer_cost(*, actor, company_id, job_id, amount=None, key, path, description=None, cost_id=None, expected_version=None, reason="", reference="", inventory_product_id=None, inventory_quantity=None, inventory_price_type=None, fitting_charge=Decimal("0.00")):
+def write_customer_cost(*, actor, company_id, job_id, amount=None, key, path, description=None, category_id=None, cost_id=None, expected_version=None, reason="", reference="", inventory_product_id=None, inventory_quantity=None, inventory_price_type=None, fitting_charge=Decimal("0.00")):
     from apps.inventory.models import StockMovement
     from apps.inventory.services import consume_stock_for_expense, lock_and_quote_stock
 
@@ -513,7 +516,7 @@ def write_customer_cost(*, actor, company_id, job_id, amount=None, key, path, de
     inv_fitting_input = Decimal(fitting_charge) if fitting_charge is not None else Decimal("0.00")
     inv_qty_input = Decimal(inventory_quantity) if inventory_quantity is not None else None
     inv_price_type_input = (inventory_price_type or "PURCHASE") if has_inventory else None
-    body = {"amount": str(amount) if amount is not None else None, "description": description, "cost_id": str(cost_id) if cost_id else None,
+    body = {"amount": str(amount) if amount is not None else None, "description": description, "category_id": str(category_id) if category_id else None, "cost_id": str(cost_id) if cost_id else None,
             "expected_version": expected_version, "reason": reason, "reference": reference,
             "inventory_product_id": str(inventory_product_id) if inventory_product_id else None,
             "inventory_quantity": str(inv_qty_input) if inv_qty_input is not None else None,
@@ -590,13 +593,30 @@ def write_customer_cost(*, actor, company_id, job_id, amount=None, key, path, de
                 effective_amount = amount
             if effective_amount is None or Decimal(effective_amount) <= 0:
                 raise ValidationError({"amount": "Customer cost amount must be positive."})
+            cost_category = None
+            if category_id is not None:
+                from apps.accounting.models import AccountingCategory
+
+                cost_category = AccountingCategory.objects.filter(
+                    tenant=company,
+                    pk=category_id,
+                    kind=AccountingCategory.Kind.GARAGE_COST,
+                    is_active=True,
+                ).first()
+                if cost_category is None:
+                    raise ValidationError({"category_id": "Select an active Garage Cost category."})
             _lock_voucher_scope(company)
             if GarageCustomerCost.objects.filter(job__tenant=company, reference=reference).exists():
                 raise DomainConflict("This cost voucher reference already exists in this Company.", code="GARAGE_VOUCHER_REFERENCE_DUPLICATE")
-            cost_description = (description or "").strip() or (inv_product.name if inv_product else "")
+            cost_description = (
+                (description or "").strip()
+                or (cost_category.label if cost_category else "")
+                or (inv_product.name if inv_product else "")
+            )
             cost = GarageCustomerCost.objects.create(
                 job=job,
                 description=cost_description,
+                category=cost_category,
                 reference=reference,
                 amount=effective_amount,
                 inventory_product=inv_product,
@@ -1291,7 +1311,7 @@ def link_stock_cost(*, actor, company_id, job_id, expense_id, key, path):
 
 
 def create_stock_cost(*, actor, company_id, job_id, key, path, amount=None, description="",
-                      inventory_product_id=None, inventory_quantity=None,
+                      category_id=None, inventory_product_id=None, inventory_quantity=None,
                       inventory_price_type=None, fitting_charge=None,
                       investor_id=None, investor_fund_amount=None,
                       running_capital_amount=None, effective_at=None):
@@ -1305,6 +1325,7 @@ def create_stock_cost(*, actor, company_id, job_id, key, path, amount=None, desc
     body = {
         "amount": str(amount) if amount is not None else None,
         "description": description,
+        "category_id": str(category_id) if category_id else None,
         "inventory_product_id": str(inventory_product_id) if inventory_product_id else None,
         "inventory_quantity": str(inventory_quantity) if inventory_quantity is not None else None,
         "inventory_price_type": inventory_price_type,
@@ -1334,7 +1355,7 @@ def create_stock_cost(*, actor, company_id, job_id, key, path, amount=None, desc
         result = create_vehicle_expense(
             actor=current, company_id=company.pk, vehicle_id=vehicle.pk,
             key=f"garage-internal-{uuid4()}", path=path + "#vehicle-cost",
-            amount=amount, description=description,
+            amount=amount, description=description, category_id=category_id,
             inventory_product_id=inventory_product_id,
             inventory_quantity=inventory_quantity,
             inventory_price_type=inventory_price_type,

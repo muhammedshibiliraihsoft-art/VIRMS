@@ -10,6 +10,21 @@ export interface AccountantGuideItem {
 }
 
 export const ACCOUNTANT_GUIDE_ITEMS: AccountantGuideItem[] = [
+  // ── Quick Entry Hub ───────────────────────────────────────────────────────
+  {
+    id: 'quick-entry-overview',
+    routeKey: 'Quick Entry',
+    pageLabelMl: 'ക്വിക്ക് എൻട്രി ഹബ് (Quick Entry)',
+    titleMl: 'എല്ലാ എൻട്രികളും ഒറ്റ പേജിൽ ചെയ്യുക (Excel-പോലെ)',
+    summaryMl: 'Investor Pool, Company & Garage Pool, Shared Inventory എന്നീ 3 ഭാഗങ്ങളിലെയും മുഴുവൻ എൻട്രികളും ഇവിടെ നിന്ന് വേഗത്തിൽ ചേർക്കാം.',
+    keywords: ['quick entry', 'entry hub', 'excel', 'fast', 'all in one', 'എൻട്രി', 'ക്വിക്ക്'],
+    stepsMl: [
+      'മുകളിൽ Investor & Vehicle Pool, Company & Garage Pool, Shared Inventory എന്നിവയിൽ നിന്ന് ആവശ്യമുള്ള വിഭാഗം തിരഞ്ഞെടുക്കുക (അല്ലെങ്കിൽ സെർച്ച് ബോക്സിൽ ടൈപ്പ് ചെയ്യുക).',
+      'ചെയ്യേണ്ട എൻട്രി (ഉദാ: Fund Added, Register Vehicle + Purchase, Vehicle Expense, Pay Seller, Confirm Sale, Garage Job Cost, Company Expense, Stock In) കാർഡിൽ ക്ലിക്ക് ചെയ്യുക.',
+      'കാറ്റഗറി ആവശ്യമുള്ളിടത്ത് Smart Search ബോക്സിൽ ടൈപ്പ് ചെയ്ത് സെർച്ച് ചെയ്യാം; പുതിയ കാറ്റഗറി വേണമെങ്കിൽ പേര് അടിച്ച് Enter അമർത്തിയാൽ ഉടനെ ഡാറ്റാബേസിൽ സേവ് ആകും.',
+      'Save Entry അമർത്തിയാൽ തത്സമയം പ്രധാന ലെഡ്ജറിൽ സേവ് ആകും; താഴെയുള്ള ലിസ്റ്റിൽ നിന്ന് എപ്പോൾ വേണമെങ്കിലും Open / Edit ചെയ്യാനും കഴിയും.',
+    ],
+  },
   // ── Dashboard / Overview ──────────────────────────────────────────────────
   {
     id: 'dash-overview',

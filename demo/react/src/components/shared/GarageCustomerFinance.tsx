@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { accountingAccounts } from '../../api/accountingApi';
+import { accountingAccounts, accountingCategories } from '../../api/accountingApi';
 import { garageApi, GarageCharge, GarageCustomerCost, GarageJob, GarageReceipt } from '../../api/garageApi';
 import { queryKeys } from '../../api/queryKeys';
 import type { GaragePrintDocument } from '../../utils/garagePrint';
@@ -15,6 +15,7 @@ import {
   InventoryAttachmentState,
 } from './InventoryAttachmentSection';
 import { useInventoryProducts } from '../../api/inventoryQueries';
+import { SmartCategorySelect } from './SmartCategorySelect';
 
 type Action = 'charge' | 'cost' | 'costCorrection' | 'receipt';
 interface Props { companyId: string; userId: string; job: GarageJob; accountingEnabled: boolean; canWrite?: boolean; disabled?: boolean; onBusyChange?: (busy: boolean) => void }
@@ -24,6 +25,7 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
   const [action, setAction] = useState<Action | null>(null);
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
+  const [costCategoryId, setCostCategoryId] = useState('');
   const [reference, setReference] = useState('');
   const [voucher, setVoucher] = useState('');
   const [accountId, setAccountId] = useState('');
@@ -46,6 +48,7 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
   const [history, setHistory] = useState<{ kind: 'charges' | 'receipts' | 'cost'; costId?: string } | null>(null);
   const costs = useQuery({ queryKey: ['garage', userId, companyId, 'customer-costs', job.id, costPage], queryFn: ({ signal }) => garageApi.customerCosts(companyId, job.id, costPage, signal), retry: false });
   const accounts = useQuery({ queryKey: queryKeys.accountingAccounts(userId, companyId), queryFn: ({ signal }) => accountingAccounts(companyId, signal), enabled: action === 'receipt' && accountingEnabled, retry: false });
+  const categoriesQuery = useQuery({ queryKey: queryKeys.accountingCategories(userId, companyId), queryFn: ({ signal }) => accountingCategories(companyId, signal), enabled: action === 'cost' && accountingEnabled, retry: false });
   const branchProducts = useInventoryProducts(
     userId,
     { companyId, branchId: job.branch_id, isActive: true, page: 1 },
@@ -87,6 +90,7 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
       if (invAttachment.productId) {
         return garageApi.customerCost(companyId, userId, job.id, {
           description: description.trim(),
+          ...(costCategoryId ? { category_id: costCategoryId } : {}),
           reference: voucher.trim(),
           inventory_product_id: invAttachment.productId,
           inventory_quantity: invAttachment.quantity,
@@ -94,7 +98,12 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
           fitting_charge: invAttachment.fittingCharge || '0.00',
         });
       }
-      return garageApi.customerCost(companyId, userId, job.id, { amount, description: description.trim(), reference: voucher.trim() });
+      return garageApi.customerCost(companyId, userId, job.id, {
+        amount,
+        description: description.trim(),
+        ...(costCategoryId ? { category_id: costCategoryId } : {}),
+        reference: voucher.trim(),
+      });
     }
     if (action === 'costCorrection' && correctingCost) {
       if (!description.trim()) throw new Error('Reason for correction is required.');
@@ -124,7 +133,7 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
       client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'history', job.id] }),
       client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'print', job.id] }),
     ]);
-    setAction(null); setAmount(''); setDescription(''); setReference(''); setVoucher(''); setAccountId(''); setReceiptDate(''); setInvAttachment(EMPTY_INVENTORY_ATTACHMENT);
+    setAction(null); setAmount(''); setDescription(''); setCostCategoryId(''); setReference(''); setVoucher(''); setAccountId(''); setReceiptDate(''); setInvAttachment(EMPTY_INVENTORY_ATTACHMENT);
   }, onError: () => { printAfterReceipt.current = false; }, onSettled: () => onBusyChange?.(false) });
   const cancelCostMutation = useMutation({
     mutationFn: async () => {
@@ -147,7 +156,7 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
     },
     onSettled: () => onBusyChange?.(false),
   });
-  const choose = (next: Action, cost?: GarageCustomerCost) => { mutation.reset(); cancelCostMutation.reset(); printAfterReceipt.current = false; setCancellingCost(null); setCancelReason(''); setAction(next); setChargeVersion(job.charge_version ?? 0); setCorrectingCost(cost ?? null); setAmount(cost?.amount ?? ''); setDescription(''); setReference(''); setVoucher(cost?.reference ?? ''); setAccountId(''); setReceiptDate(''); setInvAttachment(EMPTY_INVENTORY_ATTACHMENT); };
+  const choose = (next: Action, cost?: GarageCustomerCost) => { mutation.reset(); cancelCostMutation.reset(); printAfterReceipt.current = false; setCancellingCost(null); setCancelReason(''); setAction(next); setChargeVersion(job.charge_version ?? 0); setCorrectingCost(cost ?? null); setAmount(cost?.amount ?? ''); setDescription(''); setCostCategoryId(''); setReference(''); setVoucher(cost?.reference ?? ''); setAccountId(''); setReceiptDate(''); setInvAttachment(EMPTY_INVENTORY_ATTACHMENT); };
   const openPrint = (document: GaragePrintDocument, receiptId?: string | null) => {
     setPrintMenuOpen(false);
     if (document === 'charge' && job.customer_charge != null && Number(job.outstanding ?? '0') > 0) {
@@ -179,7 +188,7 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
     {costs.isSuccess && <><ul className="space-y-2 text-xs">{costs.data.results.map(cost => {
       const invSummary = formatInventoryRowSummary(cost);
       const canCancelCost = canWrite && job.status === 'OPEN' && !cost.is_cancelled && Number(cost.paid) === 0 && Number(cost.refunded) === 0;
-      return <li key={cost.id} className="flex flex-wrap items-center justify-between gap-2"><div><span className={cost.is_cancelled ? 'line-through text-gray-400' : ''}>{cost.description || cost.inventory_product_name || 'Customer cost'} · ₹{cost.is_cancelled && cost.original_amount ? cost.original_amount : cost.amount}{cost.reference ? ` · Voucher ${cost.reference}` : ''} · Paid ₹{cost.paid} · Due ₹{cost.payable}</span>{cost.is_cancelled && <span className="ml-1.5 rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-600 dark:bg-zinc-800 dark:text-gray-300">Cancelled{cost.cancellation_reason ? ` (${cost.cancellation_reason})` : ''}</span>}{invSummary && <div className="mt-0.5 text-[11px] font-medium text-[var(--theme-primary)]">{invSummary}</div>}</div><span className="flex flex-wrap gap-2"><button type="button" disabled={disabled || anyPending} onClick={() => setPrintState({ document: 'cost' })} className="rounded border border-gray-300 px-2 py-1">Print</button><button type="button" disabled={disabled || anyPending} onClick={() => setHistory({ kind: 'cost', costId: cost.id })} className="rounded border border-gray-300 px-2 py-1">History</button><button type="button" disabled={disabled || anyPending} onClick={() => { setPaymentCostId(cost.id); setAction(null); setCancellingCost(null); }} className="rounded border border-gray-300 px-2 py-1">Payments</button>{canWrite && job.status === 'OPEN' && !cost.is_cancelled && <button type="button" disabled={disabled || anyPending} onClick={() => choose('costCorrection', cost)} className="rounded border border-gray-300 px-2 py-1">Correct</button>}{canCancelCost && <button type="button" disabled={disabled || anyPending} onClick={() => { cancelCostMutation.reset(); setAction(null); setCancellingCost(cost); setCancelReason(''); }} className="rounded border border-red-300 px-2 py-1 text-red-700 dark:border-red-900 dark:text-red-300">Cancel cost</button>}</span></li>;
+      return <li key={cost.id} className="flex flex-wrap items-center justify-between gap-2"><div><span className={cost.is_cancelled ? 'line-through text-gray-400' : ''}>{cost.description || cost.category_name || cost.inventory_product_name || 'Customer cost'} · ₹{cost.is_cancelled && cost.original_amount ? cost.original_amount : cost.amount}{cost.reference ? ` · Voucher ${cost.reference}` : ''} · Paid ₹{cost.paid} · Due ₹{cost.payable}</span>{cost.category_name && <span className="ml-1.5 rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-sky-700 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300">{cost.category_name}</span>}{cost.is_cancelled && <span className="ml-1.5 rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-bold text-gray-600 dark:bg-zinc-800 dark:text-gray-300">Cancelled{cost.cancellation_reason ? ` (${cost.cancellation_reason})` : ''}</span>}{invSummary && <div className="mt-0.5 text-[11px] font-medium text-[var(--theme-primary)]">{invSummary}</div>}</div><span className="flex flex-wrap gap-2"><button type="button" disabled={disabled || anyPending} onClick={() => setPrintState({ document: 'cost' })} className="rounded border border-gray-300 px-2 py-1">Print</button><button type="button" disabled={disabled || anyPending} onClick={() => setHistory({ kind: 'cost', costId: cost.id })} className="rounded border border-gray-300 px-2 py-1">History</button><button type="button" disabled={disabled || anyPending} onClick={() => { setPaymentCostId(cost.id); setAction(null); setCancellingCost(null); }} className="rounded border border-gray-300 px-2 py-1">Payments</button>{canWrite && job.status === 'OPEN' && !cost.is_cancelled && <button type="button" disabled={disabled || anyPending} onClick={() => choose('costCorrection', cost)} className="rounded border border-gray-300 px-2 py-1">Correct</button>}{canCancelCost && <button type="button" disabled={disabled || anyPending} onClick={() => { cancelCostMutation.reset(); setAction(null); setCancellingCost(cost); setCancelReason(''); }} className="rounded border border-red-300 px-2 py-1 text-red-700 dark:border-red-900 dark:text-red-300">Cancel cost</button>}</span></li>;
     })}</ul>{costs.data.results.length === 0 && <p className="text-xs text-gray-500">No customer job costs.</p>}<div className="flex gap-3 text-xs"><button type="button" disabled={disabled || !costs.data.previous} onClick={() => { setPaymentCostId(null); setCostPage(p => p - 1); }} className="disabled:opacity-40">Previous</button><span>Page {costPage}</span><button type="button" disabled={disabled || !costs.data.next} onClick={() => { setPaymentCostId(null); setCostPage(p => p + 1); }} className="disabled:opacity-40">Next</button></div></>}
     {cancellingCost && canWrite && job.status === 'OPEN' && (
       <form
@@ -226,6 +235,23 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
             <label htmlFor="garage-finance-amount" className="block text-xs">Amount</label>
             <input id="garage-finance-amount" type="number" min={action === 'charge' ? '0' : '0.01'} step="0.01" required value={amount} onChange={event => setAmount(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" />
           </>
+        )}
+        {action === 'cost' && (
+          <SmartCategorySelect
+            companyId={companyId}
+            userId={userId}
+            kind="GARAGE_COST"
+            label="Cost category (optional)"
+            categories={categoriesQuery.data ?? []}
+            canManage={canWrite && accountingEnabled}
+            disabled={mutation.isPending}
+            value={costCategoryId}
+            onChange={(categoryId, categoryLabel) => {
+              setCostCategoryId(categoryId);
+              if (categoryLabel && !description) setDescription(categoryLabel);
+            }}
+            placeholder="Search or add cost category..."
+          />
         )}
         {action !== 'receipt' && <><label htmlFor="garage-finance-description" className="block text-xs">{action === 'cost' ? 'Description (optional)' : action === 'charge' && (job.charge_version ?? 0) === 0 ? 'Note (optional)' : 'Reason for correction'}</label><input id="garage-finance-description" value={description} onChange={event => setDescription(event.target.value)} required={action === 'costCorrection' || (action === 'charge' && (job.charge_version ?? 0) > 0)} maxLength={500} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" />{action === 'cost' && <p className="text-xs text-gray-500">Records the cost; it does not record a payment.</p>}</>}
         {needsVoucher && <><label htmlFor="garage-finance-voucher" className="block text-xs">Voucher / bill number</label><input id="garage-finance-voucher" required maxLength={200} value={voucher} onChange={event => setVoucher(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" /><p className="text-xs text-gray-500">Enter a unique bill / voucher number for this Company.</p></>}

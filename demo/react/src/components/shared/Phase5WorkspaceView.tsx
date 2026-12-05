@@ -24,6 +24,7 @@ import {
   InventoryAttachmentState,
 } from './InventoryAttachmentSection';
 import { useInventoryProducts } from '../../api/inventoryQueries';
+import { SmartCategorySelect } from './SmartCategorySelect';
 
 type RouteKey = 'Stock / Investor' | 'Sold Vehicles' | 'Investor Fund' | 'Vehicle Sales' | 'Collections' | 'Sale Corrections & Refunds' | 'Running Capital';
 type FormKind =
@@ -665,10 +666,11 @@ export const Phase5WorkspaceView: React.FC<{
   const categoriesQuery = useQuery({
     queryKey: currentCompany && user ? queryKeys.phase5.categories(user.id, currentCompany.id) : ['companies', 'unavailable', ...PHASE5_ROOT, 'income-categories'],
     queryFn: ({ signal }) => currentCompany ? accountingCategories(currentCompany.id, signal) : Promise.reject(new Error('A Company is required.')),
-    enabled: canRead && moduleOn(ACCOUNTING_MODULE) && refundHasExcess,
+    enabled: canRead && moduleOn(ACCOUNTING_MODULE) && (refundHasExcess || formAction?.kind === 'expense'),
     retry: false,
   });
-  const incomeCategories = ((categoriesQuery.data ?? []) as AccountingCategory[]).filter((category) => category.kind === 'INCOME' && category.is_active);
+  const allCategories = (categoriesQuery.data ?? []) as AccountingCategory[];
+  const incomeCategories = allCategories.filter((category) => category.kind === 'INCOME' && category.is_active);
   const allowedInvestorId = purchase?.investor_id ?? expenses.find((expense) => expense.investor_id)?.investor_id ?? '';
   const visibleInvestors = allowedInvestorId ? investors.filter((investor) => investor.id === allowedInvestorId) : investors;
 
@@ -1317,7 +1319,50 @@ export const Phase5WorkspaceView: React.FC<{
             </div>
           )}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-            {formFields.map((field) => (
+            {formAction.kind === 'expense' && currentCompany && user && (
+              <SmartCategorySelect
+                companyId={currentCompany.id}
+                userId={user.id}
+                kind="VEHICLE_EXPENSE"
+                label="Expense category (optional)"
+                categories={allCategories}
+                canManage={companyAccountant && moduleOn(ACCOUNTING_MODULE)}
+                disabled={mutation.isPending}
+                value={formValues.category_id ?? ''}
+                onChange={(categoryId, categoryLabel) => {
+                  setFormValues((previous) => ({
+                    ...previous,
+                    category_id: categoryId,
+                    ...(categoryLabel && !previous.description ? { description: categoryLabel } : {}),
+                  }));
+                }}
+                placeholder="Search or add expense category..."
+              />
+            )}
+            {formAction.kind === 'expenseRefund' && refundHasExcess && currentCompany && user && (
+              <SmartCategorySelect
+                companyId={currentCompany.id}
+                userId={user.id}
+                kind="INCOME"
+                label="New Company Income category"
+                required
+                allowClear={false}
+                categories={allCategories}
+                canManage={companyAccountant && moduleOn(ACCOUNTING_MODULE)}
+                disabled={mutation.isPending}
+                value={formValues.excess_income_category_id ?? ''}
+                onChange={(categoryId) => {
+                  setFormValues((previous) => ({
+                    ...previous,
+                    excess_income_category_id: categoryId,
+                  }));
+                }}
+                placeholder="Search or add Income category..."
+              />
+            )}
+            {formFields
+              .filter((field) => !(formAction.kind === 'expenseRefund' && refundHasExcess && field.key === 'excess_income_category_id'))
+              .map((field) => (
               <label key={field.key} className="flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
                 <span>{field.label}{field.required ? ' *' : ''}</span>
                 {field.type === 'select' ? (
@@ -1760,6 +1805,7 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
       if (context.expenseInventory?.productId) {
         return { module: 'vehicle-management', suffix: `vehicles/${context.selectedVehicle.id}/expenses/`, body: {
           description: (values.description ?? '').trim(),
+          ...(values.category_id ? { category_id: values.category_id } : {}),
           inventory_product_id: context.expenseInventory.productId,
           inventory_quantity: context.expenseInventory.quantity,
           inventory_price_type: context.expenseInventory.priceType,
@@ -1769,7 +1815,10 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
         } };
       }
       return { module: 'vehicle-management', suffix: `vehicles/${context.selectedVehicle.id}/expenses/`, body: {
-        amount, description: (values.description ?? '').trim(), investor_id: values.investor_id || null,
+        amount,
+        description: (values.description ?? '').trim(),
+        ...(values.category_id ? { category_id: values.category_id } : {}),
+        investor_id: values.investor_id || null,
         effective_at: toIso(values.effective_at),
       } };
     }
@@ -3011,7 +3060,12 @@ function VehiclePanel(props: {
                             <tr key={expense.id} className="hover:bg-[var(--theme-primary-subtle)]">
                               <td className="px-3 py-2">
                                 <div className="flex flex-wrap items-center gap-1.5 font-bold tabular-nums text-gray-950 dark:text-white">
-                                  <span>{expense.description || expense.inventory_product_name || 'Vehicle expense'} · {formatMoney(expense.amount)}</span>
+                                  <span>{expense.description || expense.category_name || expense.inventory_product_name || 'Vehicle expense'} · {formatMoney(expense.amount)}</span>
+                                  {expense.category_name && (
+                                    <span className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-sky-700 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300">
+                                      {expense.category_name}
+                                    </span>
+                                  )}
                                   {expense.garage_job_id && (
                                     <span className="rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-orange-700 dark:border-orange-900 dark:bg-orange-950/40 dark:text-orange-300">
                                       Garage Job{jobCompleted ? ' · Completed' : ''}

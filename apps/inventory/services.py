@@ -152,12 +152,15 @@ def execute_inventory_idempotent_write(
 
 def product_data(product: InventoryProduct) -> dict:
     margin = _q2(product.retail_price - product.purchase_price)
+    prod_category = getattr(product, "category", None)
     return {
         "id": str(product.pk),
         "company_id": str(product.company_id),
         "branch_id": str(product.branch_id),
         "name": product.name,
         "sku": product.sku,
+        "category_id": str(product.category_id) if product.category_id else None,
+        "category_name": prod_category.label if prod_category else None,
         "unit": product.unit,
         "purchase_price": format(product.purchase_price, ".2f"),
         "retail_price": format(product.retail_price, ".2f"),
@@ -244,6 +247,22 @@ def _generate_next_sku(company, branch) -> str:
         seq += 1
 
 
+def _resolve_inventory_category(company, category_id):
+    if category_id is None:
+        return None
+    from apps.accounting.models import AccountingCategory
+
+    category = AccountingCategory.objects.filter(
+        tenant=company,
+        pk=category_id,
+        kind=AccountingCategory.Kind.INVENTORY_PRODUCT,
+        is_active=True,
+    ).first()
+    if category is None:
+        raise ValidationError({"category_id": "Select an active Inventory Product category."})
+    return category
+
+
 def create_product(
     actor,
     company,
@@ -251,6 +270,7 @@ def create_product(
     *,
     name,
     sku="",
+    category_id=None,
     unit="pcs",
     purchase_price,
     retail_price,
@@ -272,6 +292,7 @@ def create_product(
     q_opening = _q2(opening_stock)
     if q_opening < 0:
         raise ValidationError({"opening_stock": "Opening stock cannot be negative."})
+    prod_category = _resolve_inventory_category(company, category_id)
 
     with transaction.atomic():
         Branch.objects.select_for_update().filter(pk=branch.pk).first()
@@ -289,6 +310,7 @@ def create_product(
                 branch=branch,
                 name=clean_name,
                 sku=clean_sku,
+                category=prod_category,
                 unit=clean_unit,
                 purchase_price=q_purchase,
                 retail_price=q_retail,
@@ -373,6 +395,8 @@ def update_product(actor, product: InventoryProduct, data: dict) -> InventoryPro
             )
         locked.name = clean_name
         locked.sku = clean_sku
+        if "category_id" in data:
+            locked.category = _resolve_inventory_category(locked.company, data.get("category_id"))
         locked.unit = clean_unit
         locked.purchase_price = q_purchase
         locked.retail_price = q_retail

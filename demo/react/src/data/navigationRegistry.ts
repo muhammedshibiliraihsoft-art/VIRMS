@@ -37,6 +37,14 @@ export const navigationRegistry: NavGroup[] = [
         status: 'implemented',
         description: 'Cross-module overview & operational metrics',
       },
+      {
+        id: 'quick-entry',
+        label: 'Quick Entry',
+        routeKey: 'Quick Entry',
+        status: 'implemented',
+        dataSourceStatus: 'backend',
+        description: 'Centralized entry hub for Investor, Company, Garage & Inventory',
+      },
     ],
   },
   {

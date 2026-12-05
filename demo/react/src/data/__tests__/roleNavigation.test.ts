@@ -19,6 +19,7 @@ const routeKeys = (roles: readonly string[] | undefined) =>
 describe('role-based navigation presentation', () => {
   it('marks wired Accounting, Phase 5 and Garage workspace routes as backend', () => {
     const backendRoutes = new Set([
+      'Quick Entry',
       'Garage Jobs',
       'Labour',
       'Garage Revenue',

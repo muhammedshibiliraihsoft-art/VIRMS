@@ -55,6 +55,7 @@ class CustomerReceiptSerializer(serializers.Serializer):
 
 class CustomerCostSerializer(serializers.Serializer):
     description = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
+    category_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True, default=None
     )

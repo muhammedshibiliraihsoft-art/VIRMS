@@ -170,6 +170,13 @@ class GarageReceiptCorrection(TimestampedUUIDModel):
 class GarageCustomerCost(TimestampedUUIDModel):
     job = models.ForeignKey(GarageJob, on_delete=models.PROTECT, related_name="customer_costs")
     description = models.CharField(max_length=500, blank=True, default="")
+    category = models.ForeignKey(
+        "accounting.AccountingCategory",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="garage_customer_costs",
+    )
     amount = models.DecimalField(max_digits=38, decimal_places=2)
     reference = models.CharField(max_length=200, blank=True, default="")
     inventory_product = models.ForeignKey(

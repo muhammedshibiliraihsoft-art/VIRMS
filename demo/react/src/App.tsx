@@ -63,6 +63,11 @@ const GarageRevenueView = React.lazy(() =>
     default: module.GarageRevenueView,
   }))
 );
+const QuickEntryHubView = React.lazy(() =>
+  import('./components/shared/QuickEntryHubView').then((module) => ({
+    default: module.QuickEntryHubView,
+  }))
+);
 import { AllVehiclesView } from './components/AllVehiclesView';
 import { GarageWorkspaceView } from './components/shared/GarageWorkspaceView';
 import { LabourWorkspace } from './components/shared/LabourWorkspace';
@@ -561,6 +566,16 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
             )}
           </React.Suspense>
         </div>
+      ) : activeRoute === 'Quick Entry' && !investorOnly ? (
+        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Quick Entry Hub…</div>}>
+          <QuickEntryHubView
+            onNavigateRoute={(routeKey, vehicleId) => {
+              handleSelectRoute(routeKey);
+              if (vehicleId) setRegisterVehicleId(vehicleId);
+            }}
+            onSuccess={(title, desc) => showStatusMessage('success', title, desc, 3500)}
+          />
+        </React.Suspense>
       ) : isGarageJobsView ? (
         <GarageWorkspaceView />
       ) : activeRoute === 'Labour' ? (

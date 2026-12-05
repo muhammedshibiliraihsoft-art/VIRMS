@@ -36,6 +36,13 @@ class InventoryProduct(TimestampedUUIDModel):
     )
     name = models.CharField(max_length=160)
     sku = models.CharField(max_length=64, blank=True, default="")
+    category = models.ForeignKey(
+        "accounting.AccountingCategory",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="inventory_products",
+    )
     unit = models.CharField(
         max_length=24, choices=INVENTORY_UNIT_CHOICES, default="pcs"
     )

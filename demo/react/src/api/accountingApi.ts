@@ -63,9 +63,16 @@ export interface AccountingAccount {
   balance_as_of?: string;
 }
 
+export type AccountingCategoryKind =
+  | 'INCOME'
+  | 'EXPENSE'
+  | 'VEHICLE_EXPENSE'
+  | 'GARAGE_COST'
+  | 'INVENTORY_PRODUCT';
+
 export interface AccountingCategory {
   id: string;
-  kind: 'INCOME' | 'EXPENSE';
+  kind: AccountingCategoryKind;
   label: string;
   is_active: boolean;
 }
@@ -223,9 +230,17 @@ function isAccount(value: unknown): value is AccountingAccount {
     typeof value.label === 'string' && typeof value.is_active === 'boolean';
 }
 
+const CATEGORY_KINDS = new Set<string>([
+  'INCOME',
+  'EXPENSE',
+  'VEHICLE_EXPENSE',
+  'GARAGE_COST',
+  'INVENTORY_PRODUCT',
+]);
+
 function isCategory(value: unknown): value is AccountingCategory {
   return isRecord(value) && typeof value.id === 'string' && uuidPattern.test(value.id) &&
-    (value.kind === 'INCOME' || value.kind === 'EXPENSE') &&
+    typeof value.kind === 'string' && CATEGORY_KINDS.has(value.kind) &&
     typeof value.label === 'string' && typeof value.is_active === 'boolean';
 }
 
