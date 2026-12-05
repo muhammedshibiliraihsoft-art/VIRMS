@@ -11,6 +11,7 @@ import type { BranchSummary } from '../api/types';
 import { DemoBadge } from './shared/DemoBadge';
 import { BackendBadge } from './shared/BackendBadge';
 import { PwaPrompts } from './shared/PwaPrompts';
+import { AccountantAssistant } from './shared/AccountantAssistant';
 
 export interface AppShellProps {
   children: React.ReactNode;
@@ -170,6 +171,14 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* 7. Post-Login PWA Update Notice & Install Prompt */}
         <PwaPrompts />
+
+        {/* 8. Malayalam Accountant Assistant (all non-investor pages) */}
+        {!isInvestorOnly && (
+          <AccountantAssistant
+            activeRoute={activeRoute}
+            onNavigate={onSelectRoute}
+          />
+        )}
       </div>
     </div>
   );
