@@ -473,6 +473,10 @@ def _investor_exit_block_state(*, company, investor):
     return None
 
 
+def is_investor_in_exit(*, company, investor):
+    return _investor_exit_block_state(company=company, investor=investor) is not None
+
+
 def _assert_investor_not_in_exit(*, company, investor, message_open, message_settled):
     state = _investor_exit_block_state(company=company, investor=investor)
     if state == "OPEN":
@@ -521,6 +525,188 @@ def _exit_profit_paid_for_sale(*, company, investor_id, sale):
         position__reconciliation__period_start__lte=sale_date,
         position__reconciliation__period_end__gte=sale_date,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+
+
+def _investor_profit_period_for_sale(*, company, investor_id, sale):
+    """Resolve the Investor profit calendar period containing sale.sold_at (IST)."""
+    from apps.investment.finance import investor_profit_period_for_date
+
+    if investor_id is None or sale is None:
+        return None
+    configured = list(
+        InvestorProfitCalendarConfiguration.objects.filter(
+            tenant=company, investor_id=investor_id,
+        ).order_by("effective_start", "version", "id")
+    )
+    if configured:
+        calendar_versions = [
+            {
+                "effective_start": row.effective_start.isoformat(),
+                "duration_months": row.duration_months,
+                "version": row.version,
+            }
+            for row in configured
+        ]
+    else:
+        first_credit_at = (
+            with_current_fund_credit_owner(InvestorFundCredit.objects.filter(tenant=company))
+            .filter(current_investor_id=investor_id)
+            .order_by("effective_at", "id")
+            .values_list("effective_at", flat=True)
+            .first()
+        )
+        if not first_credit_at:
+            return None
+        first_credit_date = timezone.localdate(first_credit_at, INVESTOR_PROFIT_TIME_ZONE)
+        calendar_versions = [{
+            "effective_start": first_credit_date.isoformat(),
+            "duration_months": 6,
+            "version": 1,
+        }]
+    sale_date = timezone.localdate(sale.sold_at, INVESTOR_PROFIT_TIME_ZONE)
+    return investor_profit_period_for_date(sale_date, calendar_versions)
+
+
+def _investor_sale_profit_remaining(*, company, investor_id, result, sale):
+    """Return (effective_remaining, paid_total, offset_total, future_adjusted, exit_profit_paid).
+
+    Effective remaining is capped by both the individual Sale share and the
+    enclosing profit period's remaining payable pool after confirmed Interim advances.
+    """
+    from datetime import date, datetime, time, timedelta
+    from apps.investment.finance import exact_money_difference
+    from apps.investment.period_positions import compute_exit_overpayment_settled_by_period
+
+    paid_total = InvestorVehicleProfitPayment.objects.filter(
+        tenant=company,
+        investor_id=investor_id,
+        result_confirmation__sale_id=sale.pk,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    offset_total = InvestorProfitLossOffset.objects.filter(
+        tenant=company,
+        investor_id=investor_id,
+        profit_result__sale_id=sale.pk,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    future_adjusted = InvestorProfitFutureAdjustment.objects.filter(
+        tenant=company, profit_result__sale_id=sale.pk,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    exit_profit_paid = _exit_profit_paid_for_sale(
+        company=company, investor_id=investor_id, sale=sale,
+    )
+    deal_remaining = exact_money_difference(
+        result.investor_share_amount, paid_total, offset_total, future_adjusted, exit_profit_paid,
+    )
+    period = _investor_profit_period_for_sale(company=company, investor_id=investor_id, sale=sale)
+    if period is not None:
+        period_start = date.fromisoformat(period.start)
+        period_end = date.fromisoformat(period.end)
+        start_dt = datetime.combine(period_start, time.min, tzinfo=INVESTOR_PROFIT_TIME_ZONE)
+        end_dt = datetime.combine(period_end + timedelta(days=1), time.min, tzinfo=INVESTOR_PROFIT_TIME_ZONE)
+        latest_by_sale = {}
+        for row in (
+            VehicleResultConfirmation.objects.filter(
+                tenant=company,
+                investor_id=investor_id,
+                sale__sold_at__gte=start_dt,
+                sale__sold_at__lt=end_dt,
+            )
+            .order_by("sale_id", "-version", "-id")
+        ):
+            if row.sale_id not in latest_by_sale:
+                latest_by_sale[row.sale_id] = row
+        profit_rows = [
+            row for row in latest_by_sale.values()
+            if row.result_kind == VehicleResultConfirmation.ResultKind.PROFIT
+        ]
+        profit_sale_ids = [row.sale_id for row in profit_rows]
+        with localcontext() as context:
+            context.prec = 80
+            period_gross_profit = sum(
+                (Decimal(row.investor_share_amount) for row in profit_rows),
+                Decimal("0.00"),
+            )
+        if profit_sale_ids:
+            period_deal_paid = InvestorVehicleProfitPayment.objects.filter(
+                tenant=company, investor_id=investor_id, result_confirmation__sale_id__in=profit_sale_ids,
+            ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+            period_offsets = InvestorProfitLossOffset.objects.filter(
+                tenant=company, investor_id=investor_id, profit_result__sale_id__in=profit_sale_ids,
+            ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        else:
+            period_deal_paid = Decimal("0.00")
+            period_offsets = Decimal("0.00")
+        period_interim_paid = InvestorInterimPayment.objects.filter(
+            tenant=company,
+            investor_id=investor_id,
+            reversal__isnull=True,
+            effective_at__gte=start_dt,
+            effective_at__lt=end_dt,
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        period_future_applied = InvestorProfitFutureAdjustment.objects.filter(
+            tenant=company,
+            profit_position__reconciliation__investor_id=investor_id,
+            profit_position__reconciliation__period_start=period_start,
+            profit_position__reconciliation__period_end=period_end,
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        period_recovery_received = InvestorProfitRecoveryReceipt.objects.filter(
+            tenant=company,
+            position__reconciliation__investor_id=investor_id,
+            position__reconciliation__period_start=period_start,
+            position__reconciliation__period_end=period_end,
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        period_future_recovered = InvestorProfitFutureAdjustment.objects.filter(
+            tenant=company,
+            recoverable_position__reconciliation__investor_id=investor_id,
+            recoverable_position__reconciliation__period_start=period_start,
+            recoverable_position__reconciliation__period_end=period_end,
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        period_exit_paid = InvestorExitProfitPayment.objects.filter(
+            tenant=company,
+            exit_request__investor_id=investor_id,
+            position__reconciliation__period_start=period_start,
+            position__reconciliation__period_end=period_end,
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        period_overpayment_settled = compute_exit_overpayment_settled_by_period(
+            tenant_id=company.pk, investor_id=investor_id,
+        ).get((period.start, period.end), Decimal("0.00"))
+        with localcontext() as context:
+            context.prec = 80
+            period_credits = (
+                Decimal(period_gross_profit)
+                + Decimal(period_recovery_received)
+                + Decimal(period_future_recovered)
+                + Decimal(period_overpayment_settled)
+            )
+        period_remaining = exact_money_difference(
+            period_credits,
+            period_deal_paid,
+            period_offsets,
+            period_interim_paid,
+            period_future_applied,
+            period_exit_paid,
+        )
+        effective_remaining = (
+            min(deal_remaining, max(Decimal("0.00"), period_remaining))
+            if deal_remaining >= 0
+            else deal_remaining
+        )
+    else:
+        effective_remaining = deal_remaining
+    return effective_remaining, paid_total, offset_total, future_adjusted, exit_profit_paid
+
+
+def _has_credit_attribution_review(*, company, investor_id=None, branch_id=None, allowed_branch_ids=None):
+    qs = InvestorFundCreditCorrection.objects.filter(tenant=company).filter(
+        Q(credit__use_allocations__isnull=False)
+        | Q(credit__return_allocations__isnull=False)
+    )
+    if investor_id is not None:
+        qs = qs.filter(Q(from_investor_id=investor_id) | Q(to_investor_id=investor_id))
+    if branch_id is not None:
+        qs = qs.filter(credit__branch_id=branch_id)
+    elif allowed_branch_ids is not None:
+        qs = qs.filter(credit__branch_id__in=allowed_branch_ids)
+    return qs.exists()
 
 
 def _assert_vehicle_profit_payment_lots_and_refunds_clear(*, company, investor, result, position):
@@ -706,23 +892,8 @@ def create_vehicle_profit_payment(
                 code="VEHICLE_RESULT_NOT_CURRENT_PROFIT",
             )
 
-        paid_total = InvestorVehicleProfitPayment.objects.select_for_update().filter(
-            tenant=company,
-            result_confirmation__sale_id=result.sale_id,
-        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-        offset_total = InvestorProfitLossOffset.objects.filter(
-            tenant=company,
-            investor=investor,
-            profit_result__sale_id=result.sale_id,
-        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-        future_adjusted = InvestorProfitFutureAdjustment.objects.filter(
-            tenant=company, profit_result__sale_id=result.sale_id,
-        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-        exit_profit_paid = _exit_profit_paid_for_sale(
-            company=company, investor_id=investor.pk, sale=result.sale,
-        )
-        remaining = exact_money_difference(
-            result.investor_share_amount, paid_total, offset_total, future_adjusted, exit_profit_paid,
+        remaining, paid_total, offset_total, _, _ = _investor_sale_profit_remaining(
+            company=company, investor_id=investor.pk, result=result, sale=result.sale,
         )
         if requested_amount <= 0:
             raise ValidationError({"amount": "Payment amount must be greater than zero."})
@@ -1119,24 +1290,11 @@ def create_profit_loss_offset(
         exit_loss_total = InvestorExitLossApplication.objects.filter(
             tenant=company, loss_result__sale_id=loss.sale_id,
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-        target_offset_total = InvestorProfitLossOffset.objects.filter(
-            tenant=company, investor=investor, profit_result__sale_id=profit.sale_id,
-        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-        paid_total = InvestorVehicleProfitPayment.objects.filter(
-            tenant=company, investor=investor,
-            result_confirmation__sale_id=profit.sale_id,
-        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
         loss_remaining = exact_money_difference(
             abs(Decimal(loss.investor_share_amount)), loss_offset_total, exit_loss_total,
         )
-        future_adjusted = InvestorProfitFutureAdjustment.objects.filter(
-            tenant=company, profit_result__sale_id=profit.sale_id,
-        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
-        exit_profit_paid = _exit_profit_paid_for_sale(
-            company=company, investor_id=investor.pk, sale=profit.sale,
-        )
-        profit_remaining = exact_money_difference(
-            profit.investor_share_amount, paid_total, target_offset_total, future_adjusted, exit_profit_paid,
+        profit_remaining, _, _, _, _ = _investor_sale_profit_remaining(
+            company=company, investor_id=investor.pk, result=profit, sale=profit.sale,
         )
         if requested_amount <= 0:
             raise ValidationError({"amount": "Offset amount must be greater than zero."})
@@ -1590,7 +1748,7 @@ def create_interim_configuration(
                     "Cannot backdate an Interim configuration before an existing saved cycle.",
                     code="INTERIM_CONFIGURATION_BACKDATED",
                 )
-            if latest_cfg.effective_date <= current_month_start and effective_date == current_month_start:
+            if latest_cfg.effective_date <= current_month_start and effective_date <= current_month_start:
                 raise DomainConflict(
                     "Interim changes during an active cycle must start from the next month (no proration).",
                     code="INTERIM_NEXT_CYCLE_REQUIRED",
@@ -1916,10 +2074,16 @@ def _compute_investor_profit_period_projection(*, company, investor, actor, auth
         }
 
     vehicle_results = []
+    confirmed_vehicle_ids = set(
+        VehicleResultConfirmation.objects.filter(
+            tenant=company, investor=investor,
+        ).values_list("vehicle_id", flat=True)
+    )
     purchases = VehiclePurchase.objects.filter(
         Q(investor=investor)
         | Q(corrections__has_investor_override=True, corrections__investor=investor)
-        | Q(vehicle__direct_expenses__investor=investor),
+        | Q(vehicle__direct_expenses__investor=investor)
+        | Q(vehicle__result_confirmations__investor=investor),
         tenant=company,
     ).select_related("vehicle").prefetch_related(
         "corrections",
@@ -1947,7 +2111,7 @@ def _compute_investor_profit_period_projection(*, company, investor, actor, auth
             ) > 0
             for row in purchase.vehicle.direct_expenses.all()
         )
-        if not owns_effective_purchase and not owns_active_expense:
+        if not owns_effective_purchase and not owns_active_expense and purchase.vehicle_id not in confirmed_vehicle_ids:
             continue
         position = get_vehicle_financial_position(
             actor=actor, company_id=company.pk, vehicle_id=purchase.vehicle_id,
@@ -2645,6 +2809,14 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
         credits = credits.filter(branch_id__in=scope.allowed_branch_ids)
         returns = returns.filter(branch_id__in=scope.allowed_branch_ids)
 
+    if _has_credit_attribution_review(
+        company=company,
+        investor_id=investor_id,
+        branch_id=branch_id,
+        allowed_branch_ids=None if scope.is_company_reader else scope.allowed_branch_ids,
+    ):
+        raise DomainConflict("Fund recovery sources require review.", code="FUND_RECOVERY_REVIEW_REQUIRED")
+
     credits = with_fund_credit_available(credits)
     credits = credits.annotate(fund_gross=Func(F("pk"), function="investment_credit_gross_available", output_field=DecimalField(max_digits=38, decimal_places=2)))
     credit_totals = credits.aggregate(
@@ -2936,6 +3108,8 @@ def create_principal_return(
             message_open="Ordinary principal returns are blocked while Investor Exit is open; use Exit settlement.",
             message_settled="Principal returns are unavailable after Investor Exit settlement.",
         )
+        if _has_credit_attribution_review(company=company, investor_id=investor.pk):
+            raise DomainConflict("Fund recovery sources require review.", code="FUND_RECOVERY_REVIEW_REQUIRED")
         credits = list(
             with_fund_credit_available(with_current_fund_credit_owner(
                 InvestorFundCredit.objects.select_for_update().filter(

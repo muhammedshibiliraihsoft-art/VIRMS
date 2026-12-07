@@ -36,8 +36,10 @@ export const GarageReceiptCorrection: React.FC<Props> = ({ companyId, userId, jo
   }, onMutate: () => onBusyChange(true), onSuccess: async () => {
     await Promise.all([
       client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'history', jobId] }),
+      client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'receipts', jobId] }),
       client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'receipt-corrections', jobId, receipt.id] }),
       client.invalidateQueries({ queryKey: queryKeys.accountingBase(userId, companyId) }),
+      client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'jobs'] }),
       client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'job', jobId] }),
       client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'print', jobId] }),
     ]);

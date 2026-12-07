@@ -11,6 +11,7 @@ import type { BranchSummary } from '../api/types';
 import { DemoBadge } from './shared/DemoBadge';
 import { BackendBadge } from './shared/BackendBadge';
 import { PwaPrompts } from './shared/PwaPrompts';
+import { AccountantAssistant } from './shared/AccountantAssistant';
 
 export interface AppShellProps {
   children: React.ReactNode;
@@ -68,6 +69,9 @@ export const AppShell: React.FC<AppShellProps> = ({
   const navigationGroups = getRoleNavigation(companyWideRoles, branchScopedRoles);
   const showPageDataSourceBadge = activeRoute !== 'Dashboard' && activeRoute !== 'Overview';
   const activeDataSource = getRouteDataSourceStatus(activeRoute);
+  const isInvestorOnly = Boolean(
+    companyWideRoles?.length && companyWideRoles.every((role) => role === 'investor')
+  );
 
   return (
     <div data-theme={theme} className={theme === 'dark' ? 'dark' : ''}>
@@ -77,35 +81,40 @@ export const AppShell: React.FC<AppShellProps> = ({
         <div
           className="w-full flex-1 flex items-stretch relative"
           style={{
-            paddingInline: 'clamp(14px, 1.6vw, 24px)',
-            paddingBlock: 'clamp(10px, 1vw, 16px)',
+            paddingInline: 'clamp(10px, 1.5vw, 22px)',
+            paddingTop: '4px',
+            paddingBottom: 'max(clamp(10px, 1vw, 16px), env(safe-area-inset-bottom))',
             gap: 'clamp(12px, 1.5vw, 22px)',
           }}
         >
           {/* 1. Layout spacer to reserve sidebar width in normal flow so main does not move under it */}
-          <div className="hidden lg:block w-[58px] sm:w-[62px] shrink-0" aria-hidden="true" />
+          {!isInvestorOnly && (
+            <>
+              <div className="hidden lg:block w-[58px] sm:w-[62px] shrink-0" aria-hidden="true" />
 
-          {/* 2. Modern Narrow 64px Navigation Rail with Nested Flyouts (Fixed to Viewport) */}
-          <SidebarRail
-            navigationGroups={navigationGroups}
-            activeRoute={activeRoute}
-            theme={theme}
-            onToggleTheme={onToggleTheme}
-            onSelectRoute={onSelectRoute}
-            onOpenHelp={onOpenHelp || (() => {})}
-            onLogout={onLogout || (() => {})}
-          />
+              {/* 2. Modern Narrow 64px Navigation Rail with Nested Flyouts (Fixed to Viewport) */}
+              <SidebarRail
+                navigationGroups={navigationGroups}
+                activeRoute={activeRoute}
+                theme={theme}
+                onToggleTheme={onToggleTheme}
+                onSelectRoute={onSelectRoute}
+                onOpenHelp={onOpenHelp || (() => {})}
+                onLogout={onLogout || (() => {})}
+              />
 
-          {/* 3. Responsive Mobile Drawer Navigation */}
-          <MobileDrawer
-            navigationGroups={navigationGroups}
-            isOpen={mobileDrawerOpen}
-            activeRoute={activeRoute}
-            onClose={() => setMobileDrawerOpen(false)}
-            onSelectRoute={onSelectRoute}
-            onOpenHelp={onOpenHelp || (() => {})}
-            onLogout={onLogout || (() => {})}
-          />
+              {/* 3. Responsive Mobile Drawer Navigation */}
+              <MobileDrawer
+                navigationGroups={navigationGroups}
+                isOpen={mobileDrawerOpen}
+                activeRoute={activeRoute}
+                onClose={() => setMobileDrawerOpen(false)}
+                onSelectRoute={onSelectRoute}
+                onOpenHelp={onOpenHelp || (() => {})}
+                onLogout={onLogout || (() => {})}
+              />
+            </>
+          )}
 
           {/* 4. Main Workspace Column: Takes full remaining height and pushes footer cleanly to bottom */}
           <div className="flex-1 min-w-0 flex flex-col self-stretch">
@@ -123,6 +132,7 @@ export const AppShell: React.FC<AppShellProps> = ({
               mobileDrawerOpen={mobileDrawerOpen}
               onOpenSearch={onOpenSearch}
               onOpenMobileMenu={() => setMobileDrawerOpen(true)}
+              onLogout={onLogout}
               loginId={loginId}
               companyId={companyId}
               companyName={companyName}
@@ -134,12 +144,12 @@ export const AppShell: React.FC<AppShellProps> = ({
             />
 
             {/* Main Content Area: flex-1 expands to fill available vertical space */}
-            <main className="flex-1 min-w-0 flex flex-col gap-2.5 sm:gap-3 pt-2 sm:pt-2.5">
+            <main className="flex-1 min-w-0 flex flex-col gap-1.5 sm:gap-2 pt-0">
               {children}
             </main>
 
-            {/* 5. Minimal Subtle Footer: mt-auto ensures it sits at bottom on short pages, follows content on long pages */}
-            <footer className="mt-auto pt-8 pb-2 border-t border-gray-200/50 dark:border-zinc-800/60 flex flex-col sm:flex-row items-center justify-between text-[11px] text-gray-400 dark:text-gray-500 gap-2 select-none">
+            {/* 5. Minimal Subtle Footer: hidden on mobile for clean full-screen feel, shown on md+ */}
+            <footer className="mt-auto pt-6 pb-2 border-t border-gray-200/50 dark:border-zinc-800/60 hidden md:flex flex-row items-center justify-between text-[11px] text-gray-400 dark:text-gray-500 gap-2 select-none">
               <div className="flex items-center gap-1.5 font-medium">
                 <span className="font-bold text-gray-700 dark:text-gray-300">Mullas Garage</span>
                 <span>Operations Suite · v2.4</span>
@@ -161,6 +171,14 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* 7. Post-Login PWA Update Notice & Install Prompt */}
         <PwaPrompts />
+
+        {/* 8. Malayalam Accountant Assistant (all non-investor pages) */}
+        {!isInvestorOnly && (
+          <AccountantAssistant
+            activeRoute={activeRoute}
+            onNavigate={onSelectRoute}
+          />
+        )}
       </div>
     </div>
   );

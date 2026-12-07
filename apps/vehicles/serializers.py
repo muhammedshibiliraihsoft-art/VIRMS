@@ -136,6 +136,7 @@ class VehiclePurchaseWriteSerializer(serializers.Serializer):
     initial_payment_account_id = serializers.UUIDField(required=False, allow_null=True)
     initial_payment_effective_at = serializers.DateTimeField(required=False)
     image = serializers.FileField(required=False, allow_null=True)
+    allow_future_date = serializers.BooleanField(required=False, default=False)
 
     def validate_image(self, value):
         return validate_vehicle_image_file(value)
@@ -216,6 +217,7 @@ class VehicleExpenseWriteSerializer(serializers.Serializer):
     description = serializers.CharField(
         max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True
     )
+    category_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     inventory_product_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     inventory_quantity = serializers.DecimalField(
         max_digits=12, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True, default=None
@@ -301,6 +303,7 @@ class VehiclePurchaseCorrectionSerializer(serializers.Serializer):
     seller_phone = serializers.CharField(max_length=40, required=False, allow_blank=True, trim_whitespace=True)
     purchased_at = serializers.DateTimeField(required=False)
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
+    allow_future_date = serializers.BooleanField(required=False, default=False)
 
     def validate_reason(self, value):
         if not value.strip():
@@ -397,3 +400,9 @@ class VehicleInvestorResponsibilityEndSerializer(serializers.Serializer):
         if len(cleaned) < 3:
             raise serializers.ValidationError("A reason of at least 3 characters is required.")
         return cleaned
+
+
+class VehicleDeactivateSerializer(serializers.Serializer):
+    reason = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, trim_whitespace=True, default="",
+    )

@@ -18,6 +18,14 @@ export interface GarageJobSummary {
   completed_jobs: number;
   external_customer_jobs: number;
 }
+export interface GarageRevenueSummary {
+  company_id: string;
+  branch_id: string | null;
+  actual_receipts_total: string;
+  billed_charges_total: string;
+  outstanding_total: string;
+  receipt_event_count: number;
+}
 
 export interface GarageWork { id: string; description: string; actor_id: string; created_at: string }
 export interface GarageStatusChange { version: number; from_status: 'OPEN' | 'COMPLETED'; to_status: 'OPEN' | 'COMPLETED'; actor_id: string; created_at: string }
@@ -30,6 +38,8 @@ export interface GarageCustomerCost {
   id: string;
   version: number;
   description: string;
+  category_id?: string | null;
+  category_name?: string | null;
   amount: string;
   paid: string;
   refunded: string;
@@ -43,6 +53,7 @@ export interface GarageCustomerCost {
   inventory_unit_price?: string | null;
   fitting_charge?: string;
   is_cancelled?: boolean;
+  stock_returned?: boolean;
   original_amount?: string;
   cancellation_reason?: string | null;
   cancelled_at?: string | null;
@@ -165,6 +176,7 @@ function parseCost(value: unknown): GarageCustomerCost {
   if (!isObject(value)) throw new Error('Invalid Garage cost response.');
   requireId(value.id); requireId(value.actor_id);
   if (!Number.isSafeInteger(value.version) || Number(value.version) < 0 || typeof value.amount !== 'string' || !money.test(value.amount) || typeof value.paid !== 'string' || !money.test(value.paid) || typeof value.refunded !== 'string' || !money.test(value.refunded) || typeof value.payable !== 'string' || !money.test(value.payable) || typeof value.description !== 'string' || typeof value.reference !== 'string' || typeof value.created_at !== 'string') throw new Error('Invalid Garage cost response.');
+  if (value.stock_returned !== undefined && typeof value.stock_returned !== 'boolean') throw new Error('Invalid Garage cost response.');
   return value as unknown as GarageCustomerCost;
 }
 function parseCostRefund(value: unknown): GarageCustomerCostRefund {
@@ -227,6 +239,18 @@ export const garageApi = {
       if (!Number.isSafeInteger(value[field]) || Number(value[field]) < 0) throw new Error('Invalid Garage Job summary count.');
     }
     return value as unknown as GarageJobSummary;
+  },
+  async revenueSummary(companyId: string, branchId?: string, signal?: AbortSignal): Promise<GarageRevenueSummary> {
+    const query = branchId ? `?branch_id=${encodeURIComponent(branchId)}` : '';
+    const value = await requestApi(path(companyId, 'garage', `jobs/revenue-summary/${query}`), { signal });
+    if (!isObject(value)) throw new Error('Invalid Garage Revenue summary response.');
+    requireId(value.company_id);
+    if (!(value.branch_id === null || (typeof value.branch_id === 'string' && uuid.test(value.branch_id)))) throw new Error('Invalid Garage Revenue summary Branch id.');
+    for (const field of ['actual_receipts_total', 'billed_charges_total', 'outstanding_total']) {
+      if (typeof value[field] !== 'string' || !/^-?\d+\.\d{2}$/.test(value[field] as string)) throw new Error(`Invalid Garage Revenue summary ${field}.`);
+    }
+    if (!Number.isSafeInteger(value.receipt_event_count) || Number(value.receipt_event_count) < 0) throw new Error('Invalid Garage Revenue summary event count.');
+    return value as unknown as GarageRevenueSummary;
   },
   async jobs(
     companyId: string,
@@ -332,6 +356,7 @@ export const garageApi = {
     jobId: string,
     body: {
       description: string;
+      category_id?: string;
       amount?: string;
       reference?: string;
       inventory_product_id?: string;

@@ -95,6 +95,7 @@ ACTIONS = {
     "labour.payment.create",
     "labour.payment.correct",
     "vehicle.update",
+    "vehicle.deactivate",
     "vehicle.branch.move",
     "vehicle.purchase.create",
     "vehicle.purchase.payment",

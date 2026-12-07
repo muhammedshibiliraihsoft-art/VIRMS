@@ -260,7 +260,7 @@ export const BackOfficePage: React.FC<BackOfficePageProps> = ({ onLogout }) => {
               </span>
               <div className="flex items-center gap-1.5 sm:gap-2">
                 <span className="text-xs sm:text-sm font-bold uppercase tracking-wider text-[var(--theme-primary)]">
-                  VIRMS
+                  Mullas Garage
                 </span>
                 <span className="text-gray-300 dark:text-zinc-700 hidden sm:inline" aria-hidden="true">|</span>
                 <span className="text-xs sm:text-sm font-semibold text-gray-800 dark:text-gray-200 hidden sm:inline">
@@ -457,7 +457,7 @@ export const BackOfficePage: React.FC<BackOfficePageProps> = ({ onLogout }) => {
         <footer className="mt-auto border-t border-gray-200/60 dark:border-zinc-800/80 py-4 px-4 sm:px-6 lg:px-8 bg-white/40 dark:bg-zinc-900/40">
           <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between text-xs text-gray-500 dark:text-gray-400 gap-2">
             <div className="flex items-center gap-1.5 font-medium">
-              <span className="font-bold text-gray-700 dark:text-gray-300">VIRMS Platform</span>
+              <span className="font-bold text-gray-700 dark:text-gray-300">Mullas Garage</span>
               <span>·</span>
               <span>Back Office Gateway</span>
             </div>

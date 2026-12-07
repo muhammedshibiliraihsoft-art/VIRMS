@@ -27,6 +27,8 @@ import { ApiError } from '../../api/apiError';
 import { PageKpiRow } from './PageKpiRow';
 import { EntityViewToggle, EntityViewMode } from './EntityViewToggle';
 import { LockedTableShell, LOCKED_TABLE_THEAD_CLASS, LOCKED_TABLE_TBODY_CLASS, ENTITY_CARD_GRID_CLASS } from './LockedTableShell';
+import { useAccountingCategories } from '../../api/accountingQueries';
+import { SmartCategorySelect } from './SmartCategorySelect';
 
 const ErrorBanner: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <p
@@ -226,6 +228,15 @@ export const InventoryPage: React.FC = () => {
   );
 
   const kpis = useMemo(() => {
+    const summary = productsQuery.data?.summary;
+    if (summary) {
+      return {
+        total: summary.total_products,
+        low: summary.low_stock_count,
+        out: summary.out_of_stock_count,
+        value: Number(summary.total_stock_value),
+      };
+    }
     let low = 0;
     let out = 0;
     let value = 0;
@@ -242,7 +253,7 @@ export const InventoryPage: React.FC = () => {
       out,
       value,
     };
-  }, [products, productsQuery.data?.count]);
+  }, [products, productsQuery.data?.count, productsQuery.data?.summary]);
 
   return (
     <div className="space-y-2.5 sm:space-y-3 animate-in fade-in duration-150">
@@ -284,9 +295,9 @@ export const InventoryPage: React.FC = () => {
         status={productsQuery.isPending ? 'loading' : productsQuery.isError ? 'unavailable' : 'ready'}
         items={[
           { label: 'Total Products', value: String(kpis.total) },
-          { label: 'Low Stock (Page, ≤ 5)', value: String(kpis.low) },
-          { label: 'Out of Stock (Page)', value: String(kpis.out) },
-          { label: 'Loaded Page Value', value: formatCurrency(kpis.value) },
+          { label: 'Low Stock (≤ 5)', value: String(kpis.low) },
+          { label: 'Out of Stock', value: String(kpis.out) },
+          { label: 'Total Stock Value', value: formatCurrency(kpis.value) },
         ]}
       />
 
@@ -440,8 +451,13 @@ export const InventoryPage: React.FC = () => {
                               className="hover:bg-[var(--theme-primary-subtle)]"
                             >
                               <td className="px-3.5 py-2.5">
-                                <div className="font-bold text-gray-950 dark:text-white">
-                                  {product.name}
+                                <div className="flex flex-wrap items-center gap-1.5 font-bold text-gray-950 dark:text-white">
+                                  <span>{product.name}</span>
+                                  {product.category_name && (
+                                    <span className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-sky-700 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300">
+                                      {product.category_name}
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
                                   {product.sku ? `SKU: ${product.sku}` : 'No SKU'}
@@ -776,9 +792,11 @@ const AddProductModal: React.FC<{
   onClose: () => void;
 }> = ({ userId, companyId, branches, defaultBranchId, onClose }) => {
   const mutation = useCreateInventoryProduct(userId, companyId);
+  const categoriesQuery = useAccountingCategories();
   const [branchId, setBranchId] = useState(defaultBranchId);
   const [name, setName] = useState('');
   const [sku, setSku] = useState('');
+  const [categoryId, setCategoryId] = useState('');
   const [unit, setUnit] = useState('pcs');
   const [purchasePrice, setPurchasePrice] = useState('');
   const [retailPrice, setRetailPrice] = useState('');
@@ -802,6 +820,7 @@ const AddProductModal: React.FC<{
         branch_id: branchId,
         name: name.trim(),
         sku: sku.trim(),
+        ...(categoryId ? { category_id: categoryId } : {}),
         unit: unit.trim() || 'pcs',
         purchase_price: purchasePrice,
         retail_price: retailPrice,
@@ -866,6 +885,19 @@ const AddProductModal: React.FC<{
               className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
             />
           </label>
+
+          <SmartCategorySelect
+            companyId={companyId}
+            userId={userId}
+            kind="INVENTORY_PRODUCT"
+            label="Product Category (optional)"
+            categories={categoriesQuery.data ?? []}
+            canManage={true}
+            disabled={mutation.isPending}
+            value={categoryId}
+            onChange={(id) => setCategoryId(id)}
+            placeholder="Search or add product category..."
+          />
 
           <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
             <span>Unit</span>
@@ -983,8 +1015,10 @@ const EditProductModal: React.FC<{
   onClose: () => void;
 }> = ({ userId, companyId, product, onClose }) => {
   const mutation = useUpdateInventoryProduct(userId, companyId);
+  const categoriesQuery = useAccountingCategories();
   const [name, setName] = useState(product.name);
   const [sku, setSku] = useState(product.sku);
+  const [categoryId, setCategoryId] = useState(product.category_id ?? '');
   const [unit, setUnit] = useState(product.unit);
   const [purchasePrice, setPurchasePrice] = useState(product.purchase_price);
   const [retailPrice, setRetailPrice] = useState(product.retail_price);
@@ -1008,6 +1042,7 @@ const EditProductModal: React.FC<{
         input: {
           name: name.trim(),
           sku: sku.trim(),
+          category_id: categoryId || null,
           unit: unit.trim() || 'pcs',
           purchase_price: purchasePrice,
           retail_price: retailPrice,
@@ -1052,6 +1087,19 @@ const EditProductModal: React.FC<{
               className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
             />
           </label>
+
+          <SmartCategorySelect
+            companyId={companyId}
+            userId={userId}
+            kind="INVENTORY_PRODUCT"
+            label="Product Category (optional)"
+            categories={categoriesQuery.data ?? []}
+            canManage={true}
+            disabled={mutation.isPending}
+            value={categoryId}
+            onChange={(id) => setCategoryId(id)}
+            placeholder="Search or add product category..."
+          />
 
           <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
             <span>Unit</span>

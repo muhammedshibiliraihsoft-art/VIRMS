@@ -1,5 +1,6 @@
 import React, { FormEvent, useEffect, useState } from 'react';
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Printer, RefreshCw } from 'lucide-react';
+import { FormalPrintModal } from './FormalPrintModal';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../../auth/AuthContext';
 import { accountingAccounts } from '../../api/accountingApi';
@@ -57,6 +58,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
   const [excessChoiceForms, setExcessChoiceForms] = useState<Record<string, { choice: 'KEEP_DUE_BACK' | 'REFUND'; reason: string }>>({});
   const [refundForms, setRefundForms] = useState<Record<string, { branchId: string; accountId: string; amount: string; effectiveAt: string; reason: string }>>({});
   const [actionError, setActionError] = useState<string | null>(null);
+  const [printOpen, setPrintOpen] = useState(false);
 
   const investorsQuery = useQuery({
     queryKey: currentCompany && user
@@ -440,9 +442,20 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
           <h1 className="mt-1 text-xl font-extrabold text-gray-950 dark:text-white sm:text-2xl">Investor Profit period review</h1>
           <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">Confirmed Vehicle results grouped by the Investor’s Sale-date calendar.</p>
         </div>
-        <button type="button" onClick={refresh} disabled={investorsQuery.isFetching || projectionQuery.isFetching} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 text-xs font-bold disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900">
-          <RefreshCw className={`h-3.5 w-3.5 ${investorsQuery.isFetching || projectionQuery.isFetching ? 'animate-spin' : ''}`} />Refresh
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            disabled={!projectionQuery.data}
+            onClick={() => setPrintOpen(true)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-40 cursor-pointer"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            Print Statement
+          </button>
+          <button type="button" onClick={refresh} disabled={investorsQuery.isFetching || projectionQuery.isFetching} className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 text-xs font-bold disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900">
+            <RefreshCw className={`h-3.5 w-3.5 ${investorsQuery.isFetching || projectionQuery.isFetching ? 'animate-spin' : ''}`} />Refresh
+          </button>
+        </div>
       </header>
 
       <PageKpiRow status={kpiStatus} items={mode === 'settlement' ? [
@@ -1048,6 +1061,45 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
             </>
           )}
         </>
+      )}
+      {printOpen && projectionQuery.data && (
+        <FormalPrintModal
+          spec={{
+            companyName: currentCompany?.name ?? 'VIRMS',
+            title: mode === 'settlement' ? 'Investor Exit & Settlement Statement' : 'Investor Profit Period Statement',
+            subtitle: `Investor: ${(investorsQuery.data ?? []).find((r) => r.id === investorId)?.name ?? investorId}`,
+            orientation: 'landscape',
+            kpis: [
+              { label: 'Investor Periods', value: String(periods.length) },
+              { label: 'Confirmed Positions', value: String(currentPositions.length) },
+              { label: 'Confirmed Interim Paid', value: interimText },
+            ],
+            sections: [
+              {
+                title: 'Profit Periods',
+                columns: [
+                  { key: 'period', label: 'Period', align: 'left', format: 'text' },
+                  { key: 'status', label: 'Status', align: 'left', format: 'text' },
+                  { key: 'gross', label: 'Gross Profit', align: 'right', format: 'currency' },
+                  { key: 'interim', label: 'Interim Paid', align: 'right', format: 'currency' },
+                  { key: 'loss', label: 'Loss Share', align: 'right', format: 'currency' },
+                  { key: 'net', label: 'Net Position', align: 'right', format: 'currency' },
+                ],
+                rows: periods.map((p) => ({
+                  period: `${p.period_start} → ${p.period_end}`,
+                  status: p.reconciliation_status.replaceAll('_', ' '),
+                  gross: p.gross_investor_profit,
+                  interim: p.interim_paid,
+                  loss: p.investor_loss_share,
+                  net: p.last_reconciled_net_position ?? p.confirmed_position?.amount ?? '0.00',
+                })),
+              },
+            ],
+            signatures: ['Prepared By', 'Company Accountant', 'Investor'],
+          }}
+          csvFilename={`investor-profit-${investorId.slice(0, 8)}`}
+          onClose={() => setPrintOpen(false)}
+        />
       )}
     </main>
   );

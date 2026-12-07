@@ -1,11 +1,13 @@
 from datetime import timedelta
 from decimal import Decimal
 
+from django.db import transaction
 from django.db.models import Sum
 from django.utils import timezone
 from rest_framework.test import APIClient
 from django.test import TransactionTestCase
 
+from apps.accounts.audit import record_event
 from apps.accounts.models import AccountSecurityEvent, CompanyRoleGrant
 from apps.accounts.tests.test_users import make_user
 from apps.accounting.models import (
@@ -24,6 +26,7 @@ from apps.vehicles.models import (
     VehicleExpenseCorrection,
     VehicleExpensePayment,
     VehicleExpenseRefund,
+    VehiclePurchase,
 )
 
 
@@ -53,6 +56,7 @@ class VehicleExpenseApiTests(TransactionTestCase):
         self.add_revision("vehicle_management", 1)
         self.add_revision("accounting", 1)
         self.add_revision("investment", 1)
+        self.vm_revision = CompanyModuleState.objects.get(tenant=self.company, module_code="vehicle_management")
         self.cash = AccountingAccount.objects.create(
             tenant=self.company,
             account_type=AccountingAccount.AccountType.CASH,
@@ -67,6 +71,35 @@ class VehicleExpenseApiTests(TransactionTestCase):
         )
         self.client = APIClient()
         self.vehicle = self.create_vehicle(self.branch, "KL 11 P 5050", "expense-test-vehicle")
+        with transaction.atomic():
+            purchase = VehiclePurchase.objects.create(
+                tenant=self.company,
+                vehicle=self.vehicle,
+                branch=self.branch,
+                purchase_cost=Decimal("50000.00"),
+                seller_name="Test Seller",
+                seller_phone="9000000000",
+                purchased_at=timezone.now(),
+                investor_fund_amount=Decimal("0.00"),
+                running_capital_amount=Decimal("50000.00"),
+                actor=self.company_accountant,
+                vehicle_module_revision=self.vm_revision,
+            )
+            record_event(
+                action="vehicle.purchase.create",
+                actor=self.company_accountant,
+                subject=self.company_accountant,
+                company=self.company,
+                branch=self.branch,
+                resource=purchase,
+                metadata={
+                    "purchase_id": str(purchase.pk),
+                    "vehicle_id": str(self.vehicle.pk),
+                    "purchase_cost": str(purchase.purchase_cost),
+                    "investor_fund_amount": str(purchase.investor_fund_amount),
+                    "running_capital_amount": str(purchase.running_capital_amount),
+                },
+            )
 
     def add_revision(self, code, version, state=CompanyModuleState.State.ENABLED):
         return CompanyModuleState.objects.create(
@@ -599,3 +632,38 @@ class VehicleExpenseApiTests(TransactionTestCase):
             "inv-exp-corr-after-return",
         )
         self.assertEqual(corr_after_return.status_code, 409, corr_after_return.content)
+
+    def test_vehicle_expense_uses_unified_accounting_category(self):
+        self.client.force_authenticate(user=self.company_accountant)
+        cat_url = f"/api/v1/tenants/{self.company.pk}/accounting/categories/"
+        created = self.client.post(
+            cat_url,
+            {"kind": AccountingCategory.Kind.VEHICLE_EXPENSE, "name": "Wheel Alignment"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="veh-exp-cat-create-1",
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.data["name"], "Wheel Alignment")
+        self.assertEqual(created.data["kind"], AccountingCategory.Kind.VEHICLE_EXPENSE)
+
+        listed = self.client.get(f"{cat_url}?kind=VEHICLE_EXPENSE")
+        self.assertEqual(listed.status_code, 200, listed.content)
+        names = [row["name"] for row in listed.data["results"]]
+        self.assertIn("Wheel Alignment", names)
+
+        vehicle = self.create_vehicle(self.branch, "KL11CAT1001", "veh-cat-1")
+        expense = self.post(
+            f"vehicles/{vehicle.pk}/expenses/",
+            {
+                "amount": "1250.00",
+                "description": "Wheel Alignment",
+                "category_id": created.data["id"],
+            },
+            "exp-with-cat-1",
+            user=self.company_accountant,
+        )
+        self.assertEqual(expense.status_code, 201, expense.content)
+        self.assertEqual(expense.data["category_id"], created.data["id"])
+        self.assertEqual(expense.data["category_name"], "Wheel Alignment")
+        self.assertEqual(expense.data["description"], "Wheel Alignment")
+

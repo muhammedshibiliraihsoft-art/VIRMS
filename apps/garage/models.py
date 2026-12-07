@@ -8,6 +8,10 @@ from django.db.models import Q
 from apps.common.models import TimestampedUUIDModel
 
 
+def normalize_voucher_reference(value):
+    return " ".join((value or "").split()).lower()
+
+
 class GarageJob(TimestampedUUIDModel):
     class Context(models.TextChoices):
         STOCK = "STOCK", "Stock Vehicle"
@@ -96,27 +100,40 @@ class GarageStockCostLink(TimestampedUUIDModel):
 
 
 class GarageCustomerCharge(TimestampedUUIDModel):
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="garage_customer_charges")
     job = models.ForeignKey(GarageJob, on_delete=models.PROTECT, related_name="customer_charges")
     version = models.PositiveIntegerField()
     amount = models.DecimalField(max_digits=38, decimal_places=2)
     reason = models.CharField(max_length=500, blank=True, default="")
     reference = models.CharField(max_length=200, blank=True, default="")
+    normalized_reference = models.CharField(max_length=200, blank=True, default="", editable=False)
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="garage_customer_charges")
     module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="garage_customer_charges")
 
     class Meta:
         constraints = [
             models.UniqueConstraint(fields=("job", "version"), name="garage_charge_version_uq"),
+            models.UniqueConstraint(
+                fields=("tenant", "normalized_reference"),
+                condition=Q(version=1) & ~Q(normalized_reference=""),
+                name="garage_charge_v1_norm_ref_uq",
+            ),
             models.CheckConstraint(condition=Q(version__gt=0) & Q(amount__gte=0), name="garage_charge_values_ck"),
             models.CheckConstraint(condition=Q(version=1) | Q(reason__regex=r"\S"), name="garage_charge_reason_ck"),
-            models.CheckConstraint(condition=Q(reference="") | Q(reference__regex=r"\S"), name="garage_charge_reference_ck"),
+            models.CheckConstraint(
+                condition=Q(reference="", normalized_reference="") | (Q(reference__regex=r"\S") & Q(normalized_reference__regex=r"\S")),
+                name="garage_charge_reference_ck",
+            ),
         ]
 
     def save(self, *args, **kwargs):
         if not self._state.adding:
             raise ValidationError("Garage customer charges are append-only.")
+        if self.tenant_id is None and self.job_id is not None:
+            self.tenant_id = self.job.tenant_id
         self.reason = self.reason.strip()
         self.reference = self.reference.strip()
+        self.normalized_reference = normalize_voucher_reference(self.reference)
         return super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
@@ -128,16 +145,21 @@ class GarageCustomerReceipt(TimestampedUUIDModel):
     job = models.ForeignKey(GarageJob, on_delete=models.PROTECT, related_name="customer_receipts")
     event = models.OneToOneField("accounting.AccountingEvent", on_delete=models.PROTECT, related_name="garage_customer_receipt")
     reference = models.CharField(max_length=200)
+    normalized_reference = models.CharField(max_length=200, editable=False)
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="garage_customer_receipts")
     module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="garage_customer_receipts")
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=("tenant", "reference"), name="garage_receipt_reference_uq"), models.CheckConstraint(condition=Q(reference__regex=r"\S"), name="garage_receipt_reference_ck")]
+        constraints = [
+            models.UniqueConstraint(fields=("tenant", "normalized_reference"), name="garage_receipt_norm_ref_uq"),
+            models.CheckConstraint(condition=Q(reference__regex=r"\S") & Q(normalized_reference__regex=r"\S"), name="garage_receipt_reference_ck"),
+        ]
 
     def save(self, *args, **kwargs):
         if not self._state.adding:
             raise ValidationError("Garage customer receipts are append-only.")
         self.reference = self.reference.strip()
+        self.normalized_reference = normalize_voucher_reference(self.reference)
         return super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
@@ -168,10 +190,19 @@ class GarageReceiptCorrection(TimestampedUUIDModel):
 
 
 class GarageCustomerCost(TimestampedUUIDModel):
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="garage_customer_costs")
     job = models.ForeignKey(GarageJob, on_delete=models.PROTECT, related_name="customer_costs")
     description = models.CharField(max_length=500, blank=True, default="")
+    category = models.ForeignKey(
+        "accounting.AccountingCategory",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="garage_customer_costs",
+    )
     amount = models.DecimalField(max_digits=38, decimal_places=2)
     reference = models.CharField(max_length=200, blank=True, default="")
+    normalized_reference = models.CharField(max_length=200, blank=True, default="", editable=False)
     inventory_product = models.ForeignKey(
         "inventory.InventoryProduct",
         null=True,
@@ -200,7 +231,15 @@ class GarageCustomerCost(TimestampedUUIDModel):
     class Meta:
         constraints = [
             models.CheckConstraint(condition=Q(amount__gt=0), name="garage_customer_cost_values_ck"),
-            models.CheckConstraint(condition=Q(reference="") | Q(reference__regex=r"\S"), name="garage_customer_cost_reference_ck"),
+            models.CheckConstraint(
+                condition=Q(reference="", normalized_reference="") | (Q(reference__regex=r"\S") & Q(normalized_reference__regex=r"\S")),
+                name="garage_customer_cost_reference_ck",
+            ),
+            models.UniqueConstraint(
+                fields=("tenant", "normalized_reference"),
+                condition=~Q(normalized_reference=""),
+                name="garage_cost_norm_ref_uq",
+            ),
             models.CheckConstraint(condition=Q(fitting_charge__gte=0), name="garage_customer_cost_fitting_charge_ck"),
             models.CheckConstraint(
                 condition=(
@@ -225,8 +264,11 @@ class GarageCustomerCost(TimestampedUUIDModel):
     def save(self, *args, **kwargs):
         if not self._state.adding:
             raise ValidationError("Garage customer costs are append-only.")
+        if self.tenant_id is None and self.job_id is not None:
+            self.tenant_id = self.job.tenant_id
         self.description = self.description.strip()
         self.reference = self.reference.strip()
+        self.normalized_reference = normalize_voucher_reference(self.reference)
         return super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):

@@ -123,4 +123,30 @@ describe('Garage cost payments', () => {
     );
     expect(screen.getByRole('button', { name: 'Record actual refund' })).toBeDisabled();
   });
+
+  it('disables Record cost payment on stock-returned costs and allows pre-OFF settlement via Accounting', () => {
+    const view = render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <GarageCostPayments
+          companyId="company" userId="user" jobId="job"
+          cost={{ ...cost, amount: '0.00', original_amount: '100.00', paid: '100.00', refunded: '100.00', payable: '0.00', stock_returned: true }}
+          accountingEnabled canWrite disabled={false} onBusyChange={() => {}} onClose={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole('button', { name: 'Record cost payment' })).toBeDisabled();
+    view.unmount();
+
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <GarageCostPayments
+          companyId="company" userId="user" jobId="job"
+          cost={cost}
+          accountingEnabled canWrite={false} canSettle disabled={false} onBusyChange={() => {}} onClose={() => {}}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByRole('button', { name: 'Record cost payment' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: 'Record actual refund' })).not.toBeInTheDocument();
+  });
 });

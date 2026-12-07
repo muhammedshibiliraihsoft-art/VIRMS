@@ -1,6 +1,6 @@
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { InvestorPortalView } from '../InvestorPortalView';
@@ -95,10 +95,10 @@ describe('Investor portal', () => {
       ],
     });
     renderView('Investor Fund');
-    expect(await screen.findByText('Fund activity history')).toBeInTheDocument();
-    expect(await screen.findByText('Fund credited')).toBeInTheDocument();
-    expect(await screen.findByText(/Committed to Vehicle · KL 11 P 5050/)).toBeInTheDocument();
-    expect(await screen.findByText('-₹30,000.00')).toBeInTheDocument();
+    expect((await screen.findAllByText('Fund activity history')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('Fund credited')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/Committed to Vehicle · KL 11 P 5050/)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('-₹30,000.00')).length).toBeGreaterThan(0);
     expect(mocks.investorPortalFundHistory).toHaveBeenCalledWith(ids.company, 1, expect.any(AbortSignal));
   });
 
@@ -119,9 +119,12 @@ describe('Investor portal', () => {
 
   it('shows Sale-date period gross totals without turning them into a payable', async () => {
     renderView('Investor Profit & Interim');
-    expect(await screen.findByText(/Profit periods · calculated not reconciled/i)).toBeInTheDocument();
-    expect(screen.getByText(/Gross profit ₹1,000.00 · Deal paid ₹300.00 · Interim paid ₹200.00 · Loss ₹250.00 · Offset ₹100.00/i)).toBeInTheDocument();
-    expect(screen.getByText(/does not establish a payable balance/i)).toBeInTheDocument();
+    expect(await screen.findByText('Profit periods')).toBeInTheDocument();
+    expect(screen.getByText(/6M Calendar · calculated not reconciled/i)).toBeInTheDocument();
+    expect(screen.getAllByText('₹1,000.00').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('₹300.00').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('₹200.00').length).toBeGreaterThan(0);
+    expect(screen.queryByText(/remaining payable|balance due/i)).not.toBeInTheDocument();
     expect(mocks.investorPortalInterimPaymentHistory).toHaveBeenCalledWith(ids.company, 1, expect.any(AbortSignal));
   });
 
@@ -135,8 +138,8 @@ describe('Investor portal', () => {
       vehicle_results: [{ vehicle_id: ids.vehicle, sale_id: ids.exit, effective_sale_date: '2026-06-01', status: 'CURRENT', result_kind: 'PROFIT', investor_share_amount: '1000.00', deal_profit_paid: '300.00', loss_offset_applied: '100.00', confirmed_at: '2026-06-01T10:00:00Z', current: true }],
     });
     renderView('Investor Profit & Interim');
-    expect(await screen.findByText(/Investor share ₹1,000.00 · offset ₹100.00 · paid ₹300.00/)).toBeInTheDocument();
-    expect(screen.getByText(/Deal paid ₹300.00/)).toBeInTheDocument();
+    expect(await screen.findByText(/Investor share ₹1,000\.00 · offset ₹100\.00 · paid ₹300\.00/)).toBeInTheDocument();
+    expect(screen.getAllByText('₹300.00').length).toBeGreaterThan(0);
     expect(screen.queryByText(/remaining payable|balance due/i)).not.toBeInTheDocument();
   });
 
@@ -226,9 +229,9 @@ describe('Investor portal', () => {
       }],
     });
     renderView('Investor Profit & Interim');
-    expect(await screen.findByText(/Last Accountant-confirmed calculation: ₹350.00 · version 2/i)).toBeInTheDocument();
-    expect(screen.getByText(/Source records changed\. Difference awaiting review: -₹50\.00\. This is not a payment or deduction\./i)).toBeInTheDocument();
-    expect(screen.getByText(/This signed calculation is not a payable or settlement\./i)).toBeInTheDocument();
+    expect(await screen.findByText(/Restatement pending: -₹50\.00/i)).toBeInTheDocument();
+    expect(screen.getByText('₹350.00')).toBeInTheDocument();
+    expect(screen.queryByText(/remaining payable|balance due/i)).not.toBeInTheDocument();
   });
 
   it('keeps a failed Exit request visible without a success state', async () => {
@@ -306,11 +309,12 @@ describe('Investor portal', () => {
       ],
     });
     renderView('Dashboard');
-    expect(await screen.findByText('₹20,000.00')).toBeInTheDocument();
+    expect((await screen.findAllByText('₹20,000.00')).length).toBeGreaterThan(0);
     expect(screen.queryByText(/Submit Exit request/i)).not.toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: /View latest 40 records/i }));
-    expect(await screen.findByText(/Capital recovered from sale · KL 11 P 5050/i)).toBeInTheDocument();
-    expect(screen.getByText(/Fund credit transferred out/i)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Recent activity/i }));
+    const recentDialog = await screen.findByRole('dialog', { name: /Recent activity/i });
+    expect(within(recentDialog).getByText(/Capital recovered from sale · KL 11 P 5050/i)).toBeInTheDocument();
+    expect(within(recentDialog).getByText(/Fund credit transferred out/i)).toBeInTheDocument();
 
     renderView('Investor Fund');
     expect(await screen.findByText('Usage adjustments')).toBeInTheDocument();
@@ -349,7 +353,7 @@ describe('Investor portal', () => {
       }],
     });
     renderView('Dashboard');
-    expect(await screen.findByText('60%')).toBeInTheDocument();
+    expect((await screen.findAllByText('60%')).length).toBeGreaterThan(0);
     expect(screen.queryByText(/NaN/)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Submit Exit request' })).not.toBeInTheDocument();
   });

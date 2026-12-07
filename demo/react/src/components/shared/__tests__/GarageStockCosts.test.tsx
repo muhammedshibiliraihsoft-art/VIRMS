@@ -117,4 +117,18 @@ describe('Stock job costs', () => {
     expect(await screen.findByText(/requires a Company-level Accountant/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   });
+
+  it('closes open create or link forms when the Job transitions from OPEN to COMPLETED', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    const renderWithJob = (status: 'OPEN' | 'COMPLETED') => (
+      <QueryClientProvider client={client}>
+        <GarageStockCosts companyId="company" userId="user" job={{ ...job, status } as never} canWrite canChooseInvestor={false} onBusyChange={() => {}} />
+      </QueryClientProvider>
+    );
+    const view = render(renderWithJob('OPEN'));
+    fireEvent.click(screen.getByRole('button', { name: 'Add vehicle cost' }));
+    expect(screen.getByRole('heading', { name: 'New vehicle cost' })).toBeInTheDocument();
+    view.rerender(renderWithJob('COMPLETED'));
+    await waitFor(() => expect(screen.queryByRole('heading', { name: 'New vehicle cost' })).not.toBeInTheDocument());
+  });
 });

@@ -16,6 +16,7 @@ from apps.inventory.models import (
     INVENTORY_UNIT_CODES,
     InventoryIdempotencyRecord,
     InventoryProduct,
+    StockBatch,
     StockMovement,
 )
 from apps.tenants.models import Branch, BranchAssignment, Tenant
@@ -24,6 +25,41 @@ from apps.tenants.selectors import current_interval
 
 def _q2(value) -> Decimal:
     return Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _fifo_batches_cost(product: InventoryProduct, q_qty: Decimal, *, consume: bool = False):
+    """Calculate (or consume) FIFO purchase cost across active StockBatch layers."""
+    batches = list(
+        StockBatch.objects.select_for_update()
+        .filter(product=product, remaining_qty__gt=0)
+        .order_by("received_at", "created_at", "id")
+    )
+    remaining_to_take = q_qty
+    total_cost = Decimal("0.00")
+    for batch in batches:
+        if remaining_to_take <= 0:
+            break
+        take_qty = min(batch.remaining_qty, remaining_to_take)
+        total_cost += take_qty * batch.unit_purchase_price
+        remaining_to_take -= take_qty
+        if consume:
+            batch.remaining_qty = _q2(batch.remaining_qty - take_qty)
+            batch.save(update_fields=["remaining_qty", "updated_at"])
+    if remaining_to_take > 0:
+        total_cost += remaining_to_take * product.purchase_price
+    weighted_unit = (total_cost / q_qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return _q2(total_cost), weighted_unit
+
+
+def _sync_product_fifo_purchase_price(product: InventoryProduct) -> None:
+    """Keep product.purchase_price aligned with the oldest active FIFO batch if any exists."""
+    oldest = (
+        StockBatch.objects.filter(product=product, remaining_qty__gt=0)
+        .order_by("received_at", "created_at", "id")
+        .first()
+    )
+    if oldest is not None:
+        product.purchase_price = oldest.unit_purchase_price
 
 
 @dataclass(frozen=True)
@@ -54,8 +90,11 @@ def resolve_inventory_company_and_scope(actor, company_id):
     return current, company, scope
 
 
-def resolve_authorized_branch(company, scope, branch_id):
-    branch = Branch.objects.filter(pk=branch_id, tenant=company, is_active=True).first()
+def resolve_authorized_branch(company, scope, branch_id, *, allow_inactive=False):
+    queryset = Branch.objects.filter(pk=branch_id, tenant=company)
+    if not allow_inactive:
+        queryset = queryset.filter(is_active=True)
+    branch = queryset.first()
     if branch is None:
         raise NotFound("Branch not found.")
     if not scope.is_company_reader and branch.pk not in scope.allowed_branch_ids:
@@ -152,12 +191,15 @@ def execute_inventory_idempotent_write(
 
 def product_data(product: InventoryProduct) -> dict:
     margin = _q2(product.retail_price - product.purchase_price)
+    prod_category = getattr(product, "category", None)
     return {
         "id": str(product.pk),
         "company_id": str(product.company_id),
         "branch_id": str(product.branch_id),
         "name": product.name,
         "sku": product.sku,
+        "category_id": str(product.category_id) if product.category_id else None,
+        "category_name": prod_category.label if prod_category else None,
         "unit": product.unit,
         "purchase_price": format(product.purchase_price, ".2f"),
         "retail_price": format(product.retail_price, ".2f"),
@@ -244,6 +286,22 @@ def _generate_next_sku(company, branch) -> str:
         seq += 1
 
 
+def _resolve_inventory_category(company, category_id):
+    if category_id is None:
+        return None
+    from apps.accounting.models import AccountingCategory
+
+    category = AccountingCategory.objects.filter(
+        tenant=company,
+        pk=category_id,
+        kind=AccountingCategory.Kind.INVENTORY_PRODUCT,
+        is_active=True,
+    ).first()
+    if category is None:
+        raise ValidationError({"category_id": "Select an active Inventory Product category."})
+    return category
+
+
 def create_product(
     actor,
     company,
@@ -251,6 +309,7 @@ def create_product(
     *,
     name,
     sku="",
+    category_id=None,
     unit="pcs",
     purchase_price,
     retail_price,
@@ -272,6 +331,7 @@ def create_product(
     q_opening = _q2(opening_stock)
     if q_opening < 0:
         raise ValidationError({"opening_stock": "Opening stock cannot be negative."})
+    prod_category = _resolve_inventory_category(company, category_id)
 
     with transaction.atomic():
         Branch.objects.select_for_update().filter(pk=branch.pk).first()
@@ -289,6 +349,7 @@ def create_product(
                 branch=branch,
                 name=clean_name,
                 sku=clean_sku,
+                category=prod_category,
                 unit=clean_unit,
                 purchase_price=q_purchase,
                 retail_price=q_retail,
@@ -299,7 +360,7 @@ def create_product(
             raise ValidationError({"sku": "A product with this SKU already exists."}) from exc
 
         if q_opening > 0:
-            StockMovement.objects.create(
+            movement = StockMovement.objects.create(
                 company=company,
                 branch=branch,
                 product=product,
@@ -311,6 +372,17 @@ def create_product(
                 reference=(reference or "").strip(),
                 note=(note or "").strip(),
                 created_by=actor,
+            )
+            StockBatch.objects.create(
+                company=company,
+                branch=branch,
+                product=product,
+                source_movement=movement,
+                initial_qty=q_opening,
+                remaining_qty=q_opening,
+                unit_purchase_price=q_purchase,
+                unit_retail_price=q_retail,
+                received_at=movement.created_at,
             )
         record_event(
             action="inventory.product.create",
@@ -373,8 +445,11 @@ def update_product(actor, product: InventoryProduct, data: dict) -> InventoryPro
             )
         locked.name = clean_name
         locked.sku = clean_sku
+        if "category_id" in data:
+            locked.category = _resolve_inventory_category(locked.company, data.get("category_id"))
         locked.unit = clean_unit
         locked.purchase_price = q_purchase
+        _sync_product_fifo_purchase_price(locked)
         locked.retail_price = q_retail
         locked.default_fitting_charge = q_fitting
         locked.is_active = bool(is_active)
@@ -432,11 +507,13 @@ def record_stock_in(
             raise ValidationError(
                 {"product": "Cannot record stock-in for an inactive product."}
             )
-        if purchase_price is not None:
-            product.purchase_price = _q2(purchase_price)
+        had_prior_stock = product.stock_qty > 0
+        batch_purchase_price = _q2(purchase_price) if purchase_price is not None else product.purchase_price
         if retail_price is not None:
             product.retail_price = _q2(retail_price)
         product.stock_qty = _q2(product.stock_qty + q_qty)
+        if not had_prior_stock:
+            product.purchase_price = batch_purchase_price
         product.save()
 
         movement = StockMovement.objects.create(
@@ -446,12 +523,25 @@ def record_stock_in(
             movement_type=StockMovement.MovementType.PURCHASE_IN,
             quantity=q_qty,
             balance_after=product.stock_qty,
-            unit_purchase_price=product.purchase_price,
+            unit_purchase_price=batch_purchase_price,
             unit_retail_price=product.retail_price,
             reference=(reference or "").strip(),
             note=(note or "").strip(),
             created_by=actor,
         )
+        StockBatch.objects.create(
+            company=company,
+            branch=branch,
+            product=product,
+            source_movement=movement,
+            initial_qty=q_qty,
+            remaining_qty=q_qty,
+            unit_purchase_price=batch_purchase_price,
+            unit_retail_price=product.retail_price,
+            received_at=movement.created_at,
+        )
+        _sync_product_fifo_purchase_price(product)
+        product.save(update_fields=["purchase_price", "updated_at"])
         record_event(
             action="inventory.stock.in",
             actor=actor,
@@ -527,12 +617,16 @@ def lock_and_quote_stock(
             }
         )
 
-    unit_price = (
-        product.purchase_price if price_type == "PURCHASE" else product.retail_price
-    )
-    total_amount = ((q_qty * unit_price) + q_fitting).quantize(
-        Decimal("0.01"), rounding=ROUND_HALF_UP
-    )
+    if price_type == "PURCHASE":
+        fifo_cost, unit_price = _fifo_batches_cost(product, q_qty, consume=False)
+        total_amount = (fifo_cost + q_fitting).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+    else:
+        unit_price = product.retail_price
+        total_amount = ((q_qty * unit_price) + q_fitting).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
     return product, q_qty, price_type, unit_price, q_fitting, total_amount
 
 
@@ -604,14 +698,20 @@ def consume_stock_for_expense(
                 }
             )
 
-        unit_price = (
-            product.purchase_price if price_type == "PURCHASE" else product.retail_price
-        )
-        total_amount = ((q_qty * unit_price) + q_fitting).quantize(
-            Decimal("0.01"), rounding=ROUND_HALF_UP
-        )
+        fifo_cost, fifo_unit_purchase = _fifo_batches_cost(product, q_qty, consume=True)
+        if price_type == "PURCHASE":
+            unit_price = fifo_unit_purchase
+            total_amount = (fifo_cost + q_fitting).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+        else:
+            unit_price = product.retail_price
+            total_amount = ((q_qty * unit_price) + q_fitting).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
 
         product.stock_qty = _q2(product.stock_qty - q_qty)
+        _sync_product_fifo_purchase_price(product)
         product.save()
 
         movement = StockMovement.objects.create(
@@ -621,7 +721,7 @@ def consume_stock_for_expense(
             movement_type=movement_type,
             quantity=q_qty,
             balance_after=product.stock_qty,
-            unit_purchase_price=product.purchase_price,
+            unit_purchase_price=fifo_unit_purchase,
             unit_retail_price=product.retail_price,
             reference=(reference or "").strip(),
             note=(note or "").strip(),
@@ -673,21 +773,47 @@ def restore_stock_for_reversal(
             ).exists():
                 return None
 
-        product.stock_qty = _q2(product.stock_qty + q_qty)
-        product.save()
+        source_out = None
+        if vehicle_expense is not None:
+            source_out = StockMovement.objects.filter(
+                vehicle_expense=vehicle_expense,
+                movement_type=StockMovement.MovementType.VEHICLE_OUT,
+            ).first()
+        elif garage_cost is not None:
+            source_out = StockMovement.objects.filter(
+                garage_cost=garage_cost,
+                movement_type=StockMovement.MovementType.GARAGE_OUT,
+            ).first()
+        restore_purchase_price = source_out.unit_purchase_price if source_out else product.purchase_price
+        restore_retail_price = source_out.unit_retail_price if source_out else product.retail_price
 
-        return StockMovement.objects.create(
+        product.stock_qty = _q2(product.stock_qty + q_qty)
+        movement = StockMovement.objects.create(
             company=product.company,
             branch=product.branch,
             product=product,
             movement_type=StockMovement.MovementType.RETURN_IN,
             quantity=q_qty,
             balance_after=product.stock_qty,
-            unit_purchase_price=product.purchase_price,
-            unit_retail_price=product.retail_price,
+            unit_purchase_price=restore_purchase_price,
+            unit_retail_price=restore_retail_price,
             reference=(reference or "").strip(),
             note=(note or "").strip(),
             vehicle_expense=vehicle_expense,
             garage_cost=garage_cost,
             created_by=actor,
         )
+        StockBatch.objects.create(
+            company=product.company,
+            branch=product.branch,
+            product=product,
+            source_movement=movement,
+            initial_qty=q_qty,
+            remaining_qty=q_qty,
+            unit_purchase_price=restore_purchase_price,
+            unit_retail_price=restore_retail_price,
+            received_at=movement.created_at,
+        )
+        _sync_product_fifo_purchase_price(product)
+        product.save()
+        return movement

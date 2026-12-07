@@ -94,14 +94,14 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
     queryClient.clear();
   }, [meQuery.error, queryClient]);
 
-  const login = async (loginId: string, password: string) => {
+  const beginAuthSession = async (authCall: () => Promise<unknown>) => {
     await queryClient.cancelQueries();
     queryClient.clear();
     invalidateDashboardCache();
     previousUserId.current = null;
     previousScope.current = null;
     setForcedAnonymous(true);
-    await authApi.login(loginId, password);
+    await authCall();
     setForcedAnonymous(false);
     try {
       await queryClient.fetchQuery({
@@ -119,6 +119,9 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
       throw error;
     }
   };
+
+  const login = (loginId: string, password: string) =>
+    beginAuthSession(() => authApi.login(loginId, password));
 
   const changePassword = async (currentPassword: string, newPassword: string, confirmPassword: string) => {
     if (!meQuery.data?.must_change_password) {

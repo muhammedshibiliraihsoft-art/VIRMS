@@ -2,6 +2,7 @@ from django.urls import path
 
 from apps.vehicles.views import (
     VehicleBranchMovementView,
+    VehicleDeactivateView,
     VehicleDetailView,
     VehicleFinancialPositionView,
     VehicleInvestorResponsibilityEndView,
@@ -35,6 +36,7 @@ urlpatterns = [
     path("vehicles/", VehicleListCreateView.as_view(), name="vehicle-list-create"),
     path("stock-vehicles/", StockVehiclePurchaseCreateView.as_view(), name="stock-vehicle-create"),
     path("vehicles/<uuid:vehicle_id>/", VehicleDetailView.as_view(), name="vehicle-detail"),
+    path("vehicles/<uuid:vehicle_id>/deactivate/", VehicleDeactivateView.as_view(), name="vehicle-deactivate"),
     path("vehicles/<uuid:vehicle_id>/financial-position/", VehicleFinancialPositionView.as_view(), name="vehicle-financial-position"),
     path("vehicles/<uuid:vehicle_id>/financial-position/confirm/", VehicleFinancialPositionView.as_view(), name="vehicle-financial-position-confirm"),
     path("vehicles/<uuid:vehicle_id>/investor-responsibility/end/", VehicleInvestorResponsibilityEndView.as_view(), name="vehicle-investor-responsibility-end"),

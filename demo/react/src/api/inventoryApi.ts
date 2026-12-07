@@ -17,6 +17,8 @@ export interface InventoryProduct {
   branch_id: string;
   name: string;
   sku: string;
+  category_id?: string | null;
+  category_name?: string | null;
   unit: string;
   purchase_price: string;
   retail_price: string;
@@ -48,6 +50,17 @@ export interface StockMovement {
   created_at: string;
 }
 
+export interface InventoryProductSummary {
+  total_products: number;
+  low_stock_count: number;
+  out_of_stock_count: number;
+  total_stock_value: string;
+}
+
+export interface InventoryProductPage extends ApiPage<InventoryProduct> {
+  summary?: InventoryProductSummary;
+}
+
 export interface InventoryProductListFilters {
   companyId: string;
   branchId?: string;
@@ -62,6 +75,7 @@ export interface CreateInventoryProductInput {
   branch_id: string;
   name: string;
   sku?: string;
+  category_id?: string | null;
   unit?: string;
   purchase_price: string;
   retail_price: string;
@@ -74,6 +88,7 @@ export interface CreateInventoryProductInput {
 export interface UpdateInventoryProductInput {
   name?: string;
   sku?: string;
+  category_id?: string | null;
   unit?: string;
   purchase_price?: string;
   retail_price?: string;
@@ -210,7 +225,7 @@ export const inventoryApi = {
   async listProducts(
     filters: InventoryProductListFilters,
     signal?: AbortSignal,
-  ): Promise<ApiPage<InventoryProduct>> {
+  ): Promise<InventoryProductPage> {
     requireUuid(filters.companyId, 'companyId');
     const query = new URLSearchParams({
       company_id: filters.companyId,
@@ -228,7 +243,16 @@ export const inventoryApi = {
       query.set('low_stock_lte', filters.lowStockLte);
     }
     const payload = await requestApi<unknown>(`inventory/products/?${query}`, { signal });
-    return parsePage(payload, parseProduct);
+    const parsed = parsePage(payload, parseProduct) as InventoryProductPage;
+    if (isRecord(payload) && isRecord(payload.summary)) {
+      parsed.summary = {
+        total_products: Number(payload.summary.total_products ?? parsed.count),
+        low_stock_count: Number(payload.summary.low_stock_count ?? 0),
+        out_of_stock_count: Number(payload.summary.out_of_stock_count ?? 0),
+        total_stock_value: String(payload.summary.total_stock_value ?? '0.00'),
+      };
+    }
+    return parsed;
   },
 
   async retrieveProduct(

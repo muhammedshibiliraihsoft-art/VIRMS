@@ -34,7 +34,11 @@ const GarageJobsWorkspace: React.FC = () => {
   const [creatingBusy, setCreatingBusy] = useState(false);
   const [financeBusy, setFinanceBusy] = useState(false);
   const [viewMode, setViewMode] = useState<EntityViewMode>('rows');
-  const canWrite = currentCompany?.roles.includes('accountant') && modules.isSuccess && modules.data.modules.some(row => row.code === 'garage' && row.state === 'enabled');
+  const garageEnabled = modules.isSuccess && modules.data.modules.some(row => row.code === 'garage' && row.state === 'enabled');
+  const accountingEnabled = modules.isSuccess && modules.data.modules.some(row => row.code === 'accounting' && row.state === 'enabled');
+  const isAccountant = Boolean(currentCompany?.roles.includes('accountant'));
+  const canWrite = isAccountant && garageEnabled;
+  const canSettleAccounting = isAccountant && accountingEnabled;
 
   useEffect(() => {
     const t = window.setTimeout(() => { setDebouncedSearch(searchInput.trim()); setPage(1); }, 250);
@@ -73,7 +77,7 @@ const GarageJobsWorkspace: React.FC = () => {
   const jobSummary = useQuery({
     queryKey: ['garage', userId, companyId, 'jobs', 'dashboard-summary', branchFilter],
     queryFn: ({ signal }) => garageApi.jobSummary(companyId, branchFilter || undefined, signal),
-    enabled: allowed && modules.isSuccess && modules.data.modules.some(row => row.code === 'garage' && row.state === 'enabled'),
+    enabled: allowed && typeof garageApi.jobSummary === 'function',
     retry: false,
   });
   const job = useQuery({ queryKey: ['garage', userId, companyId, 'job', selectedId], queryFn: ({ signal }) => garageApi.job(companyId, selectedId!, signal), enabled: allowed && !!selectedId, retry: false });
@@ -90,8 +94,13 @@ const GarageJobsWorkspace: React.FC = () => {
         { label: 'Completed', value: String(jobSummary.data?.completed_jobs ?? '—') },
         { label: 'External Customer Jobs', value: String(jobSummary.data?.external_customer_jobs ?? '—') },
       ]}
-      status={modules.isLoading || jobSummary.isLoading ? 'loading' : !allowed || !modules.data?.modules.some(row => row.code === 'garage' && row.state === 'enabled') || jobSummary.isError || !jobSummary.data ? 'unavailable' : 'ready'}
+      status={jobSummary.isLoading ? 'loading' : !allowed || jobSummary.isError || !jobSummary.data ? 'unavailable' : 'ready'}
     />
+    {modules.isSuccess && !garageEnabled && (
+      <div role="status" className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+        Garage module is OFF. New jobs and job edits are blocked; pre-OFF receivables and cost payables remain settleable while Accounting is ON.
+      </div>
+    )}
     {!allowed ? <p className="text-sm text-gray-500">A permitted Company account is required.</p> : <>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -259,7 +268,7 @@ const GarageJobsWorkspace: React.FC = () => {
         {work.isSuccess && <><ul className="space-y-2 text-xs">{work.data.results.map(entry => <li key={entry.id} className="flex flex-wrap justify-between gap-2"><span>{entry.description}</span><span className="text-[11px] text-gray-400">{new Date(entry.created_at).toLocaleString()}</span></li>)}</ul>{work.data.results.length === 0 && <p className="text-xs text-gray-500">No work entries.</p>}<div className="flex gap-3 text-xs"><button type="button" disabled={!work.data.previous} onClick={() => setWorkPage(p => p - 1)} className="disabled:opacity-40">Previous</button><span>Page {workPage}</span><button type="button" disabled={!work.data.next} onClick={() => setWorkPage(p => p + 1)} className="disabled:opacity-40">Next</button></div></>}
         {canWrite && job.data && <><button type="button" disabled={financeBusy || changeStatus.isPending || addWork.isPending} onClick={() => changeStatus.mutate()} className="rounded border border-gray-300 px-3 py-2 text-xs disabled:opacity-40">{job.data.status === 'OPEN' ? 'Complete job' : 'Reopen job'}</button>{changeStatus.isError && <p role="alert" className="text-xs text-red-600">{changeStatus.error instanceof Error ? changeStatus.error.message : 'Status could not be changed.'}</p>}
           {job.data.status === 'OPEN' && <form onSubmit={event => { event.preventDefault(); if (description.trim() && !financeBusy && !changeStatus.isPending) addWork.mutate(description.trim()); }} className="flex flex-wrap gap-2"><label className="sr-only" htmlFor="garage-work">Work description</label><input id="garage-work" value={description} onChange={event => setDescription(event.target.value)} maxLength={500} required placeholder="Work description" className="min-w-0 flex-1 rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" /><button type="submit" disabled={financeBusy || addWork.isPending || changeStatus.isPending || !description.trim()} className="rounded bg-[var(--theme-primary)] px-3 py-2 text-xs text-white disabled:opacity-40">Add work</button></form>}{addWork.isError && <p role="alert" className="text-xs text-red-600">{addWork.error instanceof Error ? addWork.error.message : 'Work could not be added.'}</p>}</>}
-        {job.data?.context === 'EXTERNAL_CUSTOMER' && <GarageCustomerFinance key={`customer-finance-${job.data.id}`} companyId={companyId} userId={userId} job={job.data} canWrite={!!canWrite} disabled={financeBusy || addWork.isPending || changeStatus.isPending} onBusyChange={setFinanceBusy} accountingEnabled={modules.isSuccess && modules.data.modules.some(row => row.code === 'accounting' && row.state === 'enabled')} />}
+        {job.data?.context === 'EXTERNAL_CUSTOMER' && <GarageCustomerFinance key={`customer-finance-${job.data.id}`} companyId={companyId} userId={userId} job={job.data} canWrite={!!canWrite} canSettleAccounting={canSettleAccounting} disabled={financeBusy || addWork.isPending || changeStatus.isPending} onBusyChange={setFinanceBusy} accountingEnabled={accountingEnabled} />}
         {job.data?.context === 'STOCK' && <GarageStockCosts key={`stock-costs-${job.data.id}`} companyId={companyId} userId={userId} job={job.data} onBusyChange={setFinanceBusy} canWrite={!!canWrite && !addWork.isPending && !changeStatus.isPending && modules.isSuccess && modules.data.modules.some(row => row.code === 'vehicle_management' && row.state === 'enabled')} canChooseInvestor={!!currentCompany?.company_wide_roles.includes('accountant') && modules.isSuccess && modules.data.modules.some(row => row.code === 'investment' && row.state === 'enabled')} />}
           </section>
         </div>

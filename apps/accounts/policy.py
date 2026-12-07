@@ -69,6 +69,7 @@ ACCOUNTING_WRITE_ACTIONS = {
     "accounting.opening_balance.create",
     "accounting.transfer.create",
     "accounting.company_period.confirm",
+    "accounting.owner_distribution.pay",
 }
 ACCOUNTING_COMPANY_ONLY_ACTIONS = {
     "accounting.account.manage",
@@ -76,6 +77,7 @@ ACCOUNTING_COMPANY_ONLY_ACTIONS = {
     "accounting.opening_balance.create",
     "accounting.transfer.create",
     "accounting.company_period.confirm",
+    "accounting.owner_distribution.pay",
 }
 ACCOUNTING_ACTIONS = ACCOUNTING_READ_ACTIONS | ACCOUNTING_WRITE_ACTIONS
 BUSINESS_READ_ACTIONS = {
@@ -133,6 +135,7 @@ BUSINESS_WRITE_ACTIONS = {
     "labour.payment.create",
     "labour.payment.correct",
     "vehicle.edit",
+    "vehicle.deactivate",
     "vehicle.branch.move",
     "vehicle.purchase.create",
     "vehicle.purchase.pay",

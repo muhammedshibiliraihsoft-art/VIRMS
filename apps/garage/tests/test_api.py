@@ -282,7 +282,7 @@ class GarageApiTests(GarageIntegrityTests):
         CompanyRoleGrant.objects.create(membership=membership, role=CompanyRoleGrant.Role.ACCOUNTANT, branch=other_branch, assigned_by=self.actor)
         BranchAssignment.objects.create(membership=membership, branch=other_branch, assigned_by=self.actor)
         self.client.force_authenticate(user=other_actor)
-        self.assertEqual(self.client.post(url, body, format="json", HTTP_IDEMPOTENCY_KEY="cost-other-branch").status_code, 403)
+        self.assertEqual(self.client.post(url, body, format="json", HTTP_IDEMPOTENCY_KEY="cost-other-branch").status_code, 404)
         self.client.force_authenticate(user=self.actor)
         CompanyModuleState.objects.create(tenant=self.company, module_code="accounting", state="disabled", version=2, effective_from=timezone.now(), changed_by=self.actor)
         self.assertEqual(self.client.post(url, body, format="json", HTTP_IDEMPOTENCY_KEY="cost-accounting-off").status_code, 403)
@@ -398,8 +398,49 @@ class GarageApiTests(GarageIntegrityTests):
         self.assertEqual(history.status_code, 200)
         self.assertEqual([row["to_status"] for row in history.data["results"]], ["COMPLETED", "OPEN"])
 
+    def _ensure_stock_purchase(self):
+        from decimal import Decimal
+        from apps.accounts.audit import record_event
+        from apps.vehicles.models import VehiclePurchase
+
+        vm_rev = CompanyModuleState.objects.filter(
+            tenant=self.company, module_code="vehicle_management"
+        ).order_by("-version", "-id").first()
+        purchase, created = VehiclePurchase.objects.get_or_create(
+            tenant=self.company,
+            vehicle=self.vehicle,
+            defaults={
+                "branch": self.branch,
+                "purchase_cost": Decimal("50000.00"),
+                "seller_name": "Stock Seller",
+                "seller_phone": "9000000000",
+                "purchased_at": timezone.now(),
+                "investor_fund_amount": Decimal("0.00"),
+                "running_capital_amount": Decimal("50000.00"),
+                "actor": self.actor,
+                "vehicle_module_revision": vm_rev,
+            },
+        )
+        if created:
+            record_event(
+                action="vehicle.purchase.create",
+                actor=self.actor,
+                subject=self.actor,
+                company=self.company,
+                branch=self.branch,
+                resource=purchase,
+                metadata={
+                    "purchase_id": str(purchase.pk),
+                    "vehicle_id": str(self.vehicle.pk),
+                    "purchase_cost": str(purchase.purchase_cost),
+                    "investor_fund_amount": str(purchase.investor_fund_amount),
+                    "running_capital_amount": str(purchase.running_capital_amount),
+                },
+            )
+
     def test_stock_cost_links_existing_expense_once(self):
         CompanyModuleState.objects.create(tenant=self.company, module_code="vehicle_management", state="enabled", version=1, effective_from=timezone.now(), changed_by=self.actor)
+        self._ensure_stock_purchase()
         job = self.job(context="STOCK")
         vehicle_url = f"/api/v1/tenants/{self.company.pk}/vehicle-management/vehicles/{self.vehicle.pk}/expenses/"
         expense = self.client.post(vehicle_url, {"amount": "5000.00", "description": "Repair"}, format="json", HTTP_IDEMPOTENCY_KEY="stock-expense")
@@ -417,6 +458,7 @@ class GarageApiTests(GarageIntegrityTests):
 
     def test_stock_cost_create_is_idempotent_and_atomic(self):
         CompanyModuleState.objects.create(tenant=self.company, module_code="vehicle_management", state="enabled", version=1, effective_from=timezone.now(), changed_by=self.actor)
+        self._ensure_stock_purchase()
         job = self.job(context="STOCK")
         create_url = f"{self.url}{job.pk}/stock-costs/create/"
         body = {"amount": "2400.00", "description": "Paint"}
@@ -1215,6 +1257,7 @@ class GarageApiTests(GarageIntegrityTests):
             retail_price=Decimal("1200.00"),
             stock_qty=Decimal("5.00"),
         )
+        self._ensure_stock_purchase()
         job = self.job(context="STOCK")
         create_url = f"{self.url}{job.pk}/stock-costs/create/"
         created = self.client.post(

@@ -1,0 +1,735 @@
+from datetime import timedelta
+from decimal import Decimal
+import uuid
+
+from django.test import TestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from apps.accounts.models import CompanyRoleGrant, User
+from apps.accounting.models import AccountingAccount, AccountingCategory
+from apps.inventory.services import consume_stock_for_expense, create_product, record_stock_in
+from apps.inventory.models import StockMovement
+from apps.investment.fund_position import investor_fund_position
+from apps.investment.models import Investor
+from apps.tenants.models import (
+    Branch,
+    BranchAssignment,
+    CompanyModuleCode,
+    CompanyModuleState,
+    Tenant,
+    TenantMembership,
+)
+
+
+class TenantReportsAndPart4Tests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.company = Tenant.objects.create(name="Mullas Cars", slug="mullas-cars")
+        self.branch_a = Branch.objects.create(tenant=self.company, name="Kochi")
+        self.branch_b = Branch.objects.create(tenant=self.company, name="Calicut")
+
+        self.owner = User.objects.create_user(login_id="owner1", email="owner1@test.local", password="Password123!", must_change_password=False)
+        self.company_acc = User.objects.create_user(login_id="cacc1", email="cacc1@test.local", password="Password123!", must_change_password=False)
+        self.branch_acc = User.objects.create_user(login_id="bacc1", email="bacc1@test.local", password="Password123!", must_change_password=False)
+        self.investor_user = User.objects.create_user(
+            login_id="inv1", email="inv1@test.local", password="Password123!", must_change_password=False
+        )
+
+        now = timezone.now()
+        m_owner = TenantMembership.objects.create(tenant=self.company, user=self.owner, effective_from=now, assigned_by=self.owner)
+        CompanyRoleGrant.objects.create(membership=m_owner, role=CompanyRoleGrant.Role.OWNER, effective_from=now, assigned_by=self.owner)
+
+        m_cacc = TenantMembership.objects.create(tenant=self.company, user=self.company_acc, effective_from=now, assigned_by=self.owner)
+        CompanyRoleGrant.objects.create(membership=m_cacc, role=CompanyRoleGrant.Role.ACCOUNTANT, effective_from=now, assigned_by=self.owner)
+
+        m_bacc = TenantMembership.objects.create(tenant=self.company, user=self.branch_acc, effective_from=now, assigned_by=self.owner)
+        BranchAssignment.objects.create(membership=m_bacc, branch=self.branch_a, effective_from=now, assigned_by=self.owner)
+        CompanyRoleGrant.objects.create(
+            membership=m_bacc, role=CompanyRoleGrant.Role.ACCOUNTANT, branch=self.branch_a, effective_from=now, assigned_by=self.owner
+        )
+
+        TenantMembership.objects.create(tenant=self.company, user=self.investor_user, effective_from=now, assigned_by=self.owner)
+
+    def test_all_16_reports_return_200_for_company_owner_and_accountant(self):
+        report_keys = [
+            "company-consolidated",
+            "company-result",
+            "running-capital",
+            "owner-distribution",
+            "company-expenses",
+            "vehicle-cost",
+            "sales",
+            "buyer-receivables",
+            "investor-fund-report",
+            "garage-wise",
+            "garage-jobs",
+            "customer-garage-receivables",
+            "inventory-current-stock",
+            "inventory-purchases",
+            "inventory-issues",
+            "product-margin",
+        ]
+        for user in (self.owner, self.company_acc):
+            self.client.force_authenticate(user=user)
+            for key in report_keys:
+                res = self.client.get(f"/api/v1/tenants/{self.company.pk}/reports/{key}/")
+                self.assertEqual(res.status_code, 200, f"{user.login_id} failed on {key}: {res.content}")
+                self.assertIn("columns", res.data)
+                self.assertIn("summary", res.data)
+                self.assertIn("rows", res.data)
+                self.assertIn("pagination", res.data)
+
+    def test_branch_accountant_and_investor_rbac_on_reports(self):
+        self.client.force_authenticate(user=self.branch_acc)
+        ok_res = self.client.get(
+            f"/api/v1/tenants/{self.company.pk}/reports/company-expenses/?branch_id={self.branch_a.pk}"
+        )
+        self.assertEqual(ok_res.status_code, 200)
+
+        denied_branch = self.client.get(
+            f"/api/v1/tenants/{self.company.pk}/reports/company-expenses/?branch_id={self.branch_b.pk}"
+        )
+        self.assertIn(denied_branch.status_code, (403, 404))
+
+        denied_owner_dist = self.client.get(
+            f"/api/v1/tenants/{self.company.pk}/reports/owner-distribution/"
+        )
+        self.assertEqual(denied_owner_dist.status_code, 403)
+
+        self.client.force_authenticate(user=self.investor_user)
+        denied_inv = self.client.get(
+            f"/api/v1/tenants/{self.company.pk}/reports/company-consolidated/"
+        )
+        self.assertEqual(denied_inv.status_code, 403)
+
+    def test_fifo_stock_batch_costing(self):
+        product = create_product(
+            self.company_acc,
+            self.company,
+            self.branch_a,
+            name="Brake Pad",
+            sku="BP-001",
+            unit="set",
+            purchase_price=Decimal("100.00"),
+            retail_price=Decimal("200.00"),
+            opening_stock=Decimal("2.00"),
+        )
+        record_stock_in(
+            self.company_acc,
+            product.pk,
+            self.company,
+            self.branch_a,
+            quantity=Decimal("3.00"),
+            purchase_price=Decimal("150.00"),
+            reference="PO-2",
+        )
+        product.refresh_from_db()
+        # Next FIFO batch cost remains 100.00, not overwritten by 150.00
+        self.assertEqual(product.purchase_price, Decimal("100.00"))
+
+        res = consume_stock_for_expense(
+            self.company_acc,
+            product.pk,
+            self.company,
+            self.branch_a,
+            quantity=Decimal("3.00"),
+            price_type="PURCHASE",
+            movement_type=StockMovement.MovementType.GARAGE_OUT,
+            reference="JOB-1",
+        )
+        # 2 * 100.00 + 1 * 150.00 = 350.00
+        self.assertEqual(res.total_amount, Decimal("350.00"))
+        product.refresh_from_db()
+        self.assertEqual(product.stock_qty, Decimal("2.00"))
+        # Remaining batch is at 150.00
+        self.assertEqual(product.purchase_price, Decimal("150.00"))
+
+
+class PopulatedReportsReconciliationTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.company = Tenant.objects.create(name="Reconcile Motors", slug="reconcile-motors")
+        self.branch_a = Branch.objects.create(tenant=self.company, name="Kochi")
+        self.branch_b = Branch.objects.create(tenant=self.company, name="Calicut")
+
+        self.owner = User.objects.create_user(
+            login_id="rep-owner", email="rep-owner@test.local", password="Password123!", must_change_password=False
+        )
+        self.company_acc = User.objects.create_user(
+            login_id="rep-cacc", email="rep-cacc@test.local", password="Password123!", must_change_password=False
+        )
+        now = timezone.now()
+        m_owner = TenantMembership.objects.create(
+            tenant=self.company, user=self.owner, effective_from=now, assigned_by=self.owner
+        )
+        CompanyRoleGrant.objects.create(
+            membership=m_owner, role=CompanyRoleGrant.Role.OWNER, effective_from=now, assigned_by=self.owner
+        )
+        m_cacc = TenantMembership.objects.create(
+            tenant=self.company, user=self.company_acc, effective_from=now, assigned_by=self.owner
+        )
+        CompanyRoleGrant.objects.create(
+            membership=m_cacc, role=CompanyRoleGrant.Role.ACCOUNTANT, effective_from=now, assigned_by=self.owner
+        )
+        BranchAssignment.objects.create(membership=m_cacc, branch=self.branch_a, effective_from=now, assigned_by=self.owner)
+        BranchAssignment.objects.create(membership=m_cacc, branch=self.branch_b, effective_from=now, assigned_by=self.owner)
+
+        for code in CompanyModuleCode.values:
+            CompanyModuleState.objects.create(
+                tenant=self.company,
+                module_code=code,
+                state=CompanyModuleState.State.ENABLED,
+                version=1,
+                effective_from=now - timedelta(days=30),
+                changed_by=self.company_acc,
+            )
+
+        self.cash = AccountingAccount.objects.create(
+            tenant=self.company, account_type=AccountingAccount.AccountType.CASH, label="Cash Till", created_by=self.company_acc
+        )
+        self.income_cat = AccountingCategory.objects.create(
+            tenant=self.company, kind=AccountingCategory.Kind.INCOME, label="Consultancy Income", created_by=self.company_acc
+        )
+        self.expense_cat = AccountingCategory.objects.create(
+            tenant=self.company, kind=AccountingCategory.Kind.EXPENSE, label="Workshop Supplies", created_by=self.company_acc
+        )
+        self.client.force_authenticate(user=self.company_acc)
+
+    def _r_url(self, key, query=""):
+        suffix = f"?{query}" if query else ""
+        return f"/api/v1/tenants/{self.company.pk}/reports/{key}/{suffix}"
+
+    def _a_url(self, suffix):
+        return f"/api/v1/tenants/{self.company.pk}/accounting/{suffix}"
+
+    def _v_url(self, suffix):
+        return f"/api/v1/tenants/{self.company.pk}/vehicle-management/{suffix}"
+
+    def _g_url(self, suffix):
+        return f"/api/v1/tenants/{self.company.pk}/garage/{suffix}"
+
+    def _l_url(self, suffix):
+        return f"/api/v1/tenants/{self.company.pk}/labour/{suffix}"
+
+    def _i_url(self, suffix):
+        return f"/api/v1/tenants/{self.company.pk}/investment/{suffix}"
+
+    def _post(self, url, payload, key_prefix):
+        return self.client.post(url, payload, format="json", HTTP_IDEMPOTENCY_KEY=f"{key_prefix}-{uuid.uuid4().hex[:8]}")
+
+    def test_company_expenses_and_consolidated_reconcile_with_company_result(self):
+        # 1) Categorized branch expense + company-wide income (branch_id=None)
+        exp_res = self._post(
+            self._a_url("expenses/"),
+            {
+                "amount": "500.00",
+                "branch_id": str(self.branch_a.pk),
+                "category_id": str(self.expense_cat.pk),
+                "description": "Shop tools",
+                "source_reference": "EXP-SUP-1",
+                "effective_at": timezone.now().isoformat(),
+            },
+            "exp-cat",
+        )
+        self.assertEqual(exp_res.status_code, 201, exp_res.content)
+
+        inc_cw = self._post(
+            self._a_url("incomes/"),
+            {
+                "amount": "1200.00",
+                "branch_id": None,
+                "category_id": str(self.income_cat.pk),
+                "description": "Head office rebate",
+                "source_reference": "INC-CW-1",
+                "effective_at": timezone.now().isoformat(),
+            },
+            "inc-cw",
+        )
+        self.assertEqual(inc_cw.status_code, 201, inc_cw.content)
+
+        # 2) GarageCustomerCost payment (300.00) + applied refund (100.00) -> net 200.00
+        veh = self._post(
+            self._v_url("vehicles/"),
+            {"branch_id": str(self.branch_a.pk), "registration": "KL07REP001", "model": "City"},
+            "veh-ce",
+        ).data
+        job = self._post(
+            self._g_url("jobs/"),
+            {"branch_id": str(self.branch_a.pk), "vehicle_id": veh["id"], "context": "EXTERNAL_CUSTOMER", "contact_name": "Cust 1"},
+            "job-ce",
+        ).data
+        cost = self._post(
+            self._g_url(f"jobs/{job['id']}/customer-costs/"),
+            {"description": "Subcontract paint", "amount": "300.00", "reference": "COST-CE-1"},
+            "cost-ce",
+        ).data
+        self.assertEqual(
+            self._post(
+                self._g_url(f"jobs/{job['id']}/customer-costs/{cost['id']}/payments/"),
+                {"account_id": str(self.cash.pk), "amount": "300.00"},
+                "cpay-ce",
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self._post(
+                self._g_url(f"jobs/{job['id']}/customer-costs/{cost['id']}/refunds/"),
+                {"account_id": str(self.cash.pk), "amount": "100.00"},
+                "cref-ce",
+            ).status_code,
+            201,
+        )
+
+        # Verify company-expenses doesn't crash on category.label and reconciles with company-result
+        expenses_rep = self.client.get(self._r_url("company-expenses"))
+        self.assertEqual(expenses_rep.status_code, 200, expenses_rep.content)
+        result_rep = self.client.get(self._r_url("company-result"))
+        self.assertEqual(result_rep.status_code, 200, result_rep.content)
+        consolidated_rep = self.client.get(self._r_url("company-consolidated"))
+        self.assertEqual(consolidated_rep.status_code, 200, consolidated_rep.content)
+
+        year = timezone.localtime(timezone.now()).year
+        acct_res = self.client.get(self._a_url(f"reports/accounting-result/?period=annual&year={year}"))
+        self.assertEqual(acct_res.status_code, 200, acct_res.content)
+
+        # 500.00 + 300.00 - 100.00 = 700.00
+        self.assertEqual(acct_res.data["expense_amount"], "700.00")
+        self.assertEqual(expenses_rep.data["totals"]["amount"], "700.00")
+        cat_labels = {row["category"] for row in expenses_rep.data["rows"]}
+        self.assertIn("Workshop Supplies", cat_labels)
+
+        # Consolidated must include Company-wide (1200.00 income) and match AccountingResultView
+        self.assertEqual(consolidated_rep.data["totals"]["income"], acct_res.data["income_amount"])
+        self.assertEqual(consolidated_rep.data["totals"]["expense"], acct_res.data["expense_amount"])
+        self.assertEqual(consolidated_rep.data["totals"]["net_result"], acct_res.data["accounting_result_amount"])
+        branch_names = [row["branch_name"] for row in consolidated_rep.data["rows"]]
+        self.assertIn("Company-wide / Unassigned", branch_names)
+
+    def test_garage_wise_and_garage_jobs_reconcile_corrections_cancellations_and_returns(self):
+        veh = self._post(
+            self._v_url("vehicles/"),
+            {"branch_id": str(self.branch_a.pk), "registration": "KL07REP002", "model": "Swift"},
+            "veh-gar",
+        ).data
+        job = self._post(
+            self._g_url("jobs/"),
+            {"branch_id": str(self.branch_a.pk), "vehicle_id": veh["id"], "context": "EXTERNAL_CUSTOMER", "contact_name": "Cust 2"},
+            "job-gar",
+        ).data
+        self.assertEqual(
+            self._post(
+                self._g_url(f"jobs/{job['id']}/charges/"),
+                {"amount": "1000.00", "expected_version": 0, "reference": "CHG-REP-2"},
+                "chg-gar",
+            ).status_code,
+            201,
+        )
+        rcp = self._post(
+            self._g_url(f"jobs/{job['id']}/receipts/"),
+            {"account_id": str(self.cash.pk), "amount": "600.00", "reference": "RCP-REP-2"},
+            "rcp-gar",
+        )
+        self.assertEqual(rcp.status_code, 201, rcp.content)
+        self.assertEqual(
+            self._post(
+                self._g_url(f"jobs/{job['id']}/receipts/{rcp.data['id']}/corrections/"),
+                {
+                    "expected_event_id": rcp.data["event_id"],
+                    "outcome": "REVERSE_AND_REPLACE",
+                    "reason": "Wrong receipt amount",
+                    "replacement": {"account_id": str(self.cash.pk), "amount": "450.00", "effective_at": timezone.now().isoformat()},
+                },
+                "rcp-corr-gar",
+            ).status_code,
+            201,
+        )
+
+        # Kept cost corrected 200 -> 250
+        c1 = self._post(
+            self._g_url(f"jobs/{job['id']}/customer-costs/"),
+            {"description": "Wiring", "amount": "200.00", "reference": "C1-REP"},
+            "c1-gar",
+        ).data
+        self.assertEqual(
+            self._post(
+                self._g_url(f"jobs/{job['id']}/customer-costs/{c1['id']}/corrections/"),
+                {"amount": "250.00", "expected_version": 0, "reason": "Extra wires"},
+                "c1-corr",
+            ).status_code,
+            201,
+        )
+        # Cancelled manual cost 100
+        c2 = self._post(
+            self._g_url(f"jobs/{job['id']}/customer-costs/"),
+            {"description": "Cancelled line", "amount": "100.00", "reference": "C2-REP"},
+            "c2-gar",
+        ).data
+        self.assertEqual(
+            self._post(
+                self._g_url(f"jobs/{job['id']}/customer-costs/{c2['id']}/cancel/"),
+                {"expected_version": 0, "reason": "Not needed"},
+                "c2-cancel",
+            ).status_code,
+            200,
+        )
+        # Returned inventory cost 150 (3 * 50)
+        prod = create_product(
+            self.company_acc, self.company, self.branch_a,
+            name="Coolant", sku="CL-1", purchase_price=Decimal("50.00"), retail_price=Decimal("80.00"), opening_stock=Decimal("5.00"),
+        )
+        c3 = self._post(
+            self._g_url(f"jobs/{job['id']}/customer-costs/"),
+            {
+                "inventory_product_id": str(prod.pk),
+                "inventory_quantity": "3.00",
+                "inventory_price_type": "PURCHASE",
+                "reference": "C3-INV",
+            },
+            "c3-gar",
+        ).data
+        self.assertEqual(
+            self._post(
+                self._g_url(f"jobs/{job['id']}/customer-costs/{c3['id']}/payments/"),
+                {"account_id": str(self.cash.pk), "amount": "150.00"},
+                "c3-pay",
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self._post(
+                self._g_url(f"jobs/{job['id']}/customer-costs/{c3['id']}/refunds/"),
+                {"account_id": str(self.cash.pk), "amount": "150.00"},
+                "c3-ref",
+            ).status_code,
+            201,
+        )
+
+        # Labour payment 300 -> corrected to 220
+        person = self._post(
+            self._l_url("people/"),
+            {"branch_id": str(self.branch_a.pk), "name": "Tech One", "phone": "9000011111"},
+            "lp-gar",
+        ).data
+        lpay = self._post(
+            self._l_url(f"people/{person['id']}/payments/"),
+            {"account_id": str(self.cash.pk), "amount": "300.00", "note": "Wage", "effective_at": timezone.now().isoformat()},
+            "lpay-gar",
+        )
+        self.assertEqual(lpay.status_code, 201, lpay.content)
+        self.assertEqual(
+            self._post(
+                self._l_url(f"people/{person['id']}/payments/{lpay.data['id']}/corrections/"),
+                {
+                    "expected_event_id": lpay.data["event_id"],
+                    "outcome": "REVERSE_AND_REPLACE",
+                    "reason": "Correct wage",
+                    "replacement": {"account_id": str(self.cash.pk), "amount": "220.00", "effective_at": timezone.now().isoformat()},
+                },
+                "lpay-corr-gar",
+            ).status_code,
+            201,
+        )
+
+        detail = self.client.get(self._g_url(f"jobs/{job['id']}/")).data
+        gwise = self.client.get(self._r_url("garage-wise", f"branch_id={self.branch_a.pk}")).data
+        gjobs = self.client.get(self._r_url("garage-jobs", f"branch_id={self.branch_a.pk}")).data
+        grec = self.client.get(self._r_url("customer-garage-receivables", f"branch_id={self.branch_a.pk}")).data
+
+        self.assertEqual(gwise["rows"][0]["receipts"], "450.00")
+        self.assertEqual(gwise["rows"][0]["customer_costs"], detail["customer_cost_total"])
+        self.assertEqual(gwise["rows"][0]["customer_costs"], "250.00")
+        self.assertEqual(gwise["rows"][0]["labour_paid"], "220.00")
+        self.assertEqual(gwise["rows"][0]["net_margin"], "-20.00")
+
+        self.assertEqual(gjobs["rows"][0]["billed"], "1000.00")
+        self.assertEqual(gjobs["rows"][0]["received"], "450.00")
+        self.assertEqual(gjobs["rows"][0]["balance_due"], "550.00")
+        self.assertEqual(grec["rows"][0]["received"], "450.00")
+        self.assertEqual(grec["rows"][0]["balance_due"], "550.00")
+
+    def test_vehicle_running_capital_cost_and_sales_use_latest_corrections_and_exclude_return_in(self):
+        veh = self._post(
+            self._v_url("vehicles/"),
+            {"branch_id": str(self.branch_a.pk), "registration": "KL07REP003", "model": "Baleno"},
+            "veh-vc",
+        ).data
+        purch = self._post(
+            self._v_url("purchases/"),
+            {"vehicle_id": veh["id"], "branch_id": str(self.branch_a.pk), "purchase_cost": "10000.00", "seller_name": "Seller A"},
+            "purch-vc",
+        ).data
+        self.assertEqual(
+            self._post(
+                self._v_url(f"purchases/{purch['id']}/corrections/"),
+                {"purchase_cost": "12000.00", "reason": "Extra purchase charge"},
+                "purch-corr-vc",
+            ).status_code,
+            201,
+        )
+
+        # Expense 1: 1000 -> corrected to 1500, paid 1500, cash refund 200 (net cost = 1300, RC = 1500)
+        e1 = self._post(
+            self._v_url(f"vehicles/{veh['id']}/expenses/"),
+            {"amount": "1000.00", "description": "Bodywork"},
+            "e1-vc",
+        ).data
+        self.assertEqual(
+            self._post(
+                self._v_url(f"expenses/{e1['id']}/corrections/"),
+                {"amount": "1500.00", "reason": "Full metalwork"},
+                "e1-corr-vc",
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self._post(
+                self._v_url(f"expenses/{e1['id']}/installments/"),
+                {"account_id": str(self.cash.pk), "amount": "1500.00", "reference": "PAY-E1"},
+                "e1-pay-vc",
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self._post(
+                self._v_url(f"expenses/{e1['id']}/refunds/"),
+                {"account_id": str(self.cash.pk), "amount": "200.00"},
+                "e1-ref-vc",
+            ).status_code,
+            201,
+        )
+
+        # Expense 2: inventory 200 -> paid 200 -> refunded 200 -> RETURN_IN (must contribute 0.00)
+        prod = create_product(
+            self.company_acc, self.company, self.branch_a,
+            name="Wheel Bearing", sku="WB-1", purchase_price=Decimal("200.00"), retail_price=Decimal("300.00"), opening_stock=Decimal("3.00"),
+        )
+        e2 = self._post(
+            self._v_url(f"vehicles/{veh['id']}/expenses/"),
+            {"inventory_product_id": str(prod.pk), "inventory_quantity": "1.00", "inventory_price_type": "PURCHASE"},
+            "e2-vc",
+        ).data
+        self.assertEqual(
+            self._post(
+                self._v_url(f"expenses/{e2['id']}/installments/"),
+                {"account_id": str(self.cash.pk), "amount": "200.00", "reference": "PAY-E2"},
+                "e2-pay-vc",
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self._post(
+                self._v_url(f"expenses/{e2['id']}/refunds/"),
+                {"account_id": str(self.cash.pk), "amount": "200.00"},
+                "e2-ref-vc",
+            ).status_code,
+            201,
+        )
+
+        # Sale 18000 (initial receipt 10000) -> corrected to 19000
+        sale = self._post(
+            self._v_url("sales/"),
+            {
+                "vehicle_id": veh["id"],
+                "branch_id": str(self.branch_a.pk),
+                "sale_price": "18000.00",
+                "buyer_name": "Buyer VC",
+                "buyer_phone": "9000022222",
+                "initial_receipt_amount": "10000.00",
+                "initial_receipt_account_id": str(self.cash.pk),
+                "initial_receipt_reference": "RCP-VC-1",
+            },
+            "sale-vc",
+        ).data
+        self.assertEqual(
+            self._post(
+                self._v_url(f"sales/{sale['id']}/corrections/"),
+                {"sale_price": "19000.00", "reason": "Final negotiated price"},
+                "sale-corr-vc",
+            ).status_code,
+            201,
+        )
+
+        rc_rep = self.client.get(self._r_url("running-capital")).data
+        vc_rep = self.client.get(self._r_url("vehicle-cost")).data
+        sal_rep = self.client.get(self._r_url("sales")).data
+        brec_rep = self.client.get(self._r_url("buyer-receivables")).data
+
+        self.assertEqual(rc_rep["rows"][0]["deployed"], "13500.00")
+        self.assertEqual(vc_rep["rows"][0]["purchase_cost"], "12000.00")
+        self.assertEqual(vc_rep["rows"][0]["net_expenses"], "1300.00")
+        self.assertEqual(vc_rep["rows"][0]["total_cost"], "13300.00")
+        self.assertEqual(vc_rep["rows"][0]["sale_price"], "19000.00")
+        self.assertEqual(sal_rep["rows"][0]["sale_price"], "19000.00")
+        self.assertEqual(sal_rep["rows"][0]["balance_due"], "9000.00")
+        self.assertEqual(brec_rep["rows"][0]["sale_price"], "19000.00")
+        self.assertEqual(brec_rep["rows"][0]["balance_due"], "9000.00")
+
+    def test_investor_fund_report_respects_attribution_correction_adjustments_and_date_filter(self):
+        inv_a = self._post(self._i_url("investors/"), {"name": "Alpha Investor"}, "inv-a").data
+        inv_b = self._post(self._i_url("investors/"), {"name": "Beta Investor"}, "inv-b").data
+
+        now = timezone.now()
+        yesterday = now - timedelta(days=2)
+
+        cred1 = self._post(
+            self._i_url("fund/credits/"),
+            {
+                "investor_id": inv_a["id"],
+                "branch_id": str(self.branch_a.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "10000.00",
+                "reference": "CRED-MOVE",
+                "effective_at": yesterday.isoformat(),
+            },
+            "cred-move",
+        ).data
+        # Reassign cred1 from Alpha -> Beta
+        self.assertEqual(
+            self._post(
+                self._i_url(f"fund/credits/{cred1['id']}/corrections/"),
+                {"to_investor_id": inv_b["id"], "reason": "Recorded under wrong investor"},
+                "cred-corr",
+            ).status_code,
+            201,
+        )
+
+        # Second credit to Alpha today: 5000.00
+        self._post(
+            self._i_url("fund/credits/"),
+            {
+                "investor_id": inv_a["id"],
+                "branch_id": str(self.branch_a.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "5000.00",
+                "reference": "CRED-ALPHA",
+                "effective_at": now.isoformat(),
+            },
+            "cred-alpha",
+        )
+        self.assertEqual(
+            self._post(
+                self._i_url(f"investors/{inv_a['id']}/profit-share-agreements/"),
+                {"share_percentage": "50.0000", "effective_at": yesterday.isoformat()},
+                "ag-alpha",
+            ).status_code,
+            201,
+        )
+
+        # Deploy 3000.00 from Alpha then purchase-correct up to 4000.00 (creates InvestorFundUseAdjustment +1000)
+        veh = self._post(
+            self._v_url("vehicles/"),
+            {"branch_id": str(self.branch_a.pk), "registration": "KL07REP004", "model": "Innova"},
+            "veh-inv",
+        ).data
+        purch = self._post(
+            self._v_url("purchases/"),
+            {
+                "vehicle_id": veh["id"],
+                "branch_id": str(self.branch_a.pk),
+                "purchase_cost": "3000.00",
+                "seller_name": "Seller Inv",
+                "investor_id": inv_a["id"],
+                "investor_fund_amount": "3000.00",
+            },
+            "purch-inv",
+        ).data
+        self.assertEqual(
+            self._post(
+                self._v_url(f"purchases/{purch['id']}/corrections/"),
+                {
+                    "purchase_cost": "4000.00",
+                    "investor_id": inv_a["id"],
+                    "investor_fund_amount": "4000.00",
+                    "reason": "Additional investor principal",
+                },
+                "purch-inv-corr",
+            ).status_code,
+            201,
+        )
+
+        rep = self.client.get(self._r_url("investor-fund-report"))
+        self.assertEqual(rep.status_code, 200, rep.content)
+        by_name = {row["investor"]: row for row in rep.data["rows"]}
+        pos_a = investor_fund_position(company=self.company, investor=Investor.objects.get(pk=inv_a["id"]))
+        pos_b = investor_fund_position(company=self.company, investor=Investor.objects.get(pk=inv_b["id"]))
+
+        self.assertEqual(by_name["Alpha Investor"]["credited"], "5000.00")
+        self.assertEqual(by_name["Alpha Investor"]["deployed"], "4000.00")
+        self.assertEqual(by_name["Alpha Investor"]["available"], format(pos_a.gross_available, ".2f"))
+        self.assertEqual(by_name["Beta Investor"]["credited"], "10000.00")
+        self.assertEqual(by_name["Beta Investor"]["deployed"], "0.00")
+        self.assertEqual(by_name["Beta Investor"]["available"], format(pos_b.gross_available, ".2f"))
+
+        today_str = timezone.localtime(now).strftime("%Y-%m-%d")
+        filtered = self.client.get(self._r_url("investor-fund-report", f"from_date={today_str}&to_date={today_str}"))
+        self.assertEqual(filtered.status_code, 200, filtered.content)
+        filtered_by_name = {row["investor"]: row for row in filtered.data["rows"]}
+        self.assertEqual(filtered_by_name["Alpha Investor"]["credited"], "5000.00")
+        self.assertEqual(filtered_by_name["Alpha Investor"]["deployed"], "4000.00")
+        self.assertEqual(filtered_by_name["Alpha Investor"]["available"], "1000.00")
+
+    def test_inventory_issues_and_product_margin_exclude_return_in_movements(self):
+        prod = create_product(
+            self.company_acc, self.company, self.branch_a,
+            name="Headlight Bulb", sku="HB-1", purchase_price=Decimal("100.00"), retail_price=Decimal("200.00"), opening_stock=Decimal("10.00"),
+        )
+        veh = self._post(
+            self._v_url("vehicles/"),
+            {"branch_id": str(self.branch_a.pk), "registration": "KL07REP005", "model": "Polo"},
+            "veh-ret",
+        ).data
+        job = self._post(
+            self._g_url("jobs/"),
+            {"branch_id": str(self.branch_a.pk), "vehicle_id": veh["id"], "context": "EXTERNAL_CUSTOMER", "contact_name": "Cust Ret"},
+            "job-ret",
+        ).data
+        kept_cost = self._post(
+            self._g_url(f"jobs/{job['id']}/customer-costs/"),
+            {
+                "inventory_product_id": str(prod.pk),
+                "inventory_quantity": "2.00",
+                "inventory_price_type": "PURCHASE",
+                "reference": "ISS-KEPT",
+            },
+            "cost-kept",
+        )
+        self.assertEqual(kept_cost.status_code, 201, kept_cost.content)
+
+        ret_cost = self._post(
+            self._g_url(f"jobs/{job['id']}/customer-costs/"),
+            {
+                "inventory_product_id": str(prod.pk),
+                "inventory_quantity": "3.00",
+                "inventory_price_type": "PURCHASE",
+                "reference": "ISS-RET",
+            },
+            "cost-ret",
+        ).data
+        self.assertEqual(
+            self._post(
+                self._g_url(f"jobs/{job['id']}/customer-costs/{ret_cost['id']}/payments/"),
+                {"account_id": str(self.cash.pk), "amount": "300.00"},
+                "pay-ret",
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self._post(
+                self._g_url(f"jobs/{job['id']}/customer-costs/{ret_cost['id']}/refunds/"),
+                {"account_id": str(self.cash.pk), "amount": "300.00"},
+                "ref-ret",
+            ).status_code,
+            201,
+        )
+
+        issues_rep = self.client.get(self._r_url("inventory-issues", f"branch_id={self.branch_a.pk}")).data
+        margin_rep = self.client.get(self._r_url("product-margin", f"branch_id={self.branch_a.pk}")).data
+
+        self.assertEqual(len(issues_rep["rows"]), 1)
+        self.assertEqual(issues_rep["totals"]["quantity"], "2.00")
+        self.assertEqual(issues_rep["totals"]["total_cost"], "200.00")
+        self.assertEqual(margin_rep["rows"][0]["issued_qty"], "2.00")
+        self.assertEqual(margin_rep["rows"][0]["fifo_cost"], "200.00")
+        self.assertEqual(margin_rep["rows"][0]["retail_value"], "400.00")
+        self.assertEqual(margin_rep["rows"][0]["margin"], "200.00")

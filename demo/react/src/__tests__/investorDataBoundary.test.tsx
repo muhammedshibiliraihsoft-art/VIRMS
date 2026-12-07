@@ -69,13 +69,13 @@ describe('Investor-only prototype data boundary', () => {
     expect(screen.queryByText('Sara')).not.toBeInTheDocument();
   });
 
-  it('does not show shared stock vehicle samples to an Investor-only account', () => {
+  it('does not show shared stock vehicle samples to an Investor-only account', async () => {
     renderApp(['investor'], 'investor-one');
 
     const rail = screen.getByRole('navigation', { name: 'Main Navigation Rail' });
     fireEvent.click(within(rail).getByRole('button', { name: 'Vehicles' }));
 
-    expect(screen.getByText(/Investor-owned Stock Vehicles are not connected/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Investor information is unavailable/i)).toBeInTheDocument();
     expect(screen.queryByText('Toyota Fortuner')).not.toBeInTheDocument();
     expect(screen.queryByText('Ayaan')).not.toBeInTheDocument();
   });

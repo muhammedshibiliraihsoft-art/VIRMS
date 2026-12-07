@@ -2,6 +2,7 @@ import React, { FormEvent, useState } from 'react';
 import { ApiError } from '../api/apiError';
 import { authApi } from '../api/authApi';
 import { useAuth } from './AuthContext';
+import { CarWashLoader } from '../components/shared/CarWashLoader';
 import { useLanguage } from '../i18n/LanguageContext';
 
 function authErrorMessage(error: unknown, login = false): string {
@@ -17,12 +18,7 @@ function authErrorMessage(error: unknown, login = false): string {
 }
 
 export const AuthLoadingPage: React.FC = () => (
-  <main className="min-h-screen flex items-center justify-center bg-[var(--theme-bg-app)] p-4" role="status" aria-live="polite">
-    <div className="flex items-center gap-3 rounded-2xl border border-gray-200 bg-white px-5 py-4 text-sm font-medium text-gray-700 shadow-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-200">
-      <span className="h-4 w-4 animate-spin rounded-full border-2 border-gray-300 border-t-[var(--theme-primary)]" aria-hidden="true" />
-      Checking your session…
-    </div>
-  </main>
+  <CarWashLoader fullscreen subtitle="Waking up server & checking session…" />
 );
 
 export const AuthUnavailablePage: React.FC = () => {
@@ -47,7 +43,7 @@ export const AuthUnavailablePage: React.FC = () => {
     <AuthFrame>
       <h1 className="text-xl font-bold text-gray-950 dark:text-white">Session check unavailable</h1>
       <p className="mt-2 text-sm text-gray-600 dark:text-gray-300">
-        VIRMS could not verify your session. No protected workspace data was opened.
+        Mullas Garage could not verify your session. No protected workspace data was opened.
       </p>
       {displayError && <p className="mt-3 text-sm text-rose-700 dark:text-rose-300" role="alert">{displayError}</p>}
       <button className={primaryButtonClass} type="button" onClick={handleRetry} disabled={retrying}>
@@ -120,11 +116,15 @@ export const LoginPage: React.FC = () => {
 
   return (
     <AuthFrame>
-      <div className="mb-5 flex items-center gap-2.5">
-        <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--theme-primary)] text-sm font-extrabold text-white">V</span>
+      <div className="mb-5 flex items-center gap-3">
+        <img
+          src="/logo-glass.png"
+          alt="Mullas Garage"
+          className="h-11 w-11 rounded-full shadow-md shadow-sky-500/25 shrink-0"
+        />
         <div>
-          <p className="text-xs font-bold uppercase tracking-widest text-[var(--theme-primary)]">VIRMS</p>
-          <p className="text-xs text-gray-500 dark:text-gray-400">Operations</p>
+          <p className="text-sm font-extrabold tracking-tight text-slate-900 dark:text-white">Mullas Garage</p>
+          <p className="text-[11px] font-semibold uppercase tracking-widest text-[#0f97d0]">Operations &amp; Finance</p>
         </div>
       </div>
 
@@ -290,7 +290,10 @@ export const FirstPasswordPage: React.FC = () => {
 
   return (
     <AuthFrame>
-      <p className="text-xs font-bold uppercase tracking-widest text-[var(--theme-primary)]">VIRMS</p>
+      <div className="flex items-center gap-2.5">
+        <img src="/logo-glass.png" alt="Mullas Garage" className="h-8 w-8 rounded-full shadow-sm" />
+        <p className="text-xs font-bold uppercase tracking-widest text-[#0f97d0]">Mullas Garage</p>
+      </div>
       <h1 className="mt-2 text-xl font-bold text-gray-950 dark:text-white">Change your temporary password</h1>
       <p className="mt-1 text-sm text-gray-600 dark:text-gray-300">Use at least 6 characters. Numbers, letters, and symbols are allowed.</p>
       <form className="mt-5 space-y-4" onSubmit={handleSubmit} noValidate>
@@ -307,8 +310,13 @@ export const FirstPasswordPage: React.FC = () => {
 };
 
 const AuthFrame: React.FC<React.PropsWithChildren> = ({ children }) => (
-  <main className="min-h-screen flex items-center justify-center bg-[var(--theme-bg-app)] p-4">
-    <section className="w-full max-w-sm rounded-2xl border border-gray-200 bg-white p-6 shadow-xl dark:border-zinc-700 dark:bg-zinc-900" aria-label="VIRMS authentication">
+  <main className="relative min-h-screen flex items-center justify-center overflow-hidden bg-gradient-to-br from-sky-50 via-white to-cyan-100/70 dark:from-slate-950 dark:via-slate-900 dark:to-sky-950/60 p-4">
+    <div className="pointer-events-none absolute -top-24 -left-24 h-72 w-72 rounded-full bg-sky-400/20 blur-3xl dark:bg-sky-500/15" aria-hidden="true" />
+    <div className="pointer-events-none absolute -bottom-24 -right-24 h-72 w-72 rounded-full bg-cyan-400/20 blur-3xl dark:bg-cyan-500/15" aria-hidden="true" />
+    <section
+      className="relative w-full max-w-sm rounded-3xl border border-sky-200/80 bg-white/90 p-6 shadow-2xl shadow-sky-500/10 backdrop-blur-xl dark:border-sky-900/50 dark:bg-slate-900/90"
+      aria-label="Mullas Garage authentication"
+    >
       {children}
     </section>
   </main>
@@ -341,4 +349,4 @@ const PasswordField: React.FC<{
 );
 
 const inputClass = 'h-11 w-full rounded-xl border border-gray-300 bg-white px-3 text-sm text-gray-900 outline-none transition focus:border-[var(--theme-primary)] focus:ring-2 focus:ring-[var(--theme-primary-soft)] dark:border-zinc-700 dark:bg-zinc-800 dark:text-white';
-const primaryButtonClass = 'mt-2 inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-[var(--theme-primary)] px-4 py-2 text-sm font-bold text-white transition hover:bg-[var(--theme-primary-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--theme-primary)] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60';
+const primaryButtonClass = 'mt-2 inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-gradient-to-r from-[#0ea5e9] via-[#0f97d0] to-[#0284c7] px-4 py-2 text-sm font-bold text-white shadow-md shadow-sky-500/25 transition hover:brightness-105 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#0f97d0] focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer';

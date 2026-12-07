@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: 'Outfit', 'Noto Sans Malayalam', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-sans: 'Outfit', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Noto Sans Malayalam', system-ui, 'Segoe UI', Roboto, sans-serif;
 }
 
 .hide-scrollbar {
@@ -38,12 +38,27 @@
   body,
   #root {
     min-height: 100%;
+    min-height: 100dvh;
     margin: 0;
     padding: 0;
+    overscroll-behavior: none;
+    background-color: var(--theme-bg-app);
+  }
+
+  @media (display-mode: fullscreen) {
+    .app-shell {
+      padding-top: max(38px, env(safe-area-inset-top));
+      padding-bottom: max(12px, env(safe-area-inset-bottom));
+    }
+  }
+
+  html:has([data-theme="dark"]),
+  [data-theme="dark"] {
+    background-color: #09090b;
   }
 
   body {
-    font-family: 'Outfit', 'Noto Sans Malayalam', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: 'Outfit', -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'Noto Sans Malayalam', system-ui, 'Segoe UI', Roboto, sans-serif;
     min-height: 100vh;
     min-height: 100dvh;
     background-color: var(--theme-bg-app);
@@ -215,17 +230,18 @@ body.dark,
 
 :where([data-theme="dark"], [data-theme="dark"] *) .virms-glass-card {
   background: linear-gradient(
-    155deg,
-    rgba(39, 39, 42, 0.78) 0%,
-    rgba(24, 24, 27, 0.70) 100%
+    145deg,
+    rgba(30, 41, 59, 0.72) 0%,
+    rgba(20, 24, 34, 0.78) 55%,
+    rgba(9, 11, 16, 0.86) 100%
   );
-  backdrop-filter: blur(22px) saturate(160%);
-  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  backdrop-filter: blur(22px) saturate(165%);
+  -webkit-backdrop-filter: blur(22px) saturate(165%);
   border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow:
-    0 16px 40px -14px rgba(0, 0, 0, 0.65),
-    0 0 0 1px rgba(255, 255, 255, 0.04),
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 16px 40px -14px rgba(0, 0, 0, 0.7),
+    0 0 0 1px rgba(255, 255, 255, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18),
     inset 0 -1px 0 rgba(255, 255, 255, 0.03);
 }
 
@@ -305,3 +321,155 @@ body.dark,
   }
 }
 
+
+html,
+body {
+  overflow-x: clip;
+}
+
+@keyframes virmsPageEnterRight {
+  from {
+    opacity: 0;
+    transform: translate3d(42px, 0, 0) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes virmsPageEnterLeft {
+  from {
+    opacity: 0;
+    transform: translate3d(-42px, 0, 0) scale(0.988);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.virms-page-enter,
+.virms-page-enter-right {
+  will-change: transform, opacity;
+  animation: virmsPageEnterRight 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.virms-page-enter-left {
+  will-change: transform, opacity;
+  animation: virmsPageEnterLeft 280ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .virms-page-enter,
+  .virms-page-enter-right,
+  .virms-page-enter-left {
+    animation: none;
+  }
+}
+
+/* Hide visible scrollbars everywhere while preserving scroll */
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+}
+
+/* Show only on foldable phones, tablets & pads in portrait orientation */
+.virms-portrait-tablet-only {
+  display: none;
+}
+
+@media (min-width: 640px) and (orientation: portrait) {
+  .virms-portrait-tablet-only {
+    display: block;
+  }
+}
+
+/* Car Wash Logo Loading Animations */
+@keyframes cwSpinRing {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes cwSpinRingReverse {
+  0% { transform: rotate(360deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes cwGentlePulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.045); }
+}
+
+@keyframes cwFloatBubble {
+  0% { transform: translateY(18px) scale(0.4); opacity: 0; }
+  25% { opacity: 0.9; }
+  80% { opacity: 0.7; }
+  100% { transform: translateY(-65px) scale(1.15); opacity: 0; }
+}
+
+@keyframes cwProgressWave {
+  0% { transform: translateX(-100%); }
+  50% { transform: translateX(0%); }
+  100% { transform: translateX(100%); }
+}
+
+@keyframes cwShineSweep {
+  0% { transform: translateX(-140%) rotate(25deg); }
+  45%, 100% { transform: translateX(220%) rotate(25deg); }
+}
+
+.cw-loader-ring-outer {
+  animation: cwSpinRing 2.2s cubic-bezier(0.55, 0.15, 0.45, 0.85) infinite;
+}
+
+.cw-loader-ring-inner {
+  animation: cwSpinRingReverse 3s linear infinite;
+}
+
+.cw-loader-logo-pulse {
+  animation: cwGentlePulse 2.4s ease-in-out infinite;
+}
+
+.cw-bubble {
+  position: absolute;
+  border-radius: 9999px;
+  background: radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.95), rgba(56, 189, 248, 0.45) 60%, rgba(2, 132, 199, 0.7));
+  border: 1px solid rgba(255, 255, 255, 0.8);
+  box-shadow: 0 2px 6px rgba(14, 165, 233, 0.35);
+  pointer-events: none;
+  animation: cwFloatBubble var(--cw-dur, 2.6s) ease-out infinite;
+  animation-delay: var(--cw-delay, 0s);
+}
+
+.cw-progress-bar-fill {
+  animation: cwProgressWave 2s ease-in-out infinite;
+}
+
+.cw-shine-overlay {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.cw-shine-overlay::after {
+  content: '';
+  position: absolute;
+  top: -30%;
+  left: -40%;
+  width: 45%;
+  height: 160%;
+  background: linear-gradient(
+    to right,
+    rgba(255, 255, 255, 0) 0%,
+    rgba(255, 255, 255, 0.55) 50%,
+    rgba(255, 255, 255, 0) 100%
+  );
+  animation: cwShineSweep 2.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}

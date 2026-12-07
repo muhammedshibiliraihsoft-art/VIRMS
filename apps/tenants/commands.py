@@ -131,6 +131,21 @@ def delete_branch(*, actor, company, branch_id):
             raise ValidationError(
                 {"detail": "Cannot delete this Branch while open garage jobs exist on it."}
             )
+        if BranchAssignment.objects.filter(branch=branch).filter(current_interval()).exists():
+            raise ValidationError(
+                {"detail": "Cannot delete this Branch while active Staff assignments exist on it."}
+            )
+        from apps.garage.models import LabourPerson
+        from apps.inventory.models import InventoryProduct
+
+        if LabourPerson.objects.filter(tenant=company, branch=branch, is_active=True).exists():
+            raise ValidationError(
+                {"detail": "Cannot delete this Branch while active Labour records exist on it."}
+            )
+        if InventoryProduct.objects.filter(company=company, branch=branch, stock_qty__gt=0).exists():
+            raise ValidationError(
+                {"detail": "Cannot delete this Branch while positive Inventory stock exists on it."}
+            )
         branch.is_active = False
         branch.save(update_fields=["is_active", "updated_at"])
         record_event(

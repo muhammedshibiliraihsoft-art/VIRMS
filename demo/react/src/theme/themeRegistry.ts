@@ -39,7 +39,27 @@ export const THEME_REGISTRY: Record<string, ThemeDefinition> = {
     cardNestedBg: '#ffffff',
     cardNestedBorder: '#ede7e1',
     sourceBaseBg: '#fffdfb',
-    description: 'Current baseline VIRMS palette with signature warm wash & orange highlights',
+    description: 'Warm wash & orange highlights',
+  },
+  'mullas-blue': {
+    id: 'mullas-blue',
+    name: 'Mullas Garage Blue',
+    primary: '#0f97d0',
+    primaryHover: '#0284c7',
+    primaryActive: '#0369a1',
+    primarySoft: 'rgba(15, 151, 208, 0.10)',
+    primarySubtle: 'rgba(15, 151, 208, 0.04)',
+    primaryBorder: 'rgba(15, 151, 208, 0.24)',
+    accentGradient: 'linear-gradient(135deg, #0ea5e9 0%, #0284c7 55%, #0369a1 100%)',
+    accentShadow: 'rgba(15, 151, 208, 0.22)',
+    baseBg: '#f4f9fd',
+    bgGradient: `radial-gradient(circle at 24% 16%, rgba(14, 165, 233, 0.10), transparent 38%), radial-gradient(circle at 78% 36%, rgba(15, 151, 208, 0.08), transparent 44%), radial-gradient(circle at 50% 90%, rgba(3, 105, 161, 0.05), transparent 46%), linear-gradient(180deg, #f8fbfe 0%, #eef6fc 100%)`,
+    cardBg: '#ffffff',
+    cardBorder: '#dceaf5',
+    cardNestedBg: '#f8fbfe',
+    cardNestedBorder: '#e2eef7',
+    sourceBaseBg: '#f4f9fd',
+    description: 'Cerulean sky-blue palette matched to the Mullas Garage emblem',
     isDefault: true,
   },
   'royal-blue': {
@@ -61,6 +81,26 @@ export const THEME_REGISTRY: Record<string, ThemeDefinition> = {
     cardNestedBorder: '#d9e4f0',
     sourceBaseBg: '#F8F3F0',
     description: 'Executive corporate styling with deep royal blue accents over warm light cream',
+  },
+  'metallic-blue': {
+    id: 'metallic-blue',
+    name: 'Metallic Blue',
+    primary: '#1E4E8C',
+    primaryHover: '#173E73',
+    primaryActive: '#102D54',
+    primarySoft: 'rgba(30, 78, 140, 0.10)',
+    primarySubtle: 'rgba(30, 78, 140, 0.04)',
+    primaryBorder: 'rgba(30, 78, 140, 0.24)',
+    accentGradient: 'linear-gradient(135deg, #2B6CB0 0%, #1E4E8C 55%, #12315B 100%)',
+    accentShadow: 'rgba(30, 78, 140, 0.22)',
+    baseBg: '#f8fafd',
+    bgGradient: `radial-gradient(circle at 28% 18%, rgba(30, 78, 140, 0.06), transparent 38%), radial-gradient(circle at 72% 42%, rgba(59, 130, 246, 0.045), transparent 42%), radial-gradient(circle at 50% 88%, rgba(30, 78, 140, 0.03), transparent 45%), linear-gradient(180deg, #f8fafd 0%, #f1f5fb 100%)`,
+    cardBg: '#fbfdff',
+    cardBorder: '#e2e9f3',
+    cardNestedBg: '#ffffff',
+    cardNestedBorder: '#d7e2f0',
+    sourceBaseBg: '#f8fafd',
+    description: 'Sleek metallic blue palette tailored for the Investor Portal',
   },
   burgundy: {
     id: 'burgundy',
@@ -124,7 +164,7 @@ export const THEME_REGISTRY: Record<string, ThemeDefinition> = {
   },
 };
 
-export const DEFAULT_THEME_ID = 'orange';
+export const DEFAULT_THEME_ID = 'mullas-blue';
 
 const STORAGE_KEY = 'virms_theme_palette';
 

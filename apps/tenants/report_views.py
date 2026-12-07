@@ -1,0 +1,71 @@
+"""Tenant-scoped live Report API view."""
+from uuid import UUID
+
+from rest_framework.exceptions import NotFound, ValidationError
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from apps.accounts.policy import require_action
+from apps.common.business_scope import business_scope
+from apps.tenants.models import Branch, Tenant
+from apps.tenants.reports import build_report
+
+
+class TenantReportView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def finalize_response(self, request, response, *args, **kwargs):
+        response = super().finalize_response(request, response, *args, **kwargs)
+        response["Cache-Control"] = "private, no-store, max-age=0"
+        response["Pragma"] = "no-cache"
+        response["Vary"] = "Cookie"
+        return response
+
+    def get(self, request, company_id, report_key):
+        company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+        if company is None:
+            raise NotFound("Company not found.")
+
+        branch = None
+        branch_id_raw = (request.query_params.get("branch_id") or "").strip()
+        if branch_id_raw and branch_id_raw.lower() != "all":
+            try:
+                branch_uuid = UUID(branch_id_raw)
+            except (ValueError, TypeError) as exc:
+                raise ValidationError({"branch_id": "Invalid branch_id UUID."}) from exc
+            branch = Branch.objects.filter(pk=branch_uuid, tenant=company).first()
+            if branch is None:
+                raise NotFound("Branch not found in this company.")
+
+        require_action(
+            request.user,
+            "accounting.report.read",
+            company=company,
+            branch=branch,
+        )
+        scope = business_scope(actor=request.user, company=company)
+
+        try:
+            page = int(request.query_params.get("page", 1))
+        except (TypeError, ValueError) as exc:
+            raise ValidationError({"page": "Invalid page number."}) from exc
+        try:
+            page_size = min(200, max(1, int(request.query_params.get("page_size", 50))))
+        except (TypeError, ValueError) as exc:
+            raise ValidationError({"page_size": "Invalid page_size."}) from exc
+
+        export = (request.query_params.get("export") or "").lower() in ("true", "1", "yes")
+        payload = build_report(
+            company=company,
+            scope=scope,
+            report_key=report_key,
+            branch=branch,
+            from_date=request.query_params.get("from_date"),
+            to_date=request.query_params.get("to_date"),
+            search=request.query_params.get("search") or "",
+            page=page,
+            page_size=page_size,
+            export=export,
+        )
+        return Response(payload, status=200)

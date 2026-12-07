@@ -82,4 +82,35 @@ describe('Garage job creation', () => {
     expect(created).not.toHaveBeenCalled();
     expect(screen.getByText(/Selected:/)).toHaveTextContent('KL01AB1234');
   });
+
+  it('defaults bare customer-only and sold stock vehicles to EXTERNAL_CUSTOMER with STOCK disabled', async () => {
+    const bareRow = {
+      ...stockRow,
+      id: '33333333-3333-4333-8333-333333333333',
+      registration: 'KL01NEW001',
+      contexts: [],
+      status: 'REGISTERED',
+      purchase_cost: null,
+      type: 'Vehicle',
+      person_label: 'Source',
+      person: '—',
+    };
+    const soldStockRow = {
+      ...stockRow,
+      id: '44444444-4444-4444-8444-444444444444',
+      registration: 'KL01SOLD01',
+      is_sold: true,
+      status: 'SOLD',
+    };
+    vi.mocked(phase5Api.vehicleRegister).mockResolvedValue(page([bareRow, soldStockRow]) as never);
+    renderForm();
+
+    await selectVehicle(bareRow.id);
+    expect(screen.getByLabelText('Job type')).toHaveValue('EXTERNAL_CUSTOMER');
+    expect(screen.getByRole('option', { name: 'Stock vehicle' })).toBeDisabled();
+
+    await selectVehicle(soldStockRow.id);
+    expect(screen.getByLabelText('Job type')).toHaveValue('EXTERNAL_CUSTOMER');
+    expect(screen.getByRole('option', { name: 'Stock vehicle' })).toBeDisabled();
+  });
 });

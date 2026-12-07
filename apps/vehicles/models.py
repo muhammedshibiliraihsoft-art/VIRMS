@@ -300,6 +300,13 @@ class VehicleExpense(TimestampedUUIDModel):
     )
     amount = models.DecimalField(max_digits=38, decimal_places=2)
     description = models.CharField(max_length=500, blank=True, default="")
+    category = models.ForeignKey(
+        "accounting.AccountingCategory",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="vehicle_expenses",
+    )
     inventory_product = models.ForeignKey(
         "inventory.InventoryProduct",
         null=True,
@@ -968,17 +975,18 @@ class VehicleIdempotencyRecord(TimestampedUUIDModel):
 
 
 class VehicleInvestorResponsibility(TimestampedUUIDModel):
-    """Explicit Vehicle-side Investor responsibility lifecycle (ACTIVE | ENDED)."""
+    """Explicit Vehicle-side Investor responsibility lifecycle (ACTIVE | ENDED | SUPERSEDED)."""
 
     class Status(models.TextChoices):
         ACTIVE = "ACTIVE", "Active"
         ENDED = "ENDED", "Ended"
+        SUPERSEDED = "SUPERSEDED", "Superseded"
 
     tenant = models.ForeignKey(
         "tenants.Tenant", on_delete=models.PROTECT, related_name="vehicle_investor_responsibilities"
     )
-    vehicle = models.OneToOneField(
-        Vehicle, on_delete=models.PROTECT, related_name="investor_responsibility"
+    vehicle = models.ForeignKey(
+        Vehicle, on_delete=models.PROTECT, related_name="investor_responsibilities"
     )
     investor = models.ForeignKey(
         "investment.Investor", on_delete=models.PROTECT, related_name="vehicle_responsibilities"
@@ -1007,9 +1015,19 @@ class VehicleInvestorResponsibility(TimestampedUUIDModel):
             models.CheckConstraint(
                 condition=(
                     (Q(status="ACTIVE") & Q(ended_at__isnull=True) & Q(ended_by__isnull=True) & Q(end_reason=""))
-                    | (Q(status="ENDED") & Q(ended_at__isnull=False) & Q(ended_by__isnull=False) & Q(end_reason__gt=""))
+                    | (
+                        Q(status__in=("ENDED", "SUPERSEDED"))
+                        & Q(ended_at__isnull=False)
+                        & Q(ended_by__isnull=False)
+                        & Q(end_reason__gt="")
+                    )
                 ),
                 name="vehicle_inv_resp_state_ck",
+            ),
+            models.UniqueConstraint(
+                fields=("tenant", "vehicle"),
+                condition=Q(status__in=("ACTIVE", "ENDED")),
+                name="vehicle_inv_resp_current_uq",
             ),
         ]
 
@@ -1017,8 +1035,8 @@ class VehicleInvestorResponsibility(TimestampedUUIDModel):
         self.end_reason = (self.end_reason or "").strip()
         if not self._state.adding:
             previous = type(self).objects.get(pk=self.pk)
-            if previous.status == self.Status.ENDED:
-                raise ValidationError("Ended Vehicle Investor responsibility is immutable.")
+            if previous.status in (self.Status.ENDED, self.Status.SUPERSEDED):
+                raise ValidationError("Ended or superseded Vehicle Investor responsibility is immutable.")
             if (
                 previous.tenant_id != self.tenant_id
                 or previous.vehicle_id != self.vehicle_id

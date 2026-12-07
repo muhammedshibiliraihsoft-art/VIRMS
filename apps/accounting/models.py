@@ -92,11 +92,14 @@ class AccountingCategory(TimestampedUUIDModel):
     class Kind(models.TextChoices):
         INCOME = "INCOME", "Income"
         EXPENSE = "EXPENSE", "Expense"
+        VEHICLE_EXPENSE = "VEHICLE_EXPENSE", "Vehicle Expense"
+        GARAGE_COST = "GARAGE_COST", "Garage Cost"
+        INVENTORY_PRODUCT = "INVENTORY_PRODUCT", "Inventory Product"
 
     tenant = models.ForeignKey(
         "tenants.Tenant", on_delete=models.PROTECT, related_name="accounting_categories"
     )
-    kind = models.CharField(max_length=8, choices=Kind.choices)
+    kind = models.CharField(max_length=24, choices=Kind.choices)
     label = models.CharField(max_length=100)
     normalized_label = models.CharField(max_length=100, editable=False)
     is_active = models.BooleanField(default=True)
@@ -117,7 +120,7 @@ class AccountingCategory(TimestampedUUIDModel):
     class Meta:
         constraints = [
             models.CheckConstraint(
-                condition=Q(kind__in=("INCOME", "EXPENSE")),
+                condition=Q(kind__in=("INCOME", "EXPENSE", "VEHICLE_EXPENSE", "GARAGE_COST", "INVENTORY_PRODUCT")),
                 name="acct_category_kind_ck",
             ),
             models.CheckConstraint(

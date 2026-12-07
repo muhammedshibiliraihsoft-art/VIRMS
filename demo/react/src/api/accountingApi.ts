@@ -11,7 +11,10 @@ export type AccountingEventType =
   | 'VEHICLE_REFUND_IN' | 'PURCHASE_REFUND_IN' | 'VEHICLE_SALE_RECEIPT' | 'VEHICLE_SALE_REFUND'
   | 'VEHICLE_COMPANY_SHARE'
   | 'GARAGE_RECEIPT' | 'GARAGE_COST_PAYMENT' | 'GARAGE_COST_REFUND' | 'LABOUR_PAYMENT'
-  | 'OWNER_DISTRIBUTION_PAYMENT';
+  | 'OWNER_DISTRIBUTION_PAYMENT'
+  | 'INVESTOR_PROFIT_PAYMENT' | 'INVESTOR_INTERIM_PAYMENT' | 'INVESTOR_PROFIT_RECOVERY'
+  | 'INVESTOR_EXIT_LOSS_RECOVERY' | 'INVESTOR_EXIT_PROFIT_PAYMENT'
+  | 'EXIT_OVERPAY_REPAY' | 'EXIT_OVERPAY_REFUND' | 'INVESTOR_INTERIM_REVERSAL';
 
 export interface AccountingEventRow {
   id: string;
@@ -63,9 +66,16 @@ export interface AccountingAccount {
   balance_as_of?: string;
 }
 
+export type AccountingCategoryKind =
+  | 'INCOME'
+  | 'EXPENSE'
+  | 'VEHICLE_EXPENSE'
+  | 'GARAGE_COST'
+  | 'INVENTORY_PRODUCT';
+
 export interface AccountingCategory {
   id: string;
-  kind: 'INCOME' | 'EXPENSE';
+  kind: AccountingCategoryKind;
   label: string;
   is_active: boolean;
 }
@@ -142,6 +152,7 @@ const eventTypes = new Set<AccountingEventType>([
   'INCOME', 'EXPENSE', 'RECEIPT', 'PAYMENT', 'OPENING_BALANCE', 'TRANSFER',
   'CAPITAL_INFLOW', 'CAPITAL_OUTFLOW', 'VEHICLE_PAYMENT', 'VEHICLE_RECEIPT',
   'VEHICLE_REFUND_IN', 'PURCHASE_REFUND_IN', 'VEHICLE_SALE_RECEIPT', 'VEHICLE_SALE_REFUND', 'VEHICLE_COMPANY_SHARE', 'GARAGE_RECEIPT', 'GARAGE_COST_PAYMENT', 'GARAGE_COST_REFUND', 'LABOUR_PAYMENT', 'OWNER_DISTRIBUTION_PAYMENT',
+  'INVESTOR_PROFIT_PAYMENT', 'INVESTOR_INTERIM_PAYMENT', 'INVESTOR_PROFIT_RECOVERY', 'INVESTOR_EXIT_LOSS_RECOVERY', 'INVESTOR_EXIT_PROFIT_PAYMENT', 'EXIT_OVERPAY_REPAY', 'EXIT_OVERPAY_REFUND', 'INVESTOR_INTERIM_REVERSAL',
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -223,9 +234,17 @@ function isAccount(value: unknown): value is AccountingAccount {
     typeof value.label === 'string' && typeof value.is_active === 'boolean';
 }
 
+const CATEGORY_KINDS = new Set<string>([
+  'INCOME',
+  'EXPENSE',
+  'VEHICLE_EXPENSE',
+  'GARAGE_COST',
+  'INVENTORY_PRODUCT',
+]);
+
 function isCategory(value: unknown): value is AccountingCategory {
   return isRecord(value) && typeof value.id === 'string' && uuidPattern.test(value.id) &&
-    (value.kind === 'INCOME' || value.kind === 'EXPENSE') &&
+    typeof value.kind === 'string' && CATEGORY_KINDS.has(value.kind) &&
     typeof value.label === 'string' && typeof value.is_active === 'boolean';
 }
 
