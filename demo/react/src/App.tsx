@@ -68,16 +68,57 @@ const QuickEntryHubView = React.lazy(() =>
     default: module.QuickEntryHubView,
   }))
 );
-import { AllVehiclesView } from './components/AllVehiclesView';
-import { GarageWorkspaceView } from './components/shared/GarageWorkspaceView';
-import { LabourWorkspace } from './components/shared/LabourWorkspace';
-import { PendingViewPlaceholder } from './components/PendingViewPlaceholder';
-import { ReportShell } from './components/shared/ReportShell';
-import { InventoryPage } from './components/shared/InventoryPage';
-import { CompanyResultView } from './components/shared/CompanyResultView';
-import { InvestorProfitReviewView } from './components/shared/InvestorProfitReviewView';
-import { SettingsAdminView } from './components/shared/SettingsAdminView';
-import { SharedFormModal, FormModalType } from './components/shared/SharedFormModal';
+const AllVehiclesView = React.lazy(() =>
+  import('./components/AllVehiclesView').then((module) => ({
+    default: module.AllVehiclesView,
+  }))
+);
+const GarageWorkspaceView = React.lazy(() =>
+  import('./components/shared/GarageWorkspaceView').then((module) => ({
+    default: module.GarageWorkspaceView,
+  }))
+);
+const LabourWorkspace = React.lazy(() =>
+  import('./components/shared/LabourWorkspace').then((module) => ({
+    default: module.LabourWorkspace,
+  }))
+);
+const PendingViewPlaceholder = React.lazy(() =>
+  import('./components/PendingViewPlaceholder').then((module) => ({
+    default: module.PendingViewPlaceholder,
+  }))
+);
+const ReportShell = React.lazy(() =>
+  import('./components/shared/ReportShell').then((module) => ({
+    default: module.ReportShell,
+  }))
+);
+const InventoryPage = React.lazy(() =>
+  import('./components/shared/InventoryPage').then((module) => ({
+    default: module.InventoryPage,
+  }))
+);
+const CompanyResultView = React.lazy(() =>
+  import('./components/shared/CompanyResultView').then((module) => ({
+    default: module.CompanyResultView,
+  }))
+);
+const InvestorProfitReviewView = React.lazy(() =>
+  import('./components/shared/InvestorProfitReviewView').then((module) => ({
+    default: module.InvestorProfitReviewView,
+  }))
+);
+const SettingsAdminView = React.lazy(() =>
+  import('./components/shared/SettingsAdminView').then((module) => ({
+    default: module.SettingsAdminView,
+  }))
+);
+const SharedFormModal = React.lazy(() =>
+  import('./components/shared/SharedFormModal').then((module) => ({
+    default: module.SharedFormModal,
+  }))
+);
+import type { FormModalType } from './components/shared/SharedFormModal';
 import {
   getStoredThemePalette,
   setStoredThemePalette,
@@ -577,9 +618,13 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
           />
         </React.Suspense>
       ) : isGarageJobsView ? (
-        <GarageWorkspaceView />
+        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Garage workspace…</div>}>
+          <GarageWorkspaceView />
+        </React.Suspense>
       ) : activeRoute === 'Labour' ? (
-        <LabourWorkspace />
+        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Labour workspace…</div>}>
+          <LabourWorkspace />
+        </React.Suspense>
       ) : (activeRoute === 'Stock / Investor' || activeRoute === 'Sold Vehicles') && !investorOnly ? (
         <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Vehicle workspace…</div>}>
           <Phase5WorkspaceView
@@ -590,46 +635,62 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
           />
         </React.Suspense>
       ) : isVehiclesView && investorOnly ? (
-        <PendingViewPlaceholder
-          routeKey="Stock / Investor"
-          onReturnToDashboard={() => handleSelectRoute('Dashboard')}
-          descriptionOverride="Investor-owned Stock Vehicles are not connected to an Investor-scoped API. Shared Company sample Vehicles are hidden."
-          stateOverride="Waiting for Investor-scoped Vehicle data; no shared Company sample data is shown."
-        />
+        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading view…</div>}>
+          <PendingViewPlaceholder
+            routeKey="Stock / Investor"
+            onReturnToDashboard={() => handleSelectRoute('Dashboard')}
+            descriptionOverride="Investor-owned Stock Vehicles are not connected to an Investor-scoped API. Shared Company sample Vehicles are hidden."
+            stateOverride="Waiting for Investor-scoped Vehicle data; no shared Company sample data is shown."
+          />
+        </React.Suspense>
       ) : isVehiclesView ? (
         /* Reusable Card-Based Vehicles View */
-        <AllVehiclesView
-          mode={vehicleMode}
-          onSelectRoute={handleSelectRoute}
-          onRegisterVehicle={() => {
-            handleSelectRoute('Stock / Investor');
-            setOpenVehicleRegistration(true);
-          }}
-          onViewVehicleDetail={(vehicle) => {
-            handleSelectRoute('Stock / Investor');
-            setRegisterVehicleId(vehicle.id);
-          }}
-        />
+        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Vehicles…</div>}>
+          <AllVehiclesView
+            mode={vehicleMode}
+            onSelectRoute={handleSelectRoute}
+            onRegisterVehicle={() => {
+              handleSelectRoute('Stock / Investor');
+              setOpenVehicleRegistration(true);
+            }}
+            onViewVehicleDetail={(vehicle) => {
+              handleSelectRoute('Stock / Investor');
+              setRegisterVehicleId(vehicle.id);
+            }}
+          />
+        </React.Suspense>
       ) : activeRoute === 'Investor Profit & Interim' ? (
-        <InvestorProfitReviewView />
+        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Investor Profit review…</div>}>
+          <InvestorProfitReviewView />
+        </React.Suspense>
       ) : activeRoute === 'Reconciliation & Settlement' ? (
-        <InvestorProfitReviewView mode="settlement" />
+        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Investor Profit review…</div>}>
+          <InvestorProfitReviewView mode="settlement" />
+        </React.Suspense>
       ) : activeRoute === 'Owner Distribution' ? (
-        <CompanyResultView mode="owner" />
+        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Company result…</div>}>
+          <CompanyResultView mode="owner" />
+        </React.Suspense>
       ) : activeRoute === 'Company Result' ? (
-        <CompanyResultView />
+        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Company result…</div>}>
+          <CompanyResultView />
+        </React.Suspense>
       ) : activeRoute === 'Items & Purchases' ||
         activeRoute === 'Stock Issues' ||
         activeRoute === 'Stock Reports' ||
         activeRoute === 'Inventory' ? (
-        <InventoryPage />
+        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Inventory…</div>}>
+          <InventoryPage />
+        </React.Suspense>
       ) : activeRoute === 'Investor Fund' && investorOnly ? (
-        <PendingViewPlaceholder
-          routeKey="Investor Fund"
-          onReturnToDashboard={() => handleSelectRoute('Dashboard')}
-          descriptionOverride="Investor-specific Fund data is not connected. Other Investors’ sample balances are hidden."
-          stateOverride="Waiting for Investor-scoped Fund data; no other Investor sample records are shown."
-        />
+        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading view…</div>}>
+          <PendingViewPlaceholder
+            routeKey="Investor Fund"
+            onReturnToDashboard={() => handleSelectRoute('Dashboard')}
+            descriptionOverride="Investor-specific Fund data is not connected. Other Investors’ sample balances are hidden."
+            stateOverride="Waiting for Investor-scoped Fund data; no other Investor sample records are shown."
+          />
+        </React.Suspense>
       ) : activeRoute === 'Investor Fund' ||
         activeRoute === 'Vehicle Sales' ||
         activeRoute === 'Collections' ||
@@ -658,60 +719,68 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         activeRoute === 'Appearance & Theme' ||
         activeRoute === 'Settings' ? (
         /* Settings & Branch Administration */
-        <SettingsAdminView
-          initialTab={
-            activeRoute === 'Demo Data'
-              ? 'demo-data'
-              : activeRoute === 'Appearance & Theme' || activeRoute === 'Settings'
-              ? 'theme-appearance'
-              : 'garages-branches'
-          }
-          data={data}
-          currentThemePalette={themePalette}
-          onSelectThemePalette={handleSelectThemePalette}
-          onUpdateData={setData}
-          onOpenFormModal={(type, ctx) =>
-            setFormModalState({ isOpen: true, type, context: ctx })
-          }
-          onSuccessMessage={(msg) => {
-            if (msg.startsWith('Branch "')) {
-              showStatusMessage('success', 'Branch updated', msg, 5000);
-            } else if (
-              msg.startsWith('Password ') ||
-              msg.startsWith('Account ') ||
-              msg.startsWith('Sessions ') ||
-              msg.startsWith('Reset request ')
-            ) {
-              showStatusMessage('success', 'Settings updated', msg, 5000);
-            } else {
-              showStatusMessage('info', 'Prototype settings action completed locally', `${msg} No changes were saved to the VIRMS backend.`, 5000);
+        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading settings…</div>}>
+          <SettingsAdminView
+            initialTab={
+              activeRoute === 'Demo Data'
+                ? 'demo-data'
+                : activeRoute === 'Appearance & Theme' || activeRoute === 'Settings'
+                ? 'theme-appearance'
+                : 'garages-branches'
             }
-          }}
-          showNonThemeTabs={false}
-          showBranchesTab={Boolean(currentCompany)}
-        />
+            data={data}
+            currentThemePalette={themePalette}
+            onSelectThemePalette={handleSelectThemePalette}
+            onUpdateData={setData}
+            onOpenFormModal={(type, ctx) =>
+              setFormModalState({ isOpen: true, type, context: ctx })
+            }
+            onSuccessMessage={(msg) => {
+              if (msg.startsWith('Branch "')) {
+                showStatusMessage('success', 'Branch updated', msg, 5000);
+              } else if (
+                msg.startsWith('Password ') ||
+                msg.startsWith('Account ') ||
+                msg.startsWith('Sessions ') ||
+                msg.startsWith('Reset request ')
+              ) {
+                showStatusMessage('success', 'Settings updated', msg, 5000);
+              } else {
+                showStatusMessage('info', 'Prototype settings action completed locally', `${msg} No changes were saved to the VIRMS backend.`, 5000);
+              }
+            }}
+            showNonThemeTabs={false}
+            showBranchesTab={Boolean(currentCompany)}
+          />
+        </React.Suspense>
       ) : (
         /* Reports Shell (All Reports & 17 Operational Reports) */
-        <ReportShell
-          activeRoute={activeRoute}
-          data={data}
-          garages={garages}
-          selectedGarage={selectedGarage}
-          onSelectGarage={handleSelectGarage}
-          onSelectRoute={handleSelectRoute}
-        />
+        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading reports…</div>}>
+          <ReportShell
+            activeRoute={activeRoute}
+            data={data}
+            garages={garages}
+            selectedGarage={selectedGarage}
+            onSelectGarage={handleSelectGarage}
+            onSelectRoute={handleSelectRoute}
+          />
+        </React.Suspense>
       )}
 
       {/* Shared Interactive Form Modal */}
-      <SharedFormModal
-        isOpen={formModalState.isOpen}
-        type={formModalState.type}
-        onClose={() => setFormModalState({ isOpen: false, type: null })}
-        data={data}
-        onUpdateData={setData}
-        initialContext={formModalState.context}
-        onSuccessMessage={(msg) => showStatusMessage('info', 'Prototype data changed locally only', `${msg} Not saved to the VIRMS backend.`, 5000)}
-      />
+      {formModalState.isOpen && (
+        <React.Suspense fallback={null}>
+          <SharedFormModal
+            isOpen={formModalState.isOpen}
+            type={formModalState.type}
+            onClose={() => setFormModalState({ isOpen: false, type: null })}
+            data={data}
+            onUpdateData={setData}
+            initialContext={formModalState.context}
+            onSuccessMessage={(msg) => showStatusMessage('info', 'Prototype data changed locally only', `${msg} Not saved to the VIRMS backend.`, 5000)}
+          />
+        </React.Suspense>
+      )}
     </AppShell>
     <SlowServerWakeupOverlay />
     </RolePresentationProvider>

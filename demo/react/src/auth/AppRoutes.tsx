@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
-import App from '../App';
 import { useCompanyModuleStates } from '../api/queries';
 import {
   AuthLoadingPage,
@@ -9,9 +8,13 @@ import {
   LoginPage,
 } from './AuthPages';
 import { authScopeFingerprint, AuthProvider, isPlatformUser, useAuth } from './AuthContext';
-import { BackOfficePage } from './BackOfficePage';
 import { NotFoundPage } from './NotFoundPage';
 import { CarWashLoader } from '../components/shared/CarWashLoader';
+
+const App = React.lazy(() => import('../App'));
+const BackOfficePage = React.lazy(() =>
+  import('./BackOfficePage').then((module) => ({ default: module.BackOfficePage }))
+);
 
 const INITIAL_SPLASH_KEY = 'mullas_initial_splash_done';
 
@@ -27,20 +30,26 @@ export const AppRoutes: React.FC<{ protectedApp?: React.ReactNode }> = ({ protec
   if (auth.status === 'loading') return <AuthLoadingPage />;
   if (auth.status === 'error') return <AuthUnavailablePage />;
   if (auth.status === 'authenticated' && isPlatformUser(auth.user)) {
-    return <BackOfficePage onLogout={handleLogout} />;
+    return (
+      <React.Suspense fallback={<AuthLoadingPage />}>
+        <BackOfficePage onLogout={handleLogout} />
+      </React.Suspense>
+    );
   }
 
   const protectedContent = protectedApp ?? (
     <>
       <WorkspaceModuleStateBootstrap />
-      <App
-        onLogout={handleLogout}
-        loginId={auth.user?.login_id}
-        companyName={auth.currentCompany?.name}
-        companyWideRoles={auth.currentCompany?.company_wide_roles}
-        branchContexts={auth.currentCompany?.branches}
-        branchesTruncated={auth.currentCompany?.branches_truncated}
-      />
+      <React.Suspense fallback={<AuthLoadingPage />}>
+        <App
+          onLogout={handleLogout}
+          loginId={auth.user?.login_id}
+          companyName={auth.currentCompany?.name}
+          companyWideRoles={auth.currentCompany?.company_wide_roles}
+          branchContexts={auth.currentCompany?.branches}
+          branchesTruncated={auth.currentCompany?.branches_truncated}
+        />
+      </React.Suspense>
     </>
   );
   const scopedProtectedContent = (
