@@ -692,6 +692,7 @@ class VehiclePurchaseCorrection(TimestampedUUIDModel):
     seller_name = models.CharField(max_length=160, null=True, blank=True)
     seller_phone = models.CharField(max_length=40, null=True, blank=True)
     purchased_at = models.DateTimeField(null=True, blank=True)
+    is_deferred_funding = models.BooleanField(default=False)
     reason = models.CharField(max_length=500)
     effective_at = models.DateTimeField()
     actor = models.ForeignKey(
@@ -753,6 +754,25 @@ class VehiclePurchaseCorrection(TimestampedUUIDModel):
                     )
                 ),
                 name="vehicle_purchase_corr_investor_ck",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(is_deferred_funding=False)
+                    | (
+                        Q(purchase_cost=F("previous_purchase_cost"))
+                        & Q(investor_fund_amount__gte=F("previous_investor_fund_amount"))
+                        & Q(running_capital_amount__gte=F("previous_running_capital_amount"))
+                        & (
+                            Q(investor_fund_amount__gt=F("previous_investor_fund_amount"))
+                            | Q(running_capital_amount__gt=F("previous_running_capital_amount"))
+                        )
+                        & Q(seller_name__isnull=True)
+                        & Q(seller_phone__isnull=True)
+                        & Q(purchased_at__isnull=True)
+                        & (Q(previous_investor_fund_amount=Decimal("0.00")) | Q(has_investor_override=False))
+                    )
+                ),
+                name="vehicle_purchase_corr_deferred_ck",
             ),
             models.CheckConstraint(condition=Q(reason__gt=""), name="vehicle_purchase_correction_reason_ck"),
             models.UniqueConstraint(fields=("purchase", "version"), name="vehicle_purchase_correction_version_uq"),

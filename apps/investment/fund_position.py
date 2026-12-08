@@ -232,7 +232,7 @@ def investor_fund_position(*, company, investor):
             first_recovery = group["rows"][0].created_at
             purchase_corrections = list(purchase.corrections.all())
             vehicle_expenses = expenses_by_vehicle.get(sale.vehicle_id, [])
-            if any(row.created_at > first_recovery for row in purchase_corrections) or any(
+            if any(row.created_at > first_recovery and not row.is_deferred_funding for row in purchase_corrections) or any(
                 expense.created_at > first_recovery or any(row.created_at > first_recovery for row in expense.corrections.all())
                 for expense in vehicle_expenses
             ):

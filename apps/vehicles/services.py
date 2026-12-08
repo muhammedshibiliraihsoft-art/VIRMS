@@ -2946,6 +2946,7 @@ def create_purchase_installment(
                     has_investor_override=assign_investor_override,
                     investor_share_agreement=agreement if assign_investor_override else None,
                     investor_share_percentage_snapshot=snapshot if assign_investor_override else None,
+                    is_deferred_funding=True,
                     reason="Allocated funding during seller installment payment",
                     effective_at=effective["purchased_at"],
                     actor=locked_actor,

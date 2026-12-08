@@ -551,3 +551,117 @@ class VehiclePurchaseApiTests(TestCase):
         )
         self.assertEqual(ok_confirm.status_code, 201, ok_confirm.content)
         self.assertEqual(ok_confirm.data["result_amount"], "40000.00")
+
+    def test_deferred_purchase_settlement_after_partial_recovery_allows_second_recovery_and_confirm(self):
+        from apps.investment.fund_position import investor_fund_position
+        from apps.investment.models import Investor, InvestorFundCredit, InvestorProfitShareAgreement
+        from apps.investment.services import create_vehicle_capital_recovery
+
+        investor = Investor.objects.create(tenant=self.company, name="Deferred Flow Investor")
+        InvestorProfitShareAgreement.objects.create(
+            tenant=self.company,
+            investor=investor,
+            share_percentage=Decimal("33.0000"),
+            effective_at=timezone.now() - timedelta(days=30),
+            actor=self.company_accountant,
+        )
+        InvestorFundCredit.objects.create(
+            tenant=self.company,
+            branch=self.branch,
+            investor=investor,
+            amount=Decimal("200000.00"),
+            effective_at=timezone.now() - timedelta(days=5),
+            actor=self.company_accountant,
+        )
+
+        created = self.post(
+            "purchases/",
+            self.purchase_payload(
+                purchase_cost="210000.00",
+                investor_id=str(investor.pk),
+                investor_fund_amount="50000.00",
+                running_capital_amount="0.00",
+                initial_payment_amount="50000.00",
+                initial_payment_account_id=str(self.cash.pk),
+            ),
+            "deferred-recovery-purchase",
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+
+        sale = self.post(
+            "sales/",
+            {
+                "vehicle_id": str(self.vehicle.pk),
+                "branch_id": str(self.branch.pk),
+                "sale_price": "375000.00",
+                "buyer_name": "Buyer Partial First",
+                "buyer_phone": "+919999999901",
+                "initial_receipt_amount": "25000.00",
+                "initial_receipt_account_id": str(self.cash.pk),
+                "initial_receipt_reference": "SALE-PART-1",
+            },
+            "deferred-recovery-sale",
+        )
+        self.assertEqual(sale.status_code, 201, sale.content)
+
+        pos1 = self.client.get(self.path(f"vehicles/{self.vehicle.pk}/financial-position/")).data
+        rec1 = create_vehicle_capital_recovery(
+            actor=self.company_accountant,
+            company_id=self.company.pk,
+            sale_id=sale.data["id"],
+            expected_source_version=pos1["source_version"],
+            reason="Recover initial partial buyer collection",
+            key="deferred-rec-1",
+            path=f"/api/v1/tenants/{self.company.pk}/investment/capital-recoveries/",
+        )
+        self.assertEqual(rec1.status_code, 201)
+        self.assertEqual(rec1.payload["investor_principal"], "25000.00")
+
+        # Settle remaining 1,60,000 Seller Due AFTER partial buyer recovery: 100k Investor + 60k Running Capital
+        settled = self.post(
+            f"purchases/{created.data['id']}/installments/",
+            {
+                "account_id": str(self.cash.pk),
+                "amount": "160000.00",
+                "reference": "PAY-AFTER-RECOVERY",
+                "investor_fund_amount": "100000.00",
+                "running_capital_amount": "60000.00",
+            },
+            "deferred-recovery-installment",
+        )
+        self.assertEqual(settled.status_code, 201, settled.content)
+
+        # Investor fund position must stay unblocked (available = 200k - 150k + 25k recovered = 75k)
+        inv_pos = investor_fund_position(company=self.company, investor=investor)
+        self.assertEqual(inv_pos["available_fund"], "75000.00")
+
+        # Receive remaining 3,50,000 from buyer, run recovery #2, then confirm result
+        receipt2 = self.post(
+            f"sales/{sale.data['id']}/receipts/",
+            {"account_id": str(self.cash.pk), "amount": "350000.00", "reference": "SALE-PART-2"},
+            "deferred-recovery-receipt-2",
+        )
+        self.assertEqual(receipt2.status_code, 201, receipt2.content)
+
+        pos2 = self.client.get(self.path(f"vehicles/{self.vehicle.pk}/financial-position/")).data
+        rec2 = create_vehicle_capital_recovery(
+            actor=self.company_accountant,
+            company_id=self.company.pk,
+            sale_id=sale.data["id"],
+            expected_source_version=pos2["source_version"],
+            reason="Recover remaining investor and running capital",
+            key="deferred-rec-2",
+            path=f"/api/v1/tenants/{self.company.pk}/investment/capital-recoveries/",
+        )
+        self.assertEqual(rec2.status_code, 201)
+        self.assertEqual(rec2.payload["investor_principal"], "125000.00")
+        self.assertEqual(rec2.payload["running_capital"], "60000.00")
+
+        confirmed = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/investment/vehicles/{self.vehicle.pk}/confirm-result/",
+            {"expected_source_version": pos2["source_version"], "reason": "Final settlement verify"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="deferred-recovery-confirm",
+        )
+        self.assertEqual(confirmed.status_code, 201, confirmed.content)
+        self.assertEqual(confirmed.data["result_amount"], "165000.00")

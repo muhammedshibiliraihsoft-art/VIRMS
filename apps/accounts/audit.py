@@ -247,6 +247,7 @@ METADATA_KEYS = {
     "purchase_price",
     "retail_price",
     "default_fitting_charge",
+    "company_only",
 }
 
 

@@ -348,33 +348,53 @@ def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_sour
             totals = prior.aggregate(investor=Sum("investor_principal"), running=Sum("running_capital"))
             confirmed = position.get("confirmed_result") or {}
             expenses = VehicleExpense.objects.filter(tenant=company, vehicle_id=sale.vehicle_id)
-            funding_changed = purchase.corrections.filter(created_at__gt=first.created_at).exists() or expenses.filter(
-                Q(created_at__gt=first.created_at) | Q(corrections__created_at__gt=first.created_at),
+            non_deferred_purchase_changed = purchase.corrections.filter(
+                created_at__gt=first.created_at, is_deferred_funding=False,
             ).exists()
-            if (
-                funding_changed or not confirmed.get("is_current")
-                or confirmed.get("result_kind") not in ("PROFIT", "BREAK_EVEN")
-                or Decimal(position["buyer_receivable"] or "0") != 0
-                or (totals["investor"] or Decimal("0")) != investor_amount
-                or (totals["running"] or Decimal("0")) != company_amount
-            ):
-                raise DomainConflict("Corrected capital sources require reconciliation.", code="RECOVERY_CORRECTION_REVIEW_REQUIRED")
-            review, created = VehicleCapitalRecoveryReview.objects.get_or_create(
-                tenant=company, recovery=first, source_version=expected_source_version,
-                defaults={"result_confirmation_id": confirmed["id"],
-                          "sale_correction_version": position["sale_correction_version"],
-                          "reason": reason, "actor": locked_actor},
+            deferred_purchase_changed = purchase.corrections.filter(
+                created_at__gt=first.created_at, is_deferred_funding=True,
+            ).exists()
+            expenses_or_sale_changed = (
+                expenses.filter(Q(created_at__gt=first.created_at) | Q(corrections__created_at__gt=first.created_at)).exists()
+                or sale.corrections.filter(created_at__gt=first.created_at).exists()
             )
-            if created:
-                record_event(action="investment.capital.recovery.confirm", actor=locked_actor, subject=locked_actor,
-                             company=company, branch=sale.branch, resource=review, reason=reason,
-                             metadata={"sale_id": str(sale.pk), "recovery_id": str(first.pk),
-                                       "source_version": expected_source_version, "cash_movement_created": False})
-            return DomainMutationResult(201 if created else 200, {
-                "id": str(review.pk), "review_only": True,
-                "investor_principal": format(totals["investor"] or Decimal("0"), ".2f"),
-                "running_capital": format(totals["running"] or Decimal("0"), ".2f"),
-            })
+            prior_investor_conflict = prior.filter(investor__isnull=False).exclude(
+                investor_id=effective_purchase_investor_id,
+            ).exists()
+            pure_deferred_progression = (
+                deferred_purchase_changed
+                and not non_deferred_purchase_changed
+                and not expenses_or_sale_changed
+                and not prior_investor_conflict
+            )
+            if not pure_deferred_progression:
+                funding_changed = non_deferred_purchase_changed or expenses.filter(
+                    Q(created_at__gt=first.created_at) | Q(corrections__created_at__gt=first.created_at),
+                ).exists()
+                if (
+                    funding_changed or not confirmed.get("is_current")
+                    or confirmed.get("result_kind") not in ("PROFIT", "BREAK_EVEN")
+                    or Decimal(position["buyer_receivable"] or "0") != 0
+                    or (totals["investor"] or Decimal("0")) != investor_amount
+                    or (totals["running"] or Decimal("0")) != company_amount
+                ):
+                    raise DomainConflict("Corrected capital sources require reconciliation.", code="RECOVERY_CORRECTION_REVIEW_REQUIRED")
+                review, created = VehicleCapitalRecoveryReview.objects.get_or_create(
+                    tenant=company, recovery=first, source_version=expected_source_version,
+                    defaults={"result_confirmation_id": confirmed["id"],
+                              "sale_correction_version": position["sale_correction_version"],
+                              "reason": reason, "actor": locked_actor},
+                )
+                if created:
+                    record_event(action="investment.capital.recovery.confirm", actor=locked_actor, subject=locked_actor,
+                                 company=company, branch=sale.branch, resource=review, reason=reason,
+                                 metadata={"sale_id": str(sale.pk), "recovery_id": str(first.pk),
+                                           "source_version": expected_source_version, "cash_movement_created": False})
+                return DomainMutationResult(201 if created else 200, {
+                    "id": str(review.pk), "review_only": True,
+                    "investor_principal": format(totals["investor"] or Decimal("0"), ".2f"),
+                    "running_capital": format(totals["running"] or Decimal("0"), ".2f"),
+                })
         totals = prior.aggregate(investor=Sum("investor_principal"), running=Sum("running_capital"))
         with localcontext() as context:
             context.prec = 80
@@ -785,7 +805,7 @@ def _assert_vehicle_profit_payment_lots_and_refunds_clear(*, company, investor, 
         raise DomainConflict("Vehicle funding ownership requires review.", code="RECOVERY_REFUND_REVIEW_REQUIRED")
     first_recovery = recoveries[0].created_at
     expenses = list(VehicleExpense.objects.filter(tenant=company, vehicle_id=result.vehicle_id).prefetch_related("corrections"))
-    if purchase.corrections.filter(created_at__gt=first_recovery).exists() or any(
+    if purchase.corrections.filter(created_at__gt=first_recovery, is_deferred_funding=False).exists() or any(
         exp.created_at > first_recovery or any(row.created_at > first_recovery for row in exp.corrections.all())
         for exp in expenses
     ):
