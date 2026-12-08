@@ -84,13 +84,19 @@ export const TopBar: React.FC<TopBarProps> = ({
       ? t('nav.All Branches')
       : branchContexts.find((branch) => branch.id === selectedGarage)?.name || t('nav.All Branches');
 
+  const branchScopedRoles = branchContexts.flatMap((branch) => branch.roles);
   const isInvestorOnly = companyWideRoles.length > 0 && companyWideRoles.every((r) => r === 'investor');
+  const isOwnerOnly =
+    companyWideRoles.includes('owner') &&
+    !companyWideRoles.includes('accountant') &&
+    !branchScopedRoles.includes('accountant');
+  const isPortalOnly = isInvestorOnly || isOwnerOnly;
 
   return (
     <header className="relative flex items-center justify-between w-full h-10 select-none">
       {/* 1. Left: Mobile Menu Button + Brand Identity */}
       <div className="flex items-center gap-2 shrink-0">
-        {!isInvestorOnly && (
+        {!isPortalOnly && (
         <button
           onClick={onOpenMobileMenu}
           aria-expanded={mobileDrawerOpen}
@@ -157,8 +163,8 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
       </div>
 
-      {/* 2. Center: Reusable Navigation Tabs (Hidden on small viewports and Investor-only portal) */}
-      {!(companyWideRoles.length > 0 && companyWideRoles.every((r) => r === 'investor')) && (
+      {/* 2. Center: Reusable Navigation Tabs (Hidden on small viewports and Portal-only views) */}
+      {!isPortalOnly && (
       <nav
         aria-label="Quick section navigation"
         className="hidden lg:flex items-center gap-1 overflow-x-auto scrollbar-none px-1"
@@ -189,9 +195,9 @@ export const TopBar: React.FC<TopBarProps> = ({
       </nav>
       )}
 
-      {/* 3. Right: Quick Entry Trigger + Unified Glass Quick-Actions Trigger + Non-Investor Branch Selector */}
+      {/* 3. Right: Quick Entry Trigger + Unified Glass Quick-Actions Trigger + Branch Selector */}
       <div className="flex items-center gap-2 shrink-0">
-        {!isInvestorOnly && navigationGroups.some((g) => g.children.some((c) => c.routeKey === 'Quick Entry')) && (
+        {!isPortalOnly && navigationGroups.some((g) => g.children.some((c) => c.routeKey === 'Quick Entry')) && (
           <button
             type="button"
             onClick={() => onSelectTab('Quick Entry')}
@@ -228,7 +234,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             aria-label="Quick controls"
             className="absolute right-0 top-0 z-[60] flex items-center gap-2 rounded-full border border-[#0f97d0]/25 bg-white/60 px-2 py-1 shadow-[0_8px_24px_rgba(15,23,42,0.10),inset_0_1px_1px_rgba(255,255,255,0.75)] backdrop-blur-2xl dark:border-sky-400/20 dark:bg-slate-900/75 animate-in fade-in slide-in-from-right-4 duration-150"
           >
-            {!isInvestorOnly && (
+            {!isPortalOnly && (
               <button
                 type="button"
                 onClick={() => {
