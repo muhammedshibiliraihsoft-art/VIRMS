@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import { Navigate, Route, Routes, useNavigate } from 'react-router-dom';
 import { useCompanyModuleStates } from '../api/queries';
 import {
@@ -9,18 +9,26 @@ import {
 } from './AuthPages';
 import { authScopeFingerprint, AuthProvider, isPlatformUser, useAuth } from './AuthContext';
 import { NotFoundPage } from './NotFoundPage';
-import { CarWashLoader } from '../components/shared/CarWashLoader';
 
-const App = React.lazy(() => import('../App'));
+const loadAppModule = () => import('../App');
+const App = React.lazy(loadAppModule);
 const BackOfficePage = React.lazy(() =>
   import('./BackOfficePage').then((module) => ({ default: module.BackOfficePage }))
 );
 
-const INITIAL_SPLASH_KEY = 'mullas_initial_splash_done';
-
 export const AppRoutes: React.FC<{ protectedApp?: React.ReactNode }> = ({ protectedApp }) => {
   const auth = useAuth();
   const navigate = useNavigate();
+
+  // Warm the authenticated app chunk in the background while an anonymous user signs in.
+  useEffect(() => {
+    if (auth.status !== 'anonymous' || protectedApp) return;
+    if (import.meta.env.MODE === 'test') return;
+    const timer = window.setTimeout(() => {
+      void loadAppModule();
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [auth.status, protectedApp]);
 
   const handleLogout = async () => {
     await auth.logout();
@@ -107,36 +115,8 @@ const WorkspaceModuleStateBootstrap: React.FC = () => {
   return null;
 };
 
-export const AuthenticatedApplication: React.FC<{ protectedApp?: React.ReactNode }> = ({ protectedApp }) => {
-  const [splashDone, setSplashDone] = useState(() => {
-    if (typeof window === 'undefined') return true;
-    try {
-      return window.sessionStorage.getItem(INITIAL_SPLASH_KEY) === '1';
-    } catch {
-      return true;
-    }
-  });
-
-  useEffect(() => {
-    if (splashDone) return;
-    const timer = window.setTimeout(() => {
-      try {
-        window.sessionStorage.setItem(INITIAL_SPLASH_KEY, '1');
-      } catch {
-        // Ignore storage restrictions
-      }
-      setSplashDone(true);
-    }, 650);
-    return () => window.clearTimeout(timer);
-  }, [splashDone]);
-
-  return (
-    <AuthProvider>
-      {!splashDone ? (
-        <CarWashLoader fullscreen title="Mullas Garage" subtitle="Preparing your workspace…" />
-      ) : (
-        <AppRoutes protectedApp={protectedApp} />
-      )}
-    </AuthProvider>
-  );
-};
+export const AuthenticatedApplication: React.FC<{ protectedApp?: React.ReactNode }> = ({ protectedApp }) => (
+  <AuthProvider>
+    <AppRoutes protectedApp={protectedApp} />
+  </AuthProvider>
+);

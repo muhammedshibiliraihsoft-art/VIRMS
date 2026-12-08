@@ -101,8 +101,16 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
     previousUserId.current = null;
     previousScope.current = null;
     setForcedAnonymous(true);
-    await authCall();
-    setForcedAnonymous(false);
+    const result = await authCall();
+    const embeddedUser =
+      result && typeof result === 'object' && 'user' in result
+        ? (result as { user?: AuthMe }).user
+        : undefined;
+    if (embeddedUser) {
+      queryClient.setQueryData(queryKeys.authMe, embeddedUser);
+      setForcedAnonymous(false);
+      return;
+    }
     try {
       await queryClient.fetchQuery({
         queryKey: queryKeys.authMe,
@@ -110,6 +118,7 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
         staleTime: 0,
         retry: false,
       });
+      setForcedAnonymous(false);
     } catch (error) {
       queryClient.clear();
       invalidateDashboardCache();

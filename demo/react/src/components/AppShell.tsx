@@ -11,7 +11,11 @@ import type { BranchSummary } from '../api/types';
 import { DemoBadge } from './shared/DemoBadge';
 import { BackendBadge } from './shared/BackendBadge';
 import { PwaPrompts } from './shared/PwaPrompts';
-import { AccountantAssistant } from './shared/AccountantAssistant';
+const AccountantAssistant = React.lazy(() =>
+  import('./shared/AccountantAssistant').then((module) => ({
+    default: module.AccountantAssistant,
+  }))
+);
 
 export interface AppShellProps {
   children: React.ReactNode;
@@ -174,10 +178,12 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* 8. Malayalam Accountant Assistant (all non-investor pages) */}
         {!isInvestorOnly && (
-          <AccountantAssistant
-            activeRoute={activeRoute}
-            onNavigate={onSelectRoute}
-          />
+          <React.Suspense fallback={null}>
+            <AccountantAssistant
+              activeRoute={activeRoute}
+              onNavigate={onSelectRoute}
+            />
+          </React.Suspense>
         )}
       </div>
     </div>

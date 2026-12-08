@@ -25,6 +25,7 @@ export interface AuthMe {
 
 export interface LoginResponse {
   must_change_password: boolean;
+  user?: AuthMe;
 }
 
 export interface BranchPage {

@@ -51,6 +51,22 @@ def csrf(request):
     return JsonResponse({"detail": "CSRF cookie set"})
 
 
+def _auth_me_payload(user):
+    companies, truncated = company_context(user)
+    roles = {role for company in companies for role in company["roles"]}
+    if is_platform_actor(user):
+        roles.add(RoleAssignment.Role.BACK_OFFICE)
+    return {
+        "id": str(user.pk),
+        "login_id": user.login_id,
+        "must_change_password": user.must_change_password,
+        "roles": sorted(roles),
+        "tenant_ids": sorted(company["id"] for company in companies),
+        "companies": companies,
+        "company_context_truncated": truncated,
+    }
+
+
 @never_cache
 @csrf_protect
 @require_POST
@@ -85,7 +101,12 @@ def login_view(request):
         logger.warning("Login failed")
         return JsonResponse({"detail": "Invalid credentials"}, status=401)
     login(request, user)
-    return JsonResponse({"must_change_password": user.must_change_password})
+    return JsonResponse(
+        {
+            "must_change_password": user.must_change_password,
+            "user": _auth_me_payload(user),
+        }
+    )
 
 
 @never_cache
@@ -97,26 +118,13 @@ def logout_view(request):
 
 
 @never_cache
+@ensure_csrf_cookie
 @require_GET
 def me_view(request):
     user = request.user
     if not user.is_authenticated or not user.is_active:
         return JsonResponse({"detail": "Authentication required"}, status=401)
-    companies, truncated = company_context(user)
-    roles = {role for company in companies for role in company["roles"]}
-    if is_platform_actor(user):
-        roles.add(RoleAssignment.Role.BACK_OFFICE)
-    return JsonResponse(
-        {
-            "id": str(user.pk),
-            "login_id": user.login_id,
-            "must_change_password": user.must_change_password,
-            "roles": sorted(roles),
-            "tenant_ids": sorted(company["id"] for company in companies),
-            "companies": companies,
-            "company_context_truncated": truncated,
-        }
-    )
+    return JsonResponse(_auth_me_payload(user))
 
 
 @never_cache

@@ -352,4 +352,19 @@ describe('authentication route gate', () => {
     fireEvent.click(homeLink);
     expect(await screen.findByText('Protected application')).toBeInTheDocument();
   });
+
+  it('seeds auth context directly from login response without a second /auth/me round-trip', async () => {
+    vi.mocked(authApi.me).mockRejectedValueOnce(new ApiError({ message: 'No session', status: 401 }));
+    vi.mocked(authApi.login).mockResolvedValue({ must_change_password: false, user });
+
+    renderRoutes('/login');
+    await screen.findByRole('heading', { name: 'Sign in' });
+    fireEvent.change(screen.getByLabelText('Login ID'), { target: { value: 'accountant-1' } });
+    fireEvent.change(screen.getByLabelText('Password'), { target: { value: 'temporary-secret' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+
+    expect(await screen.findByText('Protected application')).toBeInTheDocument();
+    expect(authApi.login).toHaveBeenCalledWith('accountant-1', 'temporary-secret');
+    expect(authApi.me).toHaveBeenCalledTimes(1);
+  });
 });
