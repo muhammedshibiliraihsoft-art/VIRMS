@@ -76,6 +76,12 @@ export const AppShell: React.FC<AppShellProps> = ({
   const isInvestorOnly = Boolean(
     companyWideRoles?.length && companyWideRoles.every((role) => role === 'investor')
   );
+  const isOwnerOnly = Boolean(
+    companyWideRoles?.includes('owner') &&
+      !companyWideRoles.includes('accountant') &&
+      !branchScopedRoles.includes('accountant')
+  );
+  const isPortalOnly = isInvestorOnly || isOwnerOnly;
 
   return (
     <div data-theme={theme} className={theme === 'dark' ? 'dark' : ''}>
@@ -92,7 +98,7 @@ export const AppShell: React.FC<AppShellProps> = ({
           }}
         >
           {/* 1. Layout spacer to reserve sidebar width in normal flow so main does not move under it */}
-          {!isInvestorOnly && (
+          {!isPortalOnly && (
             <>
               <div className="hidden lg:block w-[58px] sm:w-[62px] shrink-0" aria-hidden="true" />
 
@@ -176,8 +182,8 @@ export const AppShell: React.FC<AppShellProps> = ({
         {/* 7. Post-Login PWA Update Notice & Install Prompt */}
         <PwaPrompts />
 
-        {/* 8. Malayalam Accountant Assistant (all non-investor pages) */}
-        {!isInvestorOnly && (
+        {/* 8. Malayalam Accountant Assistant (all non-portal pages) */}
+        {!isPortalOnly && (
           <React.Suspense fallback={null}>
             <AccountantAssistant
               activeRoute={activeRoute}

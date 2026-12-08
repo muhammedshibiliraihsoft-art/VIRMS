@@ -212,6 +212,19 @@ export function isInvestorOnlyRole(companyWideRoles?: readonly string[]): boolea
   return roles.includes('investor') && !roles.includes('owner') && !roles.includes('accountant');
 }
 
+export function isOwnerOnlyRole(
+  companyWideRoles?: readonly string[],
+  branchScopedRoles?: readonly string[],
+): boolean {
+  const companyRoles = companyWideRoles ?? [];
+  const branchRoles = branchScopedRoles ?? [];
+  return (
+    companyRoles.includes('owner') &&
+    !companyRoles.includes('accountant') &&
+    !branchRoles.includes('accountant')
+  );
+}
+
 export function getRoleDashboardViews(companyWideRoles?: readonly string[]): DashboardViewId[] {
   const roles = companyWideRoles ?? [];
   if (roles.includes('owner') || roles.includes('accountant')) {

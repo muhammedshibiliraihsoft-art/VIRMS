@@ -6,6 +6,7 @@ import {
   getRoleNavigation,
   getRoleQuickSections,
   isInvestorOnlyRole,
+  isOwnerOnlyRole,
   isRoleRouteVisible,
 } from '../roleNavigation';
 import { getFormDataSourceStatus, getRouteDataSourceStatus, navigationRegistry } from '../navigationRegistry';
@@ -254,5 +255,13 @@ describe('role-based navigation presentation', () => {
     const navigation = getRoleNavigation(['owner']);
     navigation[0].children.pop();
     expect(JSON.stringify(navigationRegistry)).toBe(before);
+  });
+
+  it('detects pure owner accounts while keeping owner + accountant dual-role accounts in full workspace', () => {
+    expect(isOwnerOnlyRole(['owner'], [])).toBe(true);
+    expect(isOwnerOnlyRole(['owner', 'investor'], [])).toBe(true);
+    expect(isOwnerOnlyRole(['owner', 'accountant'], [])).toBe(false);
+    expect(isOwnerOnlyRole(['owner'], ['accountant'])).toBe(false);
+    expect(isOwnerOnlyRole(['accountant'], [])).toBe(false);
   });
 });

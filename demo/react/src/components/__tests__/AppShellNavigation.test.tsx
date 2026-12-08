@@ -76,8 +76,32 @@ describe('AppShell role-filtered navigation', () => {
     expect(screen.queryByRole('note', { name: /Demo data and actions/i })).not.toBeInTheDocument();
   });
 
-  it('applies Owner visibility to both rail and quick tabs', () => {
-    renderShell(['owner']);
+  it('uses the clean portal shell for pure Owner while preserving full rail for Owner + Accountant', () => {
+    const { rerender } = renderShell(['owner']);
+
+    expect(screen.queryByRole('navigation', { name: 'Main Navigation Rail' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('navigation', { name: 'Quick section navigation' })).not.toBeInTheDocument();
+
+    rerender(
+      <AppShell
+        activeRoute="Dashboard"
+        activeTab="Overview"
+        theme="light"
+        onToggleTheme={vi.fn()}
+        onSelectRoute={vi.fn()}
+        onSelectTab={vi.fn()}
+        garages={[]}
+        selectedGarage="all"
+        onSelectGarage={vi.fn()}
+        onRefresh={vi.fn()}
+        statusMessages={[]}
+        onDismissStatus={vi.fn()}
+        companyName="Example Company"
+        companyWideRoles={['owner', 'accountant']}
+      >
+        <div>Current dual-role page</div>
+      </AppShell>
+    );
 
     const rail = screen.getByRole('navigation', { name: 'Main Navigation Rail' });
     expect(rail).toHaveAccessibleName('Main Navigation Rail');
@@ -92,7 +116,7 @@ describe('AppShell role-filtered navigation', () => {
   });
 
   it('keeps long sidebar flyouts inside the viewport and scrollable', () => {
-    renderShell(['owner']);
+    renderShell(['owner', 'accountant']);
 
     fireEvent.click(screen.getByRole('button', { name: 'Company Accounting' }));
 
