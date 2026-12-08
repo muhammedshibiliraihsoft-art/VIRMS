@@ -103,6 +103,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [page, setPage] = useState(1);
+  const [groupsOpen, setGroupsOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'All' | 'Unsold' | 'Sold' | 'In work' | 'Purchased'>('All');
   const [investorFilterId, setInvestorFilterId] = useState<string>('');
   const [viewMode, setViewMode] = useState<EntityViewMode>('cards');
@@ -568,10 +569,9 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
         </div>
       )}
 
-      {/* 2. Main Two-Zone Layout: Vehicle Cards (Left) + Vehicle Summary Panel (Right) */}
-      <div className="flex flex-col lg:flex-row items-start gap-3.5 sm:gap-4">
-        {/* Left Area: Responsive Compact Vehicle Card Grid (~50% visual size, 4-5 per row on desktop) */}
-        <div className="flex-1 min-w-0 w-full">
+      {/* 2. Full-Width Vehicle Cards / Rows List */}
+      <div className="w-full">
+        <div className="w-full min-w-0">
           {kpiStatus === 'loading' ? (
             <div role="status" className="rounded-[18px] border border-[var(--theme-card-border)] bg-[var(--theme-card-bg)] p-8 text-center text-xs text-gray-500 dark:border-zinc-700/60 dark:bg-zinc-800/70">
               Loading Vehicle records…
@@ -793,23 +793,56 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
           )}
         </div>
 
-        {/* Right Area: Vehicle Groups / Summary Panel (Compact & Mode-Aware) */}
-        {mode !== 'customer' && <aside
-          aria-label="Vehicle Groups Summary"
-          className="w-full lg:w-64 xl:w-72 shrink-0 bg-[var(--theme-card-bg)] dark:bg-zinc-800/70 border border-[var(--theme-card-border)] dark:border-zinc-700/60 rounded-[20px] p-3.5 sm:p-4 flex flex-col gap-3.5 shadow-2xs"
-        >
-          {/* Panel Header */}
-          <div className="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-zinc-750">
-            <div className="flex items-center gap-2">
-              <Layers className="w-4 h-4 text-[var(--theme-primary)]" />
-              <h2 className="text-xs sm:text-sm font-bold text-gray-950 dark:text-white">
-                {mode === 'stock-investor' ? 'Stock Overview' : 'Vehicle Groups'}
-              </h2>
-            </div>
-            <span className="w-5 h-5 rounded-full bg-gray-100 dark:bg-zinc-800 text-[10px] font-bold text-gray-600 dark:text-gray-300 flex items-center justify-center">
+        {/* Shrunk Floating Icon for Vehicle Groups (Expands as top-z overlay on demand) */}
+        {mode !== 'customer' && (
+          <button
+            type="button"
+            onClick={() => setGroupsOpen((prev) => !prev)}
+            aria-label={mode === 'stock-investor' ? 'Stock Overview' : 'Vehicle Groups'}
+            aria-expanded={groupsOpen}
+            title={mode === 'stock-investor' ? 'Stock Overview' : 'Vehicle Groups'}
+            className="fixed bottom-16 right-4 z-40 inline-flex h-10 items-center gap-2 rounded-full border border-[var(--theme-card-border)] bg-white/95 px-3 text-xs font-extrabold text-gray-900 shadow-lg backdrop-blur-md transition hover:scale-[1.03] active:scale-[0.98] dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-white cursor-pointer"
+          >
+            <Layers className="h-4 w-4 text-[var(--theme-primary)] shrink-0" />
+            <span className="rounded-full bg-gray-100 px-1.5 py-0.5 text-[10px] font-bold text-gray-700 dark:bg-zinc-800 dark:text-gray-200 tabular-nums">
               {displayedVehicles.length}
             </span>
-          </div>
+          </button>
+        )}
+
+        {/* Expanded Floating Overlay Panel (Top Z-Index, does not consume card grid space) */}
+        {mode !== 'customer' && groupsOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-end sm:items-start justify-end bg-black/30 p-3 sm:p-5 backdrop-blur-[2px]"
+            onClick={() => setGroupsOpen(false)}
+          >
+            <aside
+              aria-label="Vehicle Groups Summary"
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-xs sm:w-80 max-h-[calc(100dvh-5rem)] overflow-y-auto bg-[var(--theme-card-bg)] dark:bg-zinc-900 border border-[var(--theme-card-border)] dark:border-zinc-700/80 rounded-[20px] p-3.5 sm:p-4 flex flex-col gap-3.5 shadow-2xl"
+            >
+              {/* Panel Header */}
+              <div className="flex items-center justify-between pb-2 border-b border-gray-100 dark:border-zinc-750">
+                <div className="flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-[var(--theme-primary)]" />
+                  <h2 className="text-xs sm:text-sm font-bold text-gray-950 dark:text-white">
+                    {mode === 'stock-investor' ? 'Stock Overview' : 'Vehicle Groups'}
+                  </h2>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="w-5 h-5 rounded-full bg-gray-100 dark:bg-zinc-800 text-[10px] font-bold text-gray-600 dark:text-gray-300 flex items-center justify-center">
+                    {displayedVehicles.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setGroupsOpen(false)}
+                    aria-label="Close Vehicle Groups"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-full text-gray-500 hover:bg-gray-100 hover:text-gray-800 dark:text-gray-400 dark:hover:bg-zinc-800 dark:hover:text-white cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
 
           {/* Stock Cost Highlight Card */}
           <div className="bg-[var(--theme-primary-soft)] border border-[var(--theme-primary-border)] rounded-xl p-2.5 flex flex-col gap-1">
@@ -975,7 +1008,9 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
               vehicles listed in view
             </span>
           </div>
-        </aside>}
+            </aside>
+          </div>
+        )}
       </div>
 
       {customerRegisterOpen && (
