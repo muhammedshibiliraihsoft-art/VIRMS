@@ -437,7 +437,7 @@ def _build_running_capital(*, company, scope, branch, starts_at, ends_at):
         .values("running_capital_amount")[:1]
     )
     exp_by_vehicle = dict(
-        VehicleExpense.objects.filter(tenant=company)
+        VehicleExpense.objects.filter(tenant=company, reversal__isnull=True)
         .filter(~Exists(returned_exp_qs))
         .annotate(
             effective_rc=Coalesce(
@@ -450,7 +450,7 @@ def _build_running_capital(*, company, scope, branch, starts_at, ends_at):
         .values_list("vehicle_id", "total")
     )
     rec_by_vehicle = dict(
-        VehicleCapitalRecovery.objects.filter(tenant=company)
+        VehicleCapitalRecovery.objects.filter(tenant=company, reversal__isnull=True)
         .values("sale__vehicle_id")
         .annotate(total=Sum("running_capital"))
         .values_list("sale__vehicle_id", "total")
@@ -665,7 +665,7 @@ def _build_vehicle_cost(*, company, scope, branch, starts_at, ends_at):
         .values("amount")[:1]
     )
     exp_map = dict(
-        VehicleExpense.objects.filter(tenant=company)
+        VehicleExpense.objects.filter(tenant=company, reversal__isnull=True)
         .filter(~Exists(returned_exp_qs))
         .annotate(
             effective_amount=Coalesce(
@@ -897,7 +897,7 @@ def _build_investor_fund_report(*, company, scope, branch, starts_at, ends_at):
     )
     rec_map = _sum_credit_movements_by_owner(
         _apply_date_range(
-            VehicleCapitalRecoveryCreditAllocation.objects.filter(tenant=company),
+            VehicleCapitalRecoveryCreditAllocation.objects.filter(tenant=company, recovery__reversal__isnull=True),
             "recovery__created_at",
             starts_at,
             ends_at,

@@ -202,76 +202,19 @@ def confirm_vehicle_result(
         sale_row = VehicleSale.objects.get(
             pk=position["sale_id"], tenant=company, vehicle=vehicle
         )
-        result = Decimal(position["calculated_result"])
-        percentage = purchase_state["investor_share_percentage_snapshot"]
-        suggested = calculate_vehicle_shares(result=result, investor_percentage=percentage) if result < 0 else None
-        if result < 0:
-            if investor_loss_amount is None or company_loss_amount is None:
-                raise ValidationError({"loss_allocation": "Explicit Investor and Company Loss amounts are required."})
-            with localcontext() as context:
-                context.prec = 80
-                if investor_loss_amount + company_loss_amount != result.copy_abs():
-                    raise ValidationError({"loss_allocation": "Investor and Company Loss amounts must equal the Vehicle Loss."})
-                if effective_investor_id is None and investor_loss_amount != 0:
-                    raise ValidationError({"investor_loss_amount": "This Vehicle has no Investor."})
-                amounts = VehicleShareAmounts(-investor_loss_amount, -company_loss_amount)
-        else:
-            if investor_loss_amount is not None or company_loss_amount is not None:
-                raise ValidationError({"loss_allocation": "Loss amounts apply only to a Vehicle Loss."})
-            amounts = calculate_vehicle_shares(result=result, investor_percentage=percentage)
-        kind = (
-            VehicleResultConfirmation.ResultKind.PROFIT if result > 0
-            else VehicleResultConfirmation.ResultKind.LOSS if result < 0
-            else VehicleResultConfirmation.ResultKind.BREAK_EVEN
-        )
-        latest_version = VehicleResultConfirmation.objects.filter(
-            tenant=company, vehicle=vehicle
-        ).aggregate(max_version=Max("version"))["max_version"] or 0
-        row = VehicleResultConfirmation.objects.create(
-            tenant=company, vehicle=vehicle, purchase=purchase_row, sale=sale_row,
-            investor=effective_investor, version=latest_version + 1,
-            source_version=expected_source_version, result_kind=kind,
-            purchase_cost=position["purchase_cost"],
-            expense_cost=position["vehicle_expense_cost"], sale_price=position["sale_price"],
-            investor_share_percentage=percentage, result_amount=result,
-            investor_share_amount=amounts.investor_share,
-            company_share_amount=amounts.company_share, reason=reason.strip(),
-            suggested_investor_loss=suggested.investor_share.copy_abs() if suggested else None,
-            suggested_company_loss=suggested.company_share.copy_abs() if suggested else None,
-            confirmed_by=locked_actor,
-            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
-            investment_module_revision=(
-                revisions.get(CompanyModuleCode.INVESTMENT) if effective_investor_id else None
-            ),
-            accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
-        )
-        company_share_event, reversed_company_share_event_ids = (
-            record_vehicle_company_share_recognition(
-                tenant=company,
-                result_confirmation=row,
-                actor=locked_actor,
-                accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
-            )
-        )
-        record_event(
-            action="investment.vehicle_result.confirm", actor=locked_actor,
-            subject=locked_actor, company=company, resource=row, reason=reason.strip(),
-            metadata={
-                "vehicle_id": str(vehicle.pk), "result_id": str(row.pk),
-                "result_kind": kind, "result_amount": format(result, ".2f"),
-                "investor_share_amount": format(amounts.investor_share, ".2f"),
-                "company_share_amount": format(amounts.company_share, ".2f"),
-                "suggested_investor_loss": format(row.suggested_investor_loss, ".2f") if suggested else None,
-                "suggested_company_loss": format(row.suggested_company_loss, ".2f") if suggested else None,
-                "source_version": expected_source_version,
-                "company_share_accounting_event_id": (
-                    str(company_share_event.pk) if company_share_event else None
-                ),
-                "reversed_company_share_accounting_event_id": (
-                    reversed_company_share_event_ids[0]
-                    if reversed_company_share_event_ids else None
-                ),
-            },
+        row = _confirm_vehicle_result_locked(
+            company=company,
+            vehicle=vehicle,
+            purchase_row=purchase_row,
+            sale_row=sale_row,
+            purchase_state=purchase_state,
+            position=position,
+            expected_source_version=expected_source_version,
+            reason=reason,
+            revisions=revisions,
+            locked_actor=locked_actor,
+            investor_loss_amount=investor_loss_amount,
+            company_loss_amount=company_loss_amount,
         )
         return DomainMutationResult(201, _vehicle_result_data(row))
 
@@ -281,6 +224,92 @@ def confirm_vehicle_result(
         module_codes=tuple(module_codes), idempotency_model=InvestmentIdempotencyRecord,
         operation=operation,
     )
+
+
+def _confirm_vehicle_result_locked(
+    *, company, vehicle, purchase_row, sale_row, purchase_state, position,
+    expected_source_version, reason, revisions, locked_actor,
+    investor_loss_amount=None, company_loss_amount=None, extra_metadata=None,
+):
+    from apps.investment.finance import VehicleShareAmounts, calculate_vehicle_shares
+
+    effective_investor = purchase_state["investor"]
+    effective_investor_id = purchase_state["investor_id"]
+    result = Decimal(position["calculated_result"])
+    percentage = purchase_state["investor_share_percentage_snapshot"]
+    suggested = calculate_vehicle_shares(result=result, investor_percentage=percentage) if result < 0 else None
+    if result < 0:
+        if investor_loss_amount is None or company_loss_amount is None:
+            raise ValidationError({"loss_allocation": "Explicit Investor and Company Loss amounts are required."})
+        with localcontext() as context:
+            context.prec = 80
+            if investor_loss_amount + company_loss_amount != result.copy_abs():
+                raise ValidationError({"loss_allocation": "Investor and Company Loss amounts must equal the Vehicle Loss."})
+            if effective_investor_id is None and investor_loss_amount != 0:
+                raise ValidationError({"investor_loss_amount": "This Vehicle has no Investor."})
+            amounts = VehicleShareAmounts(-investor_loss_amount, -company_loss_amount)
+    else:
+        if investor_loss_amount is not None or company_loss_amount is not None:
+            raise ValidationError({"loss_allocation": "Loss amounts apply only to a Vehicle Loss."})
+        amounts = calculate_vehicle_shares(result=result, investor_percentage=percentage)
+    kind = (
+        VehicleResultConfirmation.ResultKind.PROFIT if result > 0
+        else VehicleResultConfirmation.ResultKind.LOSS if result < 0
+        else VehicleResultConfirmation.ResultKind.BREAK_EVEN
+    )
+    latest_version = VehicleResultConfirmation.objects.filter(
+        tenant=company, vehicle=vehicle
+    ).aggregate(max_version=Max("version"))["max_version"] or 0
+    row = VehicleResultConfirmation.objects.create(
+        tenant=company, vehicle=vehicle, purchase=purchase_row, sale=sale_row,
+        investor=effective_investor, version=latest_version + 1,
+        source_version=expected_source_version, result_kind=kind,
+        purchase_cost=position["purchase_cost"],
+        expense_cost=position["vehicle_expense_cost"], sale_price=position["sale_price"],
+        investor_share_percentage=percentage, result_amount=result,
+        investor_share_amount=amounts.investor_share,
+        company_share_amount=amounts.company_share, reason=reason.strip(),
+        suggested_investor_loss=suggested.investor_share.copy_abs() if suggested else None,
+        suggested_company_loss=suggested.company_share.copy_abs() if suggested else None,
+        confirmed_by=locked_actor,
+        vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+        investment_module_revision=(
+            revisions.get(CompanyModuleCode.INVESTMENT) if effective_investor_id else None
+        ),
+        accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+    )
+    company_share_event, reversed_company_share_event_ids = (
+        record_vehicle_company_share_recognition(
+            tenant=company,
+            result_confirmation=row,
+            actor=locked_actor,
+            accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
+        )
+    )
+    metadata = {
+        "vehicle_id": str(vehicle.pk), "result_id": str(row.pk),
+        "result_kind": kind, "result_amount": format(result, ".2f"),
+        "investor_share_amount": format(amounts.investor_share, ".2f"),
+        "company_share_amount": format(amounts.company_share, ".2f"),
+        "suggested_investor_loss": format(row.suggested_investor_loss, ".2f") if suggested else None,
+        "suggested_company_loss": format(row.suggested_company_loss, ".2f") if suggested else None,
+        "source_version": expected_source_version,
+        "company_share_accounting_event_id": (
+            str(company_share_event.pk) if company_share_event else None
+        ),
+        "reversed_company_share_accounting_event_id": (
+            reversed_company_share_event_ids[0]
+            if reversed_company_share_event_ids else None
+        ),
+    }
+    if extra_metadata:
+        metadata.update(extra_metadata)
+    record_event(
+        action="investment.vehicle_result.confirm", actor=locked_actor,
+        subject=locked_actor, company=company, resource=row, reason=reason.strip(),
+        metadata=metadata,
+    )
+    return row
 
 
 def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_source_version, reason, key, path):
@@ -333,21 +362,14 @@ def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_sour
             ).first()
             if investor is None:
                 raise DomainConflict("Investor funding requires agreement review.", code="INVESTOR_AGREEMENT_SNAPSHOT_MISSING")
-        funding_snapshot = {
-            "purchase_id": position["purchase_id"], "investor_id": position["investor_id"],
-            "investor_fund_cost": position["investor_fund_cost"], "running_capital_cost": position["running_capital_cost"],
-            "purchase_version": position["purchase_correction_version"],
-            "expense_versions": sorted(position["expense_correction_versions"], key=lambda row: row["expense_id"]),
-            "sale_version": position["sale_correction_version"], "sale_price": position["sale_price"],
-        }
-        funding_version = hashlib.sha256(json.dumps(funding_snapshot, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-        prior = VehicleCapitalRecovery.objects.filter(tenant=company, sale=sale)
+        funding_version = _build_recovery_funding_version(position)
+        prior = VehicleCapitalRecovery.objects.filter(tenant=company, sale=sale, reversal__isnull=True)
         if prior.exclude(funding_version=funding_version).exists():
             from apps.investment.models import VehicleCapitalRecoveryReview
             first = prior.order_by("created_at", "id").first()
             totals = prior.aggregate(investor=Sum("investor_principal"), running=Sum("running_capital"))
             confirmed = position.get("confirmed_result") or {}
-            expenses = VehicleExpense.objects.filter(tenant=company, vehicle_id=sale.vehicle_id)
+            expenses = VehicleExpense.objects.filter(tenant=company, vehicle_id=sale.vehicle_id, reversal__isnull=True)
             non_deferred_purchase_changed = purchase.corrections.filter(
                 created_at__gt=first.created_at, is_deferred_funding=False,
             ).exists()
@@ -355,7 +377,10 @@ def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_sour
                 created_at__gt=first.created_at, is_deferred_funding=True,
             ).exists()
             expenses_or_sale_changed = (
-                expenses.filter(Q(created_at__gt=first.created_at) | Q(corrections__created_at__gt=first.created_at)).exists()
+                expenses.filter(
+                    Q(created_at__gt=first.created_at)
+                    | Q(corrections__created_at__gt=first.created_at, corrections__is_post_recovery_reconciled=False)
+                ).exists()
                 or sale.corrections.filter(created_at__gt=first.created_at).exists()
             )
             prior_investor_conflict = prior.filter(investor__isnull=False).exclude(
@@ -369,7 +394,8 @@ def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_sour
             )
             if not pure_deferred_progression:
                 funding_changed = non_deferred_purchase_changed or expenses.filter(
-                    Q(created_at__gt=first.created_at) | Q(corrections__created_at__gt=first.created_at),
+                    Q(created_at__gt=first.created_at)
+                    | Q(corrections__created_at__gt=first.created_at, corrections__is_post_recovery_reconciled=False),
                 ).exists()
                 if (
                     funding_changed or not confirmed.get("is_current")
@@ -395,95 +421,22 @@ def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_sour
                     "investor_principal": format(totals["investor"] or Decimal("0"), ".2f"),
                     "running_capital": format(totals["running"] or Decimal("0"), ".2f"),
                 })
-        totals = prior.aggregate(investor=Sum("investor_principal"), running=Sum("running_capital"))
-        with localcontext() as context:
-            context.prec = 80
-            collected = Decimal(position["actual_net_collection"])
-            prior_investor = totals["investor"] or Decimal("0.00")
-            prior_company = totals["running"] or Decimal("0.00")
-            if prior_investor > investor_amount or prior_company > company_amount or prior_investor + prior_company > collected:
-                raise DomainConflict("Existing recoveries exceed current sources.", code="RECOVERY_CORRECTION_REVIEW_REQUIRED")
-            available_collection = collected - prior_investor - prior_company
-            investor_recovery = min(available_collection, investor_amount - prior_investor)
-            company_recovery = min(available_collection - investor_recovery, company_amount - prior_company)
-        if investor_recovery + company_recovery <= 0:
-            raise DomainConflict("No collected capital is available to recover.", code="RECOVERY_NOT_AVAILABLE")
-
-        receipt_totals = {
-            row["receipt_id"]: row for row in VehicleCapitalRecoveryReceiptAllocation.objects.filter(
-                tenant=company, receipt__sale=sale,
-            ).values("receipt_id").annotate(investor=Sum("investor_principal"), running=Sum("running_capital"))
-        }
-        receipt_parts = []
-        credit_parts = []
-        with localcontext() as context:
-            context.prec = 80
-            investor_left, company_left = investor_recovery, company_recovery
-            receipts = sale.receipts.select_for_update().order_by("effective_at", "id")
-            for receipt in receipts:
-                already = receipt_totals.get(receipt.pk, {})
-                available = receipt.amount - (already.get("investor") or Decimal("0")) - (already.get("running") or Decimal("0"))
-                if available < 0:
-                    raise DomainConflict("Receipt allocations exceed the source.", code="RECOVERY_SOURCE_CHANGED")
-                investor_part = min(available, investor_left)
-                available -= investor_part
-                company_part = min(available, company_left)
-                investor_left -= investor_part
-                company_left -= company_part
-                if investor_part or company_part:
-                    receipt_parts.append((receipt, investor_part, company_part))
-            if investor_left or company_left:
-                raise DomainConflict("Receipt allocations changed; reload.", code="RECOVERY_SOURCE_CHANGED")
-
-            remaining = investor_recovery
-            if investor is not None:
-                vehicle_source = Q(fund_use__purchase__vehicle_id=sale.vehicle_id) | Q(fund_use__expense__vehicle_id=sale.vehicle_id)
-                usage = {row["credit_id"]: row["total"] for row in InvestorFundUseAllocation.objects.filter(
-                    vehicle_source, tenant=company,
-                ).values("credit_id").annotate(total=Sum("amount"))}
-                adjustment_source = Q(purchase_correction__purchase__vehicle_id=sale.vehicle_id) | Q(expense_correction__expense__vehicle_id=sale.vehicle_id)
-                adjustments = {row["credit_id"]: row["total"] for row in InvestorFundUseAdjustment.objects.filter(
-                    adjustment_source, tenant=company,
-                ).values("credit_id").annotate(total=Sum("amount_delta"))}
-                recovered_by_credit = {row["credit_id"]: row["total"] for row in VehicleCapitalRecoveryCreditAllocation.objects.filter(
-                    tenant=company, recovery__sale=sale,
-                ).values("credit_id").annotate(total=Sum("amount"))}
-                credits = with_effective_fund_credit_state(
-                    exclude_reversed_fund_credits(
-                        InvestorFundCredit.objects.select_for_update().filter(tenant=company)
-                    )
-                ).filter(current_investor_id=investor.pk).order_by("effective_effective_at", "id")
-                for credit in credits:
-                    source_usage = (usage.get(credit.pk) or Decimal("0")) + (adjustments.get(credit.pk) or Decimal("0"))
-                    recovered = recovered_by_credit.get(credit.pk) or Decimal("0")
-                    part = min(max(Decimal("0.00"), source_usage - recovered), remaining)
-                    if part:
-                        credit_parts.append((credit, part))
-                        remaining -= part
-                    if remaining == 0:
-                        break
-            if remaining:
-                raise DomainConflict("Fund lot provenance requires review.", code="RECOVERY_FUND_LOT_REVIEW_REQUIRED")
-        recovery = VehicleCapitalRecovery.objects.create(
-            tenant=company, sale=sale, investor=investor, investor_principal=investor_recovery,
-            running_capital=company_recovery, source_version=expected_source_version, funding_version=funding_version,
-            reason=reason, actor=locked_actor, investment_revision=revisions[CompanyModuleCode.INVESTMENT],
-            vehicle_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
-            accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
+        recovery = _allocate_and_create_capital_recovery(
+            company=company,
+            sale=sale,
+            position=position,
+            expected_source_version=expected_source_version,
+            investor=investor,
+            investor_amount=investor_amount,
+            company_amount=company_amount,
+            funding_version=funding_version,
+            reason=reason,
+            revisions=revisions,
+            locked_actor=locked_actor,
+            prior=prior,
         )
-        for receipt, investor_part, company_part in receipt_parts:
-            VehicleCapitalRecoveryReceiptAllocation.objects.create(
-                tenant=company, recovery=recovery, receipt=receipt,
-                investor_principal=investor_part, running_capital=company_part,
-            )
-        for credit, amount in credit_parts:
-            VehicleCapitalRecoveryCreditAllocation.objects.create(tenant=company, recovery=recovery, credit=credit, amount=amount)
-        record_event(action="investment.capital.recovery.confirm", actor=locked_actor, subject=locked_actor,
-                     company=company, branch=sale.branch, resource=recovery, reason=reason,
-                     metadata={"sale_id": str(sale.pk), "investor_principal": format(investor_recovery, ".2f"),
-                               "running_capital": format(company_recovery, ".2f")})
-        return DomainMutationResult(201, {"id": str(recovery.pk), "investor_principal": format(investor_recovery, ".2f"),
-                                          "running_capital": format(company_recovery, ".2f")})
+        return DomainMutationResult(201, {"id": str(recovery.pk), "investor_principal": format(recovery.investor_principal, ".2f"),
+                                          "running_capital": format(recovery.running_capital, ".2f")})
 
     return execute_domain_mutation(
         actor=actor, company_id=company_id, method="POST", path=path, key=key, body=body,
@@ -491,6 +444,121 @@ def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_sour
         module_codes=(CompanyModuleCode.INVESTMENT, CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING),
         idempotency_model=InvestmentIdempotencyRecord, operation=operation,
     )
+
+
+def _build_recovery_funding_version(position):
+    funding_snapshot = {
+        "purchase_id": position["purchase_id"], "investor_id": position["investor_id"],
+        "investor_fund_cost": position["investor_fund_cost"], "running_capital_cost": position["running_capital_cost"],
+        "purchase_version": position["purchase_correction_version"],
+        "expense_versions": sorted(position["expense_correction_versions"], key=lambda row: row["expense_id"]),
+        "sale_version": position["sale_correction_version"], "sale_price": position["sale_price"],
+    }
+    return hashlib.sha256(json.dumps(funding_snapshot, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _allocate_and_create_capital_recovery(
+    *, company, sale, position, expected_source_version, investor, investor_amount,
+    company_amount, funding_version, reason, revisions, locked_actor, prior=None,
+    extra_metadata=None,
+):
+    if prior is None:
+        prior = VehicleCapitalRecovery.objects.filter(tenant=company, sale=sale, reversal__isnull=True)
+    totals = prior.aggregate(investor=Sum("investor_principal"), running=Sum("running_capital"))
+    with localcontext() as context:
+        context.prec = 80
+        collected = Decimal(position["actual_net_collection"])
+        prior_investor = totals["investor"] or Decimal("0.00")
+        prior_company = totals["running"] or Decimal("0.00")
+        if prior_investor > investor_amount or prior_company > company_amount or prior_investor + prior_company > collected:
+            raise DomainConflict("Existing recoveries exceed current sources.", code="RECOVERY_CORRECTION_REVIEW_REQUIRED")
+        available_collection = collected - prior_investor - prior_company
+        investor_recovery = min(available_collection, investor_amount - prior_investor)
+        company_recovery = min(available_collection - investor_recovery, company_amount - prior_company)
+    if investor_recovery + company_recovery <= 0:
+        raise DomainConflict("No collected capital is available to recover.", code="RECOVERY_NOT_AVAILABLE")
+
+    receipt_totals = {
+        row["receipt_id"]: row for row in VehicleCapitalRecoveryReceiptAllocation.objects.filter(
+            tenant=company, receipt__sale=sale, recovery__reversal__isnull=True,
+        ).values("receipt_id").annotate(investor=Sum("investor_principal"), running=Sum("running_capital"))
+    }
+    receipt_parts = []
+    credit_parts = []
+    with localcontext() as context:
+        context.prec = 80
+        investor_left, company_left = investor_recovery, company_recovery
+        receipts = sale.receipts.select_for_update().order_by("effective_at", "id")
+        for receipt in receipts:
+            already = receipt_totals.get(receipt.pk, {})
+            available = receipt.amount - (already.get("investor") or Decimal("0")) - (already.get("running") or Decimal("0"))
+            if available < 0:
+                raise DomainConflict("Receipt allocations exceed the source.", code="RECOVERY_SOURCE_CHANGED")
+            investor_part = min(available, investor_left)
+            available -= investor_part
+            company_part = min(available, company_left)
+            investor_left -= investor_part
+            company_left -= company_part
+            if investor_part or company_part:
+                receipt_parts.append((receipt, investor_part, company_part))
+        if investor_left or company_left:
+            raise DomainConflict("Receipt allocations changed; reload.", code="RECOVERY_SOURCE_CHANGED")
+
+        remaining = investor_recovery
+        if investor is not None:
+            vehicle_source = Q(fund_use__purchase__vehicle_id=sale.vehicle_id) | Q(fund_use__expense__vehicle_id=sale.vehicle_id)
+            usage = {row["credit_id"]: row["total"] for row in InvestorFundUseAllocation.objects.filter(
+                vehicle_source, tenant=company,
+            ).values("credit_id").annotate(total=Sum("amount"))}
+            adjustment_source = (
+                Q(purchase_correction__purchase__vehicle_id=sale.vehicle_id)
+                | Q(expense_correction__expense__vehicle_id=sale.vehicle_id)
+                | Q(expense_reversal__expense__vehicle_id=sale.vehicle_id)
+            )
+            adjustments = {row["credit_id"]: row["total"] for row in InvestorFundUseAdjustment.objects.filter(
+                adjustment_source, tenant=company,
+            ).values("credit_id").annotate(total=Sum("amount_delta"))}
+            recovered_by_credit = {row["credit_id"]: row["total"] for row in VehicleCapitalRecoveryCreditAllocation.objects.filter(
+                tenant=company, recovery__sale=sale, recovery__reversal__isnull=True,
+            ).values("credit_id").annotate(total=Sum("amount"))}
+            credits = with_effective_fund_credit_state(
+                exclude_reversed_fund_credits(
+                    InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+                )
+            ).filter(current_investor_id=investor.pk).order_by("effective_effective_at", "id")
+            for credit in credits:
+                source_usage = (usage.get(credit.pk) or Decimal("0")) + (adjustments.get(credit.pk) or Decimal("0"))
+                recovered = recovered_by_credit.get(credit.pk) or Decimal("0")
+                part = min(max(Decimal("0.00"), source_usage - recovered), remaining)
+                if part:
+                    credit_parts.append((credit, part))
+                    remaining -= part
+                if remaining == 0:
+                    break
+        if remaining:
+            raise DomainConflict("Fund lot provenance requires review.", code="RECOVERY_FUND_LOT_REVIEW_REQUIRED")
+    recovery = VehicleCapitalRecovery.objects.create(
+        tenant=company, sale=sale, investor=investor, investor_principal=investor_recovery,
+        running_capital=company_recovery, source_version=expected_source_version, funding_version=funding_version,
+        reason=reason, actor=locked_actor, investment_revision=revisions[CompanyModuleCode.INVESTMENT],
+        vehicle_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+        accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
+    )
+    for receipt, investor_part, company_part in receipt_parts:
+        VehicleCapitalRecoveryReceiptAllocation.objects.create(
+            tenant=company, recovery=recovery, receipt=receipt,
+            investor_principal=investor_part, running_capital=company_part,
+        )
+    for credit, amount in credit_parts:
+        VehicleCapitalRecoveryCreditAllocation.objects.create(tenant=company, recovery=recovery, credit=credit, amount=amount)
+    metadata = {"sale_id": str(sale.pk), "investor_principal": format(investor_recovery, ".2f"),
+                "running_capital": format(company_recovery, ".2f")}
+    if extra_metadata:
+        metadata.update(extra_metadata)
+    record_event(action="investment.capital.recovery.confirm", actor=locked_actor, subject=locked_actor,
+                 company=company, branch=sale.branch, resource=recovery, reason=reason,
+                 metadata=metadata)
+    return recovery
 
 
 def _investor_exit_block_state(*, company, investor):
@@ -523,7 +591,11 @@ def _assert_investor_not_in_exit(*, company, investor, message_open, message_set
 
 def _investor_has_stale_vehicle_result(*, actor, company, investor):
     from apps.vehicles.models import VehiclePurchase
-    from apps.vehicles.services import _purchase_effective_state, get_vehicle_financial_position
+    from apps.vehicles.services import (
+        _effective_expense_investor_ids_qs,
+        _purchase_effective_state,
+        get_vehicle_financial_position,
+    )
 
     vehicle_ids = set(
         VehicleResultConfirmation.objects.filter(
@@ -533,7 +605,7 @@ def _investor_has_stale_vehicle_result(*, actor, company, investor):
     purchases = VehiclePurchase.objects.filter(tenant=company).filter(
         Q(investor=investor)
         | Q(corrections__has_investor_override=True, corrections__investor=investor)
-        | Q(vehicle__direct_expenses__investor=investor),
+        | Q(vehicle__direct_expenses__pk__in=_effective_expense_investor_ids_qs(investor.pk)),
     ).distinct().prefetch_related("corrections")
     for purchase in purchases:
         if _purchase_effective_state(purchase)["investor_id"] == investor.pk:
@@ -757,12 +829,13 @@ def _assert_vehicle_profit_payment_lots_and_refunds_clear(*, company, investor, 
     adjustment_source = (
         Q(purchase_correction__purchase__vehicle_id=result.vehicle_id)
         | Q(expense_correction__expense__vehicle_id=result.vehicle_id)
+        | Q(expense_reversal__expense__vehicle_id=result.vehicle_id)
     )
     affected_credit_ids = (
         set(InvestorFundUseAllocation.objects.filter(vehicle_source, tenant=company).values_list("credit_id", flat=True))
         | set(InvestorFundUseAdjustment.objects.filter(adjustment_source, tenant=company).values_list("credit_id", flat=True))
         | set(VehicleCapitalRecoveryCreditAllocation.objects.filter(
-            tenant=company, recovery__sale_id=result.sale_id,
+            tenant=company, recovery__sale_id=result.sale_id, recovery__reversal__isnull=True,
         ).values_list("credit_id", flat=True))
     )
     if affected_credit_ids and InvestorFundCreditCorrection.objects.filter(
@@ -779,7 +852,7 @@ def _assert_vehicle_profit_payment_lots_and_refunds_clear(*, company, investor, 
             ).filter(current_investor_id=investor.pk).values_list("pk", flat=True)
         )
         if VehicleCapitalRecoveryCreditAllocation.objects.filter(
-            tenant=company, recovery__sale_id=result.sale_id,
+            tenant=company, recovery__sale_id=result.sale_id, recovery__reversal__isnull=True,
         ).exclude(credit_id__in=owned_ids).exists():
             raise DomainConflict(
                 "Recovered credit attribution requires review.",
@@ -788,7 +861,7 @@ def _assert_vehicle_profit_payment_lots_and_refunds_clear(*, company, investor, 
 
     sale = VehicleSale.objects.filter(tenant=company, pk=result.sale_id).prefetch_related("corrections").first()
     recoveries = list(VehicleCapitalRecovery.objects.filter(
-        tenant=company, investor=investor, sale_id=result.sale_id,
+        tenant=company, investor=investor, sale_id=result.sale_id, reversal__isnull=True,
     ).order_by("created_at", "id"))
     if not recoveries:
         return
@@ -804,9 +877,17 @@ def _assert_vehicle_profit_payment_lots_and_refunds_clear(*, company, investor, 
     if purchase is None or effective_investor_id != investor.pk:
         raise DomainConflict("Vehicle funding ownership requires review.", code="RECOVERY_REFUND_REVIEW_REQUIRED")
     first_recovery = recoveries[0].created_at
-    expenses = list(VehicleExpense.objects.filter(tenant=company, vehicle_id=result.vehicle_id).prefetch_related("corrections"))
+    expenses = list(
+        VehicleExpense.objects.filter(
+            tenant=company, vehicle_id=result.vehicle_id, reversal__isnull=True,
+        ).prefetch_related("corrections")
+    )
     if purchase.corrections.filter(created_at__gt=first_recovery, is_deferred_funding=False).exists() or any(
-        exp.created_at > first_recovery or any(row.created_at > first_recovery for row in exp.corrections.all())
+        exp.created_at > first_recovery
+        or any(
+            row.created_at > first_recovery and not row.is_post_recovery_reconciled
+            for row in exp.corrections.all()
+        )
         for exp in expenses
     ):
         raise DomainConflict("Vehicle funding changed after recovery.", code="RECOVERY_REFUND_REVIEW_REQUIRED")
@@ -1526,7 +1607,7 @@ def _credit_allocations_summary(credit):
         tenant_id=credit.tenant_id, credit=credit
     ).aggregate(total=Sum("amount_delta"))["total"] or Decimal("0.00")
     rec_total = VehicleCapitalRecoveryCreditAllocation.objects.filter(
-        tenant_id=credit.tenant_id, credit=credit
+        tenant_id=credit.tenant_id, credit=credit, recovery__reversal__isnull=True,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
     ret_total = InvestorPrincipalReturnAllocation.objects.filter(
         tenant_id=credit.tenant_id, credit=credit
@@ -1545,7 +1626,9 @@ def _credit_allocations_summary(credit):
         or getattr(credit, "has_principal_return", None)
         or InvestorFundUseAllocation.objects.filter(tenant_id=credit.tenant_id, credit=credit).exists()
         or InvestorFundUseAdjustment.objects.filter(tenant_id=credit.tenant_id, credit=credit).exists()
-        or VehicleCapitalRecoveryCreditAllocation.objects.filter(tenant_id=credit.tenant_id, credit=credit).exists()
+        or VehicleCapitalRecoveryCreditAllocation.objects.filter(
+            tenant_id=credit.tenant_id, credit=credit, recovery__reversal__isnull=True,
+        ).exists()
         or InvestorPrincipalReturnAllocation.objects.filter(tenant_id=credit.tenant_id, credit=credit).exists()
         or VehiclePrincipalRefundDebit.objects.filter(tenant_id=credit.tenant_id, fund_credit=credit).exists()
         or InvestorExitLossAllocation.objects.filter(tenant_id=credit.tenant_id, credit=credit).exists()
@@ -2217,6 +2300,8 @@ def _compute_investor_profit_period_projection(*, company, investor, actor, auth
             "duration_months": None, "versions": [],
         }
 
+    from apps.vehicles.services import _effective_expense_investor_ids_qs, _expense_effective_state, _purchase_effective_state
+
     vehicle_results = []
     confirmed_vehicle_ids = set(
         VehicleResultConfirmation.objects.filter(
@@ -2226,12 +2311,14 @@ def _compute_investor_profit_period_projection(*, company, investor, actor, auth
     purchases = VehiclePurchase.objects.filter(
         Q(investor=investor)
         | Q(corrections__has_investor_override=True, corrections__investor=investor)
-        | Q(vehicle__direct_expenses__investor=investor)
+        | Q(vehicle__direct_expenses__pk__in=_effective_expense_investor_ids_qs(investor.pk))
         | Q(vehicle__result_confirmations__investor=investor),
         tenant=company,
     ).select_related("vehicle").prefetch_related(
         "corrections",
+        "vehicle__direct_expenses__reversal",
         "vehicle__direct_expenses__corrections",
+        "vehicle__direct_expenses__corrections__investor",
         "vehicle__direct_expenses__stock_movements",
     ).distinct().order_by("purchased_at", "id")
     seen_vehicle_ids = set()
@@ -2245,14 +2332,10 @@ def _compute_investor_profit_period_projection(*, company, investor, actor, auth
             and Decimal(purchase_state["investor_fund_amount"] or "0") > 0
         )
         owns_active_expense = any(
-            row.investor_id == investor.pk
-            and not _is_expense_stock_returned(row)
-            and Decimal(
-                (
-                    max(row.corrections.all(), key=lambda c: (c.version, str(c.pk)), default=None)
-                    or row
-                ).investor_fund_amount or "0"
-            ) > 0
+            not _is_expense_stock_returned(row)
+            and getattr(row, "reversal", None) is None
+            and _expense_effective_state(row)["investor_id"] == investor.pk
+            and Decimal(_expense_effective_state(row)["investor_fund_amount"] or "0") > 0
             for row in purchase.vehicle.direct_expenses.all()
         )
         if not owns_effective_purchase and not owns_active_expense and purchase.vehicle_id not in confirmed_vehicle_ids:
@@ -3277,7 +3360,7 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
         used_total = (
             (InvestorFundUseAllocation.objects.filter(credit_id__in=use_credit_ids).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
             + (InvestorFundUseAdjustment.objects.filter(credit_id__in=use_credit_ids).aggregate(total=Sum("amount_delta"))["total"] or Decimal("0.00"))
-            - (VehicleCapitalRecoveryCreditAllocation.objects.filter(credit_id__in=use_credit_ids).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
+            - (VehicleCapitalRecoveryCreditAllocation.objects.filter(credit_id__in=use_credit_ids, recovery__reversal__isnull=True).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
             + (VehiclePrincipalRefundDebit.objects.filter(fund_credit_id__in=use_credit_ids).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
             + (InvestorExitLossAllocation.objects.filter(tenant=company, credit_id__in=use_credit_ids).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
         )

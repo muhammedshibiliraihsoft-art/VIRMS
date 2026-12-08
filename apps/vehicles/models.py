@@ -566,6 +566,26 @@ class VehicleExpenseCorrection(TimestampedUUIDModel):
     investor_fund_amount = models.DecimalField(max_digits=38, decimal_places=2)
     previous_running_capital_amount = models.DecimalField(max_digits=38, decimal_places=2)
     running_capital_amount = models.DecimalField(max_digits=38, decimal_places=2)
+    category = models.ForeignKey(
+        "accounting.AccountingCategory",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="vehicle_expense_corrections",
+    )
+    has_category_override = models.BooleanField(default=False)
+    description = models.CharField(max_length=500, null=True, blank=True)
+    has_description_override = models.BooleanField(default=False)
+    new_effective_at = models.DateTimeField(null=True, blank=True)
+    investor = models.ForeignKey(
+        "investment.Investor",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="vehicle_expense_corrections",
+    )
+    has_investor_override = models.BooleanField(default=False)
+    is_post_recovery_reconciled = models.BooleanField(default=False)
     reason = models.CharField(max_length=500)
     effective_at = models.DateTimeField()
     actor = models.ForeignKey(
@@ -599,18 +619,92 @@ class VehicleExpenseCorrection(TimestampedUUIDModel):
                 & Q(previous_amount=F("previous_investor_fund_amount") + F("previous_running_capital_amount")),
                 name="vehicle_expense_correction_previous_ck",
             ),
+            models.CheckConstraint(
+                condition=(
+                    Q(has_category_override=False, category__isnull=True)
+                    | Q(has_category_override=True)
+                ),
+                name="vehicle_expense_corr_cat_ck",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(has_description_override=False, description__isnull=True)
+                    | Q(has_description_override=True, description__isnull=False)
+                ),
+                name="vehicle_expense_corr_desc_ck",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(has_investor_override=False, investor__isnull=True)
+                    | Q(has_investor_override=True, investor__isnull=True, investor_fund_amount=Decimal("0.00"))
+                    | Q(has_investor_override=True, investor__isnull=False)
+                ),
+                name="vehicle_expense_corr_investor_ck",
+            ),
             models.CheckConstraint(condition=Q(reason__gt=""), name="vehicle_expense_correction_reason_ck"),
             models.UniqueConstraint(fields=("expense", "version"), name="vehicle_expense_correction_version_uq"),
         ]
 
     def save(self, *args, **kwargs):
         self.reason = (self.reason or "").strip()
+        if self.description is not None:
+            self.description = self.description.strip()
         if not self._state.adding:
             raise ValidationError("Vehicle Expense corrections are append-only.")
         return super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Vehicle Expense corrections are retained.")
+
+
+class VehicleExpenseReversal(TimestampedUUIDModel):
+    """Append-only void/reversal of an erroneous Vehicle Expense."""
+
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="vehicle_expense_reversals")
+    expense = models.OneToOneField(VehicleExpense, on_delete=models.PROTECT, related_name="reversal")
+    branch = models.ForeignKey("tenants.Branch", on_delete=models.PROTECT, related_name="vehicle_expense_reversals")
+    reversed_amount = models.DecimalField(max_digits=38, decimal_places=2)
+    reversed_investor_fund_amount = models.DecimalField(max_digits=38, decimal_places=2)
+    reversed_running_capital_amount = models.DecimalField(max_digits=38, decimal_places=2)
+    reason = models.CharField(max_length=500)
+    effective_at = models.DateTimeField()
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="vehicle_expense_reversals_recorded"
+    )
+    vehicle_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="vehicle_expense_reversals"
+    )
+    investment_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="vehicle_expense_reversal_investment_revisions",
+    )
+    accounting_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="vehicle_expense_reversal_accounting_revisions"
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(reversed_amount__gt=0)
+                & Q(reversed_investor_fund_amount__gte=0)
+                & Q(reversed_running_capital_amount__gte=0)
+                & Q(reversed_amount=F("reversed_investor_fund_amount") + F("reversed_running_capital_amount")),
+                name="vehicle_expense_reversal_sources_ck",
+            ),
+            models.CheckConstraint(condition=Q(reason__gt=""), name="vehicle_expense_reversal_reason_ck"),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.reason = (self.reason or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Vehicle Expense reversals are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Vehicle Expense reversals are retained.")
 
 
 class VehiclePurchaseRefund(TimestampedUUIDModel):

@@ -203,6 +203,7 @@ class AccountingEvent(TimestampedUUIDModel):
         INVESTOR_INTERIM_REVERSAL = "INVESTOR_INTERIM_REVERSAL", "Investor Monthly Interim Reversal"
         CAPITAL_INFLOW_REVERSAL = "CAPITAL_INFLOW_REVERSAL", "Capital Inflow Reversal"
         CAPITAL_INFLOW_AMENDMENT = "CAPITAL_INFLOW_AMENDMENT", "Capital Inflow Amendment"
+        VEHICLE_PAYMENT_REVERSAL = "VEHICLE_PAYMENT_REVERSAL", "Vehicle Payment Reversal"
 
     tenant = models.ForeignKey(
         "tenants.Tenant", on_delete=models.PROTECT, related_name="accounting_events"
@@ -290,6 +291,7 @@ class AccountingEvent(TimestampedUUIDModel):
                         "INVESTOR_INTERIM_REVERSAL",
                         "CAPITAL_INFLOW_REVERSAL",
                         "CAPITAL_INFLOW_AMENDMENT",
+                        "VEHICLE_PAYMENT_REVERSAL",
                     )
                 ),
                 name="acct_event_type_ck",
@@ -343,6 +345,7 @@ class AccountingEvent(TimestampedUUIDModel):
                             "INVESTOR_INTERIM_REVERSAL",
                             "CAPITAL_INFLOW_REVERSAL",
                             "CAPITAL_INFLOW_AMENDMENT",
+                            "VEHICLE_PAYMENT_REVERSAL",
                         ),
                         category__isnull=True,
                     )
