@@ -47,4 +47,5 @@ class ActiveAccountMiddleware:
                 return JsonResponse({"detail": "Password change required"}, status=403)
             if now - last >= 60:
                 touch_activity(digest, now)
+                request.session["last_activity"] = now
         return self.get_response(request)

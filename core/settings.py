@@ -244,7 +244,9 @@ VIRMS_SESSION_IDLE_SECONDS = int(os.getenv("VIRMS_SESSION_IDLE_SECONDS", "259200
 if min(VIRMS_SESSION_ABSOLUTE_SECONDS, VIRMS_SESSION_IDLE_SECONDS) <= 0:
     raise ImproperlyConfigured("Session lifetimes must be positive")
 SESSION_COOKIE_AGE = VIRMS_SESSION_IDLE_SECONDS
-SESSION_SAVE_EVERY_REQUEST = True
+# ActiveAccountMiddleware slides both SessionActivity and session expiry at most
+# once per 60s, avoiding Postgres row-lock contention across parallel GET bursts.
+SESSION_SAVE_EVERY_REQUEST = False
 
 UNFOLD = {
     "SITE_TITLE": "VIRMS Admin",

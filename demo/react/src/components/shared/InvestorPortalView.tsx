@@ -21,7 +21,6 @@ import { queryKeys } from '../../api/queryKeys';
 import { useAuth } from '../../auth/AuthContext';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { VehicleImageSlot } from './VehicleImageSlot';
-import { CarWashLoader } from './CarWashLoader';
 
 type Props = {
   routeKey: string;
@@ -131,7 +130,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
       : Promise.reject(new Error('A verified Company is required.')),
     initialPageParam: 1,
     getNextPageParam: (lastPage, pages) => lastPage.next ? pages.length + 1 : undefined,
-    enabled: status === 'authenticated' && Boolean(user && currentCompany && profileQuery.data) && showFund,
+    enabled: status === 'authenticated' && Boolean(user && currentCompany) && showFund,
     retry: false,
   });
 
@@ -144,7 +143,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
       : Promise.reject(new Error('A verified Company is required.')),
     initialPageParam: 1,
     getNextPageParam: (lastPage, pages) => lastPage.next ? pages.length + 1 : undefined,
-    enabled: status === 'authenticated' && Boolean(user && currentCompany && profileQuery.data) && showProfit,
+    enabled: status === 'authenticated' && Boolean(user && currentCompany) && showProfit,
     retry: false,
   });
 
@@ -253,8 +252,20 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
 
   if (profileQuery.isLoading) {
     return (
-      <div className="virms-glass-card rounded-2xl p-6">
-        <CarWashLoader subtitle="Loading your private Investor portfolio…" />
+      <div className="space-y-4" role="status" aria-label="Loading your private Investor portfolio…">
+        <div className="virms-glass-card rounded-2xl p-5 animate-pulse space-y-3">
+          <div className="h-4 w-44 rounded bg-slate-200 dark:bg-zinc-800" />
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="h-16 rounded-xl bg-slate-100 dark:bg-zinc-800/70" />
+            <div className="h-16 rounded-xl bg-slate-100 dark:bg-zinc-800/70" />
+            <div className="h-16 rounded-xl bg-slate-100 dark:bg-zinc-800/70" />
+            <div className="h-16 rounded-xl bg-slate-100 dark:bg-zinc-800/70" />
+          </div>
+        </div>
+        <div className="virms-glass-card rounded-2xl p-5 animate-pulse space-y-2.5">
+          <div className="h-4 w-36 rounded bg-slate-200 dark:bg-zinc-800" />
+          <div className="h-24 rounded-xl bg-slate-100 dark:bg-zinc-800/70" />
+        </div>
       </div>
     );
   }

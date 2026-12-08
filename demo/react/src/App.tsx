@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CarWashLoader } from './components/shared/CarWashLoader';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { authApi } from './api/authApi';
 import { useAuth } from './auth/AuthContext';
 import { AppShell } from './components/AppShell';
@@ -535,7 +534,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
           This page is not available for the current Company role.
         </div>
       ) : investorOnly && ['Dashboard', 'Investor Fund', 'All Vehicles', 'Stock / Investor', 'Investor Profit & Interim', 'Reconciliation & Settlement'].includes(activeRoute) ? (
-        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 bg-white p-4 text-xs text-gray-500 dark:border-zinc-800 dark:bg-zinc-900">Loading your private Investor workspace…</div>}>
+        <React.Suspense key="investor-portal" fallback={<div role="status" className="rounded-xl border border-gray-200 bg-white p-4 text-xs text-gray-500 dark:border-zinc-800 dark:bg-zinc-900">Loading your private Investor workspace…</div>}>
           <InvestorPortalView routeKey={activeRoute === 'All Vehicles' ? 'Stock / Investor' : activeRoute} onNavigateRoute={handleSelectRoute} />
         </React.Suspense>
       ) : isDashboardView && investorOnly ? (
@@ -618,15 +617,15 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
           />
         </React.Suspense>
       ) : isGarageJobsView ? (
-        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Garage workspace…</div>}>
+        <React.Suspense key="garage-jobs" fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Garage workspace…</div>}>
           <GarageWorkspaceView />
         </React.Suspense>
       ) : activeRoute === 'Labour' ? (
-        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Labour workspace…</div>}>
+        <React.Suspense key="labour" fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Labour workspace…</div>}>
           <LabourWorkspace />
         </React.Suspense>
       ) : (activeRoute === 'Stock / Investor' || activeRoute === 'Sold Vehicles') && !investorOnly ? (
-        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Vehicle workspace…</div>}>
+        <React.Suspense key="phase5-vehicles" fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Vehicle workspace…</div>}>
           <Phase5WorkspaceView
             routeKey={activeRoute === 'Sold Vehicles' ? 'Sold Vehicles' : 'Stock / Investor'}
             initialVehicleId={registerVehicleId}
@@ -645,7 +644,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         </React.Suspense>
       ) : isVehiclesView ? (
         /* Reusable Card-Based Vehicles View */
-        <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Vehicles…</div>}>
+        <React.Suspense key="all-vehicles" fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Vehicles…</div>}>
           <AllVehiclesView
             mode={vehicleMode}
             onSelectRoute={handleSelectRoute}
@@ -782,26 +781,8 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         </React.Suspense>
       )}
     </AppShell>
-    <SlowServerWakeupOverlay />
     </RolePresentationProvider>
   );
 }
-
-const SlowServerWakeupOverlay: React.FC = () => {
-  const isFetching = useIsFetching();
-  const [visible, setVisible] = useState(false);
-
-  useEffect(() => {
-    if (isFetching === 0) {
-      setVisible(false);
-      return;
-    }
-    const timer = window.setTimeout(() => setVisible(true), 750);
-    return () => window.clearTimeout(timer);
-  }, [isFetching]);
-
-  if (!visible) return null;
-  return <CarWashLoader fullscreen subtitle="Waking up database & syncing…" />;
-};
 
 export default App;

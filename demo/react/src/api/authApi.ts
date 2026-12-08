@@ -30,7 +30,12 @@ export const authApi = {
     if (!value || typeof value !== 'object' || typeof (value as Record<string, unknown>).must_change_password !== 'boolean') {
       throw new Error('Invalid login response.');
     }
-    return value as LoginResponse;
+    const raw = value as Record<string, unknown>;
+    const result: LoginResponse = { must_change_password: raw.must_change_password as boolean };
+    if (raw.user !== undefined && raw.user !== null) {
+      result.user = parseAuthMe(raw.user);
+    }
+    return result;
   },
   logout(): Promise<{ detail: string }> {
     return requestApi<{ detail: string }>('auth/logout/', { method: 'POST', body: {} });

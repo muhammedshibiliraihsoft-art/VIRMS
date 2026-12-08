@@ -294,3 +294,31 @@ class AuthContextRoleTests(TestCase):
                 self.assertEqual(names, previous_names)
             if size == 25:
                 previous_names = names
+
+    def test_auth_me_sets_csrf_and_login_embeds_user_context_without_redundant_session_writes(self):
+        import json
+        from django.test import Client
+
+        self.user.set_password("Synthetic auth optimization cred 2026!")
+        self.user.save(update_fields=["password"])
+        anon_client = Client(enforce_csrf_checks=True)
+        me_resp = anon_client.get("/api/v1/auth/me/")
+        self.assertEqual(me_resp.status_code, 401)
+        self.assertIn("csrftoken", anon_client.cookies)
+
+        login_resp = anon_client.post(
+            "/api/v1/auth/login/",
+            json.dumps({"login_id": self.user.login_id, "password": "Synthetic auth optimization cred 2026!"}),
+            content_type="application/json",
+            HTTP_X_CSRFTOKEN=anon_client.cookies["csrftoken"].value,
+        )
+        self.assertEqual(login_resp.status_code, 200)
+        login_payload = login_resp.json()
+        self.assertFalse(login_payload["must_change_password"])
+        self.assertEqual(login_payload["user"], anon_client.get("/api/v1/auth/me/").json())
+
+        with CaptureQueriesContext(connection) as burst_queries:
+            self.assertEqual(anon_client.get("/api/v1/auth/me/").status_code, 200)
+        self.assertFalse(
+            any("UPDATE" in q["sql"] and "django_session" in q["sql"] for q in burst_queries)
+        )
