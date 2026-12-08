@@ -1068,7 +1068,8 @@ describe('Phase 5 Vehicle API workspace', () => {
     expect(await screen.findByText('Garage Job · Completed')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Pay' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Refund' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Correct' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
 
     await user.click(screen.getByRole('button', { name: 'End Investor responsibility' }));
     await user.type(screen.getByLabelText('Reason to end Investor responsibility'), 'All settled');
@@ -1313,7 +1314,8 @@ describe('Phase 5 Vehicle API workspace', () => {
     await user.click(openButtons[0]);
 
     expect(await screen.findByRole('button', { name: 'Edit Purchase & Funding' })).toBeEnabled();
-    expect(screen.getByRole('button', { name: 'Correct' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled();
     const refundButtons = screen.getAllByRole('button', { name: 'Refund' });
     expect(refundButtons[1]).toBeEnabled();
 
@@ -1475,6 +1477,125 @@ describe('Phase 5 Vehicle API workspace', () => {
         description: 'light',
         investor_id: null,
         company_only: true,
+      }),
+      'POST',
+    ));
+  });
+
+  it('pre-fills Edit modal and triggers Delete (reverse) while showing Reversed badge and disabled buttons', async () => {
+    const user = userEvent.setup();
+    const expActiveId = '88888888-8888-4888-8888-888888888881';
+    const expReversedId = '88888888-8888-4888-8888-888888888882';
+    mocks.phase5Api.investors.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{ id: ids.investor, company_id: ids.company, name: 'Muhsin Manu', is_active: true }],
+    });
+    mocks.phase5Api.expenses.mockResolvedValue({
+      count: 2,
+      next: null,
+      previous: null,
+      running_capital_total: '0.00',
+      results: [
+        {
+          id: expActiveId,
+          vehicle_id: ids.vehicle,
+          company_id: ids.company,
+          branch_id: ids.branch,
+          amount: '7500.00',
+          original_amount: '7500.00',
+          stock_returned: false,
+          is_reversed: false,
+          reversed_at: null,
+          reversal_reason: null,
+          description: 'investor share',
+          category_id: null,
+          category_name: null,
+          investor_id: ids.investor,
+          investor_fund_amount: '7500.00',
+          running_capital_amount: '0.00',
+          paid_total: '7500.00',
+          applied_refund_total: '0.00',
+          net_paid: '7500.00',
+          payable: '0.00',
+          effective_at: '2026-11-16T06:30:00Z',
+          payments: [],
+          refunds: [],
+        },
+        {
+          id: expReversedId,
+          vehicle_id: ids.vehicle,
+          company_id: ids.company,
+          branch_id: ids.branch,
+          amount: '0.00',
+          original_amount: '10000.00',
+          stock_returned: false,
+          is_reversed: true,
+          reversed_at: '2026-12-08T10:00:00Z',
+          reversal_reason: 'Mistaken monthly payout',
+          description: 'old share',
+          category_id: null,
+          category_name: null,
+          investor_id: ids.investor,
+          investor_fund_amount: '0.00',
+          running_capital_amount: '0.00',
+          paid_total: '0.00',
+          applied_refund_total: '0.00',
+          net_paid: '0.00',
+          payable: '0.00',
+          effective_at: '2026-11-16T06:30:00Z',
+          payments: [],
+          refunds: [],
+        },
+      ],
+    });
+    mocks.phase5Mutation.mockResolvedValue({ id: expActiveId });
+
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    expect(await screen.findAllByText('Reversed')).not.toHaveLength(0);
+
+    const editButtons = screen.getAllByRole('button', { name: 'Edit' });
+    const deleteButtons = screen.getAllByRole('button', { name: 'Delete' });
+    expect(editButtons[0]).toBeEnabled();
+    expect(deleteButtons[0]).toBeEnabled();
+    expect(editButtons[1]).toBeDisabled();
+    expect(deleteButtons[1]).toBeDisabled();
+
+    await user.click(editButtons[0]);
+    expect(screen.getByLabelText(/Expense amount/i)).toHaveValue('7500.00');
+    expect(screen.getByLabelText(/Description/i)).toHaveValue('investor share');
+    await user.clear(screen.getByLabelText(/Description/i));
+    await user.type(screen.getByLabelText(/Description/i), 'Tyre repair');
+    await user.selectOptions(screen.getByLabelText(/Funding Source/i), '');
+    await user.type(screen.getByLabelText(/Reason \*/i), 'Switch to company capital');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledWith(
+      ids.company,
+      ids.user,
+      'vehicle-management',
+      `expenses/${expActiveId}/corrections/`,
+      expect.objectContaining({
+        amount: '7500.00',
+        description: 'Tyre repair',
+        investor_id: null,
+        company_only: true,
+        reason: 'Switch to company capital',
+      }),
+      'POST',
+    ));
+
+    await user.click(deleteButtons[0]);
+    await user.type(screen.getByLabelText(/Reversal \/ delete reason/i), 'Reclassify as Monthly Interim');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledWith(
+      ids.company,
+      ids.user,
+      'vehicle-management',
+      `expenses/${expActiveId}/reverse/`,
+      expect.objectContaining({
+        reason: 'Reclassify as Monthly Interim',
       }),
       'POST',
     ));

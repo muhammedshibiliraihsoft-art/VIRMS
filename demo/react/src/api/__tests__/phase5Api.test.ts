@@ -815,4 +815,57 @@ describe('Phase 5 mutation idempotency', () => {
     expect(requestMock).not.toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
+
+  it('posts multi-field expense edit and soft-reversal requests cleanly', async () => {
+    const expensePayload = {
+      id: ids.vehicle,
+      vehicle_id: ids.vehicle,
+      company_id: ids.company,
+      branch_id: ids.branch,
+      amount: '0.00',
+      original_amount: '7500.00',
+      stock_returned: false,
+      is_reversed: true,
+      reversed_at: '2026-12-08T10:00:00Z',
+      reversal_reason: 'Mistaken monthly payout',
+      description: 'investor share',
+      investor_id: ids.user,
+      investor_fund_amount: '0.00',
+      running_capital_amount: '0.00',
+      paid_total: '7500.00',
+      applied_refund_total: '0.00',
+      net_paid: '7500.00',
+      payable: '0.00',
+      effective_at: '2026-11-16T06:30:00Z',
+      payments: [],
+      refunds: [],
+    };
+    requestMock.mockResolvedValueOnce({ ...expensePayload, is_reversed: false, reversed_at: null, reversal_reason: null, amount: '5000.00' });
+    const edited = await phase5Api.correctVehicleExpense(ids.company, ids.user, ids.vehicle, {
+      amount: '5000.00',
+      description: 'Fixed repair',
+      company_only: true,
+      investor_id: null,
+      reason: 'Update cost and switch funding',
+    });
+    expect(edited.amount).toBe('5000.00');
+    expect(requestMock).toHaveBeenLastCalledWith(
+      `tenants/${ids.company}/vehicle-management/expenses/${ids.vehicle}/corrections/`,
+      expect.objectContaining({ method: 'POST' }),
+    );
+
+    requestMock.mockResolvedValueOnce(expensePayload);
+    const reversed = await phase5Api.reverseVehicleExpense(ids.company, ids.user, ids.vehicle, {
+      reason: 'Mistaken monthly payout',
+    });
+    expect(reversed.is_reversed).toBe(true);
+    expect(reversed.reversal_reason).toBe('Mistaken monthly payout');
+    expect(requestMock).toHaveBeenLastCalledWith(
+      `tenants/${ids.company}/vehicle-management/expenses/${ids.vehicle}/reverse/`,
+      expect.objectContaining({
+        method: 'POST',
+        body: { reason: 'Mistaken monthly payout' },
+      }),
+    );
+  });
 });

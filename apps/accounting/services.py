@@ -693,6 +693,59 @@ def record_investor_fund_credit_amendment(
     return reversal_event, replacement_event, old_account, new_account
 
 
+def record_vehicle_expense_payment_reversal(
+    *,
+    tenant,
+    reversal,
+    expense,
+    payments,
+    actor,
+    accounting_revision,
+):
+    """Post audited Cash/Bank inflows offsetting paid installments of a reversed Vehicle Expense."""
+    if not connection.in_atomic_block:
+        raise RuntimeError("Vehicle Expense payment reversals require an outer transaction.")
+    if (
+        reversal.tenant_id != tenant.pk
+        or expense.tenant_id != tenant.pk
+        or accounting_revision is None
+        or accounting_revision.tenant_id != tenant.pk
+        or accounting_revision.module_code != CompanyModuleCode.ACCOUNTING
+        or accounting_revision.state != CompanyModuleState.State.ENABLED
+    ):
+        raise ValidationError("Vehicle Expense payment reversal scope or module state does not match.")
+
+    account_ids = sorted({p.account_id for p in payments})
+    locked_accounts = {
+        row.pk: row
+        for row in AccountingAccount.objects.select_for_update().filter(tenant=tenant, pk__in=account_ids).order_by("pk")
+    }
+    created_events = []
+    for idx, payment in enumerate(payments, start=1):
+        account = locked_accounts.get(payment.account_id)
+        if account is None:
+            raise NotFound("Original Cash/Bank account not found.")
+        event = _event_row(
+            tenant=tenant,
+            branch=expense.branch,
+            event_type=AccountingEvent.EventType.VEHICLE_PAYMENT_REVERSAL,
+            amount=Decimal(payment.amount),
+            actor=actor,
+            revision=accounting_revision,
+            description=f"Vehicle expense reversal ({expense.description or 'Vehicle Expense'}): {reversal.reason[:200]}",
+            source_reference=f"VEHICLE-EXP-REV-{reversal.pk}-{idx}",
+            effective_at=reversal.effective_at or payment.effective_at,
+        )
+        AccountMovement.objects.create(
+            tenant=tenant,
+            event=event,
+            account=account,
+            delta=Decimal(payment.amount),
+        )
+        created_events.append(event)
+    return created_events
+
+
 def record_vehicle_company_share_recognition(
     *, tenant, result_confirmation, actor, accounting_revision,
 ):

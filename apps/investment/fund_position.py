@@ -37,7 +37,7 @@ def prepare_principal_refund(*, company, sale, actor, refund_amount, principal_a
     from apps.investment.models import Investor
 
     recoveries = VehicleCapitalRecovery.objects.filter(
-        tenant=company, sale=sale, investor_principal__gt=0,
+        tenant=company, sale=sale, investor_principal__gt=0, reversal__isnull=True,
     )
     if not recoveries.exists():
         if principal_amount not in (None, Decimal("0")):
@@ -148,7 +148,9 @@ def investor_fund_position(*, company, investor):
         Q(from_investor=investor) | Q(to_investor=investor),
     ).filter(Q(credit__use_allocations__isnull=False) | Q(credit__return_allocations__isnull=False)).exists():
         raise FundPositionReviewRequired("Fund attribution with historical allocations requires review.")
-    allocations = VehicleCapitalRecoveryCreditAllocation.objects.filter(tenant=company)
+    allocations = VehicleCapitalRecoveryCreditAllocation.objects.filter(
+        tenant=company, recovery__reversal__isnull=True,
+    )
     if allocations.filter(recovery__investor=investor).exclude(credit_id__in=credit_ids).exists() or allocations.filter(
         credit_id__in=credit_ids,
     ).exclude(recovery__investor=investor).exists():
@@ -167,16 +169,16 @@ def investor_fund_position(*, company, investor):
     ), "fund_credit_id", "amount")
 
     recoveries = list(VehicleCapitalRecovery.objects.filter(
-        tenant=company, investor=investor,
+        tenant=company, investor=investor, reversal__isnull=True,
     ).select_related("sale").prefetch_related("sale__corrections").order_by("created_at", "id"))
     sale_ids = {row.sale_id for row in recoveries}
     principal_reviews = {
         row.sale_correction_id: row for row in VehiclePrincipalRefundReview.objects.filter(
-            tenant=company, recovery__sale_id__in=sale_ids,
+            tenant=company, recovery__sale_id__in=sale_ids, recovery__reversal__isnull=True,
         )
     }
     reviewed_sale_versions = set(VehicleCapitalRecoveryReview.objects.filter(
-        tenant=company, recovery__sale_id__in=sale_ids,
+        tenant=company, recovery__sale_id__in=sale_ids, recovery__reversal__isnull=True,
     ).values_list("recovery__sale_id", "sale_correction_version"))
     vehicle_ids = {row.sale.vehicle_id for row in recoveries}
     receipts = _totals(VehicleSaleReceipt.objects.filter(tenant=company, sale_id__in=sale_ids), "sale_id", "amount")
@@ -195,7 +197,7 @@ def investor_fund_position(*, company, investor):
         movement_type=StockMovement.MovementType.RETURN_IN,
     )
     expenses = list(VehicleExpense.objects.filter(
-        tenant=company, vehicle_id__in=vehicle_ids,
+        tenant=company, vehicle_id__in=vehicle_ids, reversal__isnull=True,
     ).filter(~Exists(returned_expense_qs)).prefetch_related("corrections"))
     expenses_by_vehicle = {}
     for expense in expenses:
@@ -233,7 +235,11 @@ def investor_fund_position(*, company, investor):
             purchase_corrections = list(purchase.corrections.all())
             vehicle_expenses = expenses_by_vehicle.get(sale.vehicle_id, [])
             if any(row.created_at > first_recovery and not row.is_deferred_funding for row in purchase_corrections) or any(
-                expense.created_at > first_recovery or any(row.created_at > first_recovery for row in expense.corrections.all())
+                expense.created_at > first_recovery
+                or any(
+                    row.created_at > first_recovery and not row.is_post_recovery_reconciled
+                    for row in expense.corrections.all()
+                )
                 for expense in vehicle_expenses
             ):
                 raise FundPositionReviewRequired("Vehicle funding changed after recovery.")

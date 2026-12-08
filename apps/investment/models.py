@@ -523,6 +523,34 @@ class VehicleCapitalRecovery(TimestampedUUIDModel):
         raise ValidationError("Capital recovery history is retained.")
 
 
+class VehicleCapitalRecoveryReversal(TimestampedUUIDModel):
+    """Append-only reversal of a stale Vehicle Capital Recovery before Profit payout or Exit."""
+
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="vehicle_capital_recovery_reversals")
+    recovery = models.OneToOneField(VehicleCapitalRecovery, on_delete=models.PROTECT, related_name="reversal")
+    sale = models.ForeignKey("vehicles.VehicleSale", on_delete=models.PROTECT, related_name="capital_recovery_reversals")
+    reason = models.CharField(max_length=500)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="vehicle_capital_recovery_reversals_recorded")
+    investment_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="capital_recovery_reversals_investment")
+    vehicle_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="capital_recovery_reversals_vehicle")
+    accounting_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="capital_recovery_reversals_accounting")
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(reason__gt=""), name="capital_recovery_rev_reason_ck"),
+        ]
+        indexes = [models.Index(fields=("tenant", "sale"), name="capital_recovery_rev_sale_idx")]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Capital recovery reversals are append-only.")
+        self.reason = (self.reason or "").strip()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Capital recovery reversal history is retained.")
+
+
 class VehicleCapitalRecoveryReview(TimestampedUUIDModel):
     """Revalidate recovered capital after a non-capital Sale correction."""
 
@@ -1117,6 +1145,13 @@ class InvestorFundUseAdjustment(TimestampedUUIDModel):
         on_delete=models.PROTECT,
         related_name="fund_use_adjustments",
     )
+    expense_reversal = models.ForeignKey(
+        "vehicles.VehicleExpenseReversal",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="fund_use_adjustments",
+    )
     amount_delta = models.DecimalField(max_digits=38, decimal_places=2)
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -1135,8 +1170,9 @@ class InvestorFundUseAdjustment(TimestampedUUIDModel):
         constraints = [
             models.CheckConstraint(
                 condition=(
-                    Q(purchase_correction__isnull=False, expense_correction__isnull=True)
-                    | Q(purchase_correction__isnull=True, expense_correction__isnull=False)
+                    Q(purchase_correction__isnull=False, expense_correction__isnull=True, expense_reversal__isnull=True)
+                    | Q(purchase_correction__isnull=True, expense_correction__isnull=False, expense_reversal__isnull=True)
+                    | Q(purchase_correction__isnull=True, expense_correction__isnull=True, expense_reversal__isnull=False)
                 ),
                 name="invest_use_adj_source_ck",
             ),
@@ -1154,6 +1190,11 @@ class InvestorFundUseAdjustment(TimestampedUUIDModel):
                 fields=("expense_correction", "credit"),
                 condition=Q(expense_correction__isnull=False),
                 name="invest_use_adj_expense_credit_uq",
+            ),
+            models.UniqueConstraint(
+                fields=("expense_reversal", "credit"),
+                condition=Q(expense_reversal__isnull=False),
+                name="invest_use_adj_exp_rev_credit_uq",
             ),
         ]
         indexes = [

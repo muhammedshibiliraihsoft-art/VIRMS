@@ -423,6 +423,8 @@ def _investor_portal_snapshot(*, company, binding):
     from apps.investment.finance import exact_money_difference, summarize_investor_profit_periods
     from apps.vehicles.models import Vehicle
     from apps.vehicles.services import (
+        _effective_expense_investor_ids_qs,
+        _expense_effective_state,
         _is_expense_stock_returned,
         _purchase_effective_state,
         get_vehicle_financial_position,
@@ -454,7 +456,7 @@ def _investor_portal_snapshot(*, company, binding):
     used_total = use_allocations.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
     use_adjustment_total = use_adjustments.aggregate(total=Sum("amount_delta"))["total"] or Decimal("0.00")
     recovered_total = VehicleCapitalRecoveryCreditAllocation.objects.filter(
-        tenant=company, credit_id__in=credit_ids,
+        tenant=company, credit_id__in=credit_ids, recovery__reversal__isnull=True,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
     principal_refund_debit_total = VehiclePrincipalRefundDebit.objects.filter(
         tenant=company, fund_credit_id__in=credit_ids,
@@ -492,12 +494,14 @@ def _investor_portal_snapshot(*, company, binding):
     portal_vehicles = Vehicle.objects.filter(
         Q(purchase__investor=investor)
         | Q(purchase__corrections__has_investor_override=True, purchase__corrections__investor=investor)
-        | Q(direct_expenses__investor=investor)
+        | Q(direct_expenses__pk__in=_effective_expense_investor_ids_qs(investor.pk))
         | Q(result_confirmations__investor=investor),
         tenant=company,
     ).select_related("current_branch", "confirmed_sale", "purchase").prefetch_related(
         "purchase__corrections",
+        "direct_expenses__reversal",
         "direct_expenses__corrections",
+        "direct_expenses__corrections__investor",
         "direct_expenses__stock_movements",
     ).distinct().order_by("created_at", "id")
     seen_vehicle_ids = set()
@@ -513,14 +517,10 @@ def _investor_portal_snapshot(*, company, binding):
             and Decimal(purchase_state["investor_fund_amount"] or "0") > 0
         )
         owns_active_expense = any(
-            row.investor_id == investor.pk
-            and not _is_expense_stock_returned(row)
-            and Decimal(
-                (
-                    max(row.corrections.all(), key=lambda c: (c.version, str(c.pk)), default=None)
-                    or row
-                ).investor_fund_amount or "0"
-            ) > 0
+            not _is_expense_stock_returned(row)
+            and getattr(row, "reversal", None) is None
+            and _expense_effective_state(row)["investor_id"] == investor.pk
+            and Decimal(_expense_effective_state(row)["investor_fund_amount"] or "0") > 0
             for row in vehicle_obj.direct_expenses.all()
         )
         if not owns_effective_purchase and not owns_active_expense and vehicle_obj.pk not in confirmed_vehicle_ids:

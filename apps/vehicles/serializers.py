@@ -427,13 +427,41 @@ class VehicleSaleCorrectionSerializer(serializers.Serializer):
 
 
 class VehicleExpenseCorrectionSerializer(serializers.Serializer):
-    amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
+    amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False)
+    category_id = serializers.UUIDField(required=False, allow_null=True)
+    description = serializers.CharField(max_length=500, trim_whitespace=True, required=False, allow_blank=False)
+    effective_at = serializers.DateTimeField(required=False, allow_null=True)
+    investor_id = serializers.UUIDField(required=False, allow_null=True)
+    company_only = serializers.BooleanField(required=False)
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
 
     def validate_reason(self, value):
         if not value.strip():
             raise serializers.ValidationError("A correction reason is required.")
         return value.strip()
+
+    def validate(self, attrs):
+        if attrs.get("company_only") is True and attrs.get("investor_id") is not None:
+            raise serializers.ValidationError(
+                {"investor_id": "Company-only expense cannot also select an Investor."}
+            )
+        editable_keys = {"amount", "category_id", "description", "effective_at", "investor_id", "company_only"}
+        if not any(key in attrs for key in editable_keys):
+            raise serializers.ValidationError(
+                {"reason": "Specify at least one Vehicle Expense field to update."}
+            )
+        return attrs
+
+
+class VehicleExpenseReversalSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=500, trim_whitespace=True)
+    effective_at = serializers.DateTimeField(required=False, allow_null=True)
+
+    def validate_reason(self, value):
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise serializers.ValidationError("A reversal reason of at least 3 characters is required.")
+        return cleaned
 
 
 class VehicleInvestorResponsibilityEndSerializer(serializers.Serializer):

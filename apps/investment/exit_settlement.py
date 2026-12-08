@@ -17,8 +17,12 @@ def exit_settlement_position(*, actor, company_id, investor_id, exit_request_id)
     from apps.investment.fund_position import investor_fund_position, FundPositionReviewRequired
     from apps.investment.services import list_investor_profit_period_projection, read_scope
     from apps.investment.portal import _exit_request_data
-    from apps.vehicles.models import VehicleExpense, VehiclePurchase
-    from apps.vehicles.services import _purchase_effective_state, get_vehicle_financial_position
+    from apps.vehicles.models import VehiclePurchase
+    from apps.vehicles.services import (
+        _effective_expense_investor_ids_qs,
+        _purchase_effective_state,
+        get_vehicle_financial_position,
+    )
 
     company, _scope, _branch = read_scope(actor=actor, company_id=company_id,
                                          action="investment.exit.settlement.read")
@@ -52,14 +56,17 @@ def exit_settlement_position(*, actor, company_id, investor_id, exit_request_id)
             tenant=company,
         ).values("loss_result_id").annotate(total=Sum("amount"))
     }
+    expense_vehicle_ids = set(
+        VehiclePurchase.objects.filter(
+            tenant=company,
+            vehicle__direct_expenses__pk__in=_effective_expense_investor_ids_qs(investor.pk),
+        ).values_list("vehicle_id", flat=True)
+    )
     purchases = VehiclePurchase.objects.filter(tenant=company).filter(
         Q(investor=investor)
         | Q(corrections__has_investor_override=True, corrections__investor=investor)
-        | Q(vehicle__direct_expenses__investor=investor),
+        | Q(vehicle__direct_expenses__pk__in=_effective_expense_investor_ids_qs(investor.pk)),
     ).distinct().select_related("vehicle").prefetch_related("corrections", "corrections__investor")
-    expense_vehicle_ids = set(
-        VehicleExpense.objects.filter(tenant=company, investor=investor).values_list("vehicle_id", flat=True)
-    )
     for purchase in purchases:
         effective_investor_id = _purchase_effective_state(purchase)["investor_id"]
         if effective_investor_id != investor.pk and purchase.vehicle_id not in expense_vehicle_ids:
