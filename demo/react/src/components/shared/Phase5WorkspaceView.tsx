@@ -30,12 +30,12 @@ import { SmartCategorySelect } from './SmartCategorySelect';
 type RouteKey = 'Stock / Investor' | 'Sold Vehicles' | 'Investor Fund' | 'Vehicle Sales' | 'Collections' | 'Sale Corrections & Refunds' | 'Running Capital';
 type FormKind =
   | 'vehicle' | 'vehicleEdit' | 'purchase' | 'purchasePayment' | 'purchaseRefund' | 'purchaseCorrection'
-  | 'expense' | 'expensePayment' | 'expenseRefund' | 'expenseCorrection' | 'sale'
+  | 'expense' | 'expensePayment' | 'expenseRefund' | 'expenseCorrection' | 'expenseReverse' | 'sale'
   | 'saleReceipt' | 'saleRefund' | 'saleCorrection' | 'investor' | 'investorEdit' | 'fundCredit' | 'fundCreditEdit' | 'fundCreditCorrection' | 'principalReturn' | 'vehicleMove' | 'profitPayment' | 'capitalRecovery' | 'principalRefundReview';
 type FormAction = { kind: FormKind; targetId?: string };
 type FieldType = 'text' | 'money' | 'datetime' | 'select';
 interface FieldOption { value: string; label: string }
-interface FieldSpec { key: string; label: string; type: FieldType; required?: boolean; options?: FieldOption[]; help?: string; placeholder?: string }
+interface FieldSpec { key: string; label: string; type: FieldType; required?: boolean; options?: FieldOption[]; emptyLabel?: string; help?: string; placeholder?: string }
 interface FormCommand { module: 'investment' | 'vehicle-management'; suffix: string; body: Record<string, unknown>; method?: 'POST' | 'PATCH' }
 interface ExpenseDraftRow {
   localId: string;
@@ -799,6 +799,24 @@ export const Phase5WorkspaceView: React.FC<{
       defaults.investor_id = allowedInvestorId || '';
       defaults.account_id = preferenceQuery.data?.account_id ?? '';
     }
+    if (kind === 'expenseCorrection') {
+      const targetExpense = expenses.find((row) => row.id === targetId);
+      defaults.amount = targetExpense?.original_amount ?? targetExpense?.amount ?? '';
+      defaults.category_id = targetExpense?.category_id ?? '';
+      defaults.description = targetExpense?.description ?? '';
+      defaults.investor_id = targetExpense?.investor_id ?? '';
+      defaults.reason = '';
+      if (targetExpense?.effective_at) {
+        const d = new Date(targetExpense.effective_at);
+        if (!Number.isNaN(d.getTime())) {
+          d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+          defaults.effective_at = d.toISOString().slice(0, 16);
+        }
+      }
+    }
+    if (kind === 'expenseReverse') {
+      defaults.reason = '';
+    }
     if (['purchasePayment', 'purchaseRefund', 'expensePayment', 'expenseRefund', 'sale', 'saleReceipt', 'saleRefund'].includes(kind)) {
       defaults.account_id = preferenceQuery.data?.account_id ?? '';
     }
@@ -1049,6 +1067,7 @@ export const Phase5WorkspaceView: React.FC<{
       if (!currentCompany || !user) return;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'phase5'] }),
+        queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'phase8'] }),
         queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'vehicle-management', 'operational-summary'] }),
         queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'vehicle-management', 'stock-summary'] }),
         queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'vehicle-management', 'register-summary'] }),
@@ -1713,8 +1732,30 @@ export const Phase5WorkspaceView: React.FC<{
                     placeholder="Search or add Income category..."
                   />
                 )}
+                {formAction.kind === 'expenseCorrection' && currentCompany && user && (
+                  <SmartCategorySelect
+                    companyId={currentCompany.id}
+                    userId={user.id}
+                    kind="VEHICLE_EXPENSE"
+                    label="Expense category (optional)"
+                    required={false}
+                    allowClear
+                    categories={allCategories}
+                    canManage={companyAccountant && moduleOn(ACCOUNTING_MODULE)}
+                    disabled={mutation.isPending}
+                    value={formValues.category_id ?? ''}
+                    onChange={(categoryId) => {
+                      setFormValues((previous) => ({
+                        ...previous,
+                        category_id: categoryId,
+                      }));
+                    }}
+                    placeholder="Uncategorized or search…"
+                  />
+                )}
                 {formFields
                   .filter((field) => !(formAction.kind === 'expenseRefund' && refundHasExcess && field.key === 'excess_income_category_id'))
+                  .filter((field) => !(formAction.kind === 'expenseCorrection' && field.key === 'category_id'))
                   .map((field) => (
                   <label key={field.key} className="flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
                     <span>{field.label}{field.required ? ' *' : ''}</span>
@@ -1739,7 +1780,7 @@ export const Phase5WorkspaceView: React.FC<{
                         }}
                         className="h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
                       >
-                        {field.key !== 'mode' && <option value="">Select…</option>}
+                        {field.key !== 'mode' && <option value="">{field.emptyLabel ?? 'Select…'}</option>}
                         {(field.options ?? []).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                       </select>
                     ) : (
@@ -1993,6 +2034,7 @@ export const Phase5WorkspaceView: React.FC<{
           onExpensePayment={(item) => startForm('expensePayment', item.id)}
           onExpenseRefund={(item) => startForm('expenseRefund', item.id)}
           onExpenseCorrection={(item) => startForm('expenseCorrection', item.id)}
+          onExpenseReverse={(item) => startForm('expenseReverse', item.id)}
           onSale={(vehicle) => startForm('sale', vehicle.id)}
           onSaleReceipt={(item) => startForm('saleReceipt', item.id)}
           onSaleRefund={(item) => startForm('saleRefund', item.id)}
@@ -2024,7 +2066,7 @@ function formTitle(kind: FormKind): string {
     capitalRecovery: 'Confirm capital recovery',
     principalRefundReview: 'Confirm Buyer principal refund obligation',
     vehicle: 'Register stock vehicle', vehicleEdit: 'Edit vehicle details', purchase: 'Record vehicle purchase', purchasePayment: 'Pay seller installment', purchaseRefund: 'Record seller refund', purchaseCorrection: 'Edit purchase & funding',
-    expense: 'Add vehicle expense', expensePayment: 'Pay vehicle expense installment', expenseRefund: 'Record expense refund', expenseCorrection: 'Correct vehicle expense', sale: 'Confirm vehicle sale',
+    expense: 'Add vehicle expense', expensePayment: 'Pay vehicle expense installment', expenseRefund: 'Record expense refund', expenseCorrection: 'Edit vehicle expense', expenseReverse: 'Delete (reverse) vehicle expense', sale: 'Confirm vehicle sale',
     saleReceipt: 'Record buyer receipt', saleRefund: 'Record buyer refund', saleCorrection: 'Correct sale price', investor: 'Create investor profile', investorEdit: 'Edit investor profile', fundCredit: 'Record investor fund credit', fundCreditEdit: 'Edit or Reverse Fund Credit', fundCreditCorrection: 'Correct Fund Credit Investor', principalReturn: 'Return unused principal', vehicleMove: 'Move vehicle to another Branch', profitPayment: 'Pay Investor Vehicle Profit',
   };
   return titles[kind];
@@ -2034,7 +2076,8 @@ function formHelp(kind: FormKind): string {
   if (kind === 'purchase') return 'The vehicle cost and funding sources are saved once; seller payments are separate records.';
   if (kind === 'expense') return 'Record a vehicle-linked cost. Any actual payment is entered separately.';
   if (kind === 'expenseRefund') return 'Record the full money received once. Any excess is a separate Company Income entry with its own category and note.';
-  if (kind === 'purchaseCorrection' || kind === 'expenseCorrection' || kind === 'saleCorrection') return 'The server validates paid/refunded amounts and records an audited correction.';
+  if (kind === 'purchaseCorrection' || kind === 'expenseCorrection' || kind === 'saleCorrection') return 'The server validates paid/refunded amounts, investor limits, and records an audited correction (reconciling capital recovery/result if applicable).';
+  if (kind === 'expenseReverse') return 'Soft-deletes (reverses) this expense from vehicle cost & investor funding, restoring paid cash/bank balances via an audited reversal entry.';
   if (kind === 'fundCredit') return 'One actual bank transfer or cash receipt belongs to one Investor Fund Credit.';
   if (kind === 'fundCreditEdit') return 'Updates post an audited Accounting reversal and replacement entry. Cancel / Void Entry reverses an unused credit out of the Cash/Bank ledger.';
   if (kind === 'fundCreditCorrection') return 'The original credit and Cash/Bank movement stay unchanged. If the credit was used or returned, review the related Investor calculations manually.';
@@ -2105,7 +2148,31 @@ function fieldsForAction(kind: FormAction, context: {
       );
       return [...fields, date()];
     }
-    case 'expenseCorrection': return [money('amount', 'Corrected expense amount'), text('reason', 'Reason')];
+    case 'expenseCorrection': {
+      const fundFields: FieldSpec[] = context.companyAccountant && context.investmentOn
+        ? [{
+            key: 'investor_id',
+            label: 'Funding Source (Investor / Company)',
+            type: 'select',
+            required: false,
+            emptyLabel: 'Company Running Capital only',
+            options: context.investors.map((investor) => ({ value: investor.id, label: `Investor Fund · ${investor.name}` })),
+            help: 'Available Investor Fund is used first; Company Running Capital covers the balance.',
+          }]
+        : [];
+      return [
+        money('amount', 'Expense amount'),
+        { key: 'category_id', label: 'Expense category (optional)', type: 'select', required: false, options: [] },
+        text('description', 'Description'),
+        ...fundFields,
+        date('effective_at', 'Expense date and time'),
+        text('reason', 'Reason'),
+      ];
+    }
+    case 'expenseReverse': return [
+      text('reason', 'Reversal / delete reason'),
+      date('effective_at', 'Reversal date and time'),
+    ];
     case 'sale': {
       const saleReceiptFields: FieldSpec[] = fundUsed(context.initialReceiptAmount)
         ? [...accountFields, text('initial_receipt_reference', 'Receipt reference (bank ID / cash voucher)')]
@@ -2291,7 +2358,33 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
         effective_at: toIso(values.effective_at),
       } };
     }
-    case 'expenseCorrection': return { module: 'vehicle-management', suffix: `expenses/${action.targetId}/corrections/`, body: { amount, reason: values.reason } };
+    case 'expenseCorrection': {
+      const fundingBody = context.companyAccountant && context.investmentOn
+        ? (values.investor_id
+            ? { investor_id: values.investor_id, company_only: false }
+            : { investor_id: null, company_only: true })
+        : {};
+      return {
+        module: 'vehicle-management',
+        suffix: `expenses/${action.targetId}/corrections/`,
+        body: {
+          amount,
+          category_id: values.category_id || null,
+          description: values.description ?? '',
+          ...(values.effective_at ? { effective_at: toIso(values.effective_at) } : {}),
+          ...fundingBody,
+          reason: values.reason,
+        },
+      };
+    }
+    case 'expenseReverse': return {
+      module: 'vehicle-management',
+      suffix: `expenses/${action.targetId}/reverse/`,
+      body: {
+        reason: values.reason,
+        ...(values.effective_at ? { effective_at: toIso(values.effective_at) } : {}),
+      },
+    };
     case 'sale': {
       if (!context.selectedVehicle || context.selectedVehicle.id !== action.targetId) throw new Error('Reload the Vehicle before confirming its Sale.');
       const initialReceipt = values.initial_receipt_amount || '0.00';
@@ -3281,7 +3374,7 @@ function VehiclePanel(props: {
   onCreateInvestorLossOffset: (lossResultId: string, profitResultId: string, amount: string, reason: string) => Promise<unknown>;
   branches: Array<BranchSummary | BranchListItem>; branchId: string; investors: Phase5Investor[]; investorId: string; onInvestor: (value: string) => void; search: string; onSearch: (value: string) => void; onBranch: (value: string) => void; onSelectVehicle: (vehicle: Phase5Vehicle) => void;
   onAddVehicle: () => void; onEditVehicle: (vehicle: Phase5Vehicle) => void; onPurchase: (vehicle: Phase5Vehicle) => void; onAddExpense: (vehicle: Phase5Vehicle) => void; onPurchasePayment: (purchase: Phase5Purchase) => void; onPurchaseRefund: (purchase: Phase5Purchase) => void; onPurchaseCorrection: (purchase: Phase5Purchase) => void;
-  onExpensePayment: (expense: Phase5Expense) => void; onExpenseRefund: (expense: Phase5Expense) => void; onExpenseCorrection: (expense: Phase5Expense) => void; onSale: (vehicle: Phase5Vehicle) => void; onSaleReceipt: (sale: Phase5Sale) => void; onSaleRefund: (sale: Phase5Sale) => void; onSaleCorrection: (sale: Phase5Sale) => void; onMove: (vehicle: Phase5Vehicle) => void;
+  onExpensePayment: (expense: Phase5Expense) => void; onExpenseRefund: (expense: Phase5Expense) => void; onExpenseCorrection: (expense: Phase5Expense) => void; onExpenseReverse: (expense: Phase5Expense) => void; onSale: (vehicle: Phase5Vehicle) => void; onSaleReceipt: (sale: Phase5Sale) => void; onSaleRefund: (sale: Phase5Sale) => void; onSaleCorrection: (sale: Phase5Sale) => void; onMove: (vehicle: Phase5Vehicle) => void;
   page: number; hasPrevious: boolean; hasNext: boolean; onPage: (page: number) => void; loading: boolean; canVehicleWrite: boolean; canAccountingWrite: boolean; canInvestmentWrite: boolean; companyAccountant: boolean; detailLoading: boolean;
   detailPage: number; detailHasPrevious: boolean; detailHasNext: boolean; onDetailPage: (page: number) => void; expenseRunningCapitalTotal?: string;
 }) {
@@ -3574,15 +3667,18 @@ function VehiclePanel(props: {
                       <tbody className={LOCKED_TABLE_TBODY_CLASS}>
                         {props.expenses.map((expense) => {
                           const stockReturned = Boolean(expense.stock_returned);
+                          const isReversed = Boolean(expense.is_reversed);
+                          const inactive = stockReturned || isReversed;
                           const isPaid = moneyCents(expense.payable) <= 0n;
                           const jobCompleted = expense.garage_job_status === 'COMPLETED';
                           const requiresInvestment = Boolean(expense.investor_id);
                           const cannotRefund = moneyCents(expense.paid_total) <= 0n || moneyCents(expense.net_paid) <= 0n;
+                          const hasRefundsOrInventory = moneyCents(expense.applied_refund_total ?? '0.00') > 0n || Boolean(expense.inventory_product_id);
                           return (
-                            <tr key={expense.id} className="hover:bg-[var(--theme-primary-subtle)]">
+                            <tr key={expense.id} className={`hover:bg-[var(--theme-primary-subtle)] ${isReversed ? 'opacity-65' : ''}`}>
                               <td className="px-3 py-2">
                                 <div className="flex flex-wrap items-center gap-1.5 font-bold tabular-nums text-gray-950 dark:text-white">
-                                  <span>{expense.description || expense.category_name || expense.inventory_product_name || 'Vehicle expense'} · {formatMoney(expense.amount)}</span>
+                                  <span className={isReversed ? 'line-through text-gray-500 dark:text-gray-400' : ''}>{expense.description || expense.category_name || expense.inventory_product_name || 'Vehicle expense'} · {formatMoney(isReversed ? (expense.original_amount ?? expense.amount) : expense.amount)}</span>
                                   {expense.category_name && (
                                     <span className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-sky-700 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300">
                                       {expense.category_name}
@@ -3598,6 +3694,11 @@ function VehiclePanel(props: {
                                       Stock Returned
                                     </span>
                                   )}
+                                  {isReversed && (
+                                    <span className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+                                      Reversed
+                                    </span>
+                                  )}
                                 </div>
                                 {formatInventoryRowSummary(expense) && (
                                   <div className="mt-0.5 text-[10px] font-semibold text-[var(--theme-primary)]">
@@ -3607,20 +3708,21 @@ function VehiclePanel(props: {
                                 <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-gray-500 dark:text-gray-400">
                                   <span>{displayDateTime(expense.effective_at)}</span>
                                   {expense.corrected_at && <span>· Edited {displayDateTime(expense.corrected_at)}</span>}
+                                  {isReversed && expense.reversed_at && <span>· Reversed {displayDateTime(expense.reversed_at)}{expense.reversal_reason ? ` (${expense.reversal_reason})` : ''}</span>}
                                 </div>
                               </td>
                               <td className="px-3 py-2 text-[10px] tabular-nums text-gray-500">
-                                <div>{isPaid ? `Paid ${formatMoney(expense.paid_total)}` : `Payable ${formatMoney(expense.payable)} · Paid ${formatMoney(expense.paid_total)}`}</div>
+                                <div>{inactive ? `Original ${formatMoney(expense.original_amount ?? expense.amount)}` : isPaid ? `Paid ${formatMoney(expense.paid_total)}` : `Payable ${formatMoney(expense.payable)} · Paid ${formatMoney(expense.paid_total)}`}</div>
                                 <div>Investor {formatMoney(expense.investor_fund_amount)} · Running {formatMoney(expense.running_capital_amount)}</div>
                               </td>
                               <td className="whitespace-nowrap px-3 py-2">
-                                <span className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold uppercase ${isPaid ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-[#18181b] text-white dark:bg-white dark:text-black'}`}>
-                                  {stockReturned ? 'Returned' : isPaid ? 'Paid' : 'Unpaid'}
+                                <span className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold uppercase ${isReversed ? 'border border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300' : isPaid ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-[#18181b] text-white dark:bg-white dark:text-black'}`}>
+                                  {isReversed ? 'Reversed' : stockReturned ? 'Returned' : isPaid ? 'Paid' : 'Unpaid'}
                                 </span>
                               </td>
                               <td className="whitespace-nowrap px-3 py-2 text-right">
                                 <div className="inline-flex flex-wrap justify-end gap-1">
-                                  {!isPaid && !stockReturned && (
+                                  {!isPaid && !inactive && (
                                     <button
                                       type="button"
                                       disabled={!props.canAccountingWrite || jobCompleted}
@@ -3631,8 +3733,9 @@ function VehiclePanel(props: {
                                       Pay
                                     </button>
                                   )}
-                                  <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (requiresInvestment && !props.canInvestmentWrite) || jobCompleted || stockReturned || cannotRefund} title={jobCompleted ? 'Reopen the linked Garage Job before modifying this cost' : undefined} onClick={() => props.onExpenseRefund(expense)} className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Refund</button>
-                                  <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (requiresInvestment && !props.canInvestmentWrite) || jobCompleted || stockReturned} title={jobCompleted ? 'Reopen the linked Garage Job before modifying this cost' : undefined} onClick={() => props.onExpenseCorrection(expense)} className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct</button>
+                                  <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (requiresInvestment && !props.canInvestmentWrite) || jobCompleted || inactive || cannotRefund} title={jobCompleted ? 'Reopen the linked Garage Job before modifying this cost' : undefined} onClick={() => props.onExpenseRefund(expense)} className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Refund</button>
+                                  <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (requiresInvestment && !props.canInvestmentWrite) || jobCompleted || inactive} title={jobCompleted ? 'Reopen the linked Garage Job before modifying this cost' : undefined} onClick={() => props.onExpenseCorrection(expense)} className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Edit</button>
+                                  <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (requiresInvestment && !props.canInvestmentWrite) || jobCompleted || inactive || hasRefundsOrInventory} title={jobCompleted ? 'Reopen the linked Garage Job before modifying this cost' : hasRefundsOrInventory ? 'Reverse via Inventory Return or cannot delete expense with refunds' : undefined} onClick={() => props.onExpenseReverse(expense)} className="h-7 rounded-md border border-rose-200 px-2 text-[10px] font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/30 cursor-pointer">Delete</button>
                                 </div>
                               </td>
                             </tr>

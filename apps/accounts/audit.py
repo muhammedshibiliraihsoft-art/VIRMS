@@ -41,6 +41,7 @@ ACTIONS = {
     "investor.agreement.configure",
     "investment.vehicle_result.confirm",
     "investment.capital.recovery.confirm",
+    "investment.capital.recovery.reverse",
     "investment.profit.payment.create",
     "investment.profit.period.reconcile",
     "investment.profit.position.confirm",
@@ -107,6 +108,7 @@ ACTIONS = {
     "vehicle.expense.payment",
     "vehicle.expense.refund",
     "vehicle.expense.correct",
+    "vehicle.expense.reverse",
     "vehicle.sale.create",
     "vehicle.sale.receipt",
     "vehicle.sale.refund",
@@ -248,6 +250,15 @@ METADATA_KEYS = {
     "retail_price",
     "default_fitting_charge",
     "company_only",
+    "effective_at",
+    "investor_id",
+    "recovery_id",
+    "recovery_reversal_id",
+    "reversed_amount",
+    "reversed_investor_fund_amount",
+    "reversed_running_capital_amount",
+    "payment_reversal_event_count",
+    "reconciled_from_expense_mutation",
 }
 
 

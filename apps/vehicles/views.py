@@ -22,6 +22,7 @@ from .serializers import (
     VehicleExpenseRefundSerializer,
     VehicleExpenseWriteSerializer,
     VehicleExpenseCorrectionSerializer,
+    VehicleExpenseReversalSerializer,
     VehiclePurchaseRefundSerializer,
     VehiclePurchaseCorrectionSerializer,
     VehicleSaleCorrectionSerializer,
@@ -344,7 +345,7 @@ class VehicleExpenseListCreateView(VehicleAPIView):
         current_capital = VehicleExpenseCorrection.objects.filter(
             expense_id=OuterRef("pk")
         ).order_by("-version", "-id").values("running_capital_amount")[:1]
-        total = rows.filter(~Exists(returned_expense_qs)).order_by().aggregate(
+        total = rows.filter(reversal__isnull=True).filter(~Exists(returned_expense_qs)).order_by().aggregate(
             total=Sum(Coalesce(Subquery(current_capital), "running_capital_amount"))
         )["total"]
         response = self.paginate(rows, services._expense_data)
@@ -418,6 +419,18 @@ class VehicleExpenseCorrectionView(VehicleAPIView):
         serializer = VehicleExpenseCorrectionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         result = services.correct_vehicle_expense(
+            actor=request.user, company_id=company_id, expense_id=expense_id,
+            key=request.headers.get("Idempotency-Key"), path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class VehicleExpenseReversalView(VehicleAPIView):
+    def post(self, request, company_id, expense_id):
+        serializer = VehicleExpenseReversalSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.reverse_vehicle_expense(
             actor=request.user, company_id=company_id, expense_id=expense_id,
             key=request.headers.get("Idempotency-Key"), path=request.path,
             **serializer.validated_data,

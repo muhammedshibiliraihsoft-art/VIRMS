@@ -591,6 +591,9 @@ export interface Phase5Expense {
   amount: string;
   original_amount?: string;
   stock_returned?: boolean;
+  is_reversed?: boolean;
+  reversed_at?: string | null;
+  reversal_reason?: string | null;
   description: string;
   category_id?: string | null;
   category_name?: string | null;
@@ -1245,6 +1248,9 @@ function parseExpense(value: unknown): Phase5Expense {
   if (
     typeof row.description !== 'string' || typeof row.effective_at !== 'string' ||
     !(row.investor_id === null || (typeof row.investor_id === 'string' && uuid.test(row.investor_id))) ||
+    (row.is_reversed !== undefined && typeof row.is_reversed !== 'boolean') ||
+    (row.reversed_at !== undefined && row.reversed_at !== null && typeof row.reversed_at !== 'string') ||
+    (row.reversal_reason !== undefined && row.reversal_reason !== null && typeof row.reversal_reason !== 'string') ||
     !Array.isArray(row.payments) || !Array.isArray(row.refunds)
   ) throw new Error('Invalid Vehicle Expense response.');
   return { ...row, payments: row.payments.map(parsePayment), refunds: row.refunds.map(parseExpenseRefund) } as unknown as Phase5Expense;
@@ -2391,6 +2397,32 @@ export const phase5Api = {
   expense(companyId: string, expenseId: string, signal?: AbortSignal) {
     requireUuid(expenseId, 'Expense id');
     return requestApi<unknown>(`${apiBase(companyId, 'vehicle-management')}expenses/${expenseId}/`, { signal }).then(parseExpense);
+  },
+  correctVehicleExpense(
+    companyId: string,
+    actorId: string,
+    expenseId: string,
+    payload: {
+      amount?: string;
+      category_id?: string | null;
+      description?: string;
+      effective_at?: string | null;
+      investor_id?: string | null;
+      company_only?: boolean;
+      reason: string;
+    },
+  ) {
+    requireUuid(expenseId, 'Expense id');
+    return phase5Mutation<unknown>(companyId, actorId, 'vehicle-management', `expenses/${expenseId}/corrections/`, payload, 'POST').then(parseExpense);
+  },
+  reverseVehicleExpense(
+    companyId: string,
+    actorId: string,
+    expenseId: string,
+    payload: { reason: string; effective_at?: string | null },
+  ) {
+    requireUuid(expenseId, 'Expense id');
+    return phase5Mutation<unknown>(companyId, actorId, 'vehicle-management', `expenses/${expenseId}/reverse/`, payload, 'POST').then(parseExpense);
   },
   sales(companyId: string, options: { page?: number; branchId?: string; investorId?: string; search?: string }, signal?: AbortSignal) {
     const path = queryPath(apiBase(companyId, 'vehicle-management'), 'sales/', {

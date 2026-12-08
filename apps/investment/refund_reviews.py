@@ -34,7 +34,7 @@ def confirm_principal_refund_review(*, actor, company_id, sale_id, principal_amo
         if position["source_version"] != expected_source_version:
             raise DomainConflict("Sale sources changed; reload the refund review.", code="VEHICLE_RESULT_STALE")
         correction = sale.corrections.order_by("-version", "-id").first()
-        recoveries = VehicleCapitalRecovery.objects.filter(tenant=company, sale=sale)
+        recoveries = VehicleCapitalRecovery.objects.filter(tenant=company, sale=sale, reversal__isnull=True)
         recovery = recoveries.filter(investor_principal__gt=0).order_by("created_at", "id").first()
         if correction is None or recovery is None or Decimal(position["running_capital_cost"]) <= 0:
             raise DomainConflict("A corrected mixed-funded recovered Sale is required.",
