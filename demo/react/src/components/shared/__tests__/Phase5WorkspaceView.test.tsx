@@ -1600,4 +1600,152 @@ describe('Phase 5 Vehicle API workspace', () => {
       'POST',
     ));
   });
+
+  it('switches Stock/Sold Vehicle Print / Save PDF between Customer Copy (retail only) and Office Copy (purchase + retail)', async () => {
+    const user = userEvent.setup();
+    mocks.phase5Api.vehicles.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{
+        id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        branch_name: 'Central',
+        registration: 'KL 11 DUAL 01',
+        model: 'Innova',
+        is_active: true,
+        is_sold: true,
+        sale_id: ids.sale,
+      }],
+    });
+    mocks.phase5Api.purchases.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{
+        id: '55555555-5555-4555-8555-555555555555',
+        vehicle_id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        purchase_cost: '500000.00',
+        seller_name: 'Seller X',
+        seller_phone: '9000000000',
+        purchased_at: '2026-11-01T10:00:00Z',
+        investor_id: ids.investor,
+        investor_fund_amount: '400000.00',
+        running_capital_amount: '100000.00',
+        seller_paid: '500000.00',
+        seller_payable: '0.00',
+        payments: [],
+        refunds: [],
+      }],
+    });
+    mocks.phase5Api.expenses.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{
+        id: '77777777-7777-4777-8777-777777777777',
+        vehicle_id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        amount: '2700.00',
+        description: 'Alloy Wheel Set',
+        category_id: null,
+        category_name: null,
+        investor_id: null,
+        investor_fund_amount: '0.00',
+        running_capital_amount: '2700.00',
+        paid_total: '2700.00',
+        applied_refund_total: '0.00',
+        net_paid: '2700.00',
+        payable: '0.00',
+        effective_at: '2026-11-10T10:00:00Z',
+        inventory_product_id: 'prod-1',
+        inventory_product_name: 'Alloy Wheel',
+        inventory_quantity: '2.00',
+        inventory_price_type: 'PURCHASE',
+        inventory_unit_price: '1200.00',
+        inventory_purchase_unit_price: '1200.00',
+        inventory_retail_unit_price: '1800.00',
+        fitting_charge: '300.00',
+        payments: [],
+        refunds: [],
+      }],
+    });
+    const salePayload = {
+      id: ids.sale,
+      vehicle_id: ids.vehicle,
+      company_id: ids.company,
+      branch_id: ids.branch,
+      branch_name: 'Central',
+      sale_price: '650000.00',
+      buyer_name: 'Buyer One',
+      buyer_phone: '9876543210',
+      sold_at: '2026-12-01T10:00:00Z',
+      net_received: '450000.00',
+      receivable: '200000.00',
+      refund_payable: '0.00',
+      receipts: [],
+      refunds: [],
+      corrections: [],
+    };
+    mocks.phase5Api.sales.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [salePayload],
+    });
+    mocks.phase5Api.sale.mockResolvedValue(salePayload);
+    mocks.phase5Api.vehicleFinancialPosition.mockResolvedValue({
+      vehicle_id: ids.vehicle,
+      company_id: ids.company,
+      branch_id: ids.branch,
+      purchase_id: '55555555-5555-4555-8555-555555555555',
+      sale_id: ids.sale,
+      purchase_cost: '500000.00',
+      vehicle_expense_cost: '2700.00',
+      total_vehicle_cost: '502700.00',
+      investor_fund_cost: '400000.00',
+      running_capital_cost: '102700.00',
+      sale_price: '650000.00',
+      actual_net_collection: '450000.00',
+      buyer_receivable: '200000.00',
+      buyer_refund_payable: '0.00',
+      calculated_result: '147300.00',
+      status: 'PROVISIONAL_COLLECTION',
+      settlement_eligible: false,
+      source_version: 'a'.repeat(64),
+      confirmed_result: null,
+      purchase_correction_version: 0,
+      expense_correction_versions: [],
+      sale_correction_version: 0,
+      investor_responsibility: { investor_name: 'Investor Alpha' },
+    });
+
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    await user.click(await screen.findByRole('button', { name: /Print \/ Save PDF/i }));
+
+    const copySelect = await screen.findByLabelText('Print copy') as HTMLSelectElement;
+    expect(copySelect.value).toBe('customer');
+
+    const customerSrcdoc = (screen.getByTitle('Formal Print Preview') as HTMLIFrameElement).getAttribute('srcdoc') ?? '';
+    expect(customerSrcdoc).toContain('₹6,50,000.00');
+    expect(customerSrcdoc).toContain('₹1,800.00');
+    expect(customerSrcdoc).toContain('₹3,900.00');
+    expect(customerSrcdoc).not.toContain('Vehicle Purchase Cost');
+    expect(customerSrcdoc).not.toContain('Product Purchase Cost');
+    expect(customerSrcdoc).not.toContain('5,00,000.00');
+    expect(customerSrcdoc).not.toContain('1,200.00');
+    expect(customerSrcdoc).not.toContain('2,400.00');
+
+    await user.selectOptions(copySelect, 'office');
+    const officeSrcdoc = (screen.getByTitle('Formal Print Preview') as HTMLIFrameElement).getAttribute('srcdoc') ?? '';
+    expect(officeSrcdoc).toContain('Purchase Cost');
+    expect(officeSrcdoc).toContain('₹5,00,000.00');
+    expect(officeSrcdoc).toContain('₹2,400.00');
+    expect(officeSrcdoc).toContain('₹3,600.00');
+  });
 });

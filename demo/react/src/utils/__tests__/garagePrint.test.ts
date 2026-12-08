@@ -103,6 +103,56 @@ describe('Garage print documents', () => {
     expect(PRINT_LAYOUTS.map(row => row.id)).toEqual(['A5', '80mm', '58mm']);
   });
 
+  it('builds Customer Copy strictly at retail price and Office Copy with both purchase and retail prices', () => {
+    const invProjection: GaragePrintData = {
+      ...projection,
+      costs: [
+        {
+          id: 'cost-inv-1',
+          version: 0,
+          description: 'Brake Pad',
+          amount: '2700.00',
+          paid: '1000.00',
+          refunded: '0.00',
+          payable: '1700.00',
+          reference: 'VCH-INV-1',
+          actor_id: 'user',
+          created_at: '2026-12-01T10:20:00Z',
+          inventory_product_id: 'prod-1',
+          inventory_product_name: 'Brake Pad',
+          inventory_quantity: '2.00',
+          inventory_price_type: 'PURCHASE',
+          inventory_unit_price: '1200.00',
+          inventory_purchase_unit_price: '1200.00',
+          inventory_retail_unit_price: '1800.00',
+          fitting_charge: '300.00',
+        },
+      ],
+      customer_cost_total: '2700.00',
+    };
+
+    const customerHtml = buildGarageDocument(invProjection, 'charge', { layout: 'A5', copy: 'customer' });
+    expect(customerHtml).toContain('CUSTOMER BILL');
+    expect(customerHtml).toContain('Brake Pad');
+    expect(customerHtml).toContain('₹1,800.00');
+    expect(customerHtml).toContain('₹300.00');
+    expect(customerHtml).toContain('₹3,900.00');
+    expect(customerHtml).not.toContain('1,200.00');
+    expect(customerHtml).not.toContain('2,400.00');
+    expect(customerHtml).not.toContain('2,700.00');
+    expect(customerHtml).not.toContain('INTERNAL DOCUMENT');
+    expect(customerHtml).not.toContain('Supplier payable');
+
+    const officeHtml = buildGarageDocument(invProjection, 'charge', { layout: 'A5', copy: 'office' });
+    expect(officeHtml).toContain('INTERNAL OFFICE COPY');
+    expect(officeHtml).toContain('INTERNAL DOCUMENT');
+    expect(officeHtml).toContain('₹2,400.00');
+    expect(officeHtml).toContain('₹3,600.00');
+    expect(officeHtml).toContain('₹300.00');
+    expect(officeHtml).toContain('₹1,000.00 / ₹1,700.00');
+    expect(officeHtml).toContain('₹2,700.00');
+  });
+
   it('prints through a hidden iframe so the app shell is never printed', () => {
     vi.useFakeTimers();
     const write = vi.fn();

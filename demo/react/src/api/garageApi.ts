@@ -51,6 +51,8 @@ export interface GarageCustomerCost {
   inventory_quantity?: string | null;
   inventory_price_type?: 'PURCHASE' | 'RETAIL' | null;
   inventory_unit_price?: string | null;
+  inventory_purchase_unit_price?: string | null;
+  inventory_retail_unit_price?: string | null;
   fitting_charge?: string;
   is_cancelled?: boolean;
   stock_returned?: boolean;
@@ -368,6 +370,31 @@ export const garageApi = {
     requireId(jobId);
     return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/customer-costs/`, body, 'POST', parseCost);
   },
+  async customerCostsBatch(
+    companyId: string,
+    userId: string,
+    jobId: string,
+    items: Array<{
+      description: string;
+      category_id?: string;
+      amount?: string;
+      reference?: string;
+      inventory_product_id?: string;
+      inventory_quantity?: string;
+      inventory_price_type?: 'PURCHASE' | 'RETAIL';
+      fitting_charge?: string;
+    }>,
+  ): Promise<{ job_id: string; count: number; results: GarageCustomerCost[] }> {
+    requireId(jobId);
+    return phase5Mutation(
+      companyId,
+      userId,
+      'garage',
+      `jobs/${encodeURIComponent(jobId)}/customer-costs/batch/`,
+      { items },
+      'POST',
+    );
+  },
   async printJob(companyId: string, jobId: string, signal?: AbortSignal): Promise<GaragePrintData> {
     requireId(jobId);
     return parsePrintData(await requestApi(path(companyId, 'garage', `jobs/${encodeURIComponent(jobId)}/print/`), { signal }));
@@ -427,7 +454,7 @@ export const garageApi = {
     requireId(jobId); requireId(receiptId); requireId(body.expected_event_id);
     return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/receipts/${encodeURIComponent(receiptId)}/corrections/`, body, 'POST', parseCashCorrectionResult);
   },
-  async correctCustomerCost(companyId: string, userId: string, jobId: string, costId: string, body: { amount: string; expected_version: number; reason: string }): Promise<GarageCustomerCost> {
+  async correctCustomerCost(companyId: string, userId: string, jobId: string, costId: string, body: { amount?: string; description?: string; category_id?: string | null; expected_version: number; reason: string }): Promise<GarageCustomerCost> {
     requireId(jobId); requireId(costId);
     return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/customer-costs/${encodeURIComponent(costId)}/corrections/`, body, 'POST', parseCost);
   },

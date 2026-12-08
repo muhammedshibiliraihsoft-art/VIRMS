@@ -544,6 +544,7 @@ export interface Phase5Vehicle {
   is_sold: boolean;
   sale_id: string | null;
   sale_payment_status?: SalePaymentStatus | null;
+  sale_receivable?: string | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -603,6 +604,8 @@ export interface Phase5Expense {
   inventory_quantity?: string | null;
   inventory_price_type?: 'PURCHASE' | 'RETAIL' | null;
   inventory_unit_price?: string | null;
+  inventory_purchase_unit_price?: string | null;
+  inventory_retail_unit_price?: string | null;
   fitting_charge?: string;
   investor_id: string | null;
   investor_fund_amount: string;
@@ -1159,7 +1162,8 @@ function parseVehicle(value: unknown): Phase5Vehicle {
     typeof row.branch_name !== 'string' || typeof row.registration !== 'string' || typeof row.model !== 'string' ||
     typeof row.is_active !== 'boolean' || typeof row.is_sold !== 'boolean' ||
     !(row.sale_id === null || (typeof row.sale_id === 'string' && uuid.test(row.sale_id))) ||
-    !(row.sale_payment_status === undefined || row.sale_payment_status === null || ['PAID', 'PARTIAL', 'UNPAID'].includes(String(row.sale_payment_status)))
+    !(row.sale_payment_status === undefined || row.sale_payment_status === null || ['PAID', 'PARTIAL', 'UNPAID'].includes(String(row.sale_payment_status))) ||
+    !(row.sale_receivable === undefined || row.sale_receivable === null || (typeof row.sale_receivable === 'string' && money.test(row.sale_receivable)))
   ) throw new Error('Invalid Vehicle response.');
   return row as unknown as Phase5Vehicle;
 }

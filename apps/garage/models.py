@@ -279,6 +279,15 @@ class GarageCustomerCostCorrection(TimestampedUUIDModel):
     cost = models.ForeignKey(GarageCustomerCost, on_delete=models.PROTECT, related_name="corrections")
     version = models.PositiveIntegerField()
     amount = models.DecimalField(max_digits=38, decimal_places=2)
+    description = models.CharField(max_length=500, null=True, blank=True)
+    category = models.ForeignKey(
+        "accounting.AccountingCategory",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="garage_customer_cost_corrections",
+    )
+    category_cleared = models.BooleanField(default=False)
     reason = models.CharField(max_length=500)
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="garage_customer_cost_corrections")
     module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="garage_customer_cost_corrections")

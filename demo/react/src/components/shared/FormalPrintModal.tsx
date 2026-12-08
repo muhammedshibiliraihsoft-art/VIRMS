@@ -8,8 +8,16 @@ import {
 } from '../../utils/formalPrint';
 import { printHtml } from '../../utils/garagePrint';
 
+interface FormalPrintCopyOption {
+  id: string;
+  label: string;
+  spec: FormalDocumentSpec;
+}
+
 interface FormalPrintModalProps {
   spec: FormalDocumentSpec | null;
+  copyOptions?: FormalPrintCopyOption[];
+  defaultCopyId?: string;
   csvFilename?: string;
   isLoading?: boolean;
   error?: string | null;
@@ -18,18 +26,30 @@ interface FormalPrintModalProps {
 
 export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
   spec,
+  copyOptions,
+  defaultCopyId,
   csvFilename,
   isLoading = false,
   error = null,
   onClose,
 }) => {
+  const [selectedCopyId, setSelectedCopyId] = useState<string>(
+    () => defaultCopyId ?? copyOptions?.[0]?.id ?? '',
+  );
+  const activeSpec = useMemo(() => {
+    if (copyOptions && copyOptions.length > 0) {
+      return copyOptions.find((opt) => opt.id === selectedCopyId)?.spec ?? copyOptions[0].spec;
+    }
+    return spec;
+  }, [copyOptions, selectedCopyId, spec]);
+
   const [orientation, setOrientation] = useState<FormalPrintOrientation>(
-    spec?.orientation ?? 'portrait',
+    activeSpec?.orientation ?? 'portrait',
   );
 
   const html = useMemo(
-    () => (spec ? buildFormalDocumentHtml(spec, orientation) : ''),
-    [spec, orientation],
+    () => (activeSpec ? buildFormalDocumentHtml(activeSpec, orientation) : ''),
+    [activeSpec, orientation],
   );
 
   return (
@@ -43,13 +63,13 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
       <section
         role="dialog"
         aria-modal="true"
-        aria-label={spec?.title ?? 'Print / PDF Preview'}
+        aria-label={activeSpec?.title ?? 'Print / PDF Preview'}
         className="w-full max-w-4xl space-y-3 rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
       >
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="text-sm font-bold text-gray-950 dark:text-white">
-              {spec?.title ?? 'Print / PDF Preview'}
+              {activeSpec?.title ?? 'Print / PDF Preview'}
             </h2>
             <p className="text-xs text-gray-500 dark:text-gray-400">
               Formal A4 white/black layout (Outfit + Noto Sans Malayalam). Choose orientation, then Print / Save as PDF.
@@ -66,29 +86,48 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs" role="group" aria-label="Page orientation">
-            {(['portrait', 'landscape'] as const).map((mode) => (
-              <button
-                key={mode}
-                type="button"
-                aria-pressed={orientation === mode}
-                onClick={() => setOrientation(mode)}
-                className={`rounded-lg border px-3 py-1.5 font-semibold capitalize cursor-pointer ${
-                  orientation === mode
-                    ? 'border-[#18181b] bg-[#18181b] text-white'
-                    : 'border-gray-300 bg-white text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200'
-                }`}
-              >
-                A4 {mode}
-              </button>
-            ))}
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {copyOptions && copyOptions.length > 0 && (
+              <label className="flex items-center gap-1.5 font-semibold text-gray-700 dark:text-gray-200">
+                <span>Copy</span>
+                <select
+                  aria-label="Print copy"
+                  value={selectedCopyId}
+                  onChange={(event) => setSelectedCopyId(event.target.value)}
+                  className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-900 dark:border-zinc-700 dark:bg-zinc-800 dark:text-white"
+                >
+                  {copyOptions.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            <div className="flex items-center gap-2" role="group" aria-label="Page orientation">
+              {(['portrait', 'landscape'] as const).map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={orientation === mode}
+                  onClick={() => setOrientation(mode)}
+                  className={`rounded-lg border px-3 py-1.5 font-semibold capitalize cursor-pointer ${
+                    orientation === mode
+                      ? 'border-[#18181b] bg-[#18181b] text-white'
+                      : 'border-gray-300 bg-white text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200'
+                  }`}
+                >
+                  A4 {mode}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="flex items-center gap-2 text-xs">
-            {spec && csvFilename && (
+            {activeSpec && csvFilename && (
               <button
                 type="button"
-                onClick={() => downloadFormalCsv(csvFilename, spec.sections)}
+                onClick={() => downloadFormalCsv(csvFilename, activeSpec.sections)}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white px-3 py-1.5 font-semibold text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200 cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />

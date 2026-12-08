@@ -3,6 +3,12 @@ import type { GarageCharge, GarageCustomerCost, GaragePrintData, GarageReceipt }
 /** Printing is presentation only. Nothing here may create or change a financial record. */
 export type GaragePrintLayout = 'A5' | '80mm' | '58mm';
 export type GaragePrintDocument = 'charge' | 'receipt' | 'cost';
+export type GaragePrintCopy = 'customer' | 'office';
+
+export const PRINT_COPIES: { id: GaragePrintCopy; label: string }[] = [
+  { id: 'customer', label: 'Customer Copy' },
+  { id: 'office', label: 'Office / Internal Copy' },
+];
 
 export const PRINT_LAYOUTS: { id: GaragePrintLayout; label: string; description: string }[] = [
   { id: 'A5', label: 'A5 sheet', description: '148 × 210 mm customer bill' },
@@ -70,12 +76,17 @@ function metaRow(label: string, value: string): string {
   return `<div class="gp-meta-row"><span class="gp-meta-label">${escapeHtml(label)}</span><span class="gp-meta-value">${escapeHtml(value)}</span></div>`;
 }
 
-function header(data: GaragePrintData, document: GaragePrintDocument): string {
+function header(data: GaragePrintData, document: GaragePrintDocument, copy?: GaragePrintCopy): string {
+  const title = copy === 'office'
+    ? 'INTERNAL OFFICE COPY'
+    : copy === 'customer'
+      ? 'CUSTOMER BILL'
+      : DOCUMENT_TITLES[document];
   return [
     '<header class="gp-header">',
     `<p class="gp-company">${escapeHtml(data.company_name)}</p>`,
     `<p class="gp-branch">${escapeHtml(data.branch_name)}</p>`,
-    `<p class="gp-doctype">${escapeHtml(DOCUMENT_TITLES[document])}</p>`,
+    `<p class="gp-doctype">${escapeHtml(title)}</p>`,
     '</header>',
   ].join('');
 }
@@ -227,19 +238,149 @@ function layoutStyles(layout: GaragePrintLayout): string {
   ].join('\n');
 }
 
-export function buildGarageDocument(data: GaragePrintData, document: GaragePrintDocument, options: { layout: GaragePrintLayout; receiptId?: string | null }): string {
-  const body = document === 'charge' ? chargeBody(data) : document === 'receipt' ? receiptBody(data, options.receiptId ?? null) : costBody(data);
+function resolveRetailUnitPrice(cost: GarageCustomerCost): string | null {
+  if (cost.inventory_retail_unit_price && Number.isFinite(Number(cost.inventory_retail_unit_price))) {
+    return cost.inventory_retail_unit_price;
+  }
+  if (cost.inventory_price_type === 'RETAIL' && cost.inventory_unit_price && Number.isFinite(Number(cost.inventory_unit_price))) {
+    return cost.inventory_unit_price;
+  }
+  return null;
+}
+
+function resolvePurchaseUnitPrice(cost: GarageCustomerCost): string | null {
+  if (cost.inventory_purchase_unit_price && Number.isFinite(Number(cost.inventory_purchase_unit_price))) {
+    return cost.inventory_purchase_unit_price;
+  }
+  if (cost.inventory_price_type === 'PURCHASE' && cost.inventory_unit_price && Number.isFinite(Number(cost.inventory_unit_price))) {
+    return cost.inventory_unit_price;
+  }
+  return null;
+}
+
+function customerCopyBody(data: GaragePrintData): string {
+  const charge = activeCharge(data);
+  const status = billStatus(data.customer_charge, data.outstanding);
+  const receipts = liveReceipts(data);
+  const inventoryCosts = data.costs.filter(
+    cost => !cost.is_cancelled && Boolean(cost.inventory_product_id || cost.inventory_product_name),
+  );
+  const partsSection = inventoryCosts.length === 0
+    ? ''
+    : [
+        '<section class="gp-items">',
+        '<p class="gp-section-title">Parts &amp; Fitting (Retail)</p>',
+        `<table class="gp-table"><thead><tr><th>Item</th><th class="gp-num">Qty</th><th class="gp-num">Retail</th><th class="gp-num">Fitting</th><th class="gp-num">Total</th></tr></thead><tbody>${inventoryCosts.map((cost) => {
+          const retailUnit = resolveRetailUnitPrice(cost);
+          const qtyNum = Number(cost.inventory_quantity ?? '1');
+          const fittingCents = cents(cost.fitting_charge ?? '0.00');
+          const lineTotal = retailUnit !== null && Number.isFinite(qtyNum)
+            ? fromCents(Math.round(Number(retailUnit) * qtyNum * 100) + fittingCents)
+            : null;
+          return `<tr><td>${escapeHtml(cost.inventory_product_name || cost.description || 'Part')}</td><td class="gp-num">${escapeHtml(cost.inventory_quantity ?? '1')}</td><td class="gp-num">${escapeHtml(retailUnit !== null ? formatMoney(retailUnit) : '—')}</td><td class="gp-num">${escapeHtml(formatMoney(cost.fitting_charge ?? '0.00'))}</td><td class="gp-num">${escapeHtml(lineTotal !== null ? formatMoney(lineTotal) : '—')}</td></tr>`;
+        }).join('')}</tbody></table>`,
+        '</section>',
+      ].join('');
+  const lines = charge
+    ? `<div class="gp-line"><span class="gp-line-text">${escapeHtml(charge.reference || 'Service Charge')}${charge.reason ? ` · ${escapeHtml(charge.reason)}` : ''}</span><span class="gp-line-amount">${escapeHtml(formatMoney(charge.amount))}</span></div>`
+    : '<p class="gp-empty">No customer charge has been recorded.</p>';
+  const payments = receipts.length === 0
+    ? '<p class="gp-empty">No payment recorded.</p>'
+    : `<ul class="gp-payments">${receipts.map(row => `<li><span>${escapeHtml(formatDateTime(row.effective_at))} · ${escapeHtml(row.reference)}${row.account_label ? ` · ${escapeHtml(row.account_label)}` : ''}</span><span>${escapeHtml(formatMoney(row.amount))}</span></li>`).join('')}</ul>`;
+  return [
+    jobMeta(data),
+    partsSection,
+    '<section class="gp-items">',
+    '<p class="gp-section-title">Service Charge</p>',
+    lines,
+    '</section>',
+    '<section class="gp-totals">',
+    totalsRow('Total charge', formatMoney(data.customer_charge)),
+    totalsRow('Total paid', formatMoney(data.received)),
+    totalsRow('Balance due', formatMoney(data.outstanding), true),
+    `<p class="gp-badge gp-badge-${status.tone}">${escapeHtml(status.label)}</p>`,
+    '</section>',
+    '<section class="gp-items">',
+    '<p class="gp-section-title">Payments received</p>',
+    payments,
+    '</section>',
+    footer(status.tone === 'paid' ? 'Paid in full. Thank you for your business.' : 'Balance shown is payable to the garage.'),
+  ].join('');
+}
+
+function officeCopyBody(data: GaragePrintData): string {
+  const activeCosts = data.costs.filter(cost => !cost.is_cancelled);
+  const receipts = liveReceipts(data);
+  const rows = activeCosts.length === 0
+    ? '<p class="gp-empty">No job cost has been recorded.</p>'
+    : `<table class="gp-table"><thead><tr><th>Cost / Part</th><th class="gp-num">Purchase</th><th class="gp-num">Retail</th><th class="gp-num">Fitting</th><th class="gp-num">Paid / Due</th></tr></thead><tbody>${activeCosts.map((cost: GarageCustomerCost) => {
+      const isInv = Boolean(cost.inventory_product_id || cost.inventory_product_name);
+      const purchaseUnit = isInv ? resolvePurchaseUnitPrice(cost) : null;
+      const retailUnit = isInv ? resolveRetailUnitPrice(cost) : null;
+      const qtyNum = Number(cost.inventory_quantity ?? '1');
+      const purchaseTotal = purchaseUnit !== null && Number.isFinite(qtyNum)
+        ? fromCents(Math.round(Number(purchaseUnit) * qtyNum * 100))
+        : (isInv ? '—' : cost.amount);
+      const retailTotal = retailUnit !== null && Number.isFinite(qtyNum)
+        ? fromCents(Math.round(Number(retailUnit) * qtyNum * 100))
+        : '—';
+      const label = isInv
+        ? `${cost.inventory_product_name || cost.description} × ${cost.inventory_quantity ?? '1'}`
+        : (cost.description || cost.reference || 'Customer cost');
+      return `<tr><td>${escapeHtml(label)}</td><td class="gp-num">${escapeHtml(purchaseTotal === '—' ? '—' : formatMoney(purchaseTotal))}</td><td class="gp-num">${escapeHtml(retailTotal === '—' ? '—' : formatMoney(retailTotal))}</td><td class="gp-num">${escapeHtml(isInv ? formatMoney(cost.fitting_charge ?? '0.00') : '—')}</td><td class="gp-num">${escapeHtml(`${formatMoney(cost.paid)} / ${formatMoney(cost.payable)}`)}</td></tr>`;
+    }).join('')}</tbody></table>`;
+  const paid = activeCosts.reduce((total, cost) => total + cents(cost.paid), 0);
+  const refunded = activeCosts.reduce((total, cost) => total + cents(cost.refunded), 0);
+  const payable = activeCosts.reduce((total, cost) => total + cents(cost.payable), 0);
+  const payments = receipts.length === 0
+    ? '<p class="gp-empty">No payment recorded.</p>'
+    : `<ul class="gp-payments">${receipts.map(row => `<li><span>${escapeHtml(formatDateTime(row.effective_at))} · ${escapeHtml(row.reference)}</span><span>${escapeHtml(formatMoney(row.amount))}</span></li>`).join('')}</ul>`;
+  return [
+    '<p class="gp-internal">INTERNAL DOCUMENT — Office copy with purchase costs and supplier payables. Do not hand to customer.</p>',
+    jobMeta(data),
+    '<section class="gp-items">',
+    '<p class="gp-section-title">Recorded job costs (Purchase &amp; Retail)</p>',
+    rows,
+    '</section>',
+    '<section class="gp-totals">',
+    totalsRow('Total recorded cost', formatMoney(data.customer_cost_total), true),
+    totalsRow('Paid to suppliers', formatMoney(fromCents(paid))),
+    ...(refunded > 0 ? [totalsRow('Refunded by suppliers', formatMoney(fromCents(refunded)))] : []),
+    totalsRow('Supplier payable due', formatMoney(fromCents(payable))),
+    totalsRow('Customer charge', formatMoney(data.customer_charge)),
+    totalsRow('Customer payments received', formatMoney(data.received)),
+    totalsRow('Customer balance due', formatMoney(data.outstanding), true),
+    '</section>',
+    '<section class="gp-items">',
+    '<p class="gp-section-title">Customer receipts</p>',
+    payments,
+    '</section>',
+    footer('Internal office record.'),
+  ].join('');
+}
+
+export function buildGarageDocument(data: GaragePrintData, document: GaragePrintDocument, options: { layout: GaragePrintLayout; receiptId?: string | null; copy?: GaragePrintCopy }): string {
+  const body = options.copy === 'office'
+    ? officeCopyBody(data)
+    : options.copy === 'customer'
+      ? customerCopyBody(data)
+      : document === 'charge' ? chargeBody(data) : document === 'receipt' ? receiptBody(data, options.receiptId ?? null) : costBody(data);
+  const docTitle = options.copy === 'office'
+    ? 'INTERNAL OFFICE COPY'
+    : options.copy === 'customer'
+      ? 'CUSTOMER BILL'
+      : DOCUMENT_TITLES[document];
   return [
     '<!doctype html>',
     '<html lang="en">',
     '<head><meta charset="utf-8" />',
-    `<title>${escapeHtml(DOCUMENT_TITLES[document])} · ${escapeHtml(data.vehicle_registration)}</title>`,
+    `<title>${escapeHtml(docTitle)} · ${escapeHtml(data.vehicle_registration)}</title>`,
     '<link rel="preconnect" href="https://fonts.googleapis.com" />',
     '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />',
     '<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Malayalam:wght@400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet" />',
     `<style>${layoutStyles(options.layout)}</style>`,
     '</head>',
-    `<body class="gp-layout-${options.layout}"><main class="gp-sheet">${header(data, document)}${body}</main></body>`,
+    `<body class="gp-layout-${options.layout}"><main class="gp-sheet">${header(data, document, options.copy)}${body}</main></body>`,
     '</html>',
   ].join('');
 }

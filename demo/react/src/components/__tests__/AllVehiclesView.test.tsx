@@ -14,6 +14,12 @@ const mocks = vi.hoisted(() => ({
   createVehicle: vi.fn(),
   investors: vi.fn(),
   createJob: vi.fn(),
+  jobs: vi.fn(),
+  customerCosts: vi.fn(),
+  receipts: vi.fn(),
+  customerCostsBatch: vi.fn(),
+  printJob: vi.fn(),
+  useInventoryProducts: vi.fn(),
 }));
 
 vi.mock('../../auth/AuthContext', () => ({ useAuth: mocks.useAuth }));
@@ -31,7 +37,19 @@ vi.mock('../../api/phase5Api', () => ({
 vi.mock('../../api/garageApi', () => ({
   garageApi: {
     createJob: mocks.createJob,
+    jobs: mocks.jobs,
+    customerCosts: mocks.customerCosts,
+    receipts: mocks.receipts,
+    customerCostsBatch: mocks.customerCostsBatch,
+    printJob: mocks.printJob,
   },
+}));
+vi.mock('../../api/accountingApi', () => ({
+  accountingCategories: vi.fn().mockResolvedValue([]),
+  accountingAccounts: vi.fn().mockResolvedValue([]),
+}));
+vi.mock('../../api/inventoryQueries', () => ({
+  useInventoryProducts: mocks.useInventoryProducts,
 }));
 vi.mock('../../auth/RolePresentationContext', () => ({ useCanPresentBusinessWriteActions: mocks.canWrite }));
 
@@ -109,6 +127,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.canWrite.mockReturnValue(false);
   mocks.investors.mockResolvedValue({ count: 0, next: null, previous: null, results: [] });
+  mocks.useInventoryProducts.mockReturnValue({ data: { results: [] }, isPending: false, isError: false });
   mocks.useAuth.mockReturnValue({
     status: 'authenticated',
     user: { id: ids.user, companies: [{ id: ids.company, roles: ['accountant'] }] },
@@ -337,5 +356,179 @@ describe('AllVehiclesView live Vehicle register', () => {
       { page: 1, search: undefined, context: 'stock', status: 'sold' },
       expect.any(AbortSignal),
     ));
+  });
+
+  it('opens CustomerVehicleWorkspaceModal, auto-fills default_fitting_charge on product selection, and dual-prints Customer vs Office Copy', async () => {
+    const jobId = '88888888-8888-4888-8888-888888888888';
+    const prodId = '77777777-7777-4777-8777-777777777777';
+    mocks.canWrite.mockReturnValue(true);
+    mocks.useCompanyModuleStates.mockReturnValue({
+      isLoading: false,
+      isSuccess: true,
+      isError: false,
+      data: {
+        modules: [
+          { code: 'vehicle_management', state: 'enabled' },
+          { code: 'garage', state: 'enabled' },
+          { code: 'accounting', state: 'enabled' },
+        ],
+      },
+    });
+    mocks.useInventoryProducts.mockReturnValue({
+      isPending: false,
+      isError: false,
+      data: {
+        results: [
+          {
+            id: prodId,
+            company_id: ids.company,
+            branch_id: ids.branch,
+            branch_name: 'West Branch',
+            name: 'Brake Pad',
+            sku: 'BP-1',
+            unit: 'pcs',
+            purchase_price: '1200.00',
+            retail_price: '1800.00',
+            default_fitting_charge: '450.00',
+            stock_qty: '5.00',
+            is_active: true,
+          },
+        ],
+      },
+    });
+    vi.mocked(phase5Api.vehicleRegister).mockResolvedValue({
+      ...response(1, 1),
+      results: [
+        {
+          ...vehicle,
+          id: '99999999-9999-4999-8999-999999999999',
+          registration: 'KL07CUST99',
+          model: 'Honda City',
+          contexts: ['EXTERNAL_CUSTOMER'],
+          type: 'Customer Service',
+          person: 'Ravi',
+          person_label: 'Customer',
+          customer_status: 'OPEN',
+          customer_contact: 'Ravi',
+          customer_phone: '9876543210',
+          customer_job_count: 1,
+          customer_charge_total: '5000.00',
+          customer_received_total: '2000.00',
+          customer_outstanding_total: '3000.00',
+        },
+      ],
+    } as never);
+    mocks.jobs.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [
+        {
+          id: jobId,
+          company_id: ids.company,
+          branch_id: ids.branch,
+          branch_name: 'West Branch',
+          vehicle_id: '99999999-9999-4999-8999-999999999999',
+          vehicle_registration: 'KL07CUST99',
+          vehicle_model: 'Honda City',
+          context: 'EXTERNAL_CUSTOMER',
+          status: 'OPEN',
+          status_version: 0,
+          contact_name: 'Ravi',
+          contact_phone: '9876543210',
+          customer_charge: '5000.00',
+          charge_version: 1,
+          received: '2000.00',
+          outstanding: '3000.00',
+          created_at: '2026-12-08T10:00:00Z',
+        },
+      ],
+    });
+    mocks.customerCosts.mockResolvedValue({ count: 0, next: null, previous: null, results: [] });
+    mocks.receipts.mockResolvedValue({ count: 0, next: null, previous: null, results: [] });
+    mocks.customerCostsBatch.mockResolvedValue({ count: 1, results: [] });
+    mocks.printJob.mockResolvedValue({
+      id: jobId,
+      vehicle_id: '99999999-9999-4999-8999-999999999999',
+      branch_id: ids.branch,
+      vehicle_registration: 'KL07CUST99',
+      vehicle_model: 'Honda City',
+      branch_name: 'West Branch',
+      context: 'EXTERNAL_CUSTOMER',
+      contact_name: 'Ravi',
+      contact_phone: '9876543210',
+      status: 'OPEN',
+      status_version: 0,
+      created_at: '2026-12-08T10:00:00Z',
+      company_name: 'VIRMS Garage',
+      customer_charge: '5000.00',
+      charge_version: 1,
+      received: '2000.00',
+      outstanding: '3000.00',
+      customer_cost_total: '1650.00',
+      charges: [{ id: 'chg-1', version: 1, amount: '5000.00', reason: 'Service', reference: 'BILL-1', actor_id: ids.user, created_at: '2026-12-08T10:00:00Z' }],
+      costs: [
+        {
+          id: 'cost-1',
+          version: 0,
+          description: 'Brake Pad',
+          amount: '1650.00',
+          paid: '0.00',
+          refunded: '0.00',
+          payable: '1650.00',
+          reference: 'GC-1',
+          actor_id: ids.user,
+          created_at: '2026-12-08T10:05:00Z',
+          inventory_product_id: prodId,
+          inventory_product_name: 'Brake Pad',
+          inventory_quantity: '1.00',
+          inventory_price_type: 'PURCHASE',
+          inventory_unit_price: '1200.00',
+          inventory_purchase_unit_price: '1200.00',
+          inventory_retail_unit_price: '1800.00',
+          fitting_charge: '450.00',
+        },
+      ],
+      receipts: [],
+    });
+
+    renderView('customer');
+
+    fireEvent.click(await screen.findByText('KL07CUST99'));
+    expect(await screen.findByRole('dialog', { name: /Customer vehicle workspace/i })).toBeInTheDocument();
+
+    fireEvent.click(await screen.findByRole('button', { name: /Add expense/i }));
+    expect(screen.queryByLabelText(/Investor/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Inventory Part' }));
+    fireEvent.focus(screen.getByRole('combobox', { name: 'Inventory product' }));
+    fireEvent.click(await screen.findByRole('option', { name: /Brake Pad/i }));
+
+    const fittingInput = document.getElementById('customer-vehicle-inv-0-fitting') as HTMLInputElement;
+    expect(fittingInput.value).toBe('450.00');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => {
+      expect(mocks.customerCostsBatch).toHaveBeenCalledWith(ids.company, ids.user, jobId, [
+        expect.objectContaining({
+          inventory_product_id: prodId,
+          fitting_charge: '450.00',
+        }),
+      ]);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Print \/ Save PDF/i }));
+    const copySelect = await screen.findByLabelText('Print copy') as HTMLSelectElement;
+    expect(copySelect.value).toBe('customer');
+    const customerPreview = (await screen.findByTitle('Print preview') as HTMLIFrameElement).getAttribute('srcdoc') ?? '';
+    expect(customerPreview).toContain('₹1,800.00');
+    expect(customerPreview).not.toContain('₹1,200.00');
+    expect(customerPreview).not.toContain('INTERNAL DOCUMENT');
+
+    fireEvent.change(copySelect, { target: { value: 'office' } });
+    const officePreview = (screen.getByTitle('Print preview') as HTMLIFrameElement).getAttribute('srcdoc') ?? '';
+    expect(officePreview).toContain('INTERNAL DOCUMENT');
+    expect(officePreview).toContain('₹1,200.00');
+    expect(officePreview).toContain('₹1,800.00');
   });
 });
