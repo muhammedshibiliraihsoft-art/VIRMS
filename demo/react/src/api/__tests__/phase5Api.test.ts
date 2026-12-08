@@ -53,6 +53,13 @@ describe('Phase 5 API contracts', () => {
       { signal: undefined },
     );
 
+    requestMock.mockResolvedValueOnce(result);
+    await phase5Api.vehicleRegister(ids.company, { page: 1, context: 'stock', status: 'unsold' });
+    expect(requestMock).toHaveBeenLastCalledWith(
+      `tenants/${ids.company}/vehicle-management/register-summary/?page=1&context=stock&status=unsold`,
+      { signal: undefined },
+    );
+
     requestMock.mockResolvedValueOnce({ ...result, summary: { ...result.summary, completed_customer_jobs: -1 } });
     await expect(phase5Api.vehicleRegister(ids.company)).rejects.toThrow('Invalid Vehicle register summary count.');
   });

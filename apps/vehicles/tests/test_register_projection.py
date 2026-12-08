@@ -409,3 +409,32 @@ class VehicleRegisterProjectionApiTests(TestCase):
         self.assertIn(str(v_a.pk), reg_ids)
         self.assertNotIn(str(v_b.pk), reg_ids)
 
+        # Unsold stock filter returns unsold stock (including in-work) while excluding sold & customer vehicles
+        GarageJob.objects.create(
+            tenant=self.company, branch=self.branch_a, vehicle=v_b,
+            context=GarageJob.Context.STOCK, contact_name="", status=GarageJob.Status.OPEN,
+            created_by=self.company_accountant, module_revision=self.revisions["garage"],
+        )
+        cust_only = self.create_vehicle("KL01CU0003")
+        GarageJob.objects.create(
+            tenant=self.company, branch=self.branch_a, vehicle=cust_only,
+            context=GarageJob.Context.EXTERNAL_CUSTOMER, contact_name="Cust",
+            status=GarageJob.Status.OPEN, created_by=self.company_accountant,
+            module_revision=self.revisions["garage"],
+        )
+        sale_a = self.post("sales/", {
+            "vehicle_id": str(v_a.pk), "branch_id": str(self.branch_a.pk),
+            "sale_price": "4000.00", "buyer_name": "Buyer A", "buyer_phone": "+919999999999",
+        }, "filter-sale-a")
+        self.assertEqual(sale_a.status_code, 201, sale_a.content)
+
+        unsold_resp = self.client.get(self.path("register-summary/?context=stock&status=unsold"))
+        self.assertEqual(unsold_resp.status_code, 200, unsold_resp.content)
+        unsold_ids = {row["id"] for row in unsold_resp.data["results"]}
+        self.assertEqual(unsold_ids, {str(v_b.pk)})
+
+        sold_resp = self.client.get(self.path("register-summary/?context=stock&status=sold"))
+        self.assertEqual(sold_resp.status_code, 200, sold_resp.content)
+        sold_ids = {row["id"] for row in sold_resp.data["results"]}
+        self.assertEqual(sold_ids, {str(v_a.pk)})
+

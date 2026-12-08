@@ -81,7 +81,7 @@ const summary = {
   stock_sold: 0,
 };
 
-function response(page = 1, count = 1) {
+function response(page = 1, count = 1, stockOverrides: Partial<typeof summary> = {}) {
   return {
     company_id: ids.company,
     branch_id: null,
@@ -89,7 +89,7 @@ function response(page = 1, count = 1) {
     next: page === 1 && count > 20 ? 'page=2' : null,
     previous: page > 1 ? 'page=1' : null,
     results: count === 0 ? [] : page === 1 ? [vehicle] : [{ ...vehicle, id: '55555555-5555-4555-8555-555555555555', registration: 'KL 11 API 9002' }],
-    summary: { ...summary, total: count },
+    summary: { ...summary, total: count, stock_count: count, ...stockOverrides },
   };
 }
 
@@ -134,12 +134,12 @@ describe('AllVehiclesView live Vehicle register', () => {
 
     expect(await screen.findByText('KL 11 API 9001')).toBeInTheDocument();
     expect(screen.getByText('West Branch')).toBeInTheDocument();
-    expect(screen.getByText('₹9,500.00')).toBeInTheDocument();
+    expect(screen.getAllByText('₹9,500.00').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByRole('region', { name: 'Page key metrics' })).toHaveTextContent('Total Vehicles');
     expect(screen.getByRole('region', { name: 'Page key metrics' })).toHaveTextContent('1');
     expect(screen.queryByText('KL 11 AB 4821')).not.toBeInTheDocument();
     expect(phase5Api.vehicleRegister).toHaveBeenCalledWith(ids.company, {
-      page: 1, search: undefined, context: 'all', status: 'all',
+      page: 1, search: undefined, context: 'stock', status: 'all',
     }, expect.any(AbortSignal));
   });
 
@@ -153,7 +153,7 @@ describe('AllVehiclesView live Vehicle register', () => {
 
     expect(await screen.findByText('KL 11 API 9002')).toBeInTheDocument();
     await waitFor(() => expect(phase5Api.vehicleRegister).toHaveBeenLastCalledWith(ids.company, {
-      page: 2, search: undefined, context: 'all', status: 'all',
+      page: 2, search: undefined, context: 'stock', status: 'all',
     }, expect.any(AbortSignal)));
   });
 
@@ -302,8 +302,40 @@ describe('AllVehiclesView live Vehicle register', () => {
     expect((screen.getByLabelText('Filter by Investor') as HTMLSelectElement).value).toBe('');
     expect(vi.mocked(phase5Api.vehicleRegister)).toHaveBeenLastCalledWith(
       ids.company,
-      { page: 1, search: undefined, context: 'all', status: 'all' },
+      { page: 1, search: undefined, context: 'stock', status: 'all' },
       expect.any(AbortSignal),
     );
+  });
+
+  it('filters All Vehicles by All / Unsold / Sold without mixing Customer Vehicles', async () => {
+    vi.mocked(phase5Api.vehicleRegister).mockResolvedValue(
+      response(1, 3, { total: 5, stock_count: 3, customer_count: 2, stock_sold: 1, sold: 1 }) as never,
+    );
+
+    renderView('all');
+
+    expect(await screen.findByText('KL 11 API 9001')).toBeInTheDocument();
+    const metrics = screen.getByRole('region', { name: 'Page key metrics' });
+    expect(metrics).toHaveTextContent('Total Vehicles3');
+    expect(metrics).toHaveTextContent('Unsold Vehicles2');
+    expect(metrics).toHaveTextContent('Sold Vehicles1');
+
+    const group = screen.getByRole('group', { name: 'Filter by sale status' });
+    expect(group.querySelectorAll('button')).toHaveLength(3);
+    expect(screen.queryByText('Customer Service')).not.toBeInTheDocument();
+
+    fireEvent.click(group.querySelectorAll('button')[1]);
+    await waitFor(() => expect(vi.mocked(phase5Api.vehicleRegister)).toHaveBeenLastCalledWith(
+      ids.company,
+      { page: 1, search: undefined, context: 'stock', status: 'unsold' },
+      expect.any(AbortSignal),
+    ));
+
+    fireEvent.click(group.querySelectorAll('button')[2]);
+    await waitFor(() => expect(vi.mocked(phase5Api.vehicleRegister)).toHaveBeenLastCalledWith(
+      ids.company,
+      { page: 1, search: undefined, context: 'stock', status: 'sold' },
+      expect.any(AbortSignal),
+    ));
   });
 });

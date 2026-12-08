@@ -102,25 +102,11 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [page, setPage] = useState(1);
-  // Internal filter state defaults based on mode
-  const [typeFilter, setTypeFilter] = useState<'All' | 'Stock / Investor' | 'Customer'>(() => {
-    if (mode === 'stock-investor') return 'Stock / Investor';
-    if (mode === 'customer') return 'Customer';
-    return 'All';
-  });
-  const [statusFilter, setStatusFilter] = useState<string>('All');
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Unsold' | 'Sold' | 'In work' | 'Purchased'>('All');
   const [investorFilterId, setInvestorFilterId] = useState<string>('');
   const [viewMode, setViewMode] = useState<EntityViewMode>('cards');
 
-  // Sync type filter when incoming mode changes
   useEffect(() => {
-    if (mode === 'stock-investor') {
-      setTypeFilter('Stock / Investor');
-    } else if (mode === 'customer') {
-      setTypeFilter('Customer');
-    } else {
-      setTypeFilter('All');
-    }
     setStatusFilter('All');
     setPage(1);
   }, [mode]);
@@ -132,11 +118,12 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
 
   useEffect(() => { setPage(1); }, [debouncedSearch]);
 
-  const context = typeFilter === 'Stock / Investor' ? 'stock' : typeFilter === 'Customer' ? 'customer' : 'all';
-  const status = statusFilter === 'In work' ? 'in_work'
+  // All Vehicles & Stock / Investor both show Stock / Investor vehicles; Customer Vehicles lives on its own page.
+  const context = mode === 'customer' ? 'customer' : 'stock';
+  const status = statusFilter === 'Unsold' ? 'unsold'
     : statusFilter === 'Sold' ? 'sold'
-      : statusFilter === 'Purchased' ? 'purchased'
-        : statusFilter === 'Customer Vehicles' ? 'customer_vehicles' : 'all';
+      : statusFilter === 'In work' ? 'in_work'
+        : statusFilter === 'Purchased' ? 'purchased' : 'all';
   const canRead = authStatus === 'authenticated' && Boolean(currentCompany) && hasCompanyBranchReadRole(user);
   const vehicleModuleOn = moduleQuery.isSuccess && moduleQuery.data.modules.some(
     (row) => row.code === 'vehicle_management' && row.state === 'enabled',
@@ -338,9 +325,9 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
     { label: 'Open Customer Jobs', value: String(stats.openCustomerJobs) },
     { label: 'Completed Customer Jobs', value: String(stats.completedCustomerJobs) },
   ] : [
-    { label: 'Total Vehicles', value: String(stats.total) },
-    { label: 'Unsold Vehicles', value: String(Math.max(0, stats.total - stats.sold)) },
-    { label: 'Sold Vehicles', value: String(stats.sold) },
+    { label: 'Total Vehicles', value: String(stats.stockCount) },
+    { label: 'Unsold Vehicles', value: String(Math.max(0, stats.stockCount - stats.stockSold)) },
+    { label: 'Sold Vehicles', value: String(stats.stockSold) },
   ];
 
   const getStatusBadge = (status: VehicleStatus | 'Registered') => {
@@ -395,8 +382,8 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
       default:
         return {
           title: 'All Vehicles',
-          subtitle: 'Company vehicle register with Branch, purchase and Garage context.',
-          badge: 'Consolidated Register',
+          subtitle: 'Sold and unsold Stock / Investor vehicles across Company Branches.',
+          badge: 'Stock Register',
         };
     }
   }, [mode]);
@@ -431,22 +418,22 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
 
           {/* Right Action Bar: Filters + Search + Register Vehicle Button */}
           <div className="flex flex-wrap items-center gap-2">
-            {/* Category Filter Pills */}
-            <div className="flex items-center p-0.5 bg-gray-100/80 dark:bg-zinc-800/80 rounded-full border border-gray-200/60 dark:border-zinc-700 text-xs font-semibold">
-              {(['All', 'Stock / Investor', 'Customer'] as const).map((type) => {
-                const isActive = typeFilter === type;
+            {/* Sale Status Filter Pills (All | Unsold | Sold) */}
+            <div
+              role="group"
+              aria-label="Filter by sale status"
+              className="flex items-center p-0.5 bg-gray-100/80 dark:bg-zinc-800/80 rounded-full border border-gray-200/60 dark:border-zinc-700 text-xs font-semibold"
+            >
+              {(['All', 'Unsold', 'Sold'] as const).map((nextStatus) => {
+                const isActive = statusFilter === nextStatus;
                 return (
                   <button
-                    key={type}
+                    key={nextStatus}
+                    type="button"
+                    aria-pressed={isActive}
                     onClick={() => {
-                      setTypeFilter(type);
-                      setStatusFilter('All');
+                      setStatusFilter(nextStatus);
                       setPage(1);
-                      if (onSelectRoute) {
-                        if (type === 'Stock / Investor') onSelectRoute('Stock / Investor');
-                        else if (type === 'Customer') onSelectRoute('Customer Vehicles');
-                        else onSelectRoute('All Vehicles');
-                      }
                     }}
                     className={`px-2.5 sm:px-3 py-1 rounded-full text-[10px] sm:text-[11px] font-bold transition-all cursor-pointer ${
                       isActive
@@ -454,7 +441,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                         : 'text-gray-600 dark:text-gray-400 hover:text-black dark:hover:text-white'
                     }`}
                   >
-                    {type === 'Stock / Investor' ? 'Stock' : type === 'Customer' ? 'Customer' : 'All'}
+                    {nextStatus}
                   </button>
                 );
               })}
@@ -755,7 +742,6 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
               <button
                 onClick={() => {
                   setSearchQuery('');
-                  setTypeFilter(mode === 'stock-investor' ? 'Stock / Investor' : mode === 'customer' ? 'Customer' : 'All');
                   setStatusFilter('All');
                   setInvestorFilterId('');
                   setPage(1);
@@ -786,102 +772,94 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
             </span>
           </div>
 
-          {/* Mode-Specific Highlight Card */}
-          {mode === 'stock-investor' ? (
-            <div className="bg-[var(--theme-primary-soft)] border border-[var(--theme-primary-border)] rounded-xl p-2.5 flex flex-col gap-1">
-              <div className="flex items-center gap-1.5 text-[10px] font-bold text-[var(--theme-primary)]">
-                <DollarSign className="w-3.5 h-3.5 text-[var(--theme-primary)]" />
-                <span>Total Vehicle Cost</span>
-              </div>
-              <div className="text-base sm:text-lg font-black text-gray-950 dark:text-white">
-                {kpiStatus === 'ready' ? formatApiMoney(stats.stockTotalCost) : displayCount(0)}
-              </div>
-              <div className="text-[10px] text-gray-500 dark:text-gray-400">
-                Across {displayCount(stats.stockCount)} stock/inventory vehicles
-              </div>
+          {/* Stock Cost Highlight Card */}
+          <div className="bg-[var(--theme-primary-soft)] border border-[var(--theme-primary-border)] rounded-xl p-2.5 flex flex-col gap-1">
+            <div className="flex items-center gap-1.5 text-[10px] font-bold text-[var(--theme-primary)]">
+              <DollarSign className="w-3.5 h-3.5 text-[var(--theme-primary)]" />
+              <span>Total Vehicle Cost</span>
             </div>
-          ) : null}
+            <div className="text-base sm:text-lg font-black text-gray-950 dark:text-white">
+              {kpiStatus === 'ready' ? formatApiMoney(stats.stockTotalCost) : displayCount(0)}
+            </div>
+            <div className="text-[10px] text-gray-500 dark:text-gray-400">
+              Across {displayCount(stats.stockCount)} stock/investor vehicles
+            </div>
+          </div>
 
-          {/* Ownership Breakdown Links */}
+          {/* Sale Status Breakdown */}
           <div className="flex flex-col gap-1.5">
             <div className="text-[9px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500">
-              By Ownership
+              By Sale Status
             </div>
 
-            {/* All Vehicles */}
+            {/* All Stock */}
             <button
               onClick={() => {
-                setTypeFilter('All');
                 setStatusFilter('All');
                 setPage(1);
-                if (onSelectRoute) onSelectRoute('All Vehicles');
               }}
               className={`w-full flex flex-col gap-1 p-2 rounded-xl text-left transition cursor-pointer ${
-                typeFilter === 'All' && statusFilter === 'All'
+                statusFilter === 'All'
                   ? 'bg-black text-white dark:bg-white dark:text-black shadow-xs'
                   : 'hover:bg-gray-100/70 dark:hover:bg-zinc-800/60 text-gray-800 dark:text-gray-200'
               }`}
             >
               <div className="flex items-center justify-between text-[11px] font-semibold">
-                <span>All Vehicles</span>
-                <span className="text-[10px] opacity-80">{displayCount(stats.total)} items</span>
+                <span>All Stock Vehicles</span>
+                <span className="text-[10px] opacity-80">{displayCount(stats.stockCount)} items</span>
               </div>
               <div className="w-full h-1 rounded-full bg-gray-200 dark:bg-zinc-700 overflow-hidden">
                 <div className="h-full bg-[var(--theme-primary)] rounded-full" style={{ width: '100%' }} />
               </div>
             </button>
 
-            {/* Stock / Investor */}
+            {/* Unsold Stock */}
             <button
               onClick={() => {
-                setTypeFilter('Stock / Investor');
-                setStatusFilter('All');
+                setStatusFilter((prev) => (prev === 'Unsold' ? 'All' : 'Unsold'));
                 setPage(1);
-                if (onSelectRoute) onSelectRoute('Stock / Investor');
               }}
               className={`w-full flex flex-col gap-1 p-2 rounded-xl text-left transition cursor-pointer ${
-                typeFilter === 'Stock / Investor' && statusFilter === 'All'
+                statusFilter === 'Unsold'
                   ? 'bg-black text-white dark:bg-white dark:text-black shadow-xs'
                   : 'hover:bg-gray-100/70 dark:hover:bg-zinc-800/60 text-gray-800 dark:text-gray-200'
               }`}
             >
               <div className="flex items-center justify-between text-[11px] font-semibold">
-                <span>Stock / Investor</span>
-                <span className="text-[10px] opacity-80">{displayCount(stats.stockCount)} items</span>
+                <span>Unsold</span>
+                <span className="text-[10px] opacity-80">{displayCount(Math.max(0, stats.stockCount - stats.stockSold))} items</span>
               </div>
               <div className="w-full h-1 rounded-full bg-gray-200 dark:bg-zinc-700 overflow-hidden">
                 <div
-                  className="h-full bg-[var(--theme-primary)] rounded-full"
+                  className="h-full bg-blue-500 rounded-full"
                   style={{
-                    width: `${stats.total > 0 ? (stats.stockCount / stats.total) * 100 : 0}%`,
+                    width: `${stats.stockCount > 0 ? (Math.max(0, stats.stockCount - stats.stockSold) / stats.stockCount) * 100 : 0}%`,
                   }}
                 />
               </div>
             </button>
 
-            {/* Customer Vehicles */}
+            {/* Sold Stock */}
             <button
               onClick={() => {
-                setTypeFilter('Customer');
-                setStatusFilter('All');
+                setStatusFilter((prev) => (prev === 'Sold' ? 'All' : 'Sold'));
                 setPage(1);
-                if (onSelectRoute) onSelectRoute('Customer Vehicles');
               }}
               className={`w-full flex flex-col gap-1 p-2 rounded-xl text-left transition cursor-pointer ${
-                typeFilter === 'Customer' && statusFilter === 'All'
+                statusFilter === 'Sold'
                   ? 'bg-black text-white dark:bg-white dark:text-black shadow-xs'
                   : 'hover:bg-gray-100/70 dark:hover:bg-zinc-800/60 text-gray-800 dark:text-gray-200'
               }`}
             >
               <div className="flex items-center justify-between text-[11px] font-semibold">
-                <span>Customer Vehicles</span>
-                <span className="text-[10px] opacity-80">{displayCount(stats.customerCount)} items</span>
+                <span>Sold</span>
+                <span className="text-[10px] opacity-80">{displayCount(stats.stockSold)} items</span>
               </div>
               <div className="w-full h-1 rounded-full bg-gray-200 dark:bg-zinc-700 overflow-hidden">
                 <div
                   className="h-full bg-emerald-500 rounded-full"
                   style={{
-                    width: `${stats.total > 0 ? (stats.customerCount / stats.total) * 100 : 0}%`,
+                    width: `${stats.stockCount > 0 ? (stats.stockSold / stats.stockCount) * 100 : 0}%`,
                   }}
                 />
               </div>
@@ -908,7 +886,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                 <span>In work</span>
               </div>
               <span className="text-[10px] font-bold">
-                {displayCount(mode === 'stock-investor' ? stats.stockInWork : stats.inWork)}
+                {displayCount(stats.stockInWork)}
               </span>
             </button>
 
@@ -926,7 +904,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                 <span>Purchased</span>
               </div>
               <span className="text-[10px] font-bold">
-                {displayCount(mode === 'stock-investor' ? stats.stockPurchased : stats.purchased)}
+                {displayCount(stats.stockPurchased)}
               </span>
             </button>
 
@@ -944,31 +922,9 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                 <span>Sold</span>
               </div>
               <span className="text-[10px] font-bold">
-                {displayCount(mode === 'stock-investor' ? stats.stockSold : stats.sold)}
+                {displayCount(stats.stockSold)}
               </span>
             </button>
-
-            {/* Customer Service */}
-            {mode !== 'stock-investor' && (
-              <button
-                onClick={() => {
-                  setTypeFilter('Customer');
-                  setStatusFilter('All');
-                  setPage(1);
-                }}
-                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-xl text-[11px] font-semibold transition cursor-pointer ${
-                  typeFilter === 'Customer'
-                    ? 'bg-emerald-50 text-emerald-900 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-200'
-                    : 'hover:bg-gray-100/70 dark:hover:bg-zinc-800/60 text-gray-700 dark:text-gray-300'
-                }`}
-              >
-                <div className="flex items-center gap-1.5">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                  <span>Customer Service</span>
-                </div>
-                <span className="text-[10px] font-bold">{displayCount(stats.customerCount)}</span>
-              </button>
-            )}
           </div>
 
           {/* Bottom Counter */}
