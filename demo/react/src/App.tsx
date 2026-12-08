@@ -9,6 +9,7 @@ import {
   getRoleDashboardViews,
   getRoleNavigation,
   isInvestorOnlyRole,
+  isOwnerOnlyRole,
   isRoleRouteVisible,
 } from './data/roleNavigation';
 import { PrimaryBalanceCard } from './components/PrimaryBalanceCard';
@@ -55,6 +56,11 @@ const Phase5WorkspaceView = React.lazy(() =>
 const InvestorPortalView = React.lazy(() =>
   import('./components/shared/InvestorPortalView').then((module) => ({
     default: module.InvestorPortalView,
+  }))
+);
+const OwnerPortalView = React.lazy(() =>
+  import('./components/shared/OwnerPortalView').then((module) => ({
+    default: module.OwnerPortalView,
   }))
 );
 const GarageRevenueView = React.lazy(() =>
@@ -331,10 +337,11 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
   const roleNavigation = getRoleNavigation(companyWideRoles, branchScopedRoles);
   const activeRouteAllowed = isRoleRouteVisible(roleNavigation, activeRoute, companyWideRoles);
   const investorOnly = isInvestorOnlyRole(companyWideRoles);
+  const ownerOnly = isOwnerOnlyRole(companyWideRoles, branchScopedRoles);
 
-  // Synchronize active theme palette with root CSS tokens (default Investor Portal to Metallic Blue)
+  // Synchronize active theme palette with root CSS tokens (default Portals to Metallic Blue)
   useEffect(() => {
-    applyThemePalette(investorOnly && themePalette === 'orange' ? 'metallic-blue' : themePalette);
+    applyThemePalette((investorOnly || ownerOnly) && themePalette === 'orange' ? 'metallic-blue' : themePalette);
     document.documentElement.style.colorScheme = theme;
     const metaColorScheme = document.querySelector('meta[name="color-scheme"]');
     if (metaColorScheme) {
@@ -344,7 +351,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
     if (metaTheme) {
       metaTheme.setAttribute('content', theme === 'dark' ? '#09090b' : '#f8fafd');
     }
-  }, [themePalette, investorOnly, theme]);
+  }, [themePalette, investorOnly, ownerOnly, theme]);
   const allowedDashboardViews = getRoleDashboardViews(companyWideRoles);
   const dashboardViewForRole = allowedDashboardViews.includes(dashboardViewId)
     ? dashboardViewId
@@ -536,6 +543,14 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
       ) : investorOnly && ['Dashboard', 'Investor Fund', 'All Vehicles', 'Stock / Investor', 'Investor Profit & Interim', 'Reconciliation & Settlement'].includes(activeRoute) ? (
         <React.Suspense key="investor-portal" fallback={<div role="status" className="rounded-xl border border-gray-200 bg-white p-4 text-xs text-gray-500 dark:border-zinc-800 dark:bg-zinc-900">Loading your private Investor workspace…</div>}>
           <InvestorPortalView routeKey={activeRoute === 'All Vehicles' ? 'Stock / Investor' : activeRoute} onNavigateRoute={handleSelectRoute} />
+        </React.Suspense>
+      ) : ownerOnly ? (
+        <React.Suspense key="owner-portal" fallback={<div role="status" className="rounded-xl border border-gray-200 bg-white p-4 text-xs text-gray-500 dark:border-zinc-800 dark:bg-zinc-900">Loading Owner Portal…</div>}>
+          <OwnerPortalView
+            routeKey={activeRoute}
+            selectedGarage={selectedGarage}
+            onNavigateRoute={handleSelectRoute}
+          />
         </React.Suspense>
       ) : isDashboardView && investorOnly ? (
         <PendingViewPlaceholder
