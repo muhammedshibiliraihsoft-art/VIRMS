@@ -91,8 +91,18 @@ class CustomerCostSerializer(serializers.Serializer):
         return attrs
 
 
+class CustomerCostBatchSerializer(serializers.Serializer):
+    items = serializers.ListField(
+        child=CustomerCostSerializer(),
+        min_length=1,
+        max_length=50,
+    )
+
+
 class CustomerCostCorrectionSerializer(serializers.Serializer):
-    amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
+    amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False)
+    description = serializers.CharField(max_length=500, trim_whitespace=True, required=False, allow_blank=True)
+    category_id = serializers.UUIDField(required=False, allow_null=True)
     expected_version = serializers.IntegerField(min_value=0)
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
 
@@ -528,9 +538,9 @@ class JobCustomerCostView(GarageView):
         refunds = GarageCustomerCostRefund.objects.filter(cost_id=OuterRef("pk")).order_by().values("cost_id").annotate(total=Sum("applied_amount")).values("total")
         paid = ExpressionWrapper(Coalesce(Subquery(original, output_field=amount_field), Value(Decimal("0.00")), output_field=amount_field) +
                                  Coalesce(Subquery(adjustments, output_field=amount_field), Value(Decimal("0.00")), output_field=amount_field), output_field=amount_field)
-        rows = job.customer_costs.select_related("inventory_product", "cancellation").annotate(calculated_paid=paid,
+        rows = job.customer_costs.select_related("inventory_product", "category", "cancellation").annotate(calculated_paid=paid,
             calculated_refunded=Coalesce(Subquery(refunds, output_field=amount_field), Value(Decimal("0.00")), output_field=amount_field)
-        ).prefetch_related("corrections", "stock_movements").order_by("created_at", "id")
+        ).prefetch_related("corrections", "corrections__category", "stock_movements").order_by("created_at", "id")
         page = paginator.paginate_queryset(rows, request, view=self)
         return paginator.get_paginated_response([services.customer_cost_data(cost) for cost in page])
 
@@ -538,6 +548,21 @@ class JobCustomerCostView(GarageView):
         serializer = CustomerCostSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         result = services.write_customer_cost(actor=request.user, company_id=company_id, job_id=job_id, key=request.headers.get("Idempotency-Key"), path=request.path, **serializer.validated_data)
+        return Response(result.body, status=result.status)
+
+
+class JobCustomerCostBatchView(GarageView):
+    def post(self, request, company_id, job_id):
+        serializer = CustomerCostBatchSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.write_customer_costs_batch(
+            actor=request.user,
+            company_id=company_id,
+            job_id=job_id,
+            items=serializer.validated_data["items"],
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+        )
         return Response(result.body, status=result.status)
 
 

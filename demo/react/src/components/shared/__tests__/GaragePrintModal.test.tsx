@@ -82,4 +82,55 @@ describe('Garage print modal', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
     await waitFor(() => expect(onClose).toHaveBeenCalled());
   });
+
+  it('switches between Customer Copy and Office / Internal Copy via dropdown', () => {
+    const invProjection: GaragePrintData = {
+      ...projection,
+      costs: [
+        {
+          id: 'cost-inv-1',
+          version: 0,
+          description: 'Oil Filter',
+          amount: '750.00',
+          paid: '0.00',
+          refunded: '0.00',
+          payable: '750.00',
+          reference: 'VCH-INV',
+          actor_id: 'user',
+          created_at: '2026-12-01T10:20:00Z',
+          inventory_product_id: 'prod-1',
+          inventory_product_name: 'Oil Filter',
+          inventory_quantity: '1.00',
+          inventory_price_type: 'PURCHASE',
+          inventory_unit_price: '500.00',
+          inventory_purchase_unit_price: '500.00',
+          inventory_retail_unit_price: '900.00',
+          fitting_charge: '250.00',
+        },
+      ],
+      customer_cost_total: '750.00',
+    };
+    renderModal(
+      <GaragePrintModal
+        data={invProjection}
+        document="charge"
+        allowCopySelector
+        defaultCopy="customer"
+        onClose={() => {}}
+      />,
+    );
+    const select = screen.getByLabelText('Print copy') as HTMLSelectElement;
+    expect(select.value).toBe('customer');
+    const customerSrcdoc = (screen.getByTitle('Print preview') as HTMLIFrameElement).getAttribute('srcdoc') ?? '';
+    expect(customerSrcdoc).toContain('₹900.00');
+    expect(customerSrcdoc).not.toContain('₹500.00');
+    expect(customerSrcdoc).not.toContain('INTERNAL DOCUMENT');
+
+    fireEvent.change(select, { target: { value: 'office' } });
+    expect(select.value).toBe('office');
+    const officeSrcdoc = (screen.getByTitle('Print preview') as HTMLIFrameElement).getAttribute('srcdoc') ?? '';
+    expect(officeSrcdoc).toContain('INTERNAL DOCUMENT');
+    expect(officeSrcdoc).toContain('₹500.00');
+    expect(officeSrcdoc).toContain('₹900.00');
+  });
 });

@@ -352,3 +352,118 @@ class VehicleApiTests(TestCase):
         self.assertEqual(ok.data["results"][1]["amount"], "950.00")
         batch.refresh_from_db()
         self.assertEqual(batch.remaining_qty, Decimal("1.00"))
+
+    def test_customer_vehicle_rejects_investor_expense(self):
+        from apps.garage.models import GarageJob
+        from apps.investment.models import Investor
+
+        garage_rev = CompanyModuleState.objects.create(
+            tenant=self.company,
+            module_code="garage",
+            state=CompanyModuleState.State.ENABLED,
+            version=1,
+            effective_from=timezone.now(),
+            changed_by=self.company_accountant,
+        )
+        investor_rev = CompanyModuleState.objects.create(
+            tenant=self.company,
+            module_code="investment",
+            state=CompanyModuleState.State.ENABLED,
+            version=1,
+            effective_from=timezone.now(),
+            changed_by=self.company_accountant,
+        )
+        vehicle = self.create_vehicle_record(
+            self.company, self.branch_a, "KL07CUST01", "Swift", self.branch_accountant
+        )
+        GarageJob.objects.create(
+            tenant=self.company,
+            branch=self.branch_a,
+            vehicle=vehicle,
+            context=GarageJob.Context.EXTERNAL_CUSTOMER,
+            contact_name="Customer One",
+            contact_phone="9876543210",
+            created_by=self.branch_accountant,
+            module_revision=garage_rev,
+        )
+        self.client.force_authenticate(user=self.company_accountant)
+        inv_resp = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/investment/investors/",
+            {"name": "Investor A"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="cust-veh-inv-create",
+        )
+        self.assertEqual(inv_resp.status_code, 201, inv_resp.content)
+        investor_id = inv_resp.data["id"]
+        rejected = self.post(
+            f"vehicles/{vehicle.pk}/expenses/",
+            {
+                "amount": "250.00",
+                "description": "Should fail",
+                "investor_id": str(investor_id),
+            },
+            "cust-veh-inv-reject",
+            self.branch_accountant,
+        )
+        self.assertEqual(rejected.status_code, 409, rejected.content)
+        self.assertIn("CUSTOMER_VEHICLE_NO_INVESTOR", str(rejected.content))
+
+    def test_vehicle_expense_retail_and_purchase_unit_price_serialization(self):
+        from decimal import Decimal
+        from apps.inventory.models import InventoryProduct, StockBatch
+
+        CompanyModuleState.objects.create(
+            tenant=self.company,
+            module_code="accounting",
+            state=CompanyModuleState.State.ENABLED,
+            version=1,
+            effective_from=timezone.now(),
+            changed_by=self.company_accountant,
+        )
+        vehicle = self.create_vehicle_record(
+            self.company, self.branch_a, "KL07INV001", "Innova", self.branch_accountant
+        )
+        product = InventoryProduct.objects.create(
+            company=self.company,
+            branch=self.branch_a,
+            name="Alloy Wheel",
+            sku="AW-SER-1",
+            purchase_price=Decimal("1200.00"),
+            retail_price=Decimal("1800.00"),
+            default_fitting_charge=Decimal("300.00"),
+            stock_qty=Decimal("5.00"),
+        )
+
+        created = self.post(
+            f"vehicles/{vehicle.pk}/expenses/",
+            {
+                "inventory_product_id": str(product.pk),
+                "inventory_quantity": "2.00",
+                "inventory_price_type": "PURCHASE",
+                "fitting_charge": "300.00",
+                "description": "Alloy Wheel Set",
+            },
+            "veh-inv-exp-1",
+            self.branch_accountant,
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.data["amount"], "2700.00")
+        self.assertEqual(created.data["inventory_price_type"], "PURCHASE")
+        self.assertEqual(created.data["inventory_unit_price"], "1200.00")
+        self.assertEqual(created.data["inventory_purchase_unit_price"], "1200.00")
+        self.assertEqual(created.data["inventory_retail_unit_price"], "1800.00")
+        self.assertEqual(created.data["inventory_purchase_total"], "2700.00")
+        self.assertEqual(created.data["inventory_retail_total"], "3900.00")
+        self.assertEqual(created.data["fitting_charge"], "300.00")
+
+        self.client.force_authenticate(user=self.branch_accountant)
+        listed = self.client.get(
+            f"/api/v1/tenants/{self.company.pk}/vehicle-management/vehicles/{vehicle.pk}/expenses/"
+        )
+        self.assertEqual(listed.status_code, 200, listed.content)
+        row = listed.data["results"][0]
+        self.assertEqual(row["inventory_retail_unit_price"], "1800.00")
+        self.assertEqual(row["inventory_purchase_unit_price"], "1200.00")
+        self.assertEqual(row["inventory_retail_total"], "3900.00")
+        self.assertEqual(row["inventory_purchase_total"], "2700.00")
+        self.assertEqual(row["fitting_charge"], "300.00")

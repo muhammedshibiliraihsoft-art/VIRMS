@@ -531,6 +531,39 @@ def _expense_totals(expense):
         return Decimal(paid), Decimal(applied_refunds), net_paid, max(Decimal("0.00"), amount - net_paid)
 
 
+def _expense_inventory_pricing(expense):
+    if not expense.inventory_product_id:
+        return None, None
+    from apps.inventory.models import StockMovement
+
+    cache = getattr(expense, "_prefetched_objects_cache", {})
+    if "stock_movements" in cache:
+        out_movement = next(
+            (row for row in cache["stock_movements"] if row.movement_type == StockMovement.MovementType.VEHICLE_OUT),
+            None,
+        )
+    else:
+        out_movement = expense.stock_movements.filter(
+            movement_type=StockMovement.MovementType.VEHICLE_OUT,
+        ).order_by("created_at", "id").first()
+    product = expense.inventory_product
+    retail_unit = (
+        out_movement.unit_retail_price
+        if out_movement is not None
+        else (product.retail_price if product is not None else None)
+    )
+    purchase_unit = (
+        out_movement.unit_purchase_price
+        if out_movement is not None
+        else (
+            expense.inventory_unit_price
+            if expense.inventory_price_type == "PURCHASE" and expense.inventory_unit_price is not None
+            else (product.purchase_price if product is not None else None)
+        )
+    )
+    return retail_unit, purchase_unit
+
+
 def _expense_data(expense):
     paid, applied_refunds, net_paid, payable = _expense_totals(expense)
     state = _expense_effective_state(expense)
@@ -552,6 +585,21 @@ def _expense_data(expense):
     refunds.sort(key=lambda row: (row.effective_at, row.pk))
     product = expense.inventory_product
     expense_category = state["category"]
+    retail_unit, purchase_unit = _expense_inventory_pricing(expense)
+    qty = expense.inventory_quantity
+    fitting = Decimal(expense.fitting_charge or 0)
+    with localcontext() as context:
+        context.prec = 80
+        retail_total = (
+            ((Decimal(qty) * Decimal(retail_unit)) + fitting).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if retail_unit is not None and qty is not None
+            else None
+        )
+        purchase_total = (
+            ((Decimal(qty) * Decimal(purchase_unit)) + fitting).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            if purchase_unit is not None and qty is not None
+            else None
+        )
     try:
         garage_link = expense.garage_cost_link
     except ObjectDoesNotExist:
@@ -576,6 +624,10 @@ def _expense_data(expense):
         "inventory_quantity": format(expense.inventory_quantity, ".2f") if expense.inventory_quantity is not None else None,
         "inventory_price_type": expense.inventory_price_type,
         "inventory_unit_price": format(expense.inventory_unit_price, ".2f") if expense.inventory_unit_price is not None else None,
+        "inventory_retail_unit_price": format(retail_unit, ".2f") if retail_unit is not None else None,
+        "inventory_purchase_unit_price": format(purchase_unit, ".2f") if purchase_unit is not None else None,
+        "inventory_retail_total": format(retail_total, ".2f") if retail_total is not None else None,
+        "inventory_purchase_total": format(purchase_total, ".2f") if purchase_total is not None else None,
         "fitting_charge": format(expense.fitting_charge, ".2f"),
         "investor_id": str(state["investor_id"]) if state["investor_id"] else None,
         "investor_fund_amount": format(fund_amount, ".2f"),
@@ -3339,6 +3391,21 @@ def _record_single_vehicle_expense(
         elif existing_investors and not investor_id:
             raise DomainConflict("Select the Vehicle's Investor for Fund-first allocation.", code="VEHICLE_INVESTOR_REQUIRED")
         if investor_id:
+            from apps.garage.models import GarageJob
+
+            is_customer_vehicle = (
+                not VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle).exists()
+                and GarageJob.objects.filter(
+                    tenant=company,
+                    vehicle=vehicle,
+                    context=GarageJob.Context.EXTERNAL_CUSTOMER,
+                ).exists()
+            )
+            if is_customer_vehicle:
+                raise DomainConflict(
+                    "Customer Vehicles belong to Garage/Company and cannot link to an Investor.",
+                    code="CUSTOMER_VEHICLE_NO_INVESTOR",
+                )
             require_action(
                 locked_actor, "vehicle.expense.fund", company=company,
                 branch=branch, resource=vehicle,

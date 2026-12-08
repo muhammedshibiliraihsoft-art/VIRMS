@@ -1494,3 +1494,199 @@ class GarageApiTests(GarageIntegrityTests):
         allowed_ext = self.client.post(self.url, ext_payload, format="json", HTTP_IDEMPOTENCY_KEY="resp-ext-ok")
         self.assertEqual(allowed_ext.status_code, 201, allowed_ext.content)
         self.assertEqual(allowed_ext.data["context"], "EXTERNAL_CUSTOMER")
+
+    def test_customer_cost_batch_creates_manual_and_inventory_atomically_and_rolls_back_on_insufficient_stock(self):
+        from decimal import Decimal
+        from apps.garage.models import GarageCustomerCost
+        from apps.inventory.models import InventoryProduct
+
+        CompanyModuleState.objects.create(
+            tenant=self.company,
+            module_code="accounting",
+            state="enabled",
+            version=1,
+            effective_from=timezone.now(),
+            changed_by=self.actor,
+        )
+        job = self.job()
+        product = InventoryProduct.objects.create(
+            company=self.company,
+            branch=self.branch,
+            name="Alternator",
+            sku="ALT-BATCH-1",
+            purchase_price=Decimal("3000.00"),
+            retail_price=Decimal("4200.00"),
+            default_fitting_charge=Decimal("500.00"),
+            stock_qty=Decimal("2.00"),
+        )
+        batch_url = f"{self.url}{job.pk}/customer-costs/batch/"
+
+        failed = self.client.post(
+            batch_url,
+            {
+                "items": [
+                    {"description": "Denting", "amount": "500.00"},
+                    {
+                        "description": "Alternator",
+                        "inventory_product_id": str(product.pk),
+                        "inventory_quantity": "5.00",
+                        "inventory_price_type": "RETAIL",
+                        "fitting_charge": "500.00",
+                    },
+                ]
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="gc-batch-fail",
+        )
+        self.assertEqual(failed.status_code, 400, failed.content)
+        self.assertEqual(GarageCustomerCost.objects.filter(job=job).count(), 0)
+        product.refresh_from_db()
+        self.assertEqual(product.stock_qty, Decimal("2.00"))
+
+        ok = self.client.post(
+            batch_url,
+            {
+                "items": [
+                    {"description": "Denting", "amount": "500.00"},
+                    {
+                        "description": "Alternator replacement",
+                        "inventory_product_id": str(product.pk),
+                        "inventory_quantity": "1.00",
+                        "inventory_price_type": "RETAIL",
+                        "fitting_charge": "500.00",
+                    },
+                ]
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="gc-batch-ok",
+        )
+        self.assertEqual(ok.status_code, 201, ok.content)
+        self.assertEqual(ok.data["count"], 2)
+        self.assertEqual(len(ok.data["results"]), 2)
+        self.assertEqual(ok.data["results"][0]["amount"], "500.00")
+        self.assertTrue(ok.data["results"][0]["reference"].startswith("GC-"))
+        self.assertEqual(ok.data["results"][1]["amount"], "4700.00")
+        product.refresh_from_db()
+        self.assertEqual(product.stock_qty, Decimal("1.00"))
+
+    def test_customer_cost_correction_updates_category_and_description(self):
+        from apps.accounting.models import AccountingCategory
+
+        CompanyModuleState.objects.create(
+            tenant=self.company,
+            module_code="accounting",
+            state="enabled",
+            version=1,
+            effective_from=timezone.now(),
+            changed_by=self.actor,
+        )
+        cat_a = AccountingCategory.objects.create(
+            tenant=self.company,
+            kind=AccountingCategory.Kind.GARAGE_COST,
+            label="Mechanical",
+            created_by=self.actor,
+        )
+        cat_b = AccountingCategory.objects.create(
+            tenant=self.company,
+            kind=AccountingCategory.Kind.GARAGE_COST,
+            label="Electrical",
+            created_by=self.actor,
+        )
+        job = self.job()
+        costs_url = f"{self.url}{job.pk}/customer-costs/"
+        created = self.client.post(
+            costs_url,
+            {
+                "description": "Old wiring",
+                "amount": "1000.00",
+                "category_id": str(cat_a.pk),
+                "reference": "GC-CORR-CAT-1",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="gc-corr-cat-create",
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        cost_id = created.data["id"]
+
+        corr_url = f"{costs_url}{cost_id}/corrections/"
+        updated = self.client.post(
+            corr_url,
+            {
+                "expected_version": 0,
+                "category_id": str(cat_b.pk),
+                "description": "Updated alternator wiring",
+                "reason": "Fix category and description",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="gc-corr-cat-update",
+        )
+        self.assertEqual(updated.status_code, 201, updated.content)
+        self.assertEqual(updated.data["description"], "Updated alternator wiring")
+        self.assertEqual(updated.data["category_id"], str(cat_b.pk))
+        self.assertEqual(updated.data["category_name"], "Electrical")
+        self.assertEqual(updated.data["amount"], "1000.00")
+
+        cleared = self.client.post(
+            corr_url,
+            {
+                "expected_version": 1,
+                "category_id": None,
+                "reason": "Clear category",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="gc-corr-cat-clear",
+        )
+        self.assertEqual(cleared.status_code, 201, cleared.content)
+        self.assertIsNone(cleared.data["category_id"])
+        self.assertIsNone(cleared.data["category_name"])
+        self.assertEqual(cleared.data["description"], "Updated alternator wiring")
+
+    def test_job_print_data_exposes_exact_retail_and_purchase_unit_prices_for_purchase_cost_items(self):
+        from decimal import Decimal
+        from apps.inventory.models import InventoryProduct
+
+        CompanyModuleState.objects.create(
+            tenant=self.company,
+            module_code="accounting",
+            state="enabled",
+            version=1,
+            effective_from=timezone.now(),
+            changed_by=self.actor,
+        )
+        job = self.job()
+        product = InventoryProduct.objects.create(
+            company=self.company,
+            branch=self.branch,
+            name="Brake Pad",
+            sku="BP-PRINT-1",
+            purchase_price=Decimal("1200.00"),
+            retail_price=Decimal("1800.00"),
+            default_fitting_charge=Decimal("300.00"),
+            stock_qty=Decimal("5.00"),
+        )
+        created = self.client.post(
+            f"{self.url}{job.pk}/customer-costs/",
+            {
+                "description": "Brake Pad",
+                "inventory_product_id": str(product.pk),
+                "inventory_quantity": "2.00",
+                "inventory_price_type": "PURCHASE",
+                "fitting_charge": "300.00",
+                "reference": "GC-PRINT-INV-1",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="gc-print-inv-1",
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.data["amount"], "2700.00")
+
+        print_resp = self.client.get(f"{self.url}{job.pk}/print/")
+        self.assertEqual(print_resp.status_code, 200, print_resp.content)
+        row = print_resp.data["costs"][0]
+        self.assertEqual(row["inventory_price_type"], "PURCHASE")
+        self.assertEqual(row["inventory_unit_price"], "1200.00")
+        self.assertEqual(row["inventory_purchase_unit_price"], "1200.00")
+        self.assertEqual(row["inventory_retail_unit_price"], "1800.00")
+        self.assertEqual(row["inventory_purchase_total"], "2700.00")
+        self.assertEqual(row["inventory_retail_total"], "3900.00")
+        self.assertEqual(row["fitting_charge"], "300.00")

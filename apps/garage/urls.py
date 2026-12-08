@@ -1,5 +1,5 @@
 from django.urls import path
-from apps.garage.views import GarageReceiptCorrectionView, JobCustomerChargeView, JobCustomerCostCancelView, JobCustomerCostCorrectionView, JobCustomerCostPaymentCorrectionView, JobCustomerCostPaymentView, JobCustomerCostRefundPreviewView, JobCustomerCostRefundView, JobCustomerCostView, JobCustomerReceiptView, JobDashboardSummaryView, JobDetailView, JobListCreateView, JobPrintView, JobRevenueSummaryView, JobStatusHistoryView, JobStatusView, JobStockCostCreateView, JobStockCostView, JobWorkView
+from apps.garage.views import GarageReceiptCorrectionView, JobCustomerChargeView, JobCustomerCostBatchView, JobCustomerCostCancelView, JobCustomerCostCorrectionView, JobCustomerCostPaymentCorrectionView, JobCustomerCostPaymentView, JobCustomerCostRefundPreviewView, JobCustomerCostRefundView, JobCustomerCostView, JobCustomerReceiptView, JobDashboardSummaryView, JobDetailView, JobListCreateView, JobPrintView, JobRevenueSummaryView, JobStatusHistoryView, JobStatusView, JobStockCostCreateView, JobStockCostView, JobWorkView
 
 urlpatterns = [
     path("jobs/dashboard-summary/", JobDashboardSummaryView.as_view(), name="job-dashboard-summary"),
@@ -10,6 +10,7 @@ urlpatterns = [
     path("jobs/<uuid:job_id>/print/", JobPrintView.as_view(), name="job-print"),
     path("jobs/<uuid:job_id>/charges/", JobCustomerChargeView.as_view(), name="job-customer-charge"),
     path("jobs/<uuid:job_id>/customer-costs/", JobCustomerCostView.as_view(), name="job-customer-costs"),
+    path("jobs/<uuid:job_id>/customer-costs/batch/", JobCustomerCostBatchView.as_view(), name="job-customer-cost-batch"),
     path("jobs/<uuid:job_id>/customer-costs/<uuid:cost_id>/corrections/", JobCustomerCostCorrectionView.as_view(), name="job-customer-cost-correction"),
     path("jobs/<uuid:job_id>/customer-costs/<uuid:cost_id>/cancel/", JobCustomerCostCancelView.as_view(), name="job-customer-cost-cancel"),
     path("jobs/<uuid:job_id>/customer-costs/<uuid:cost_id>/payments/", JobCustomerCostPaymentView.as_view(), name="job-customer-cost-payments"),

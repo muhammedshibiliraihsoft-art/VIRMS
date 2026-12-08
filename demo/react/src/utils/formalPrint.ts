@@ -412,3 +412,311 @@ export function downloadFormalCsv(filename: string, sections: FormalPrintSection
   document.body.removeChild(link);
   window.setTimeout(() => URL.revokeObjectURL(url), 500);
 }
+
+export interface VehicleDualPrintInput {
+  companyName?: string;
+  vehicle: {
+    id: string;
+    registration: string;
+    model: string;
+    branch_name: string;
+    is_sold: boolean;
+  };
+  purchase?: {
+    purchase_cost: string;
+    investor_id: string | null;
+    investor_fund_amount: string;
+    running_capital_amount: string;
+    investor_share_percentage_snapshot?: string | null;
+    purchased_at: string;
+  } | null;
+  financialPosition?: {
+    purchase_cost: string;
+    vehicle_expense_cost: string;
+    total_vehicle_cost: string;
+    investor_fund_cost: string;
+    running_capital_cost: string;
+    sale_price: string | null;
+    actual_net_collection: string;
+    buyer_receivable: string | null;
+    calculated_result: string | null;
+    investor_share_percentage_snapshot: string | null;
+    investor_responsibility?: { investor_name: string | null } | null;
+  } | null;
+  expenses: Array<{
+    effective_at: string;
+    description: string;
+    amount: string;
+    net_paid: string;
+    is_reversed?: boolean;
+    inventory_product_id?: string | null;
+    inventory_product_name?: string | null;
+    inventory_quantity?: string | null;
+    inventory_price_type?: 'PURCHASE' | 'RETAIL' | null;
+    inventory_unit_price?: string | null;
+    inventory_purchase_unit_price?: string | null;
+    inventory_retail_unit_price?: string | null;
+    fitting_charge?: string;
+  }>;
+  sale?: {
+    id: string;
+    branch_name: string;
+    sale_price: string;
+    buyer_name: string;
+    buyer_phone: string;
+    sold_at: string;
+    net_received: string;
+    receivable: string;
+    refund_payable: string;
+    receipts?: Array<{ amount: string; reference: string; effective_at: string }>;
+  } | null;
+  formatDate?: (value: string) => string;
+}
+
+function resolveExpenseRetailUnit(exp: VehicleDualPrintInput['expenses'][number]): string | null {
+  if (exp.inventory_retail_unit_price && Number.isFinite(Number(exp.inventory_retail_unit_price))) {
+    return exp.inventory_retail_unit_price;
+  }
+  if (exp.inventory_price_type === 'RETAIL' && exp.inventory_unit_price && Number.isFinite(Number(exp.inventory_unit_price))) {
+    return exp.inventory_unit_price;
+  }
+  return null;
+}
+
+function resolveExpensePurchaseUnit(exp: VehicleDualPrintInput['expenses'][number]): string | null {
+  if (exp.inventory_purchase_unit_price && Number.isFinite(Number(exp.inventory_purchase_unit_price))) {
+    return exp.inventory_purchase_unit_price;
+  }
+  if (exp.inventory_price_type === 'PURCHASE' && exp.inventory_unit_price && Number.isFinite(Number(exp.inventory_unit_price))) {
+    return exp.inventory_unit_price;
+  }
+  return null;
+}
+
+export function buildVehicleOfficePrintSpec(input: VehicleDualPrintInput): FormalDocumentSpec {
+  const { vehicle, purchase, financialPosition, expenses, sale } = input;
+  const fmtDate = input.formatDate ?? ((v: string) => v.slice(0, 10));
+  const purchaseCost = financialPosition?.purchase_cost ?? purchase?.purchase_cost ?? null;
+  const investorName = financialPosition?.investor_responsibility?.investor_name ?? (purchase?.investor_id ? 'Linked Investor' : 'Company / Running Capital');
+  const investorShare = financialPosition?.investor_share_percentage_snapshot ?? purchase?.investor_share_percentage_snapshot ?? null;
+  const salePrice = sale?.sale_price ?? financialPosition?.sale_price ?? null;
+  const profitLoss = financialPosition?.calculated_result
+    ?? (salePrice !== null && financialPosition?.total_vehicle_cost
+      ? (Number(salePrice) - Number(financialPosition.total_vehicle_cost)).toFixed(2)
+      : null);
+
+  const sections: FormalPrintSection[] = [
+    {
+      title: 'Vehicle Expenses (Purchase & Retail Pricing)',
+      columns: [
+        { key: 'date', label: 'Date', align: 'center', format: 'text' },
+        { key: 'description', label: 'Description / Part', align: 'left', format: 'text' },
+        { key: 'purchase_cost', label: 'Purchase Cost', align: 'right', format: 'text' },
+        { key: 'retail_price', label: 'Retail Price', align: 'right', format: 'text' },
+        { key: 'fitting', label: 'Fitting', align: 'right', format: 'text' },
+        { key: 'amount', label: 'Recorded', align: 'right', format: 'currency' },
+        { key: 'paid', label: 'Paid', align: 'right', format: 'currency' },
+      ],
+      rows: expenses
+        .filter((exp) => !exp.is_reversed)
+        .map((exp) => {
+          const isInv = Boolean(exp.inventory_product_id || exp.inventory_product_name);
+          const qty = Number(exp.inventory_quantity ?? '1');
+          const pUnit = isInv ? resolveExpensePurchaseUnit(exp) : null;
+          const rUnit = isInv ? resolveExpenseRetailUnit(exp) : null;
+          const pTotal = pUnit !== null && Number.isFinite(qty) ? (Number(pUnit) * qty).toFixed(2) : null;
+          const rTotal = rUnit !== null && Number.isFinite(qty) ? (Number(rUnit) * qty).toFixed(2) : null;
+          return {
+            date: fmtDate(exp.effective_at),
+            description: isInv
+              ? `${exp.inventory_product_name || exp.description} × ${exp.inventory_quantity ?? '1'}`
+              : (exp.description || 'Expense'),
+            purchase_cost: pTotal !== null ? formatFormalINR(pTotal) : '—',
+            retail_price: rTotal !== null ? formatFormalINR(rTotal) : '—',
+            fitting: isInv ? formatFormalINR(exp.fitting_charge ?? '0.00') : '—',
+            amount: exp.amount,
+            paid: exp.net_paid,
+          };
+        }),
+    },
+  ];
+
+  if (sale) {
+    sections.push({
+      title: 'Sale & Buyer Receipts',
+      columns: [
+        { key: 'item', label: 'Particulars', align: 'left', format: 'text' },
+        { key: 'amount', label: 'Amount', align: 'right', format: 'currency' },
+      ],
+      rows: [
+        { item: `Vehicle Sale (${sale.buyer_name} · ${sale.buyer_phone})`, amount: sale.sale_price },
+        { item: 'Net Buyer Receipts', amount: sale.net_received },
+        { item: 'Receivable Balance', amount: sale.receivable },
+      ],
+    });
+  }
+
+  return {
+    companyName: input.companyName ?? 'VIRMS',
+    branchName: vehicle.branch_name,
+    title: 'Vehicle Cost & Financial Position (Office / Internal Copy)',
+    subtitle: `${vehicle.model} · ${vehicle.registration}`,
+    documentCode: `OFF-${vehicle.id.slice(0, 8).toUpperCase()}`,
+    orientation: 'portrait',
+    metadata: [
+      { label: 'Registration', value: vehicle.registration },
+      { label: 'Model', value: vehicle.model },
+      { label: 'Branch', value: vehicle.branch_name },
+      { label: 'Status', value: vehicle.is_sold ? 'Sold' : 'Active Stock' },
+      { label: 'Purchase Cost', value: purchaseCost ? formatFormalINR(purchaseCost) : '—' },
+      { label: 'Investor', value: investorShare ? `${investorName} (${investorShare}%)` : investorName },
+      { label: 'Investor Fund', value: formatFormalINR(financialPosition?.investor_fund_cost ?? purchase?.investor_fund_amount ?? '0.00') },
+      { label: 'Running Capital', value: formatFormalINR(financialPosition?.running_capital_cost ?? purchase?.running_capital_amount ?? '0.00') },
+    ],
+    kpis: [
+      { label: 'Purchase Cost', value: purchaseCost ? formatFormalINR(purchaseCost) : '—' },
+      { label: 'Total Cost', value: financialPosition ? formatFormalINR(financialPosition.total_vehicle_cost) : '—' },
+      { label: 'Sale Price', value: salePrice ? formatFormalINR(salePrice) : 'Unsold' },
+      { label: 'Profit / Loss', value: profitLoss !== null ? formatFormalINR(profitLoss) : '—' },
+      { label: 'Receipts', value: formatFormalINR(sale?.net_received ?? financialPosition?.actual_net_collection ?? '0.00') },
+      { label: 'Receivable', value: sale ? formatFormalINR(sale.receivable) : (financialPosition?.buyer_receivable ? formatFormalINR(financialPosition.buyer_receivable) : '—') },
+    ],
+    sections,
+    notes: ['INTERNAL DOCUMENT — Office copy containing vehicle purchase cost, investor funding, and product purchase costs. Do not share with customer or buyer.'],
+    signatures: ['Prepared By', 'Accountant', 'Authorized Signatory'],
+  };
+}
+
+export function buildVehicleCustomerPrintSpec(input: VehicleDualPrintInput): FormalDocumentSpec {
+  const { vehicle, expenses, sale } = input;
+  const fmtDate = input.formatDate ?? ((v: string) => v.slice(0, 10));
+
+  const fittedProducts = expenses.filter(
+    (exp) => !exp.is_reversed && Boolean(exp.inventory_product_id || exp.inventory_product_name),
+  );
+
+  let fittedRetailSum = 0;
+  let hasAllRetail = fittedProducts.length > 0;
+  const productRows = fittedProducts.map((exp) => {
+    const qty = Number(exp.inventory_quantity ?? '1');
+    const retailUnit = resolveExpenseRetailUnit(exp);
+    const fitting = Number(exp.fitting_charge ?? '0');
+    const lineTotal = retailUnit !== null && Number.isFinite(qty)
+      ? Number(retailUnit) * qty + (Number.isFinite(fitting) ? fitting : 0)
+      : null;
+    if (lineTotal !== null) {
+      fittedRetailSum += lineTotal;
+    } else {
+      hasAllRetail = false;
+    }
+    return {
+      date: fmtDate(exp.effective_at),
+      product: exp.inventory_product_name || exp.description || 'Accessory / Part',
+      qty: exp.inventory_quantity ?? '1',
+      retail_unit: retailUnit !== null ? formatFormalINR(retailUnit) : '—',
+      fitting: formatFormalINR(exp.fitting_charge ?? '0.00'),
+      total: lineTotal !== null ? formatFormalINR(lineTotal.toFixed(2)) : '—',
+    };
+  });
+
+  const sections: FormalPrintSection[] = [];
+  if (productRows.length > 0) {
+    sections.push({
+      title: 'Fitted Accessories & Parts (Retail)',
+      columns: [
+        { key: 'date', label: 'Date', align: 'center', format: 'text' },
+        { key: 'product', label: 'Product', align: 'left', format: 'text' },
+        { key: 'qty', label: 'Qty', align: 'right', format: 'text' },
+        { key: 'retail_unit', label: 'Retail Price', align: 'right', format: 'text' },
+        { key: 'fitting', label: 'Fitting', align: 'right', format: 'text' },
+        { key: 'total', label: 'Total', align: 'right', format: 'text' },
+      ],
+      rows: productRows,
+      totals: hasAllRetail
+        ? { date: '', product: 'Fitted Products Total', qty: '', retail_unit: '', fitting: '', total: formatFormalINR(fittedRetailSum.toFixed(2)) }
+        : null,
+    });
+  }
+
+  if (sale) {
+    sections.push({
+      title: 'Sale & Payment Summary',
+      columns: [
+        { key: 'item', label: 'Particulars', align: 'left', format: 'text' },
+        { key: 'amount', label: 'Amount', align: 'right', format: 'currency' },
+      ],
+      rows: [
+        { item: `Vehicle Sale (${vehicle.registration})`, amount: sale.sale_price },
+        { item: 'Buyer Receipts Received', amount: sale.net_received },
+        { item: 'Receivable Balance', amount: sale.receivable },
+      ],
+    });
+    if (sale.receipts && sale.receipts.length > 0) {
+      sections.push({
+        title: 'Buyer Receipts',
+        columns: [
+          { key: 'date', label: 'Date', align: 'center', format: 'text' },
+          { key: 'reference', label: 'Reference', align: 'left', format: 'text' },
+          { key: 'amount', label: 'Amount', align: 'right', format: 'currency' },
+        ],
+        rows: sale.receipts.map((rec) => ({
+          date: fmtDate(rec.effective_at),
+          reference: rec.reference || 'Receipt',
+          amount: rec.amount,
+        })),
+      });
+    }
+  } else if (sections.length === 0) {
+    sections.push({
+      title: 'Vehicle Summary',
+      columns: [
+        { key: 'field', label: 'Detail', align: 'left', format: 'text' },
+        { key: 'value', label: 'Value', align: 'left', format: 'text' },
+      ],
+      rows: [
+        { field: 'Registration', value: vehicle.registration },
+        { field: 'Model', value: vehicle.model },
+        { field: 'Branch', value: vehicle.branch_name },
+        { field: 'Status', value: 'Available' },
+      ],
+    });
+  }
+
+  const metadata: Array<{ label: string; value: string }> = [
+    { label: 'Registration', value: vehicle.registration },
+    { label: 'Model', value: vehicle.model },
+    { label: 'Branch', value: vehicle.branch_name },
+    { label: 'Status', value: sale ? 'Sold' : 'Available' },
+  ];
+  if (sale) {
+    metadata.push(
+      { label: 'Buyer Name', value: sale.buyer_name },
+      { label: 'Buyer Phone', value: sale.buyer_phone || '—' },
+      { label: 'Sold Date', value: fmtDate(sale.sold_at) },
+    );
+  }
+
+  const kpis: Array<{ label: string; value: string }> = sale
+    ? [
+        { label: 'Vehicle Sale Price', value: formatFormalINR(sale.sale_price) },
+        { label: 'Buyer Receipts', value: formatFormalINR(sale.net_received) },
+        { label: 'Receivable Balance', value: formatFormalINR(sale.receivable) },
+      ]
+    : [];
+  if (productRows.length > 0 && hasAllRetail) {
+    kpis.push({ label: 'Fitted Parts (Retail)', value: formatFormalINR(fittedRetailSum.toFixed(2)) });
+  }
+
+  return {
+    companyName: input.companyName ?? 'VIRMS',
+    branchName: sale?.branch_name ?? vehicle.branch_name,
+    title: sale ? 'Vehicle Sale & Accessories Statement (Customer Copy)' : 'Vehicle Accessories Statement (Customer Copy)',
+    subtitle: `${vehicle.model} · ${vehicle.registration}`,
+    documentCode: sale ? `CUST-${sale.id.slice(0, 8).toUpperCase()}` : `CUST-${vehicle.id.slice(0, 8).toUpperCase()}`,
+    orientation: 'portrait',
+    metadata,
+    kpis,
+    sections,
+    signatures: sale ? ['Prepared By', 'Buyer Signature'] : ['Prepared By', 'Authorized Signatory'],
+  };
+}
