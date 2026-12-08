@@ -21,7 +21,9 @@ from apps.investment.models import (
     Investor,
     InvestorExitRequest,
     InvestorFundCredit,
+    InvestorFundCreditAmendment,
     InvestorFundCreditCorrection,
+    InvestorFundCreditReversal,
     InvestorFundUse,
     InvestorFundUseAllocation,
     InvestorPrincipalReturn,
@@ -863,3 +865,301 @@ class InvestmentApiTests(TestCase):
         self.assertEqual(summary.data["credit_total"], "1500.00")
         self.assertEqual(summary.data["investor_share_total"], "0.00")
         self.assertEqual(summary.data["investor_profit_payable"], "0.00")
+
+    def test_edit_fund_credit_reverse_and_replace_unused_and_partially_used(self):
+        from django.db.models import Sum
+
+        bank = AccountingAccount.objects.create(
+            tenant=self.company,
+            account_type=AccountingAccount.AccountType.BANK,
+            label="Main Bank",
+            created_by=self.company_accountant,
+        )
+        investor = self.post("investors/", {"name": "Editable Investor"}, "edit-inv-1")
+        self.assertEqual(investor.status_code, 201, investor.content)
+        old_time = timezone.now() - timedelta(days=5)
+        new_time = timezone.now() - timedelta(days=2)
+        credit = self.post(
+            "fund/credits/",
+            {
+                "investor_id": investor.data["id"],
+                "branch_id": str(self.branch_a.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "1000.00",
+                "reference": "FC-ORIG-001",
+                "effective_at": old_time.isoformat(),
+            },
+            "edit-fc-create-1",
+            user=self.branch_accountant,
+        )
+        self.assertEqual(credit.status_code, 201, credit.content)
+        credit_id = credit.data["id"]
+
+        edited = self.post(
+            f"fund/credits/{credit_id}/edit/",
+            {
+                "mode": "REVERSE_AND_REPLACE",
+                "amount": "1500.00",
+                "account_id": str(bank.pk),
+                "reference": "FC-AMEND-001",
+                "effective_at": new_time.isoformat(),
+                "reason": "Deposited directly into Main Bank for 1500.",
+            },
+            "edit-fc-amend-1",
+            user=self.branch_accountant,
+        )
+        self.assertEqual(edited.status_code, 200, edited.content)
+        self.assertEqual(edited.data["amount"], "1500.00")
+        self.assertEqual(edited.data["original_amount"], "1000.00")
+        self.assertEqual(edited.data["account_id"], str(bank.pk))
+        self.assertEqual(edited.data["reference"], "FC-AMEND-001")
+        self.assertEqual(edited.data["amendment_version"], 1)
+        self.assertEqual(len(edited.data["amendments"]), 1)
+
+        cash_bal = AccountMovement.objects.filter(
+            tenant=self.company, account=self.cash
+        ).aggregate(total=Sum("delta"))["total"] or Decimal("0.00")
+        bank_bal = AccountMovement.objects.filter(
+            tenant=self.company, account=bank
+        ).aggregate(total=Sum("delta"))["total"] or Decimal("0.00")
+        self.assertEqual(cash_bal, Decimal("0.00"))
+        self.assertEqual(bank_bal, Decimal("1500.00"))
+
+        # Old reference FC-ORIG-001 on cash was released when amended to bank/FC-AMEND-001
+        reused_old_ref = self.post(
+            "fund/credits/",
+            {
+                "investor_id": investor.data["id"],
+                "branch_id": str(self.branch_a.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "200.00",
+                "reference": "FC-ORIG-001",
+                "effective_at": new_time.isoformat(),
+            },
+            "edit-fc-reuse-old-ref",
+            user=self.branch_accountant,
+        )
+        self.assertEqual(reused_old_ref.status_code, 201, reused_old_ref.content)
+
+        # Duplicate target reference on same account is still blocked
+        dup_edit = self.post(
+            f"fund/credits/{reused_old_ref.data['id']}/edit/",
+            {
+                "mode": "REVERSE_AND_REPLACE",
+                "amount": "200.00",
+                "account_id": str(bank.pk),
+                "reference": "FC-AMEND-001",
+                "effective_at": new_time.isoformat(),
+                "reason": "Testing duplicate ref block.",
+            },
+            "edit-fc-dup-ref",
+            user=self.branch_accountant,
+        )
+        self.assertEqual(dup_edit.status_code, 409, dup_edit.content)
+        self.assertEqual(dup_edit.data["code"], "FUND_CREDIT_REFERENCE_DUPLICATE")
+
+        # Return 400.00 from amended credit -> now partially used (committed=400.00)
+        # First cancel reused_old_ref so summary focuses on credit_id
+        cancel_second = self.post(
+            f"fund/credits/{reused_old_ref.data['id']}/edit/",
+            {"mode": "REVERSE_ONLY", "reason": "Remove scratch credit."},
+            "edit-fc-cancel-second",
+            user=self.branch_accountant,
+        )
+        self.assertEqual(cancel_second.status_code, 200, cancel_second.content)
+
+        ret = self.post(
+            "fund/principal-returns/",
+            {
+                "investor_id": investor.data["id"],
+                "branch_id": str(self.branch_a.pk),
+                "account_id": str(bank.pk),
+                "amount": "400.00",
+                "reference": "RET-001",
+                "effective_at": timezone.now().isoformat(),
+            },
+            "edit-fc-return-400",
+            user=self.branch_accountant,
+        )
+        self.assertEqual(ret.status_code, 201, ret.content)
+
+        # Cancel / Reverse Only must fail when credit has allocations
+        blocked_cancel = self.post(
+            f"fund/credits/{credit_id}/edit/",
+            {"mode": "REVERSE_ONLY", "reason": "Try cancelling used credit."},
+            "edit-fc-block-cancel",
+            user=self.branch_accountant,
+        )
+        self.assertEqual(blocked_cancel.status_code, 409, blocked_cancel.content)
+        self.assertEqual(blocked_cancel.data["code"], "FUND_CREDIT_IN_USE")
+
+        # Reducing below committed (400.00) must fail
+        below_used = self.post(
+            f"fund/credits/{credit_id}/edit/",
+            {
+                "mode": "REVERSE_AND_REPLACE",
+                "amount": "300.00",
+                "account_id": str(bank.pk),
+                "reference": "FC-AMEND-001",
+                "effective_at": new_time.isoformat(),
+                "reason": "Too low.",
+            },
+            "edit-fc-below-used",
+            user=self.branch_accountant,
+        )
+        self.assertEqual(below_used.status_code, 409, below_used.content)
+        self.assertEqual(below_used.data["code"], "FUND_CREDIT_BELOW_USED")
+
+        # Reducing to 600.00 (>= 400.00 committed) succeeds
+        reduced = self.post(
+            f"fund/credits/{credit_id}/edit/",
+            {
+                "mode": "REVERSE_AND_REPLACE",
+                "amount": "600.00",
+                "account_id": str(bank.pk),
+                "reference": "FC-AMEND-002",
+                "effective_at": new_time.isoformat(),
+                "reason": "Corrected deposit amount after partial return.",
+            },
+            "edit-fc-reduce-600",
+            user=self.branch_accountant,
+        )
+        self.assertEqual(reduced.status_code, 200, reduced.content)
+        self.assertEqual(reduced.data["amount"], "600.00")
+        self.assertEqual(reduced.data["committed_amount"], "400.00")
+        self.assertEqual(reduced.data["amendment_version"], 2)
+
+        self.client.force_authenticate(user=self.branch_accountant)
+        summary = self.client.get(
+            self.path("fund/summary/"),
+            {"investor_id": investor.data["id"]},
+        )
+        self.assertEqual(summary.status_code, 200, summary.content)
+        self.assertEqual(summary.data["credit_total"], "600.00")
+        self.assertEqual(summary.data["used_total"], "400.00")
+        self.assertEqual(summary.data["available_amount"], "200.00")
+
+        bank_bal_after = AccountMovement.objects.filter(
+            tenant=self.company, account=bank
+        ).aggregate(total=Sum("delta"))["total"] or Decimal("0.00")
+        self.assertEqual(bank_bal_after, Decimal("200.00"))
+
+    def test_edit_fund_credit_reverse_only_permissions_and_exit_guards(self):
+        from django.db.models import Sum
+
+        investor = self.post("investors/", {"name": "Reverse Investor"}, "rev-inv-1")
+        self.assertEqual(investor.status_code, 201, investor.content)
+        credit_a = self.post(
+            "fund/credits/",
+            {
+                "investor_id": investor.data["id"],
+                "branch_id": str(self.branch_a.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "500.00",
+                "reference": "REV-REF-1",
+                "effective_at": timezone.now().isoformat(),
+            },
+            "rev-fc-a",
+            user=self.branch_accountant,
+        )
+        self.assertEqual(credit_a.status_code, 201, credit_a.content)
+        credit_b = self.post(
+            "fund/credits/",
+            {
+                "investor_id": investor.data["id"],
+                "branch_id": str(self.branch_b.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "700.00",
+                "reference": "REV-REF-B",
+                "effective_at": timezone.now().isoformat(),
+            },
+            "rev-fc-b",
+            user=self.company_accountant,
+        )
+        self.assertEqual(credit_b.status_code, 201, credit_b.content)
+
+        # Owner denied
+        owner_denied = self.post(
+            f"fund/credits/{credit_a.data['id']}/edit/",
+            {"mode": "REVERSE_ONLY", "reason": "Owner attempt."},
+            "rev-owner-denied",
+            user=self.owner,
+        )
+        self.assertEqual(owner_denied.status_code, 403, owner_denied.content)
+
+        # Branch accountant denied on Branch B
+        branch_denied = self.post(
+            f"fund/credits/{credit_b.data['id']}/edit/",
+            {"mode": "REVERSE_ONLY", "reason": "Wrong branch attempt."},
+            "rev-branch-denied",
+            user=self.branch_accountant,
+        )
+        self.assertEqual(branch_denied.status_code, 403, branch_denied.content)
+
+        # Reverse Only on unused credit succeeds
+        reversed_resp = self.post(
+            f"fund/credits/{credit_a.data['id']}/edit/",
+            {"mode": "REVERSE_ONLY", "reason": "Entered twice by mistake."},
+            "rev-ok",
+            user=self.branch_accountant,
+        )
+        self.assertEqual(reversed_resp.status_code, 200, reversed_resp.content)
+        self.assertTrue(reversed_resp.data["is_reversed"])
+        self.assertEqual(InvestorFundCreditReversal.objects.count(), 1)
+        self.assertFalse(
+            FundCreditReferenceKey.objects.filter(credit_id=credit_a.data["id"]).exists()
+        )
+
+        # Second reversal & attribution correction blocked on already-reversed credit
+        again = self.post(
+            f"fund/credits/{credit_a.data['id']}/edit/",
+            {"mode": "REVERSE_ONLY", "reason": "Duplicate reversal."},
+            "rev-again",
+            user=self.branch_accountant,
+        )
+        self.assertEqual(again.status_code, 409, again.content)
+        self.assertEqual(again.data["code"], "FUND_CREDIT_ALREADY_REVERSED")
+
+        other_inv = self.post("investors/", {"name": "Other Investor"}, "rev-inv-2")
+        corr_blocked = self.post(
+            f"fund/credits/{credit_a.data['id']}/corrections/",
+            {"to_investor_id": other_inv.data["id"], "reason": "Should fail."},
+            "rev-corr-blocked",
+            user=self.branch_accountant,
+        )
+        self.assertEqual(corr_blocked.status_code, 409, corr_blocked.content)
+        self.assertEqual(corr_blocked.data["code"], "FUND_CREDIT_ALREADY_REVERSED")
+
+        # Cash balance reflects only credit_b (700.00)
+        cash_bal = AccountMovement.objects.filter(
+            tenant=self.company, account=self.cash
+        ).aggregate(total=Sum("delta"))["total"] or Decimal("0.00")
+        self.assertEqual(cash_bal, Decimal("700.00"))
+
+        # Exit request blocks edit
+        InvestorExitRequest.objects.create(
+            tenant=self.company,
+            investor_id=investor.data["id"],
+            requested_at=timezone.now(),
+            notice_ends_at=timezone.now() + timedelta(days=30),
+            terms_version="investor-exit-request-v1",
+            actor=self.company_accountant,
+        )
+        exit_blocked = self.post(
+            f"fund/credits/{credit_b.data['id']}/edit/",
+            {"mode": "REVERSE_ONLY", "reason": "Blocked by exit."},
+            "rev-exit-blocked",
+            user=self.company_accountant,
+        )
+        self.assertEqual(exit_blocked.status_code, 409, exit_blocked.content)
+        self.assertEqual(exit_blocked.data["code"], "INVESTOR_EXIT_OPEN")
+
+        # Disabled Accounting module blocks edit
+        self.add_revision("accounting", 2, CompanyModuleState.State.DISABLED)
+        acct_off = self.post(
+            f"fund/credits/{credit_b.data['id']}/edit/",
+            {"mode": "REVERSE_ONLY", "reason": "Accounting disabled."},
+            "rev-acct-off",
+            user=self.company_accountant,
+        )
+        self.assertEqual(acct_off.status_code, 403, acct_off.content)

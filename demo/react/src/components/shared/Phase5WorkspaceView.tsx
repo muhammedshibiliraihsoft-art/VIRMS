@@ -31,7 +31,7 @@ type RouteKey = 'Stock / Investor' | 'Sold Vehicles' | 'Investor Fund' | 'Vehicl
 type FormKind =
   | 'vehicle' | 'vehicleEdit' | 'purchase' | 'purchasePayment' | 'purchaseRefund' | 'purchaseCorrection'
   | 'expense' | 'expensePayment' | 'expenseRefund' | 'expenseCorrection' | 'sale'
-  | 'saleReceipt' | 'saleRefund' | 'saleCorrection' | 'investor' | 'investorEdit' | 'fundCredit' | 'fundCreditCorrection' | 'principalReturn' | 'vehicleMove' | 'profitPayment' | 'capitalRecovery' | 'principalRefundReview';
+  | 'saleReceipt' | 'saleRefund' | 'saleCorrection' | 'investor' | 'investorEdit' | 'fundCredit' | 'fundCreditEdit' | 'fundCreditCorrection' | 'principalReturn' | 'vehicleMove' | 'profitPayment' | 'capitalRecovery' | 'principalRefundReview';
 type FormAction = { kind: FormKind; targetId?: string };
 type FieldType = 'text' | 'money' | 'datetime' | 'select';
 interface FieldOption { value: string; label: string }
@@ -528,7 +528,7 @@ export const Phase5WorkspaceView: React.FC<{
   const purchaseNeedsAccount = (formAction?.kind === 'purchase' || formAction?.kind === 'vehicle') && isPositiveMoney(formValues.initial_payment_amount || '0.00');
   const saleNeedsAccount = formAction?.kind === 'sale' && isPositiveMoney(formValues.initial_receipt_amount || '0.00');
   const needsCashAccount = Boolean(formAction && (
-    ['vehicle', 'purchasePayment', 'purchaseRefund', 'expensePayment', 'expenseRefund', 'saleReceipt', 'saleRefund', 'fundCredit', 'principalReturn', 'profitPayment'].includes(formAction.kind) || purchaseNeedsAccount || saleNeedsAccount
+    ['vehicle', 'purchasePayment', 'purchaseRefund', 'expensePayment', 'expenseRefund', 'saleReceipt', 'saleRefund', 'fundCredit', 'fundCreditEdit', 'principalReturn', 'profitPayment'].includes(formAction.kind) || purchaseNeedsAccount || saleNeedsAccount
   ));
   const needsPaymentPreference = Boolean(formAction && (
     ['vehicle', 'purchase', 'purchasePayment', 'purchaseRefund', 'expensePayment', 'expenseRefund', 'sale', 'saleReceipt', 'saleRefund', 'fundCredit', 'principalReturn'].includes(formAction.kind) || purchaseNeedsAccount || saleNeedsAccount
@@ -756,6 +756,21 @@ export const Phase5WorkspaceView: React.FC<{
       defaults.branch_id = branchId || branches[0]?.id || '';
       defaults.investor_id = targetId || investorFilterId || '';
       defaults.account_id = preferenceQuery.data?.account_id ?? '';
+    }
+    if (kind === 'fundCreditEdit') {
+      const credit = fundCreditsQuery.data?.results.find((row) => row.id === targetId);
+      defaults.mode = 'REVERSE_AND_REPLACE';
+      defaults.amount = credit?.amount ?? '';
+      defaults.account_id = credit?.account_id ?? preferenceQuery.data?.account_id ?? '';
+      defaults.reference = credit?.reference ?? '';
+      defaults.reason = '';
+      if (credit?.effective_at) {
+        const d = new Date(credit.effective_at);
+        if (!Number.isNaN(d.getTime())) {
+          d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+          defaults.effective_at = d.toISOString().slice(0, 16);
+        }
+      }
     }
     if (kind === 'investorEdit') defaults.name = investors.find((row) => row.id === targetId)?.name ?? '';
     if (kind === 'purchase' || kind === 'expense') {
@@ -1085,6 +1100,7 @@ export const Phase5WorkspaceView: React.FC<{
     investorFundAmount: formValues.investor_fund_amount || '0.00',
     refundAmount: formValues.amount || '0.00',
     investorProfitRemaining: financialPositionQuery.data?.confirmed_result?.investor_profit_remaining ?? '0.00',
+    fundCreditEditMode: formValues.mode || 'REVERSE_AND_REPLACE',
     hideExpenseAmount: isInventoryExpense,
   }) : [];
 
@@ -1294,6 +1310,19 @@ export const Phase5WorkspaceView: React.FC<{
               Purchase date is set in the future ({displayDateTime(formValues.purchased_at)}). Click Confirm & Save if you want to save this date anyway.
             </Notice>
           )}
+          {formAction.kind === 'fundCreditEdit' && (() => {
+            const targetCredit = fundCreditsQuery.data?.results.find((item) => item.id === formAction.targetId);
+            if (!targetCredit) return null;
+            const committed = targetCredit.committed_amount ?? '0.00';
+            if (targetCredit.has_allocations || moneyCents(committed) > 0n) {
+              return (
+                <Notice tone="warning">
+                  Used / committed principal on this credit: {formatMoney(committed)}. Cancel / Void Entry is disabled because this credit has Vehicle or Principal Return history; the edited Amount cannot go below {formatMoney(committed)}.
+                </Notice>
+              );
+            }
+            return null;
+          })()}
           {formAction.kind === 'expenseRefund' && refundHasExcess && categoriesQuery.isLoading && (
             <Notice>Loading Company Income categories…</Notice>
           )}
@@ -1390,7 +1419,7 @@ export const Phase5WorkspaceView: React.FC<{
                     }}
                     className="h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
                   >
-                    <option value="">Select…</option>
+                    {field.key !== 'mode' && <option value="">Select…</option>}
                     {(field.options ?? []).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
                   </select>
                 ) : (
@@ -1477,6 +1506,7 @@ export const Phase5WorkspaceView: React.FC<{
           onAddInvestor={() => startForm('investor')}
           onEditInvestor={(investor) => startForm('investorEdit', investor.id)}
           onCredit={(investorId) => startForm('fundCredit', investorId)}
+          onEditCredit={(credit) => startForm('fundCreditEdit', credit.id)}
           onCorrectCredit={(credit) => startForm('fundCreditCorrection', credit.id)}
           onReturn={(investorId) => startForm('principalReturn', investorId)}
           page={page}
@@ -1626,7 +1656,7 @@ function formTitle(kind: FormKind): string {
     principalRefundReview: 'Confirm Buyer principal refund obligation',
     vehicle: 'Register stock vehicle', vehicleEdit: 'Edit vehicle details', purchase: 'Record vehicle purchase', purchasePayment: 'Pay seller installment', purchaseRefund: 'Record seller refund', purchaseCorrection: 'Edit purchase & funding',
     expense: 'Add vehicle expense', expensePayment: 'Pay vehicle expense installment', expenseRefund: 'Record expense refund', expenseCorrection: 'Correct vehicle expense', sale: 'Confirm vehicle sale',
-    saleReceipt: 'Record buyer receipt', saleRefund: 'Record buyer refund', saleCorrection: 'Correct sale price', investor: 'Create investor profile', investorEdit: 'Edit investor profile', fundCredit: 'Record investor fund credit', fundCreditCorrection: 'Correct Fund Credit Investor', principalReturn: 'Return unused principal', vehicleMove: 'Move vehicle to another Branch', profitPayment: 'Pay Investor Vehicle Profit',
+    saleReceipt: 'Record buyer receipt', saleRefund: 'Record buyer refund', saleCorrection: 'Correct sale price', investor: 'Create investor profile', investorEdit: 'Edit investor profile', fundCredit: 'Record investor fund credit', fundCreditEdit: 'Edit or Reverse Fund Credit', fundCreditCorrection: 'Correct Fund Credit Investor', principalReturn: 'Return unused principal', vehicleMove: 'Move vehicle to another Branch', profitPayment: 'Pay Investor Vehicle Profit',
   };
   return titles[kind];
 }
@@ -1637,6 +1667,7 @@ function formHelp(kind: FormKind): string {
   if (kind === 'expenseRefund') return 'Record the full money received once. Any excess is a separate Company Income entry with its own category and note.';
   if (kind === 'purchaseCorrection' || kind === 'expenseCorrection' || kind === 'saleCorrection') return 'The server validates paid/refunded amounts and records an audited correction.';
   if (kind === 'fundCredit') return 'One actual bank transfer or cash receipt belongs to one Investor Fund Credit.';
+  if (kind === 'fundCreditEdit') return 'Updates post an audited Accounting reversal and replacement entry. Cancel / Void Entry reverses an unused credit out of the Cash/Bank ledger.';
   if (kind === 'fundCreditCorrection') return 'The original credit and Cash/Bank movement stay unchanged. If the credit was used or returned, review the related Investor calculations manually.';
   if (kind === 'principalReturn') return 'Only unused Investor principal can be returned. The server allocates the return using the credit ledger.';
   if (kind === 'profitPayment') return 'This records an actual payment against the confirmed Investor share for this Sale. It does not reconcile the whole Profit period.';
@@ -1646,7 +1677,7 @@ function formHelp(kind: FormKind): string {
 function fieldsForAction(kind: FormAction, context: {
   branches: FieldOption[]; accounts: AccountingAccount[]; investors: Phase5Investor[]; vehicles: Phase5Vehicle[];
   purchase: Phase5Purchase | null; sale: Phase5Sale | null; expense: Phase5Expense | null; fundCredit: Phase5FundCredit | null; incomeCategories: AccountingCategory[]; companyAccountant: boolean; investmentOn: boolean;
-  initialPaymentAmount: string; initialReceiptAmount: string; investorFundAmount: string; refundAmount: string; investorProfitRemaining: string; hideExpenseAmount?: boolean;
+  initialPaymentAmount: string; initialReceiptAmount: string; investorFundAmount: string; refundAmount: string; investorProfitRemaining: string; fundCreditEditMode?: string; hideExpenseAmount?: boolean;
 }): FieldSpec[] {
   const branchFields: FieldSpec[] = [{ key: 'branch_id', label: 'Branch', type: 'select', required: true, options: context.branches }];
   const accountFields: FieldSpec[] = [{ key: 'account_id', label: 'Cash / Bank account', type: 'select', required: true, options: context.accounts.filter((account) => account.is_active).map((account) => ({ value: account.id, label: `${account.label} · ${account.account_type}` })), help: kind.kind === 'profitPayment' ? undefined : 'Your last successfully saved account is selected automatically when available.' }];
@@ -1717,6 +1748,23 @@ function fieldsForAction(kind: FormAction, context: {
     case 'investor': return [text('name', 'Investor name')];
     case 'investorEdit': return [text('name', 'Investor name')];
     case 'fundCredit': return [...investorFields, ...branchFields, ...accountFields, money('amount', 'Amount'), text('reference', 'External reference (bank ID / cash voucher)'), date()];
+    case 'fundCreditEdit': {
+      const modeOptions: FieldOption[] = [
+        { value: 'REVERSE_AND_REPLACE', label: 'Edit Details (Reverse & Replace)' },
+        ...(context.fundCredit?.has_allocations ? [] : [{ value: 'REVERSE_ONLY', label: 'Cancel / Void Entry (Reverse Only)' }]),
+      ];
+      const modeField: FieldSpec = {
+        key: 'mode',
+        label: 'Edit mode',
+        type: 'select',
+        required: true,
+        options: modeOptions,
+      };
+      if (context.fundCreditEditMode === 'REVERSE_ONLY') {
+        return [modeField, text('reason', 'Reversal reason')];
+      }
+      return [modeField, ...accountFields, money('amount', 'Amount'), text('reference', 'External reference (bank ID / cash voucher)'), date(), text('reason', 'Edit reason')];
+    }
     case 'fundCreditCorrection': return [
       { key: 'to_investor_id', label: 'Correct Investor', type: 'select', required: true, options: context.investors.filter((investor) => investor.id !== context.fundCredit?.investor_id).map((investor) => ({ value: investor.id, label: investor.name })) },
       text('reason', 'Correction reason'),
@@ -1868,6 +1916,28 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
     case 'investor': return { module: 'investment', suffix: 'investors/', body: { name: values.name } };
     case 'investorEdit': return { module: 'investment', suffix: `investors/${action.targetId}/`, body: { name: values.name }, method: 'PATCH' };
     case 'fundCredit': return { module: 'investment', suffix: 'fund/credits/', body: { investor_id: values.investor_id, branch_id: values.branch_id, account_id: values.account_id, amount, reference: values.reference, effective_at: toIso(values.effective_at) } };
+    case 'fundCreditEdit': {
+      const mode = values.mode || 'REVERSE_AND_REPLACE';
+      if (mode === 'REVERSE_ONLY') {
+        return {
+          module: 'investment',
+          suffix: `fund/credits/${action.targetId}/edit/`,
+          body: { mode, reason: (values.reason ?? '').trim() },
+        };
+      }
+      return {
+        module: 'investment',
+        suffix: `fund/credits/${action.targetId}/edit/`,
+        body: {
+          mode,
+          amount,
+          account_id: values.account_id,
+          reference: (values.reference ?? '').trim(),
+          effective_at: toIso(values.effective_at),
+          reason: (values.reason ?? '').trim(),
+        },
+      };
+    }
     case 'fundCreditCorrection': return { module: 'investment', suffix: `fund/credits/${action.targetId}/corrections/`, body: { to_investor_id: values.to_investor_id, reason: values.reason } };
     case 'principalReturn': return { module: 'investment', suffix: 'fund/principal-returns/', body: { investor_id: values.investor_id, branch_id: values.branch_id, account_id: values.account_id, amount, reference: values.reference, effective_at: toIso(values.effective_at) } };
     case 'vehicleMove': return { module: 'vehicle-management', suffix: `vehicles/${action.targetId}/branch-movements/`, body: { to_branch_id: values.to_branch_id, reason: values.reason } };
@@ -2006,7 +2076,7 @@ function parseSharePercentage4dp(raw: string): string | null {
 function FundPanel(props: {
   companyId: string; userId: string; investmentOn: boolean;
   credits: Phase5FundCredit[]; returns: Phase5PrincipalReturn[]; investors: Phase5Investor[]; branches: Array<BranchSummary | BranchListItem>;
-  branchId: string; onBranch: (value: string) => void; selectedInvestorId: string; onInvestorFilter: (value: string) => void; onAddInvestor: () => void; onEditInvestor: (investor: Phase5Investor) => void; onCredit: (investorId?: string) => void; onCorrectCredit: (credit: Phase5FundCredit) => void; onReturn: (investorId: string) => void;
+  branchId: string; onBranch: (value: string) => void; selectedInvestorId: string; onInvestorFilter: (value: string) => void; onAddInvestor: () => void; onEditInvestor: (investor: Phase5Investor) => void; onCredit: (investorId?: string) => void; onEditCredit: (credit: Phase5FundCredit) => void; onCorrectCredit: (credit: Phase5FundCredit) => void; onReturn: (investorId: string) => void;
   page: number; hasPrevious: boolean; hasNext: boolean; onPage: (page: number) => void; returnPage: number; returnHasPrevious: boolean; returnHasNext: boolean; onReturnPage: (page: number) => void; canProfileWrite: boolean; canFundWrite: boolean; canCreditCorrection: boolean; companyAccountant: boolean;
   accounts: AccountingAccount[];
   interimOverview: Phase5InterimOverview | null;
@@ -2298,31 +2368,64 @@ function FundPanel(props: {
                   </tr>
                 </thead>
                 <tbody className={LOCKED_TABLE_TBODY_CLASS}>
-                  {props.credits.map((credit) => (
-                    <tr key={credit.id} className="hover:bg-[var(--theme-primary-subtle)]">
-                      <td className="px-3.5 py-2.5">
-                        <div className="font-bold text-gray-950 dark:text-white">{investorNames.get(credit.investor_id) ?? 'Investor'}</div>
-                        <div className="mt-0.5 text-[10px] text-gray-400">{credit.reference}</div>
-                        {credit.original_investor_id !== credit.investor_id && (
-                          <div className="mt-0.5 text-[10px] text-gray-500">Originally recorded for {investorNames.get(credit.original_investor_id) ?? 'another Investor'}</div>
-                        )}
-                        {credit.attribution_corrections.length > 0 && (
-                          <div className="mt-0.5 text-[10px] text-gray-500">Correction v{credit.correction_version}: {credit.attribution_corrections[credit.attribution_corrections.length - 1]?.reason}</div>
-                        )}
-                        {credit.manual_review_required && (
-                          <div role="status" className="mt-1 rounded bg-amber-50 px-2 py-1 text-[10px] leading-4 text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
-                            Linked Vehicle use or principal-return history is unchanged. Accountant review is required; historical Investor calculations are not updated automatically.
+                  {props.credits.map((credit) => {
+                    const isReversed = Boolean(credit.is_reversed);
+                    const committed = credit.committed_amount ?? '0.00';
+                    const hasUsed = !isReversed && moneyCents(committed) > 0n;
+                    return (
+                      <tr key={credit.id} className={`hover:bg-[var(--theme-primary-subtle)] ${isReversed ? 'opacity-65' : ''}`}>
+                        <td className="px-3.5 py-2.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-bold text-gray-950 dark:text-white">{investorNames.get(credit.investor_id) ?? 'Investor'}</span>
+                            {isReversed && (
+                              <span className="rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[9px] font-bold uppercase text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300">
+                                Reversed
+                              </span>
+                            )}
+                            {hasUsed && (
+                              <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[9px] font-semibold tabular-nums text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300">
+                                Used {formatMoney(committed)}
+                              </span>
+                            )}
                           </div>
-                        )}
-                      </td>
-                      <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-extrabold tabular-nums text-gray-950 dark:text-white">{formatMoney(credit.amount)}</td>
-                      <td className="whitespace-nowrap px-3.5 py-2.5 text-[11px] text-gray-600 dark:text-gray-300">{branchNames.get(credit.branch_id) ?? 'Branch'}</td>
-                      <td className="whitespace-nowrap px-3.5 py-2.5 text-[11px] text-gray-500">{displayDate(credit.effective_at)}</td>
-                      <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
-                        <button type="button" disabled={!props.canCreditCorrection} onClick={() => props.onCorrectCredit(credit)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct Investor</button>
-                      </td>
-                    </tr>
-                  ))}
+                          <div className="mt-0.5 text-[10px] text-gray-400">
+                            {credit.reference}
+                            {credit.account_label ? ` · ${credit.account_label}` : ''}
+                          </div>
+                          {credit.original_investor_id !== credit.investor_id && (
+                            <div className="mt-0.5 text-[10px] text-gray-500">Originally recorded for {investorNames.get(credit.original_investor_id) ?? 'another Investor'}</div>
+                          )}
+                          {credit.attribution_corrections.length > 0 && (
+                            <div className="mt-0.5 text-[10px] text-gray-500">Correction v{credit.correction_version}: {credit.attribution_corrections[credit.attribution_corrections.length - 1]?.reason}</div>
+                          )}
+                          {credit.amendments && credit.amendments.length > 0 && (
+                            <div className="mt-0.5 text-[10px] text-gray-500">
+                              Edited v{credit.amendment_version ?? credit.amendments.length}: {credit.amendments[credit.amendments.length - 1]?.reason}
+                            </div>
+                          )}
+                          {credit.reversal && (
+                            <div className="mt-0.5 text-[10px] text-red-600 dark:text-red-400">
+                              Reversed: {credit.reversal.reason}
+                            </div>
+                          )}
+                          {credit.manual_review_required && (
+                            <div role="status" className="mt-1 rounded bg-amber-50 px-2 py-1 text-[10px] leading-4 text-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                              Linked Vehicle use or principal-return history is unchanged. Accountant review is required; historical Investor calculations are not updated automatically.
+                            </div>
+                          )}
+                        </td>
+                        <td className={`whitespace-nowrap px-3.5 py-2.5 text-right font-extrabold tabular-nums ${isReversed ? 'line-through text-gray-400 dark:text-gray-500' : 'text-gray-950 dark:text-white'}`}>{formatMoney(credit.amount)}</td>
+                        <td className="whitespace-nowrap px-3.5 py-2.5 text-[11px] text-gray-600 dark:text-gray-300">{branchNames.get(credit.branch_id) ?? 'Branch'}</td>
+                        <td className="whitespace-nowrap px-3.5 py-2.5 text-[11px] text-gray-500">{displayDate(credit.effective_at)}</td>
+                        <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
+                          <div className="inline-flex items-center gap-1.5">
+                            <button type="button" disabled={!props.canFundWrite || isReversed} onClick={() => props.onEditCredit(credit)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Edit</button>
+                            <button type="button" disabled={!props.canCreditCorrection || isReversed} onClick={() => props.onCorrectCredit(credit)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct Investor</button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </LockedTableShell>

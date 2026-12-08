@@ -811,6 +811,165 @@ describe('Phase 5 Vehicle API workspace', () => {
 
   });
 
+  it('lets an Accountant edit Fund Credit details via Reverse & Replace and blocks Cancel when allocations exist', async () => {
+    const user = userEvent.setup();
+    const altAccountId = '77777777-7777-4777-8777-777777777777';
+    mocks.accountingAccounts.mockResolvedValue([
+      { id: ids.account, company_id: ids.company, account_type: 'cash', label: 'Cash Till', is_active: true, created_at: '2026-10-01T00:00:00Z' },
+      { id: altAccountId, company_id: ids.company, account_type: 'bank', label: 'Main Bank', is_active: true, created_at: '2026-10-01T00:00:00Z' },
+    ]);
+    mocks.phase5Api.investors.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{ id: ids.investor, company_id: ids.company, name: 'Editable Investor', is_active: true }],
+    });
+    mocks.phase5Api.fundCredits.mockResolvedValue({
+      count: 2,
+      next: null,
+      previous: null,
+      results: [
+        {
+          id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+          investor_id: ids.investor,
+          original_investor_id: ids.investor,
+          branch_id: ids.branch,
+          account_id: ids.account,
+          account_label: 'Cash Till',
+          amount: '50000.00',
+          committed_amount: '20000.00',
+          has_allocations: true,
+          reference: 'ORIG-REF-1',
+          effective_at: '2026-10-01T06:00:00Z',
+          recorded_at: '2026-10-01T06:00:00Z',
+          accounting_event_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+          correction_version: 0,
+          manual_review_required: false,
+          attribution_corrections: [],
+          amendments: [],
+        },
+        {
+          id: '11111111-2222-4333-8444-555555555555',
+          investor_id: ids.investor,
+          original_investor_id: ids.investor,
+          branch_id: ids.branch,
+          account_id: ids.account,
+          account_label: 'Cash Till',
+          amount: '15000.00',
+          committed_amount: '0.00',
+          has_allocations: false,
+          reference: 'UNUSED-REF-2',
+          effective_at: '2026-10-02T06:00:00Z',
+          recorded_at: '2026-10-02T06:00:00Z',
+          accounting_event_id: 'eeeeeeee-dddd-4ddd-8ddd-dddddddddddd',
+          correction_version: 0,
+          manual_review_required: false,
+          attribution_corrections: [],
+          amendments: [],
+        },
+      ],
+    });
+    mocks.phase5Mutation.mockResolvedValue({ id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' });
+    renderView('Investor Fund');
+
+    await user.click(await screen.findByRole('tab', { name: /Fund Credits/i }));
+    const editButtons = await screen.findAllByRole('button', { name: 'Edit' });
+    expect(editButtons).toHaveLength(2);
+
+    // Open edit modal on partially-used credit -> Cancel / Void Entry option must be hidden
+    await user.click(editButtons[0]);
+    expect(screen.getByRole('status')).toHaveTextContent('Used / committed principal on this credit: ₹20,000.00');
+    const modeSelect = screen.getByLabelText('Edit mode *') as HTMLSelectElement;
+    expect(Array.from(modeSelect.options).map((o) => o.value)).toEqual(['REVERSE_AND_REPLACE']);
+
+    await user.selectOptions(screen.getByLabelText(/^Cash \/ Bank account \*/), altAccountId);
+    const amountInput = screen.getByLabelText('Amount *');
+    await user.clear(amountInput);
+    await user.type(amountInput, '60000.00');
+    const refInput = screen.getByLabelText('External reference (bank ID / cash voucher) *');
+    await user.clear(refInput);
+    await user.type(refInput, 'AMEND-REF-1');
+    await user.type(screen.getByLabelText('Edit reason *'), 'Corrected amount and moved to Main Bank.');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledTimes(1));
+    expect(mocks.phase5Mutation.mock.calls[0]?.[2]).toBe('investment');
+    expect(mocks.phase5Mutation.mock.calls[0]?.[3]).toBe('fund/credits/cccccccc-cccc-4ccc-8ccc-cccccccccccc/edit/');
+    expect(mocks.phase5Mutation.mock.calls[0]?.[4]).toMatchObject({
+      mode: 'REVERSE_AND_REPLACE',
+      amount: '60000.00',
+      account_id: altAccountId,
+      reference: 'AMEND-REF-1',
+      reason: 'Corrected amount and moved to Main Bank.',
+    });
+
+    // Open edit modal on unused credit -> Reverse Only mode is available and works
+    const editButtonsAfter = await screen.findAllByRole('button', { name: 'Edit' });
+    await user.click(editButtonsAfter[1]);
+    await user.selectOptions(screen.getByLabelText('Edit mode *'), 'REVERSE_ONLY');
+    await user.type(screen.getByLabelText('Reversal reason *'), 'Duplicate cash voucher entered by mistake.');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledTimes(2));
+    expect(mocks.phase5Mutation.mock.calls[1]?.[3]).toBe('fund/credits/11111111-2222-4333-8444-555555555555/edit/');
+    expect(mocks.phase5Mutation.mock.calls[1]?.[4]).toEqual({
+      mode: 'REVERSE_ONLY',
+      reason: 'Duplicate cash voucher entered by mistake.',
+    });
+  });
+
+  it('displays Reversed badge and disables Edit and Correct Investor for reversed Fund Credits', async () => {
+    const user = userEvent.setup();
+    mocks.phase5Api.investors.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{ id: ids.investor, company_id: ids.company, name: 'Main Investor', is_active: true }],
+    });
+    mocks.phase5Api.fundCredits.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{
+        id: '11111111-2222-4333-8444-555555555555',
+        investor_id: ids.investor,
+        original_investor_id: ids.investor,
+        branch_id: ids.branch,
+        account_id: ids.account,
+        account_label: 'Cash',
+        amount: '15000.00',
+        committed_amount: '0.00',
+        has_allocations: false,
+        reference: 'VOID-CREDIT-2',
+        effective_at: '2026-09-20T00:00:00Z',
+        recorded_at: '2026-09-20T00:00:00Z',
+        accounting_event_id: '22222222-3333-4444-8555-666666666666',
+        is_reversed: true,
+        reversal: {
+          id: '33333333-4444-4555-8666-777777777777',
+          amount: '15000.00',
+          account_id: ids.account,
+          account_label: 'Cash',
+          effective_at: '2026-09-20T00:00:00Z',
+          recorded_at: '2026-09-21T00:00:00Z',
+          reason: 'Wrong duplicate deposit',
+          accounting_event_id: '44444444-5555-4666-8777-888888888888',
+        },
+        correction_version: 0,
+        manual_review_required: false,
+        attribution_corrections: [],
+        amendments: [],
+      }],
+    });
+    renderView('Investor Fund');
+
+    await user.click(await screen.findByRole('tab', { name: /Fund Credits/i }));
+    expect(await screen.findByText('Reversed')).toBeInTheDocument();
+    expect(screen.getByText('Reversed: Wrong duplicate deposit')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Correct Investor' })).toBeDisabled();
+  });
+
   it('shows Garage Job badge on linked expenses, blocks completed job edits, and allows ending settled Investor responsibility', async () => {
     const user = userEvent.setup();
     mocks.phase5Api.expenses.mockResolvedValue({

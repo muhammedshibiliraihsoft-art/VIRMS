@@ -734,6 +734,176 @@ class InvestorFundCreditCorrection(TimestampedUUIDModel):
         raise ValidationError("Investor Fund credit corrections are retained.")
 
 
+class InvestorFundCreditReversal(TimestampedUUIDModel):
+    """Append-only reversal of an erroneous, unused Investor Fund credit."""
+
+    tenant = models.ForeignKey(
+        "tenants.Tenant",
+        on_delete=models.PROTECT,
+        related_name="investor_fund_credit_reversals",
+    )
+    investor = models.ForeignKey(
+        Investor,
+        on_delete=models.PROTECT,
+        related_name="fund_credit_reversals",
+    )
+    credit = models.OneToOneField(
+        InvestorFundCredit,
+        on_delete=models.PROTECT,
+        related_name="reversal",
+    )
+    branch = models.ForeignKey(
+        "tenants.Branch",
+        on_delete=models.PROTECT,
+        related_name="investor_fund_credit_reversals",
+    )
+    account = models.ForeignKey(
+        "accounting.AccountingAccount",
+        on_delete=models.PROTECT,
+        related_name="investor_fund_credit_reversals",
+    )
+    accounting_event = models.OneToOneField(
+        "accounting.AccountingEvent",
+        on_delete=models.PROTECT,
+        related_name="fund_credit_reversal",
+    )
+    amount = models.DecimalField(max_digits=38, decimal_places=2)
+    effective_at = models.DateTimeField()
+    reason = models.CharField(max_length=500)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="investor_fund_credit_reversals_recorded",
+    )
+    investment_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState",
+        on_delete=models.PROTECT,
+        related_name="investor_fund_credit_reversals",
+    )
+    accounting_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState",
+        on_delete=models.PROTECT,
+        related_name="investor_fund_credit_reversal_accounting_revisions",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=Decimal("0.00")),
+                name="invest_credit_rev_amount_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(reason__gt=""),
+                name="invest_credit_rev_reason_ck",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.reason = (self.reason or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Investor Fund credit reversals are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Investor Fund credit reversals are retained.")
+
+
+class InvestorFundCreditAmendment(TimestampedUUIDModel):
+    """Append-only edit of Amount, Account, Date, or Reference for a Fund credit."""
+
+    tenant = models.ForeignKey(
+        "tenants.Tenant",
+        on_delete=models.PROTECT,
+        related_name="investor_fund_credit_amendments",
+    )
+    credit = models.ForeignKey(
+        InvestorFundCredit,
+        on_delete=models.PROTECT,
+        related_name="amendments",
+    )
+    version = models.PositiveIntegerField()
+    previous_amount = models.DecimalField(max_digits=38, decimal_places=2)
+    new_amount = models.DecimalField(max_digits=38, decimal_places=2)
+    previous_account = models.ForeignKey(
+        "accounting.AccountingAccount",
+        on_delete=models.PROTECT,
+        related_name="fund_credit_amendments_from",
+    )
+    new_account = models.ForeignKey(
+        "accounting.AccountingAccount",
+        on_delete=models.PROTECT,
+        related_name="fund_credit_amendments_to",
+    )
+    previous_effective_at = models.DateTimeField()
+    new_effective_at = models.DateTimeField()
+    previous_reference = models.CharField(max_length=200)
+    new_reference = models.CharField(max_length=200)
+    reversal_event = models.OneToOneField(
+        "accounting.AccountingEvent",
+        on_delete=models.PROTECT,
+        related_name="fund_credit_amendment_reversal",
+    )
+    replacement_event = models.OneToOneField(
+        "accounting.AccountingEvent",
+        on_delete=models.PROTECT,
+        related_name="fund_credit_amendment_replacement",
+    )
+    reason = models.CharField(max_length=500)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="investor_fund_credit_amendments_recorded",
+    )
+    investment_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState",
+        on_delete=models.PROTECT,
+        related_name="investor_fund_credit_amendments",
+    )
+    accounting_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState",
+        on_delete=models.PROTECT,
+        related_name="investor_fund_credit_amendment_accounting_revisions",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(previous_amount__gt=Decimal("0.00"))
+                & Q(new_amount__gt=Decimal("0.00")),
+                name="invest_credit_amend_amount_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(previous_reference__gt="") & Q(new_reference__gt=""),
+                name="invest_credit_amend_ref_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(reason__gt=""),
+                name="invest_credit_amend_reason_ck",
+            ),
+            models.UniqueConstraint(
+                fields=("credit", "version"),
+                name="invest_credit_amend_version_uq",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("tenant", "credit", "version"),
+                name="invest_credit_amend_scope_idx",
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        self.previous_reference = (self.previous_reference or "").strip()
+        self.new_reference = (self.new_reference or "").strip()
+        self.reason = (self.reason or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Investor Fund credit amendments are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Investor Fund credit amendments are retained.")
+
+
 class InvestorPrincipalReturn(TimestampedUUIDModel):
     tenant = models.ForeignKey(
         "tenants.Tenant", on_delete=models.PROTECT, related_name="investor_principal_returns"

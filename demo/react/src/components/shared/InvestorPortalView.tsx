@@ -1612,6 +1612,8 @@ function Empty({ children }: React.PropsWithChildren) {
 function activityLabel(type: InvestorFundActivity['activity_type']) {
   const labels: Record<InvestorFundActivity['activity_type'], string> = {
     FUND_CREDIT: 'Fund credited',
+    FUND_CREDIT_REVERSAL: 'Fund credit reversed',
+    FUND_CREDIT_AMENDMENT: 'Fund credit adjusted',
     PRINCIPAL_RETURN: 'Principal returned',
     VEHICLE_COMMITMENT: 'Committed to Vehicle',
     COMMITMENT_ADJUSTMENT: 'Vehicle commitment corrected',

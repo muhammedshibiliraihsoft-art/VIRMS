@@ -97,6 +97,8 @@ BUSINESS_WRITE_ACTIONS = {
     "investment.interim.manage",
     "investment.fund.credit",
     "investment.fund.credit.correct",
+    "investment.fund.credit.amend",
+    "investment.fund.credit.reverse",
     "investment.fund.return",
     "investment.fund.use",
     "investment.vehicle_result.confirm",

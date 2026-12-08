@@ -55,7 +55,11 @@ from apps.investment.models import (
     InvestorProfitShareAgreement,
     InvestorPrincipalReturnAllocation,
 )
-from apps.investment.selectors import with_current_fund_credit_owner, with_fund_credit_available
+from apps.investment.selectors import (
+    exclude_reversed_fund_credits,
+    with_effective_fund_credit_state,
+    with_fund_credit_available,
+)
 from apps.tenants.models import Branch, CompanyModuleCode, Tenant
 from apps.vehicles.models import (
     Vehicle,
@@ -596,11 +600,13 @@ def _allocate_fund_use(
     if (purchase is None) == (expense is None):
         raise ValidationError("Investor Fund use must have exactly one Vehicle source.")
     credits = list(
-        with_fund_credit_available(with_current_fund_credit_owner(
-            InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+        with_fund_credit_available(with_effective_fund_credit_state(
+            exclude_reversed_fund_credits(
+                InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+            )
         ))
         .filter(current_investor_id=investor.pk)
-        .order_by("effective_at", "id")
+        .order_by("effective_effective_at", "id")
     )
     available = {credit.pk: Decimal(_available_credit(credit)) for credit in credits}
     amount = _money(amount)
@@ -2954,9 +2960,11 @@ def create_vehicle_expense(
                 if is_investor_in_exit(company=company, investor=investor):
                     available = Decimal("0.00")
                 else:
-                    credits = list(with_fund_credit_available(with_current_fund_credit_owner(
-                        InvestorFundCredit.objects.select_for_update(of=("self",)).filter(tenant=company)
-                    )).filter(current_investor_id=investor.pk).order_by("effective_at", "id"))
+                    credits = list(with_fund_credit_available(with_effective_fund_credit_state(
+                        exclude_reversed_fund_credits(
+                            InvestorFundCredit.objects.select_for_update(of=("self",)).filter(tenant=company)
+                        )
+                    )).filter(current_investor_id=investor.pk).order_by("effective_effective_at", "id"))
                     available = sum((max(Decimal("0.00"), Decimal(_available_credit(row))) for row in credits), Decimal("0.00"))
                 fund_amount = min(Decimal(effective_amount), available)
             if fund_amount > 0:
@@ -3430,11 +3438,13 @@ def _apply_fund_use_correction(
             raise ValidationError({"investor_id": "A source without an Investor cannot receive Investor Fund allocation."})
         return
     credits = list(
-        with_fund_credit_available(with_current_fund_credit_owner(
-            InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+        with_fund_credit_available(with_effective_fund_credit_state(
+            exclude_reversed_fund_credits(
+                InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+            )
         ))
         .filter(current_investor_id=investor.pk)
-        .order_by("effective_at", "id")
+        .order_by("effective_effective_at", "id")
     )
     if delta > 0:
         with localcontext() as context:
@@ -3800,9 +3810,11 @@ def correct_purchase(
                 context.prec = 80
                 raw_fund = Decimal(purchase_cost) * Decimal(old_fund) / Decimal(old_cost)
                 desired_fund = raw_fund.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-                credits = list(with_fund_credit_available(with_current_fund_credit_owner(
-                    InvestorFundCredit.objects.select_for_update().filter(tenant=company)
-                )).filter(current_investor_id=target_investor_id).order_by("effective_at", "id"))
+                credits = list(with_fund_credit_available(with_effective_fund_credit_state(
+                    exclude_reversed_fund_credits(
+                        InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+                    )
+                )).filter(current_investor_id=target_investor_id).order_by("effective_effective_at", "id"))
                 available = sum((max(Decimal("0.00"), Decimal(_available_credit(row))) for row in credits), Decimal("0.00"))
                 base_fund = Decimal(old_fund) if not investor_switched else Decimal("0.00")
                 new_fund = min(desired_fund, base_fund + available)
@@ -3830,9 +3842,11 @@ def correct_purchase(
             assert_investor_accepts_new_funding(company=company, investor=target_investor)
 
         if explicit_funding and new_fund > 0 and target_investor is not None:
-            credits = list(with_fund_credit_available(with_current_fund_credit_owner(
-                InvestorFundCredit.objects.select_for_update().filter(tenant=company)
-            )).filter(current_investor_id=target_investor.pk).order_by("effective_at", "id"))
+            credits = list(with_fund_credit_available(with_effective_fund_credit_state(
+                exclude_reversed_fund_credits(
+                    InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+                )
+            )).filter(current_investor_id=target_investor.pk).order_by("effective_effective_at", "id"))
             available = sum((max(Decimal("0.00"), Decimal(_available_credit(row))) for row in credits), Decimal("0.00"))
             needed_extra = new_fund - (old_fund if target_investor.pk == current_investor_id else Decimal("0.00"))
             if needed_extra > available:
@@ -4050,9 +4064,11 @@ def correct_vehicle_expense(*, actor, company_id, expense_id, key, path, amount,
                 if expense_investor is not None and is_investor_in_exit(company=company, investor=expense_investor):
                     available = Decimal("0.00")
                 else:
-                    credits = list(with_fund_credit_available(with_current_fund_credit_owner(
-                        InvestorFundCredit.objects.select_for_update().filter(tenant=company)
-                    )).filter(current_investor_id=expense.investor_id).order_by("effective_at", "id"))
+                    credits = list(with_fund_credit_available(with_effective_fund_credit_state(
+                        exclude_reversed_fund_credits(
+                            InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+                        )
+                    )).filter(current_investor_id=expense.investor_id).order_by("effective_effective_at", "id"))
                     available = sum((max(Decimal("0.00"), Decimal(_available_credit(row))) for row in credits), Decimal("0.00"))
                 new_fund = min(Decimal(amount), Decimal(old_fund) + available)
         else:

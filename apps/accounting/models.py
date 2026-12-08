@@ -201,6 +201,8 @@ class AccountingEvent(TimestampedUUIDModel):
         EXIT_OVERPAY_REPAY = "EXIT_OVERPAY_REPAY", "Exit Overpayment Repayment"
         EXIT_OVERPAY_REFUND = "EXIT_OVERPAY_REFUND", "Exit Overpayment Refund"
         INVESTOR_INTERIM_REVERSAL = "INVESTOR_INTERIM_REVERSAL", "Investor Monthly Interim Reversal"
+        CAPITAL_INFLOW_REVERSAL = "CAPITAL_INFLOW_REVERSAL", "Capital Inflow Reversal"
+        CAPITAL_INFLOW_AMENDMENT = "CAPITAL_INFLOW_AMENDMENT", "Capital Inflow Amendment"
 
     tenant = models.ForeignKey(
         "tenants.Tenant", on_delete=models.PROTECT, related_name="accounting_events"
@@ -286,6 +288,8 @@ class AccountingEvent(TimestampedUUIDModel):
                         "EXIT_OVERPAY_REPAY",
                         "EXIT_OVERPAY_REFUND",
                         "INVESTOR_INTERIM_REVERSAL",
+                        "CAPITAL_INFLOW_REVERSAL",
+                        "CAPITAL_INFLOW_AMENDMENT",
                     )
                 ),
                 name="acct_event_type_ck",
@@ -337,6 +341,8 @@ class AccountingEvent(TimestampedUUIDModel):
                             "EXIT_OVERPAY_REPAY",
                             "EXIT_OVERPAY_REFUND",
                             "INVESTOR_INTERIM_REVERSAL",
+                            "CAPITAL_INFLOW_REVERSAL",
+                            "CAPITAL_INFLOW_AMENDMENT",
                         ),
                         category__isnull=True,
                     )

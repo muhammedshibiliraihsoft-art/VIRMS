@@ -18,7 +18,7 @@ from apps.investment.models import (
     VehiclePrincipalRefundReview,
     VehicleRefundPrincipalClassification,
 )
-from apps.investment.selectors import with_current_fund_credit_owner
+from apps.investment.selectors import with_effective_fund_credit_state
 from apps.vehicles.models import VehicleExpense, VehiclePurchase, VehicleSaleReceipt, VehicleSaleRefund
 
 
@@ -140,9 +140,9 @@ def investor_fund_position(*, company, investor):
     """
     if investor.tenant_id != company.pk:
         raise FundPositionReviewRequired("Investor is not in this Company.")
-    credits = list(with_current_fund_credit_owner(
-        InvestorFundCredit.objects.filter(tenant=company)
-    ).filter(current_investor_id=investor.pk).order_by("effective_at", "id"))
+    credits = list(with_effective_fund_credit_state(
+        InvestorFundCredit.objects.filter(tenant=company, reversal__isnull=True)
+    ).filter(current_investor_id=investor.pk).order_by("effective_effective_at", "id"))
     credit_ids = [row.pk for row in credits]
     if InvestorFundCreditCorrection.objects.filter(tenant=company).filter(
         Q(from_investor=investor) | Q(to_investor=investor),
@@ -212,7 +212,7 @@ def investor_fund_position(*, company, investor):
         context.prec = 80
         balances = {}
         for credit in credits:
-            balance = (credit.amount - (used.get(credit.pk) or 0) - (adjustments.get(credit.pk) or 0)
+            balance = (credit.effective_amount - (used.get(credit.pk) or 0) - (adjustments.get(credit.pk) or 0)
                        - (returned.get(credit.pk) or 0) + (recovered.get(credit.pk) or 0)
                        - (debited.get(credit.pk) or 0) - (exit_loss_debits.get(credit.pk) or 0))
             if balance < 0:

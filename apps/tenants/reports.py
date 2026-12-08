@@ -35,7 +35,10 @@ from apps.investment.models import (
     VehicleCapitalRecoveryCreditAllocation,
     VehiclePrincipalRefundDebit,
 )
-from apps.investment.selectors import with_current_fund_credit_owner
+from apps.investment.selectors import (
+    exclude_reversed_fund_credits,
+    with_effective_fund_credit_state,
+)
 from apps.tenants.models import Branch
 from apps.vehicles.models import (
     Vehicle,
@@ -844,17 +847,19 @@ def _sum_credit_movements_by_owner(qs, credit_field: str, amount_field: str, own
 def _build_investor_fund_report(*, company, scope, branch, starts_at, ends_at):
     investors = Investor.objects.filter(tenant=company).order_by("name")
     credits_all = list(
-        with_current_fund_credit_owner(InvestorFundCredit.objects.filter(tenant=company))
+        with_effective_fund_credit_state(
+            exclude_reversed_fund_credits(InvestorFundCredit.objects.filter(tenant=company))
+        )
     )
     credit_owner_map = {row.pk: row.current_investor_id for row in credits_all}
     credit_map = {}
     for row in credits_all:
-        if starts_at is not None and row.effective_at < starts_at:
+        if starts_at is not None and row.effective_effective_at < starts_at:
             continue
-        if ends_at is not None and row.effective_at > ends_at:
+        if ends_at is not None and row.effective_effective_at > ends_at:
             continue
         credit_map[row.current_investor_id] = (
-            credit_map.get(row.current_investor_id, Decimal("0.00")) + _q2(row.amount)
+            credit_map.get(row.current_investor_id, Decimal("0.00")) + _q2(row.effective_amount)
         )
 
     return_map = _sum_credit_movements_by_owner(
