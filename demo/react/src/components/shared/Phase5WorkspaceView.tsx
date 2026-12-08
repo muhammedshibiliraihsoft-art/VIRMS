@@ -342,10 +342,18 @@ function VehicleFinancialPositionCard({ position, canConfirm, isConfirming, conf
         <div><span className="text-gray-500">Net collected</span><div className="font-semibold">{formatMoney(position.actual_net_collection)}</div></div>
         <div><span className="text-gray-500">Investor Fund</span><div className="font-semibold">{formatMoney(position.investor_fund_cost)}</div></div>
         <div><span className="text-gray-500">Running Capital</span><div className="font-semibold">{formatMoney(position.running_capital_cost)}</div></div>
+        {position.unfunded_purchase_cost && moneyCents(position.unfunded_purchase_cost) > 0n && (
+          <div><span className="text-amber-700 dark:text-amber-300">Unfunded Seller Due</span><div className="font-semibold text-amber-800 dark:text-amber-200">{formatMoney(position.unfunded_purchase_cost)}</div></div>
+        )}
         {position.investor_share_percentage_snapshot !== null && <div><span className="text-gray-500">Investor share at Purchase</span><div className="font-semibold">{position.investor_share_percentage_snapshot}%</div></div>}
         {position.sale_price !== null && <div><span className="text-gray-500">Buyer receivable</span><div className="font-semibold">{formatMoney(position.buyer_receivable)}</div></div>}
         {position.sale_price !== null && <div><span className="text-gray-500">Refund payable</span><div className="font-semibold">{formatMoney(position.buyer_refund_payable)}</div></div>}
       </div>
+      {position.unfunded_purchase_cost && moneyCents(position.unfunded_purchase_cost) > 0n && (
+        <p role="status" className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+          Unfunded Purchase balance ({formatMoney(position.unfunded_purchase_cost)}) remains as Seller Due. Fund and settle it before confirming the final Vehicle result.
+        </p>
+      )}
       {position.profit_share_status === 'AGREEMENT_SNAPSHOT_MISSING' && (
         <p role="status" className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
           No matching Investor share agreement snapshot is available for this Vehicle. The Investor share cannot be derived from later terms; review the historical agreement before reconciliation.
@@ -383,7 +391,7 @@ function VehicleFinancialPositionCard({ position, canConfirm, isConfirming, conf
       {offsetOpen && lossOffsetOptionsError && <p role="alert" className="mt-2 text-[11px] text-red-700 dark:text-red-300">{lossOffsetOptionsError}</p>}
       {offsetOpen && lossOffsetOptions && lossOffsetOptions.target_options.length === 0 && <p role="status" className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-900 dark:bg-amber-950/30 dark:text-amber-200">No current Profit remains available to offset this Loss.</p>}
       {offsetOpen && investorLossOffsetError && <p role="alert" className="mt-2 text-[11px] text-red-700 dark:text-red-300">{investorLossOffsetError}</p>}
-      {canConfirm && position.profit_share_status !== 'AGREEMENT_SNAPSHOT_MISSING' && ['READY_FOR_REVIEW', 'LOSS_REVIEW_REQUIRED'].includes(position.status) && !position.confirmed_result?.is_current && (
+      {canConfirm && (!position.unfunded_purchase_cost || moneyCents(position.unfunded_purchase_cost) === 0n) && position.profit_share_status !== 'AGREEMENT_SNAPSHOT_MISSING' && ['READY_FOR_REVIEW', 'LOSS_REVIEW_REQUIRED'].includes(position.status) && !position.confirmed_result?.is_current && (
         <div className="mt-2 flex flex-col gap-2 rounded-lg border border-[#e2d8ce] bg-white p-2.5 dark:border-zinc-700 dark:bg-zinc-900 sm:flex-row sm:items-end">
           <label className="min-w-0 flex-1 text-[10px] font-bold text-gray-600 dark:text-gray-300">Accountant review note <input value={reason} onChange={(event) => setReason(event.target.value)} maxLength={500} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-950" placeholder="Explain the result or Loss confirmation" /></label>
           {position.status === 'LOSS_REVIEW_REQUIRED' && <><label className="min-w-28 text-[10px] font-bold text-gray-600 dark:text-gray-300">Investor Loss<input aria-label="Investor Loss amount" type="number" min="0" step="0.01" inputMode="decimal" disabled={!position.investor_id} value={investorLoss} onChange={(event) => setInvestorLoss(event.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 px-2 text-xs disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950" /></label><label className="min-w-28 text-[10px] font-bold text-gray-600 dark:text-gray-300">Company Loss<input aria-label="Company Loss amount" type="number" min="0" step="0.01" inputMode="decimal" value={companyLoss} onChange={(event) => setCompanyLoss(event.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950" /></label></>}
@@ -492,7 +500,6 @@ export const Phase5WorkspaceView: React.FC<{
   );
   const [expenseDraftRows, setExpenseDraftRows] = useState<ExpenseDraftRow[]>(() => [makeExpenseDraftRow('manual')]);
   const [message, setMessage] = useState<string | null>(null);
-  const [fundAllocationEdited, setFundAllocationEdited] = useState(false);
   const [vehicleImageFile, setVehicleImageFile] = useState<File | null>(null);
   const [removeVehicleImage, setRemoveVehicleImage] = useState(false);
   const [soldEditWarning, setSoldEditWarning] = useState<{ kind: FormKind; targetId?: string } | null>(null);
@@ -579,7 +586,7 @@ export const Phase5WorkspaceView: React.FC<{
       }
       return investors;
     },
-    enabled: canRead && (isFundRoute || (investmentOn && (isVehicleRoute || isSalesRoute || Boolean(formAction && ['vehicle', 'vehicleEdit', 'purchase', 'purchaseCorrection', 'expense', 'fundCredit', 'fundCreditCorrection', 'principalReturn'].includes(formAction.kind))))),
+    enabled: canRead && (isFundRoute || (investmentOn && (isVehicleRoute || isSalesRoute || Boolean(formAction && ['vehicle', 'vehicleEdit', 'purchase', 'purchaseCorrection', 'purchasePayment', 'expense', 'fundCredit', 'fundCreditCorrection', 'principalReturn'].includes(formAction.kind))))),
     retry: false,
   });
   const vehicleIsSoldFilter = routeKey === 'Sold Vehicles' ? true : routeKey === 'Stock / Investor' ? false : undefined;
@@ -722,19 +729,12 @@ export const Phase5WorkspaceView: React.FC<{
 
   const startForm = (kind: FormKind, targetId?: string) => {
     setMessage(null);
-    const isPartialSplitPurchase = Boolean(
-      (kind === 'vehicleEdit' || kind === 'purchaseCorrection')
-      && purchase
-      && purchase.investor_id
-      && moneyCents(purchase.investor_fund_amount || '0.00') < moneyCents(purchase.purchase_cost),
-    );
-    setFundAllocationEdited(isPartialSplitPurchase);
     setVehicleImageFile(null);
     setRemoveVehicleImage(false);
     committedVehiclePatchRef.current = null;
     setFormAction({ kind, targetId });
     mutation.reset();
-    const defaults: Record<string, string> = { effective_at: localDateTime(), sold_at: localDateTime(), amount: '', purchase_cost: '', sale_price: '', investor_fund_amount: '', initial_payment_amount: '', initial_receipt_amount: '', initial_receipt_reference: '' };
+    const defaults: Record<string, string> = { effective_at: localDateTime(), sold_at: localDateTime(), amount: '', purchase_cost: '', sale_price: '', investor_fund_amount: '', running_capital_amount: '', initial_payment_amount: '', initial_receipt_amount: '', initial_receipt_reference: '' };
     if (kind === 'vehicle') {
       defaults.branch_id = branchId || branches[0]?.id || '';
       defaults.account_id = preferenceQuery.data?.account_id ?? '';
@@ -749,6 +749,7 @@ export const Phase5WorkspaceView: React.FC<{
         defaults.seller_phone = purchase.seller_phone ?? '';
         defaults.investor_id = purchase.investor_id ?? '';
         defaults.investor_fund_amount = purchase.investor_fund_amount ?? '0.00';
+        defaults.running_capital_amount = purchase.running_capital_amount ?? '0.00';
         if (purchase.purchased_at) {
           const d = new Date(purchase.purchased_at);
           if (!Number.isNaN(d.getTime())) {
@@ -764,6 +765,7 @@ export const Phase5WorkspaceView: React.FC<{
       defaults.seller_phone = purchase.seller_phone ?? '';
       defaults.investor_id = purchase.investor_id ?? '';
       defaults.investor_fund_amount = purchase.investor_fund_amount ?? '0.00';
+      defaults.running_capital_amount = purchase.running_capital_amount ?? '0.00';
       if (purchase.purchased_at) {
         const d = new Date(purchase.purchased_at);
         if (!Number.isNaN(d.getTime())) {
@@ -815,7 +817,6 @@ export const Phase5WorkspaceView: React.FC<{
     const wasVehicleRegistration = formAction?.kind === 'vehicle';
     setFormAction(null);
     setFormValues({});
-    setFundAllocationEdited(false);
     setVehicleImageFile(null);
     setRemoveVehicleImage(false);
     committedVehiclePatchRef.current = null;
@@ -899,11 +900,13 @@ export const Phase5WorkspaceView: React.FC<{
           const nextSeller = (values.seller_name ?? '').trim();
           if (!nextSeller) throw new Error('Seller name is required.');
           const nextPhone = (values.seller_phone ?? '').trim();
+          const nextRunning = values.running_capital_amount?.trim() ? values.running_capital_amount.trim() : purchase.running_capital_amount;
           const purchaseChanged =
             validated.cost !== purchase.purchase_cost ||
             nextSeller !== purchase.seller_name ||
             nextPhone !== (purchase.seller_phone ?? '') ||
             (checkInvestor && (validated.fund !== (purchase.investor_fund_amount ?? '0.00') || validated.investorId !== (purchase.investor_id ?? null))) ||
+            (companyAccountant && nextRunning !== (purchase.running_capital_amount ?? '0.00')) ||
             ((values.purchased_at ?? '') !== '' && values.purchased_at !== prevDate);
           if (purchaseChanged) {
             const reason = (values.reason ?? '').trim() || 'Vehicle purchase details updated';
@@ -913,6 +916,7 @@ export const Phase5WorkspaceView: React.FC<{
                 investor_id: validated.investorId,
                 investor_fund_amount: validated.fund,
               } : {}),
+              ...(companyAccountant ? { running_capital_amount: nextRunning } : {}),
               seller_name: nextSeller,
               seller_phone: nextPhone,
               ...(values.purchased_at && values.purchased_at !== prevDate ? { purchased_at: toIso(values.purchased_at), allow_future_date: isFutureDateTime(values.purchased_at) } : {}),
@@ -972,7 +976,8 @@ export const Phase5WorkspaceView: React.FC<{
           throw new Error('Reload the Vehicle before adding an expense.');
         }
         const effectiveAtIso = toIso(values.effective_at);
-        const sharedInvestorId = values.investor_id || null;
+        const isCompanyOnly = companyAccountant && values.funding_mode === 'COMPANY_ONLY';
+        const sharedInvestorId = isCompanyOnly ? null : (values.investor_id || null);
         const buildExpensePayload = (row: ExpenseDraftRow, index: number) => {
           const isInv = row.mode === 'inventory' || Boolean(row.inventory.productId);
           if (isInv) {
@@ -987,6 +992,7 @@ export const Phase5WorkspaceView: React.FC<{
               inventory_price_type: row.inventory.priceType,
               fitting_charge: row.inventory.fittingCharge || '0.00',
               investor_id: sharedInvestorId,
+              ...(isCompanyOnly ? { company_only: true } : {}),
               effective_at: effectiveAtIso,
             };
           }
@@ -999,6 +1005,7 @@ export const Phase5WorkspaceView: React.FC<{
             description: row.description.trim(),
             ...(row.category_id ? { category_id: row.category_id } : {}),
             investor_id: sharedInvestorId,
+            ...(isCompanyOnly ? { company_only: true } : {}),
             effective_at: effectiveAtIso,
           };
         };
@@ -1125,7 +1132,6 @@ export const Phase5WorkspaceView: React.FC<{
     setSelectedVehicleId(initialVehicleId);
     setFormAction(null);
     setFormValues({});
-    setFundAllocationEdited(false);
     setVehicleImageFile(null);
     setRemoveVehicleImage(false);
     committedVehiclePatchRef.current = null;
@@ -1454,9 +1460,29 @@ export const Phase5WorkspaceView: React.FC<{
           )}
           {formAction.kind === 'expense' && selectedVehicle ? (
             <div className="space-y-3">
-              {/* Shared Investor & Date defaults */}
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {companyAccountant && investmentOn && (
+              {/* Shared Investor, Funding Mode & Date defaults */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {companyAccountant && (
+                  <label className="flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                    <span>Funding source</span>
+                    <select
+                      value={formValues.funding_mode ?? 'FUND_FIRST'}
+                      onChange={(event) => {
+                        const mode = event.target.value;
+                        setFormValues((previous) => ({
+                          ...previous,
+                          funding_mode: mode,
+                          ...(mode === 'COMPANY_ONLY' ? { investor_id: '' } : { investor_id: previous.investor_id || allowedInvestorId || '' }),
+                        }));
+                      }}
+                      className="h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                    >
+                      <option value="FUND_FIRST">Investor Fund first (Default)</option>
+                      <option value="COMPANY_ONLY">Company Running Capital only</option>
+                    </select>
+                  </label>
+                )}
+                {companyAccountant && investmentOn && formValues.funding_mode !== 'COMPANY_ONLY' && (
                   <label className="flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
                     <span>Investor</span>
                     <select
@@ -1704,11 +1730,8 @@ export const Phase5WorkspaceView: React.FC<{
                               field.key === 'investor_id' &&
                               ['vehicle', 'purchase', 'vehicleEdit', 'purchaseCorrection'].includes(formAction.kind)
                             ) {
-                              if (nextValue && !fundAllocationEdited && previous.purchase_cost) {
-                                updated.investor_fund_amount = previous.purchase_cost;
-                              } else if (!nextValue) {
+                              if (!nextValue) {
                                 updated.investor_fund_amount = '';
-                                setFundAllocationEdited(false);
                               }
                             }
                             return updated;
@@ -1729,21 +1752,7 @@ export const Phase5WorkspaceView: React.FC<{
                         value={formValues[field.key] ?? ''}
                         onChange={(event) => {
                           const nextValue = field.key === 'registration' ? event.target.value.toUpperCase() : event.target.value;
-                          if (field.key === 'investor_fund_amount') {
-                            setFundAllocationEdited(true);
-                          }
-                          setFormValues((previous) => {
-                            const updated = { ...previous, [field.key]: nextValue };
-                            if (
-                              field.key === 'purchase_cost' &&
-                              ['vehicle', 'purchase', 'vehicleEdit', 'purchaseCorrection'].includes(formAction.kind) &&
-                              previous.investor_id &&
-                              !fundAllocationEdited
-                            ) {
-                              updated.investor_fund_amount = nextValue;
-                            }
-                            return updated;
-                          });
+                          setFormValues((previous) => ({ ...previous, [field.key]: nextValue }));
                         }}
                         className={`h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white${field.key === 'registration' ? ' uppercase' : ''}`}
                       />
@@ -1771,7 +1780,66 @@ export const Phase5WorkspaceView: React.FC<{
               disabled={mutation.isPending}
             />
           )}
-          {(formAction.kind === 'vehicle' || formAction.kind === 'purchase' || formAction.kind === 'expense') && (
+          {(() => {
+            if (!['vehicle', 'purchase', 'purchasePayment'].includes(formAction.kind)) return null;
+            if (formAction.kind === 'purchasePayment' && purchase) {
+              const alreadyFunded = moneyCents(purchase.investor_fund_amount) + moneyCents(purchase.running_capital_amount);
+              const unfundedCents = moneyCents(purchase.purchase_cost) - alreadyFunded;
+              if (unfundedCents <= 0n) return null;
+              let payNowCents: bigint;
+              try { payNowCents = moneyCents(formValues.amount || '0.00'); } catch { payNowCents = 0n; }
+              const netPaidAfter = moneyCents(purchase.seller_paid) + payNowCents;
+              const neededFundingCents = netPaidAfter > alreadyFunded ? netPaidAfter - alreadyFunded : 0n;
+              const suggestedAmt = moneyFromCents(neededFundingCents > 0n ? neededFundingCents : unfundedCents);
+              return (
+                <div role="status" className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+                  <div>
+                    Unfunded seller balance: <strong>{formatMoney(moneyFromCents(unfundedCents))}</strong>.
+                    {neededFundingCents > 0n
+                      ? ` Paying ${formatMoney(formValues.amount || '0.00')} requires at least ${formatMoney(moneyFromCents(neededFundingCents))} manual allocation below.`
+                      : ' Leave allocations blank unless funding additional seller balance now.'}
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px]">
+                    <span className="text-amber-800 dark:text-amber-300">
+                      Suggestion (not auto-applied): {purchase.investor_id ? `Investor Fund ${formatMoney(suggestedAmt)}` : `Running Capital ${formatMoney(suggestedAmt)}`}
+                    </span>
+                    {purchase.investor_id && companyAccountant && (
+                      <button
+                        type="button"
+                        onClick={() => setFormValues((prev) => ({ ...prev, investor_fund_amount: suggestedAmt, running_capital_amount: '0.00' }))}
+                        className="rounded border border-amber-300 bg-white px-2 py-0.5 font-bold text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
+                      >
+                        Use Investor suggestion
+                      </button>
+                    )}
+                    {companyAccountant && (
+                      <button
+                        type="button"
+                        onClick={() => setFormValues((prev) => ({ ...prev, investor_fund_amount: '0.00', running_capital_amount: suggestedAmt }))}
+                        className="rounded border border-amber-300 bg-white px-2 py-0.5 font-bold text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
+                      >
+                        Use Running Capital suggestion
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            }
+            const costCents = (() => { try { return moneyCents(formValues.purchase_cost || '0.00'); } catch { return 0n; } })();
+            const initPayCents = (() => { try { return moneyCents(formValues.initial_payment_amount || '0.00'); } catch { return 0n; } })();
+            const invFundCents = (() => { try { return moneyCents(formValues.investor_fund_amount || '0.00'); } catch { return 0n; } })();
+            const runCapCents = (() => { try { return moneyCents(formValues.running_capital_amount || '0.00'); } catch { return 0n; } })();
+            const dueCents = costCents > (invFundCents + runCapCents) ? costCents - invFundCents - runCapCents : 0n;
+            return (
+              <div className="mt-2 space-y-1 text-[11px] text-gray-500 dark:text-gray-400">
+                <p>Unpaid seller balances remain as <strong>Seller Due</strong> ({formatMoney(moneyFromCents(dueCents))}) without deducting Investor Fund or Running Capital until manually allocated.</p>
+                {initPayCents > invFundCents + runCapCents && (
+                  <p className="text-amber-700 dark:text-amber-300">Initial payment {formatMoney(moneyFromCents(initPayCents))} requires manual Investor Fund and/or Running Capital allocation covering at least {formatMoney(moneyFromCents(initPayCents))}.</p>
+                )}
+              </div>
+            );
+          })()}
+          {formAction.kind === 'expense' && (
             <p className="mt-2 text-[11px] text-gray-500 dark:text-gray-400">Company Running Capital is calculated as the full amount minus Investor Fund. Each source must total the recorded cost.</p>
           )}
           <div className="mt-3 flex items-center justify-end gap-2">
@@ -1997,7 +2065,7 @@ function fieldsForAction(kind: FormAction, context: {
   const date = (key = 'effective_at', label = 'Effective date and time'): FieldSpec => ({ key, label, type: 'datetime' });
   const text = (key: string, label: string, required = true, help?: string): FieldSpec => ({ key, label, type: 'text', required, help });
   switch (kind.kind) {
-    case 'vehicle': return [text('registration', 'Registration'), text('model', 'Model / description'), ...branchFields, money('purchase_cost', 'Purchase cost'), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), money('initial_payment_amount', 'Initial seller payment (0 allowed)', false), ...vehiclePaymentFields, date('purchased_at', 'Purchase date')];
+    case 'vehicle': return [text('registration', 'Registration'), text('model', 'Model / description'), ...branchFields, money('purchase_cost', 'Purchase cost'), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), ...(context.companyAccountant ? [money('running_capital_amount', 'Running Capital allocation', false)] : []), money('initial_payment_amount', 'Initial seller payment (0 allowed)', false), ...vehiclePaymentFields, date('purchased_at', 'Purchase date')];
     case 'vehicleEdit': return [
       text('registration', 'Registration'),
       text('model', 'Model / description'),
@@ -2006,14 +2074,26 @@ function fieldsForAction(kind: FormAction, context: {
         text('seller_name', 'Seller name'),
         text('seller_phone', 'Seller phone', false),
         ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []),
+        ...(context.companyAccountant ? [money('running_capital_amount', 'Running Capital allocation', false)] : []),
         date('purchased_at', 'Purchase date'),
         text('reason', 'Reason (required for cost/funding changes)', false),
       ] : []),
     ];
-    case 'purchase': return [money('purchase_cost', 'Purchase cost'), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), money('initial_payment_amount', 'Initial seller payment (0 allowed)', false), ...purchasePaymentFields, date('purchased_at', 'Purchase date')];
-    case 'purchasePayment': return [...accountFields, money('amount', 'Installment amount'), text('reference', 'Reference', false), date()];
+    case 'purchase': return [money('purchase_cost', 'Purchase cost'), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), ...(context.companyAccountant ? [money('running_capital_amount', 'Running Capital allocation', false)] : []), money('initial_payment_amount', 'Initial seller payment (0 allowed)', false), ...purchasePaymentFields, date('purchased_at', 'Purchase date')];
+    case 'purchasePayment': {
+      const p = context.purchase;
+      const unfundedCents = p ? (moneyCents(p.purchase_cost) - moneyCents(p.investor_fund_amount) - moneyCents(p.running_capital_amount)) : 0n;
+      const payAllocFields: FieldSpec[] = context.companyAccountant && unfundedCents > 0n
+        ? [
+            ...(context.investmentOn && !p?.investor_id ? [{ key: 'investor_id', label: 'Investor (optional for fund allocation)', type: 'select' as const, required: false, options: context.investors.map((investor) => ({ value: investor.id, label: investor.name })) }] : []),
+            ...(context.investmentOn ? [money('investor_fund_amount', 'Allocate Investor Fund now', false)] : []),
+            money('running_capital_amount', 'Allocate Running Capital now', false),
+          ]
+        : [];
+      return [...accountFields, money('amount', 'Installment amount'), ...payAllocFields, text('reference', 'Reference', false), date()];
+    }
     case 'purchaseRefund': return [...accountFields, money('amount', 'Refund received'), date()];
-    case 'purchaseCorrection': return [money('purchase_cost', 'Corrected purchase cost'), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), date('purchased_at', 'Purchase date'), text('reason', 'Reason')];
+    case 'purchaseCorrection': return [money('purchase_cost', 'Corrected purchase cost'), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), ...(context.companyAccountant ? [money('running_capital_amount', 'Running Capital allocation', false)] : []), date('purchased_at', 'Purchase date'), text('reason', 'Reason')];
     case 'expense': return [...(context.hideExpenseAmount ? [] : [money('amount', 'Total vehicle expense')]), text('description', 'Expense description (optional)', false), ...(context.companyAccountant && context.investmentOn ? [{ key: 'investor_id', label: 'Investor', type: 'select' as const, options: context.investors.map((investor) => ({ value: investor.id, label: investor.name })), help: 'Available Investor Fund is used first; Company Running Capital covers the balance.' }] : []), date()];
     case 'expensePayment': return [...accountFields, money('amount', 'Installment amount'), text('reference', 'External reference (bank ID / cash voucher)'), date()];
     case 'expenseRefund': {
@@ -2086,20 +2166,21 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
 }): FormCommand {
   const amount = values.amount || '0.00';
   const investorFund = values.investor_fund_amount || '0.00';
-  const runningCapital = (total: string, fund: string) => {
-    const remaining = moneyCents(total) - moneyCents(fund);
-    if (remaining < 0n) throw new Error('Investor Fund allocation cannot exceed the total cost.');
-    return moneyFromCents(remaining);
+  const explicitRunningCapital = values.running_capital_amount?.trim() ? values.running_capital_amount : '0.00';
+  const validateExplicitFunding = (total: string, fund: string, run: string) => {
+    const remaining = moneyCents(total) - moneyCents(fund) - moneyCents(run);
+    if (remaining < 0n) throw new Error('Investor Fund and Running Capital cannot exceed the total Purchase cost.');
   };
   switch (action.kind) {
     case 'vehicle': {
       const fundUsed = moneyCents(investorFund) > 0n;
       const payment = values.initial_payment_amount || '0.00';
+      validateExplicitFunding(values.purchase_cost, investorFund, explicitRunningCapital);
       return { module: 'vehicle-management', suffix: 'stock-vehicles/', body: {
         registration: values.registration, model: values.model, branch_id: values.branch_id,
         purchase_cost: values.purchase_cost, seller_name: values.seller_name, seller_phone: values.seller_phone ?? '',
         investor_id: fundUsed ? values.investor_id : null, investor_fund_amount: investorFund,
-        running_capital_amount: runningCapital(values.purchase_cost, investorFund),
+        running_capital_amount: explicitRunningCapital,
         purchased_at: values.purchased_at ? toIso(values.purchased_at) : undefined,
         allow_future_date: isFutureDateTime(values.purchased_at),
         initial_payment_amount: payment,
@@ -2110,11 +2191,12 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
       if (!context.selectedVehicle || context.selectedVehicle.id !== action.targetId) throw new Error('Reload the Vehicle before recording its Purchase.');
       const fundUsed = moneyCents(investorFund) > 0n;
       const payment = values.initial_payment_amount || '0.00';
+      validateExplicitFunding(values.purchase_cost, investorFund, explicitRunningCapital);
       return { module: 'vehicle-management', suffix: 'purchases/', body: {
         vehicle_id: context.selectedVehicle.id, branch_id: context.selectedVehicle.branch_id,
         purchase_cost: values.purchase_cost, seller_name: values.seller_name, seller_phone: values.seller_phone ?? '',
         investor_id: fundUsed ? values.investor_id : null, investor_fund_amount: investorFund,
-        running_capital_amount: runningCapital(values.purchase_cost, investorFund),
+        running_capital_amount: explicitRunningCapital,
         purchased_at: values.purchased_at ? toIso(values.purchased_at) : undefined,
         allow_future_date: isFutureDateTime(values.purchased_at),
         initial_payment_amount: payment,
@@ -2122,7 +2204,26 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
       } };
     }
     case 'vehicleEdit': return { module: 'vehicle-management', suffix: `vehicles/${action.targetId}/`, method: 'PATCH', body: { registration: values.registration, model: values.model } };
-    case 'purchasePayment': return { module: 'vehicle-management', suffix: `purchases/${action.targetId}/installments/`, body: { account_id: values.account_id, amount, reference: values.reference ?? '', effective_at: toIso(values.effective_at) } };
+    case 'purchasePayment': {
+      const allocFund = values.investor_fund_amount?.trim();
+      const allocRun = values.running_capital_amount?.trim();
+      const hasAlloc = Boolean(allocFund || allocRun);
+      return {
+        module: 'vehicle-management',
+        suffix: `purchases/${action.targetId}/installments/`,
+        body: {
+          account_id: values.account_id,
+          amount,
+          reference: values.reference ?? '',
+          effective_at: toIso(values.effective_at),
+          ...(hasAlloc ? {
+            ...(values.investor_id ? { investor_id: values.investor_id } : {}),
+            investor_fund_amount: allocFund || '0.00',
+            running_capital_amount: allocRun || '0.00',
+          } : {}),
+        },
+      };
+    }
     case 'purchaseRefund': return { module: 'vehicle-management', suffix: `purchases/${action.targetId}/refunds/`, body: { account_id: values.account_id, amount, effective_at: toIso(values.effective_at) } };
     case 'purchaseCorrection': {
       const checkInvestor = context.companyAccountant && context.investmentOn;
@@ -2142,6 +2243,7 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
             investor_id: validated.investorId,
             investor_fund_amount: validated.fund,
           } : {}),
+          ...(values.running_capital_amount?.trim() ? { running_capital_amount: values.running_capital_amount } : {}),
           seller_name: values.seller_name.trim(),
           seller_phone: (values.seller_phone ?? '').trim(),
           purchased_at: values.purchased_at ? toIso(values.purchased_at) : undefined,
@@ -3424,7 +3526,13 @@ function VehiclePanel(props: {
                                 : `· Payable ${formatMoney(props.purchase.seller_payable)} · Paid ${formatMoney(props.purchase.seller_paid)}`}
                             </span>
                           </div>
-                          <div className="mt-1 text-[10px] text-gray-500">Investor Fund {formatMoney(props.purchase.investor_fund_amount)} · Running Capital {formatMoney(props.purchase.running_capital_amount)}</div>
+                          <div className="mt-1 text-[10px] text-gray-500">
+                            Investor Fund {formatMoney(props.purchase.investor_fund_amount)} · Running Capital {formatMoney(props.purchase.running_capital_amount)}
+                            {(() => {
+                              const unfunded = moneyCents(props.purchase.purchase_cost) - moneyCents(props.purchase.investor_fund_amount) - moneyCents(props.purchase.running_capital_amount);
+                              return unfunded > 0n ? <span className="font-bold text-amber-700 dark:text-amber-300"> · Unfunded Due {formatMoney(moneyFromCents(unfunded))}</span> : null;
+                            })()}
+                          </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-gray-500 dark:text-gray-400">
                             <span>Purchase date {displayDateTime(props.purchase.purchased_at)}</span>
                             {props.purchase.correction_version > 0 && props.purchase.corrected_at && (

@@ -197,7 +197,7 @@ class VehiclePurchase(TimestampedUUIDModel):
                 condition=Q(purchase_cost__gt=0)
                 & Q(investor_fund_amount__gte=0)
                 & Q(running_capital_amount__gte=0)
-                & Q(purchase_cost=F("investor_fund_amount") + F("running_capital_amount")),
+                & Q(purchase_cost__gte=F("investor_fund_amount") + F("running_capital_amount")),
                 name="vehicle_purchase_sources_ck",
             ),
             models.CheckConstraint(
@@ -721,14 +721,14 @@ class VehiclePurchaseCorrection(TimestampedUUIDModel):
                 condition=Q(purchase_cost__gt=0)
                 & Q(investor_fund_amount__gte=0)
                 & Q(running_capital_amount__gte=0)
-                & Q(purchase_cost=F("investor_fund_amount") + F("running_capital_amount")),
+                & Q(purchase_cost__gte=F("investor_fund_amount") + F("running_capital_amount")),
                 name="vehicle_purchase_correction_sources_ck",
             ),
             models.CheckConstraint(
                 condition=Q(previous_purchase_cost__gt=0)
                 & Q(previous_investor_fund_amount__gte=0)
                 & Q(previous_running_capital_amount__gte=0)
-                & Q(previous_purchase_cost=F("previous_investor_fund_amount") + F("previous_running_capital_amount")),
+                & Q(previous_purchase_cost__gte=F("previous_investor_fund_amount") + F("previous_running_capital_amount")),
                 name="vehicle_purchase_correction_previous_ck",
             ),
             models.CheckConstraint(

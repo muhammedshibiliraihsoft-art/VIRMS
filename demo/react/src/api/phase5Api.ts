@@ -569,6 +569,7 @@ export interface Phase5Purchase {
   investor_id: string | null;
   investor_fund_amount: string;
   running_capital_amount: string;
+  unfunded_amount?: string;
   investor_share_agreement_id?: string | null;
   investor_share_percentage_snapshot?: string | null;
   seller_paid: string;
@@ -712,6 +713,7 @@ export interface VehicleFinancialPosition {
   total_vehicle_cost: string;
   investor_fund_cost: string;
   running_capital_cost: string;
+  unfunded_purchase_cost?: string;
   sale_price: string | null;
   actual_net_collection: string;
   buyer_receivable: string | null;
@@ -1226,6 +1228,7 @@ function parsePurchase(value: unknown): Phase5Purchase {
   const row = requireRecord(value, 'Vehicle Purchase');
   for (const field of ['id', 'vehicle_id', 'company_id', 'branch_id']) requireUuid(row[field], `Purchase ${field}`);
   for (const field of ['purchase_cost', 'investor_fund_amount', 'running_capital_amount', 'seller_paid', 'seller_payable']) requireMoney(row[field], `Purchase ${field}`);
+  if (row.unfunded_amount !== undefined) requireMoney(row.unfunded_amount, 'Purchase unfunded_amount');
   if (
     typeof row.seller_name !== 'string' || typeof row.seller_phone !== 'string' ||
     !(row.investor_id === null || (typeof row.investor_id === 'string' && uuid.test(row.investor_id))) ||
@@ -1361,6 +1364,9 @@ function parseVehicleFinancialPosition(value: unknown): VehicleFinancialPosition
   }
   for (const field of ['purchase_cost', 'vehicle_expense_cost', 'total_vehicle_cost', 'investor_fund_cost', 'running_capital_cost', 'actual_net_collection']) {
     requireMoney(row[field], `Financial position ${field}`);
+  }
+  if (row.unfunded_purchase_cost !== undefined) {
+    requireMoney(row.unfunded_purchase_cost, 'Financial position unfunded_purchase_cost');
   }
   for (const field of ['buyer_receivable', 'buyer_refund_payable']) {
     if (row.sale_id === null) {

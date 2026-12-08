@@ -154,6 +154,11 @@ def confirm_vehicle_result(
                 "Vehicle result is not ready: collection, refund, or source checks remain open.",
                 code="VEHICLE_RESULT_NOT_READY",
             )
+        if Decimal(position.get("unfunded_purchase_cost") or "0.00") > 0:
+            raise DomainConflict(
+                "Purchase has an unfunded seller payable balance. Fund and settle the Purchase allocation before confirming the final Vehicle result.",
+                code="PURCHASE_FUNDING_INCOMPLETE",
+            )
         if position["profit_share_status"] == "AGREEMENT_SNAPSHOT_MISSING":
             raise DomainConflict(
                 "This Investor-funded Vehicle has no allocation-time agreement snapshot; manual review is required.",

@@ -667,3 +667,41 @@ class VehicleExpenseApiTests(TransactionTestCase):
         self.assertEqual(expense.data["category_name"], "Wheel Alignment")
         self.assertEqual(expense.data["description"], "Wheel Alignment")
 
+    def test_company_accountant_can_record_explicit_company_only_expense_on_investor_vehicle(self):
+        investor_id = self.create_investor_with_credit("5000.00")
+        first = self.post(
+            f"vehicles/{self.vehicle.pk}/expenses/",
+            {"amount": "1000.00", "description": "Investor expense", "investor_id": investor_id},
+            "exp-co-override-init",
+        )
+        self.assertEqual(first.status_code, 201, first.content)
+
+        # Branch Accountant cannot use company_only override on an Investor-backed vehicle.
+        branch_denied = self.post(
+            f"vehicles/{self.vehicle.pk}/expenses/",
+            {"amount": "1500.00", "description": "Lights", "company_only": True},
+            "exp-co-override-branch",
+            user=self.branch_accountant,
+        )
+        self.assertEqual(branch_denied.status_code, 403, branch_denied.content)
+
+        # Conflicting investor_id + company_only=True is rejected.
+        conflict = self.post(
+            f"vehicles/{self.vehicle.pk}/expenses/",
+            {"amount": "1500.00", "description": "Lights", "investor_id": investor_id, "company_only": True},
+            "exp-co-override-conflict",
+        )
+        self.assertEqual(conflict.status_code, 400, conflict.content)
+
+        # Company Accountant can explicitly record Company-only Running Capital expense without touching Investor Fund.
+        override = self.post(
+            f"vehicles/{self.vehicle.pk}/expenses/",
+            {"amount": "1500.00", "description": "Lights", "company_only": True},
+            "exp-co-override-ok",
+        )
+        self.assertEqual(override.status_code, 201, override.content)
+        self.assertIsNone(override.data["investor_id"])
+        self.assertEqual(override.data["investor_fund_amount"], "0.00")
+        self.assertEqual(override.data["running_capital_amount"], "1500.00")
+        self.assertEqual(InvestorFundUse.objects.filter(vehicle_expenses__vehicle=self.vehicle).count(), 1)
+

@@ -116,6 +116,20 @@ class VehicleBranchMoveSerializer(serializers.Serializer):
         return value
 
 
+def _apply_default_purchase_funding(attrs):
+    """Preserve auto-fill for legacy callers unless deferred/explicit funding is used."""
+    allow_unfunded = attrs.pop("allow_unfunded", False)
+    if attrs.get("running_capital_amount") is None:
+        if allow_unfunded:
+            attrs["running_capital_amount"] = Decimal("0.00")
+        else:
+            with localcontext() as context:
+                context.prec = 80
+                attrs["running_capital_amount"] = (
+                    Decimal(attrs["purchase_cost"]) - Decimal(attrs["investor_fund_amount"])
+                )
+
+
 class VehiclePurchaseWriteSerializer(serializers.Serializer):
     vehicle_id = serializers.UUIDField()
     branch_id = serializers.UUIDField()
@@ -123,12 +137,14 @@ class VehiclePurchaseWriteSerializer(serializers.Serializer):
     seller_name = serializers.CharField(max_length=160, trim_whitespace=True)
     seller_phone = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
     investor_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    company_only = serializers.BooleanField(required=False, default=False)
     investor_fund_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00")
     )
     running_capital_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, allow_null=True
     )
+    allow_unfunded = serializers.BooleanField(required=False, default=False)
     purchased_at = serializers.DateTimeField(required=False)
     initial_payment_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default="0.00"
@@ -146,12 +162,7 @@ class VehiclePurchaseWriteSerializer(serializers.Serializer):
             raise serializers.ValidationError({"seller_name": "Seller name is required."})
         if attrs["purchase_cost"] <= 0:
             raise serializers.ValidationError({"purchase_cost": "Purchase cost must be greater than zero."})
-        if attrs.get("running_capital_amount") is None:
-            with localcontext() as context:
-                context.prec = 80
-                attrs["running_capital_amount"] = (
-                    Decimal(attrs["purchase_cost"]) - Decimal(attrs["investor_fund_amount"])
-                )
+        _apply_default_purchase_funding(attrs)
         return attrs
 
 
@@ -163,12 +174,14 @@ class StockVehiclePurchaseWriteSerializer(serializers.Serializer):
     seller_name = serializers.CharField(max_length=160, trim_whitespace=True)
     seller_phone = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
     investor_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    company_only = serializers.BooleanField(required=False, default=False)
     investor_fund_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00")
     )
     running_capital_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, allow_null=True
     )
+    allow_unfunded = serializers.BooleanField(required=False, default=False)
     purchased_at = serializers.DateTimeField(required=False)
     initial_payment_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default="0.00"
@@ -189,12 +202,7 @@ class StockVehiclePurchaseWriteSerializer(serializers.Serializer):
             raise serializers.ValidationError({"seller_name": "Seller name is required."})
         if attrs["purchase_cost"] <= 0:
             raise serializers.ValidationError({"purchase_cost": "Purchase cost must be greater than zero."})
-        if attrs.get("running_capital_amount") is None:
-            with localcontext() as context:
-                context.prec = 80
-                attrs["running_capital_amount"] = (
-                    Decimal(attrs["purchase_cost"]) - Decimal(attrs["investor_fund_amount"])
-                )
+        _apply_default_purchase_funding(attrs)
         return attrs
 
 
@@ -203,6 +211,13 @@ class VehiclePurchasePaymentSerializer(serializers.Serializer):
     amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.00"))
     effective_at = serializers.DateTimeField(required=False)
     reference = serializers.CharField(max_length=200, required=False, allow_blank=True, default="")
+    investor_id = serializers.UUIDField(required=False, allow_null=True)
+    investor_fund_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, allow_null=True, default=None
+    )
+    running_capital_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, allow_null=True, default=None
+    )
 
     def validate_amount(self, value):
         if value <= 0:
@@ -236,6 +251,7 @@ class VehicleExpenseWriteSerializer(serializers.Serializer):
         default=Decimal("0.00"),
     )
     investor_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    company_only = serializers.BooleanField(required=False, default=False)
     investor_fund_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False
     )
@@ -245,6 +261,15 @@ class VehicleExpenseWriteSerializer(serializers.Serializer):
     effective_at = serializers.DateTimeField(required=False)
 
     def validate(self, attrs):
+        if attrs.get("company_only"):
+            if attrs.get("investor_id") is not None:
+                raise serializers.ValidationError(
+                    {"investor_id": "Do not select an Investor for a Company-only expense."}
+                )
+            if attrs.get("investor_fund_amount") not in (None, Decimal("0.00")):
+                raise serializers.ValidationError(
+                    {"investor_fund_amount": "Investor Fund allocation must be 0.00 for a Company-only expense."}
+                )
         if attrs.get("inventory_product_id") is not None:
             if attrs.get("inventory_quantity") is None:
                 raise serializers.ValidationError(
@@ -307,6 +332,9 @@ class VehiclePurchaseCorrectionSerializer(serializers.Serializer):
     investor_fund_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False
     )
+    running_capital_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, allow_null=True
+    )
     seller_name = serializers.CharField(max_length=160, required=False, trim_whitespace=True)
     seller_phone = serializers.CharField(max_length=40, required=False, allow_blank=True, trim_whitespace=True)
     purchased_at = serializers.DateTimeField(required=False)
@@ -325,6 +353,14 @@ class VehiclePurchaseCorrectionSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 {"investor_fund_amount": "Investor Fund allocation cannot exceed the Purchase cost."}
             )
+        if "running_capital_amount" in attrs and attrs["running_capital_amount"] is not None:
+            fund_val = attrs.get("investor_fund_amount") or Decimal("0.00")
+            with localcontext() as context:
+                context.prec = 80
+                if Decimal(fund_val) + Decimal(attrs["running_capital_amount"]) > Decimal(attrs["purchase_cost"]):
+                    raise serializers.ValidationError(
+                        {"funding": "Investor Fund and Company Running Capital cannot exceed the Purchase cost."}
+                    )
         return attrs
 
 

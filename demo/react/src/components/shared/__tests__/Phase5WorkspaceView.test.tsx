@@ -1369,4 +1369,114 @@ describe('Phase 5 Vehicle API workspace', () => {
     const monthInputs = document.querySelectorAll('input[type="month"]');
     expect(monthInputs[monthInputs.length - 1]).toHaveValue(expectedYm);
   });
+
+  it('keeps unpaid Seller balance unfunded unless explicitly allocated and blocks confirmation until funded', async () => {
+    const user = userEvent.setup();
+    const purchaseId = '55555555-5555-4555-8555-555555555555';
+    mocks.accountingAccounts.mockResolvedValue([
+      { id: ids.account, company_id: ids.company, name: 'Main Cash', account_type: 'CASH', is_active: true },
+    ]);
+    mocks.phase5Api.investors.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{ id: ids.investor, company_id: ids.company, name: 'Muhsin Manu', is_active: true }],
+    });
+    mocks.phase5Api.vehicleFinancialPosition.mockResolvedValue({
+      vehicle_id: ids.vehicle, company_id: ids.company, branch_id: ids.branch,
+      purchase_id: purchaseId, sale_id: ids.sale, investor_id: ids.investor,
+      investor_share_agreement_id: null, investor_share_percentage_snapshot: '33.0000', profit_share_status: 'AVAILABLE',
+      purchase_cost: '210000.00', vehicle_expense_cost: '0.00', total_vehicle_cost: '210000.00',
+      investor_fund_cost: '50000.00', running_capital_cost: '0.00', unfunded_purchase_cost: '160000.00',
+      sale_price: '250000.00', actual_net_collection: '250000.00',
+      buyer_receivable: '0.00', buyer_refund_payable: '0.00', calculated_result: '40000.00',
+      status: 'READY_FOR_REVIEW', settlement_eligible: false, suggested_loss_split: null,
+      source_version: 'a'.repeat(64), confirmed_result: null,
+      purchase_correction_version: 0, expense_correction_versions: [], sale_correction_version: 0,
+    });
+    mocks.phase5Api.purchases.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{
+        id: purchaseId, vehicle_id: ids.vehicle, company_id: ids.company, branch_id: ids.branch,
+        purchase_cost: '210000.00', seller_name: 'Seller Due', seller_phone: '9999999999',
+        investor_id: ids.investor, investor_fund_amount: '50000.00', running_capital_amount: '0.00',
+        unfunded_amount: '160000.00', seller_paid: '50000.00', seller_payable: '160000.00',
+        no_advance_warning: false, purchased_at: '2026-11-01T00:00:00Z',
+        payments: [], refunds: [], correction_version: 0,
+      }],
+    });
+    mocks.phase5Mutation.mockResolvedValue({ id: purchaseId });
+
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+
+    // Unfunded Seller Due warning shown and Confirm result hidden until funded
+    expect(await screen.findByText(/Unfunded Purchase balance \(₹1,60,000\.00\) remains as Seller Due/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Confirm result' })).not.toBeInTheDocument();
+
+    // Pay modal shows non-auto-applied suggestion and sends explicit allocation only when chosen
+    await user.click(screen.getByRole('button', { name: 'Pay' }));
+    await user.selectOptions(await screen.findByLabelText(/Cash \/ Bank account/), ids.account);
+    const amountInput = await screen.findByLabelText(/Installment amount/);
+    await user.type(amountInput, '160000.00');
+    expect(screen.getByText(/Suggestion \(not auto-applied\)/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Use Investor suggestion' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledWith(
+      ids.company,
+      ids.user,
+      'vehicle-management',
+      `purchases/${purchaseId}/installments/`,
+      expect.objectContaining({
+        account_id: ids.account,
+        amount: '160000.00',
+        investor_fund_amount: '160000.00',
+        running_capital_amount: '0.00',
+      }),
+      'POST',
+    ));
+  });
+
+  it('allows Company Accountant to record a Company-only Vehicle Expense on an Investor-backed vehicle', async () => {
+    const user = userEvent.setup();
+    const purchaseId = '55555555-5555-4555-8555-555555555555';
+    mocks.phase5Api.investors.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{ id: ids.investor, company_id: ids.company, name: 'Muhsin Manu', is_active: true }],
+    });
+    mocks.phase5Api.purchases.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{
+        id: purchaseId, vehicle_id: ids.vehicle, company_id: ids.company, branch_id: ids.branch,
+        purchase_cost: '298000.00', seller_name: 'Sheet Seller', seller_phone: '9999999999',
+        investor_id: ids.investor, investor_fund_amount: '50000.00', running_capital_amount: '248000.00',
+        unfunded_amount: '0.00', seller_paid: '298000.00', seller_payable: '0.00',
+        no_advance_warning: false, purchased_at: '2026-11-14T00:00:00Z',
+        payments: [], refunds: [], correction_version: 0,
+      }],
+    });
+    mocks.phase5Mutation.mockResolvedValue({ id: '77777777-7777-4777-8777-777777777777' });
+
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    await user.click(await screen.findByRole('button', { name: /Add expense/i }));
+
+    await user.selectOptions(await screen.findByLabelText(/Funding source/i), 'COMPANY_ONLY');
+    await user.type(screen.getByLabelText(/Total vehicle expense/i), '15000.00');
+    await user.type(screen.getByLabelText(/Expense description/i), 'light');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledWith(
+      ids.company,
+      ids.user,
+      'vehicle-management',
+      `vehicles/${ids.vehicle}/expenses/`,
+      expect.objectContaining({
+        amount: '15000.00',
+        description: 'light',
+        investor_id: null,
+        company_only: true,
+      }),
+      'POST',
+    ));
+  });
 });

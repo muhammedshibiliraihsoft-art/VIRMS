@@ -267,7 +267,7 @@ class VehiclePurchaseApiTests(TestCase):
 
         mismatch = self.post(
             "purchases/",
-            self.purchase_payload(running_capital_amount="9999.99"),
+            self.purchase_payload(running_capital_amount="10000.01"),
             "purchase-mismatch",
         )
         self.assertEqual(mismatch.status_code, 400, mismatch.content)
@@ -442,3 +442,112 @@ class VehiclePurchaseApiTests(TestCase):
         self.assertEqual(insufficient.status_code, 409, insufficient.content)
         self.assertEqual(VehiclePurchase.objects.count(), 0)
         self.assertEqual(InvestorFundUse.objects.count(), 0)
+
+    def test_deferred_unfunded_purchase_leaves_due_untouched_and_allocates_explicitly_on_payment(self):
+        investor_id = self.create_investor_and_credit(amount="500000.00")
+        from apps.investment.models import InvestorProfitShareAgreement
+        from apps.vehicles.models import VehicleSale
+
+        InvestorProfitShareAgreement.objects.create(
+            tenant=self.company,
+            investor_id=investor_id,
+            share_percentage=Decimal("33.0000"),
+            effective_at=timezone.now() - timedelta(days=5),
+            actor=self.company_accountant,
+        )
+
+        # Record purchase with Agreed Cost 210,000, Investor Paid 50,000, Unfunded Due 160,000
+        created = self.post(
+            "purchases/",
+            self.purchase_payload(
+                purchase_cost="210000.00",
+                investor_id=investor_id,
+                investor_fund_amount="50000.00",
+                running_capital_amount="0.00",
+                initial_payment_amount="50000.00",
+                initial_payment_account_id=str(self.cash.pk),
+            ),
+            "deferred-purchase-create",
+        )
+        self.assertEqual(created.status_code, 201, created.content)
+        self.assertEqual(created.data["purchase_cost"], "210000.00")
+        self.assertEqual(created.data["investor_fund_amount"], "50000.00")
+        self.assertEqual(created.data["running_capital_amount"], "0.00")
+        self.assertEqual(created.data["unfunded_amount"], "160000.00")
+        self.assertEqual(created.data["seller_paid"], "50000.00")
+        self.assertEqual(created.data["seller_payable"], "160000.00")
+
+        # Investor fund should only reflect the 50,000 paid allocation, not the 160,000 due.
+        use_row = InvestorFundUse.objects.get(purchase_id=created.data["id"])
+        self.assertEqual(use_row.amount, Decimal("50000.00"))
+
+        # Confirming result while unfunded balance > 0 is blocked even after full buyer sale & collection.
+        sale = self.post(
+            "sales/",
+            {
+                "vehicle_id": str(self.vehicle.pk),
+                "branch_id": str(self.branch.pk),
+                "sale_price": "250000.00",
+                "buyer_name": "Buyer One",
+                "buyer_phone": "+919999999900",
+                "initial_receipt_amount": "250000.00",
+                "initial_receipt_account_id": str(self.cash.pk),
+                "initial_receipt_reference": "SALE-FULL-1",
+            },
+            "deferred-purchase-sale",
+        )
+        self.assertEqual(sale.status_code, 201, sale.content)
+
+        pos = self.client.get(self.path(f"vehicles/{self.vehicle.pk}/financial-position/"))
+        self.assertEqual(pos.status_code, 200, pos.content)
+        self.assertEqual(pos.data["unfunded_purchase_cost"], "160000.00")
+
+        blocked_confirm = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/investment/vehicles/{self.vehicle.pk}/confirm-result/",
+            {"expected_source_version": pos.data["source_version"], "reason": "Premature confirm"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="deferred-confirm-blocked",
+        )
+        self.assertEqual(blocked_confirm.status_code, 409, blocked_confirm.content)
+        self.assertEqual(blocked_confirm.json()["code"], "PURCHASE_FUNDING_INCOMPLETE")
+
+        # Paying the unfunded balance WITHOUT explicit funding allocation must fail closed.
+        installment_path = f"purchases/{created.data['id']}/installments/"
+        missing_funding = self.post(
+            installment_path,
+            {"account_id": str(self.cash.pk), "amount": "100000.00", "reference": "PAY-UNFUNDED-FAIL"},
+            "deferred-pay-missing-funding",
+        )
+        self.assertEqual(missing_funding.status_code, 409, missing_funding.content)
+        self.assertEqual(missing_funding.json()["code"], "PURCHASE_FUNDING_REQUIRED")
+
+        # Paying 160,000 WITH explicit Investor Fund 100,000 + Running Capital 60,000 succeeds cleanly.
+        settled_payment = self.post(
+            installment_path,
+            {
+                "account_id": str(self.cash.pk),
+                "amount": "160000.00",
+                "reference": "PAY-FUNDED-OK",
+                "investor_fund_amount": "100000.00",
+                "running_capital_amount": "60000.00",
+            },
+            "deferred-pay-explicit-funding",
+        )
+        self.assertEqual(settled_payment.status_code, 201, settled_payment.content)
+        self.assertEqual(settled_payment.data["investor_fund_amount"], "150000.00")
+        self.assertEqual(settled_payment.data["running_capital_amount"], "60000.00")
+        self.assertEqual(settled_payment.data["unfunded_amount"], "0.00")
+        self.assertEqual(settled_payment.data["seller_payable"], "0.00")
+
+        pos_after = self.client.get(self.path(f"vehicles/{self.vehicle.pk}/financial-position/"))
+        self.assertEqual(pos_after.status_code, 200, pos_after.content)
+        self.assertEqual(pos_after.data["unfunded_purchase_cost"], "0.00")
+
+        ok_confirm = self.client.post(
+            f"/api/v1/tenants/{self.company.pk}/investment/vehicles/{self.vehicle.pk}/confirm-result/",
+            {"expected_source_version": pos_after.data["source_version"], "reason": "Verified after funding"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="deferred-confirm-ok",
+        )
+        self.assertEqual(ok_confirm.status_code, 201, ok_confirm.content)
+        self.assertEqual(ok_confirm.data["result_amount"], "40000.00")
