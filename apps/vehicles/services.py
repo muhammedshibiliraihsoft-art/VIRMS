@@ -920,6 +920,8 @@ def vehicle_register_projection(
             vehicles = vehicles.filter(has_open_customer_job=True)
         else:
             vehicles = vehicles.filter(Q(has_open_stock_job=True) | Q(has_open_customer_job=True))
+    elif status == "unsold":
+        vehicles = vehicles.filter(confirmed_sale__isnull=True)
     elif status == "sold":
         vehicles = vehicles.filter(confirmed_sale__isnull=False)
     elif status == "purchased":

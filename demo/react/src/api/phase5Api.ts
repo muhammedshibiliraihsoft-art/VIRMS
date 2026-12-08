@@ -1874,7 +1874,7 @@ export const phase5Api = {
   vehicleRegister(companyId: string, options: {
     page?: number; branchId?: string; investorId?: string; search?: string;
     context?: 'all' | 'stock' | 'customer';
-    status?: 'all' | 'in_work' | 'sold' | 'purchased' | 'customer_vehicles';
+    status?: 'all' | 'unsold' | 'in_work' | 'sold' | 'purchased' | 'customer_vehicles';
   } = {}, signal?: AbortSignal): Promise<VehicleRegisterPage> {
     const path = queryPath(apiBase(companyId, 'vehicle-management'), 'register-summary/', {
       page: options.page, branch_id: options.branchId, investor_id: options.investorId, search: options.search,

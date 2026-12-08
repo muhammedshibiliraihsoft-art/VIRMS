@@ -100,7 +100,7 @@ class VehicleRegisterQuerySerializer(serializers.Serializer):
     search = serializers.CharField(max_length=80, required=False, allow_blank=False)
     context = serializers.ChoiceField(choices=("all", "stock", "customer"), required=False, default="all")
     status = serializers.ChoiceField(
-        choices=("all", "in_work", "sold", "purchased", "customer_vehicles"),
+        choices=("all", "unsold", "in_work", "sold", "purchased", "customer_vehicles"),
         required=False,
         default="all",
     )
