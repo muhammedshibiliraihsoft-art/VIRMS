@@ -13,6 +13,7 @@ from apps.tenants.models import Branch
 
 from .serializers import (
     FundCreditCorrectionCreateSerializer,
+    FundCreditEditSerializer,
     FundLedgerQuerySerializer,
     FundMovementCreateSerializer,
     InvestorInterimCreateSerializer,
@@ -799,6 +800,36 @@ class FundCreditCorrectionCreateView(InvestmentAPIView):
         serializer = FundCreditCorrectionCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         result = services.correct_fund_credit_investor(
+            actor=request.user,
+            company_id=company_id,
+            credit_id=credit_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class FundCreditEditView(InvestmentAPIView):
+    def post(self, request, company_id, credit_id):
+        serializer = FundCreditEditSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.edit_fund_credit(
+            actor=request.user,
+            company_id=company_id,
+            credit_id=credit_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class FundCreditEditView(InvestmentAPIView):
+    def post(self, request, company_id, credit_id):
+        serializer = FundCreditEditSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.edit_fund_credit(
             actor=request.user,
             company_id=company_id,
             credit_id=credit_id,

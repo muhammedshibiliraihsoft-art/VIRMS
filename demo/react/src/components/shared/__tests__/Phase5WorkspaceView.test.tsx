@@ -651,6 +651,44 @@ describe('Phase 5 Vehicle API workspace', () => {
     expect(body).not.toHaveProperty('investor_fund_amount');
     expect(body).not.toHaveProperty('running_capital_amount');
   });
+
+  it('allows adding multiple manual and inventory expenses together via batch submit', async () => {
+    const user = userEvent.setup();
+    mocks.phase5Mutation.mockResolvedValue({ vehicle_id: ids.vehicle, count: 2, results: [] });
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    await user.click(await screen.findByRole('button', { name: 'Add expense' }));
+
+    await user.type(screen.getByLabelText('Total vehicle expense *'), '500');
+    await user.type(screen.getByLabelText('Expense description (optional)'), 'Denting');
+
+    await user.click(screen.getByRole('button', { name: 'Add Expense' }));
+    expect(screen.getByRole('button', { name: 'Save All (2)' })).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Expense amount *'), '300');
+    await user.type(screen.getByLabelText('Description (optional)'), 'Polishing');
+    expect(screen.getByText(/2 items · Total ₹800\.00/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Save All (2)' }));
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalled());
+    expect(mocks.phase5Mutation.mock.calls[0]?.[2]).toBe('vehicle-management');
+    expect(mocks.phase5Mutation.mock.calls[0]?.[3]).toBe(`vehicles/${ids.vehicle}/expenses/batch/`);
+    expect(mocks.phase5Mutation.mock.calls[0]?.[4]).toEqual({
+      items: [
+        {
+          amount: '500',
+          description: 'Denting',
+          investor_id: null,
+          effective_at: expect.any(String),
+        },
+        {
+          amount: '300',
+          description: 'Polishing',
+          investor_id: null,
+          effective_at: expect.any(String),
+        },
+      ],
+    });
+  });
   it('loads Investor choices beyond the first page', async () => {
     const first = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', company_id: ids.company, name: 'First Investor', is_active: true };
     const later = { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', company_id: ids.company, name: 'Later Investor', is_active: true };
@@ -809,6 +847,165 @@ describe('Phase 5 Vehicle API workspace', () => {
       reason: 'The transfer was assigned to the wrong Investor.',
     });
 
+  });
+
+  it('lets an Accountant edit Fund Credit details via Reverse & Replace and blocks Cancel when allocations exist', async () => {
+    const user = userEvent.setup();
+    const altAccountId = '77777777-7777-4777-8777-777777777777';
+    mocks.accountingAccounts.mockResolvedValue([
+      { id: ids.account, company_id: ids.company, account_type: 'cash', label: 'Cash Till', is_active: true, created_at: '2026-10-01T00:00:00Z' },
+      { id: altAccountId, company_id: ids.company, account_type: 'bank', label: 'Main Bank', is_active: true, created_at: '2026-10-01T00:00:00Z' },
+    ]);
+    mocks.phase5Api.investors.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{ id: ids.investor, company_id: ids.company, name: 'Editable Investor', is_active: true }],
+    });
+    mocks.phase5Api.fundCredits.mockResolvedValue({
+      count: 2,
+      next: null,
+      previous: null,
+      results: [
+        {
+          id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+          investor_id: ids.investor,
+          original_investor_id: ids.investor,
+          branch_id: ids.branch,
+          account_id: ids.account,
+          account_label: 'Cash Till',
+          amount: '50000.00',
+          committed_amount: '20000.00',
+          has_allocations: true,
+          reference: 'ORIG-REF-1',
+          effective_at: '2026-10-01T06:00:00Z',
+          recorded_at: '2026-10-01T06:00:00Z',
+          accounting_event_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+          correction_version: 0,
+          manual_review_required: false,
+          attribution_corrections: [],
+          amendments: [],
+        },
+        {
+          id: '11111111-2222-4333-8444-555555555555',
+          investor_id: ids.investor,
+          original_investor_id: ids.investor,
+          branch_id: ids.branch,
+          account_id: ids.account,
+          account_label: 'Cash Till',
+          amount: '15000.00',
+          committed_amount: '0.00',
+          has_allocations: false,
+          reference: 'UNUSED-REF-2',
+          effective_at: '2026-10-02T06:00:00Z',
+          recorded_at: '2026-10-02T06:00:00Z',
+          accounting_event_id: 'eeeeeeee-dddd-4ddd-8ddd-dddddddddddd',
+          correction_version: 0,
+          manual_review_required: false,
+          attribution_corrections: [],
+          amendments: [],
+        },
+      ],
+    });
+    mocks.phase5Mutation.mockResolvedValue({ id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' });
+    renderView('Investor Fund');
+
+    await user.click(await screen.findByRole('tab', { name: /Fund Credits/i }));
+    const editButtons = await screen.findAllByRole('button', { name: 'Edit' });
+    expect(editButtons).toHaveLength(2);
+
+    // Open edit modal on partially-used credit -> Cancel / Void Entry option must be hidden
+    await user.click(editButtons[0]);
+    expect(screen.getByRole('status')).toHaveTextContent('Used / committed principal on this credit: ₹20,000.00');
+    const modeSelect = screen.getByLabelText('Edit mode *') as HTMLSelectElement;
+    expect(Array.from(modeSelect.options).map((o) => o.value)).toEqual(['REVERSE_AND_REPLACE']);
+
+    await user.selectOptions(screen.getByLabelText(/^Cash \/ Bank account \*/), altAccountId);
+    const amountInput = screen.getByLabelText('Amount *');
+    await user.clear(amountInput);
+    await user.type(amountInput, '60000.00');
+    const refInput = screen.getByLabelText('External reference (bank ID / cash voucher) *');
+    await user.clear(refInput);
+    await user.type(refInput, 'AMEND-REF-1');
+    await user.type(screen.getByLabelText('Edit reason *'), 'Corrected amount and moved to Main Bank.');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledTimes(1));
+    expect(mocks.phase5Mutation.mock.calls[0]?.[2]).toBe('investment');
+    expect(mocks.phase5Mutation.mock.calls[0]?.[3]).toBe('fund/credits/cccccccc-cccc-4ccc-8ccc-cccccccccccc/edit/');
+    expect(mocks.phase5Mutation.mock.calls[0]?.[4]).toMatchObject({
+      mode: 'REVERSE_AND_REPLACE',
+      amount: '60000.00',
+      account_id: altAccountId,
+      reference: 'AMEND-REF-1',
+      reason: 'Corrected amount and moved to Main Bank.',
+    });
+
+    // Open edit modal on unused credit -> Reverse Only mode is available and works
+    const editButtonsAfter = await screen.findAllByRole('button', { name: 'Edit' });
+    await user.click(editButtonsAfter[1]);
+    await user.selectOptions(screen.getByLabelText('Edit mode *'), 'REVERSE_ONLY');
+    await user.type(screen.getByLabelText('Reversal reason *'), 'Duplicate cash voucher entered by mistake.');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledTimes(2));
+    expect(mocks.phase5Mutation.mock.calls[1]?.[3]).toBe('fund/credits/11111111-2222-4333-8444-555555555555/edit/');
+    expect(mocks.phase5Mutation.mock.calls[1]?.[4]).toEqual({
+      mode: 'REVERSE_ONLY',
+      reason: 'Duplicate cash voucher entered by mistake.',
+    });
+  });
+
+  it('displays Reversed badge and disables Edit and Correct Investor for reversed Fund Credits', async () => {
+    const user = userEvent.setup();
+    mocks.phase5Api.investors.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{ id: ids.investor, company_id: ids.company, name: 'Main Investor', is_active: true }],
+    });
+    mocks.phase5Api.fundCredits.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{
+        id: '11111111-2222-4333-8444-555555555555',
+        investor_id: ids.investor,
+        original_investor_id: ids.investor,
+        branch_id: ids.branch,
+        account_id: ids.account,
+        account_label: 'Cash',
+        amount: '15000.00',
+        committed_amount: '0.00',
+        has_allocations: false,
+        reference: 'VOID-CREDIT-2',
+        effective_at: '2026-09-20T00:00:00Z',
+        recorded_at: '2026-09-20T00:00:00Z',
+        accounting_event_id: '22222222-3333-4444-8555-666666666666',
+        is_reversed: true,
+        reversal: {
+          id: '33333333-4444-4555-8666-777777777777',
+          amount: '15000.00',
+          account_id: ids.account,
+          account_label: 'Cash',
+          effective_at: '2026-09-20T00:00:00Z',
+          recorded_at: '2026-09-21T00:00:00Z',
+          reason: 'Wrong duplicate deposit',
+          accounting_event_id: '44444444-5555-4666-8777-888888888888',
+        },
+        correction_version: 0,
+        manual_review_required: false,
+        attribution_corrections: [],
+        amendments: [],
+      }],
+    });
+    renderView('Investor Fund');
+
+    await user.click(await screen.findByRole('tab', { name: /Fund Credits/i }));
+    expect(await screen.findByText('Reversed')).toBeInTheDocument();
+    expect(screen.getByText('Reversed: Wrong duplicate deposit')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Correct Investor' })).toBeDisabled();
   });
 
   it('shows Garage Job badge on linked expenses, blocks completed job edits, and allows ending settled Investor responsibility', async () => {
@@ -1171,5 +1368,115 @@ describe('Phase 5 Vehicle API workspace', () => {
     const expectedYm = `${expectedNext.getFullYear()}-${String(expectedNext.getMonth() + 1).padStart(2, '0')}`;
     const monthInputs = document.querySelectorAll('input[type="month"]');
     expect(monthInputs[monthInputs.length - 1]).toHaveValue(expectedYm);
+  });
+
+  it('keeps unpaid Seller balance unfunded unless explicitly allocated and blocks confirmation until funded', async () => {
+    const user = userEvent.setup();
+    const purchaseId = '55555555-5555-4555-8555-555555555555';
+    mocks.accountingAccounts.mockResolvedValue([
+      { id: ids.account, company_id: ids.company, name: 'Main Cash', account_type: 'CASH', is_active: true },
+    ]);
+    mocks.phase5Api.investors.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{ id: ids.investor, company_id: ids.company, name: 'Muhsin Manu', is_active: true }],
+    });
+    mocks.phase5Api.vehicleFinancialPosition.mockResolvedValue({
+      vehicle_id: ids.vehicle, company_id: ids.company, branch_id: ids.branch,
+      purchase_id: purchaseId, sale_id: ids.sale, investor_id: ids.investor,
+      investor_share_agreement_id: null, investor_share_percentage_snapshot: '33.0000', profit_share_status: 'AVAILABLE',
+      purchase_cost: '210000.00', vehicle_expense_cost: '0.00', total_vehicle_cost: '210000.00',
+      investor_fund_cost: '50000.00', running_capital_cost: '0.00', unfunded_purchase_cost: '160000.00',
+      sale_price: '250000.00', actual_net_collection: '250000.00',
+      buyer_receivable: '0.00', buyer_refund_payable: '0.00', calculated_result: '40000.00',
+      status: 'READY_FOR_REVIEW', settlement_eligible: false, suggested_loss_split: null,
+      source_version: 'a'.repeat(64), confirmed_result: null,
+      purchase_correction_version: 0, expense_correction_versions: [], sale_correction_version: 0,
+    });
+    mocks.phase5Api.purchases.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{
+        id: purchaseId, vehicle_id: ids.vehicle, company_id: ids.company, branch_id: ids.branch,
+        purchase_cost: '210000.00', seller_name: 'Seller Due', seller_phone: '9999999999',
+        investor_id: ids.investor, investor_fund_amount: '50000.00', running_capital_amount: '0.00',
+        unfunded_amount: '160000.00', seller_paid: '50000.00', seller_payable: '160000.00',
+        no_advance_warning: false, purchased_at: '2026-11-01T00:00:00Z',
+        payments: [], refunds: [], correction_version: 0,
+      }],
+    });
+    mocks.phase5Mutation.mockResolvedValue({ id: purchaseId });
+
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+
+    // Unfunded Seller Due warning shown and Confirm result hidden until funded
+    expect(await screen.findByText(/Unfunded Purchase balance \(₹1,60,000\.00\) remains as Seller Due/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Confirm result' })).not.toBeInTheDocument();
+
+    // Pay modal shows non-auto-applied suggestion and sends explicit allocation only when chosen
+    await user.click(screen.getByRole('button', { name: 'Pay' }));
+    await user.selectOptions(await screen.findByLabelText(/Cash \/ Bank account/), ids.account);
+    const amountInput = await screen.findByLabelText(/Installment amount/);
+    await user.type(amountInput, '160000.00');
+    expect(screen.getByText(/Suggestion \(not auto-applied\)/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Use Investor suggestion' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledWith(
+      ids.company,
+      ids.user,
+      'vehicle-management',
+      `purchases/${purchaseId}/installments/`,
+      expect.objectContaining({
+        account_id: ids.account,
+        amount: '160000.00',
+        investor_fund_amount: '160000.00',
+        running_capital_amount: '0.00',
+      }),
+      'POST',
+    ));
+  });
+
+  it('allows Company Accountant to record a Company-only Vehicle Expense on an Investor-backed vehicle', async () => {
+    const user = userEvent.setup();
+    const purchaseId = '55555555-5555-4555-8555-555555555555';
+    mocks.phase5Api.investors.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{ id: ids.investor, company_id: ids.company, name: 'Muhsin Manu', is_active: true }],
+    });
+    mocks.phase5Api.purchases.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{
+        id: purchaseId, vehicle_id: ids.vehicle, company_id: ids.company, branch_id: ids.branch,
+        purchase_cost: '298000.00', seller_name: 'Sheet Seller', seller_phone: '9999999999',
+        investor_id: ids.investor, investor_fund_amount: '50000.00', running_capital_amount: '248000.00',
+        unfunded_amount: '0.00', seller_paid: '298000.00', seller_payable: '0.00',
+        no_advance_warning: false, purchased_at: '2026-11-14T00:00:00Z',
+        payments: [], refunds: [], correction_version: 0,
+      }],
+    });
+    mocks.phase5Mutation.mockResolvedValue({ id: '77777777-7777-4777-8777-777777777777' });
+
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    await user.click(await screen.findByRole('button', { name: /Add expense/i }));
+
+    await user.selectOptions(await screen.findByLabelText(/Funding source/i), 'COMPANY_ONLY');
+    await user.type(screen.getByLabelText(/Total vehicle expense/i), '15000.00');
+    await user.type(screen.getByLabelText(/Expense description/i), 'light');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledWith(
+      ids.company,
+      ids.user,
+      'vehicle-management',
+      `vehicles/${ids.vehicle}/expenses/`,
+      expect.objectContaining({
+        amount: '15000.00',
+        description: 'light',
+        investor_id: null,
+        company_only: true,
+      }),
+      'POST',
+    ));
   });
 });

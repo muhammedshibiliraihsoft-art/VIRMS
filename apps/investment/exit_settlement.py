@@ -193,7 +193,12 @@ def record_exit_principal_payment(*, actor, company_id, investor_id, exit_reques
         InvestmentIdempotencyRecord, Investor, InvestorExitRequest, InvestorFundCredit,
         InvestorPrincipalReturn, InvestorPrincipalReturnAllocation,
     )
-    from apps.investment.selectors import with_current_fund_credit_owner, with_fund_credit_available
+    from apps.investment.selectors import (
+    exclude_reversed_fund_credits,
+    with_current_fund_credit_owner,
+    with_effective_fund_credit_state,
+    with_fund_credit_available,
+)
     from apps.investment.services import _available_credit, _return_data
     from apps.tenants.models import Branch, CompanyModuleCode
 
@@ -242,9 +247,11 @@ def record_exit_principal_payment(*, actor, company_id, investor_id, exit_reques
             raise NotFound("Payment Branch or Cash/Bank account not found.")
         if not branch.is_active:
             raise DomainConflict("Inactive Branch cannot accept new operations.", code="BRANCH_INACTIVE")
-        credits = list(with_fund_credit_available(with_current_fund_credit_owner(
-            InvestorFundCredit.objects.select_for_update().filter(tenant=company, branch=branch)
-        )).filter(current_investor_id=investor.pk).order_by("effective_at", "id"))
+        credits = list(with_fund_credit_available(with_effective_fund_credit_state(
+            exclude_reversed_fund_credits(
+                InvestorFundCredit.objects.select_for_update().filter(tenant=company, branch=branch)
+            )
+        )).filter(current_investor_id=investor.pk).order_by("effective_effective_at", "id"))
         remaining_by_credit = {}
         with localcontext() as context:
             context.prec = 80
@@ -316,7 +323,12 @@ def record_exit_loss_application(*, actor, company_id, investor_id, exit_request
         InvestmentIdempotencyRecord, Investor, InvestorExitRequest, InvestorExitLossApplication,
         InvestorExitLossAllocation, InvestorFundCredit, VehicleResultConfirmation,
     )
-    from apps.investment.selectors import with_current_fund_credit_owner, with_fund_credit_available
+    from apps.investment.selectors import (
+    exclude_reversed_fund_credits,
+    with_current_fund_credit_owner,
+    with_effective_fund_credit_state,
+    with_fund_credit_available,
+)
     from apps.investment.services import _available_credit
     from apps.tenants.models import Branch, CompanyModuleCode
 
@@ -377,9 +389,11 @@ def record_exit_loss_application(*, actor, company_id, investor_id, exit_request
             accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
         )
         if source == InvestorExitLossApplication.Source.AVAILABLE_FUND:
-            credits = list(with_fund_credit_available(with_current_fund_credit_owner(
-                InvestorFundCredit.objects.select_for_update().filter(tenant=company)
-            )).filter(current_investor_id=investor.pk).order_by("effective_at", "id"))
+            credits = list(with_fund_credit_available(with_effective_fund_credit_state(
+                exclude_reversed_fund_credits(
+                    InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+                )
+            )).filter(current_investor_id=investor.pk).order_by("effective_effective_at", "id"))
             with localcontext() as context:
                 context.prec = 80
                 available_total = sum((Decimal(_available_credit(credit)) for credit in credits), Decimal("0.00"))

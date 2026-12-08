@@ -268,3 +268,87 @@ class VehicleApiTests(TestCase):
             f"/api/v1/tenants/{self.company.pk}/vehicle-management/vehicles/?is_sold=maybe"
         )
         self.assertEqual(invalid_resp.status_code, 400)
+
+    def test_vehicle_expense_batch_creates_mixed_manual_and_inventory_atomically(self):
+        from decimal import Decimal
+        from apps.inventory.models import InventoryProduct, StockBatch
+        from apps.vehicles.models import VehicleExpense
+
+        CompanyModuleState.objects.create(
+            tenant=self.company,
+            module_code="inventory",
+            state=CompanyModuleState.State.ENABLED,
+            version=1,
+            effective_from=timezone.now(),
+            changed_by=self.company_accountant,
+        )
+        vehicle = self.create_vehicle_record(
+            self.company, self.branch_a, "KL 11 BATCH 1", "Swift", self.branch_accountant
+        )
+        product = InventoryProduct.objects.create(
+            tenant=self.company,
+            branch=self.branch_a,
+            name="Engine Oil 4L",
+            unit="btl",
+            purchase_price=Decimal("800.00"),
+            retail_price=Decimal("1000.00"),
+            created_by=self.company_accountant,
+        )
+        batch = StockBatch.objects.create(
+            tenant=self.company,
+            branch=self.branch_a,
+            product=product,
+            initial_qty=Decimal("2.00"),
+            remaining_qty=Decimal("2.00"),
+            unit_cost=Decimal("800.00"),
+            created_by=self.company_accountant,
+        )
+
+        # Insufficient stock on second item rolls back the entire batch (0 expenses created).
+        failed = self.post(
+            f"vehicles/{vehicle.pk}/expenses/batch/",
+            {
+                "items": [
+                    {"amount": "500.00", "description": "Denting"},
+                    {
+                        "inventory_product_id": str(product.pk),
+                        "inventory_quantity": "5.00",
+                        "inventory_price_type": "PURCHASE",
+                        "fitting_charge": "0.00",
+                        "description": "Oil change",
+                    },
+                ]
+            },
+            "batch-exp-fail",
+            self.branch_accountant,
+        )
+        self.assertEqual(failed.status_code, 409, failed.content)
+        self.assertEqual(VehicleExpense.objects.filter(vehicle=vehicle).count(), 0)
+        batch.refresh_from_db()
+        self.assertEqual(batch.remaining_qty, Decimal("2.00"))
+
+        # Valid mixed batch (manual expense + inventory product) succeeds atomically.
+        ok = self.post(
+            f"vehicles/{vehicle.pk}/expenses/batch/",
+            {
+                "items": [
+                    {"amount": "500.00", "description": "Denting"},
+                    {
+                        "inventory_product_id": str(product.pk),
+                        "inventory_quantity": "1.00",
+                        "inventory_price_type": "PURCHASE",
+                        "fitting_charge": "150.00",
+                        "description": "Oil change",
+                    },
+                ]
+            },
+            "batch-exp-ok",
+            self.branch_accountant,
+        )
+        self.assertEqual(ok.status_code, 201, ok.content)
+        self.assertEqual(ok.data["count"], 2)
+        self.assertEqual(len(ok.data["results"]), 2)
+        self.assertEqual(ok.data["results"][0]["amount"], "500.00")
+        self.assertEqual(ok.data["results"][1]["amount"], "950.00")
+        batch.refresh_from_db()
+        self.assertEqual(batch.remaining_qty, Decimal("1.00"))

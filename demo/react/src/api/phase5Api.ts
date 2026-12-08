@@ -508,6 +508,8 @@ export interface InvestorFundActivity {
   amount: string;
   activity_type:
     | 'FUND_CREDIT'
+    | 'FUND_CREDIT_REVERSAL'
+    | 'FUND_CREDIT_AMENDMENT'
     | 'PRINCIPAL_RETURN'
     | 'VEHICLE_COMMITMENT'
     | 'COMMITMENT_ADJUSTMENT'
@@ -567,6 +569,7 @@ export interface Phase5Purchase {
   investor_id: string | null;
   investor_fund_amount: string;
   running_capital_amount: string;
+  unfunded_amount?: string;
   investor_share_agreement_id?: string | null;
   investor_share_percentage_snapshot?: string | null;
   seller_paid: string;
@@ -710,6 +713,7 @@ export interface VehicleFinancialPosition {
   total_vehicle_cost: string;
   investor_fund_cost: string;
   running_capital_cost: string;
+  unfunded_purchase_cost?: string;
   sale_price: string | null;
   actual_net_collection: string;
   buyer_receivable: string | null;
@@ -725,17 +729,57 @@ export interface VehicleFinancialPosition {
   sale_correction_version: number;
 }
 
+export interface Phase5FundCreditAmendment {
+  id: string;
+  version: number;
+  previous_amount: string;
+  new_amount: string;
+  previous_account_id: string;
+  previous_account_label: string | null;
+  new_account_id: string;
+  new_account_label: string | null;
+  previous_effective_at: string;
+  new_effective_at: string;
+  previous_reference: string;
+  new_reference: string;
+  reversal_event_id: string;
+  replacement_event_id: string;
+  recorded_at: string;
+  reason: string;
+}
+
+export interface Phase5FundCreditReversal {
+  id: string;
+  amount: string;
+  account_id: string;
+  account_label: string | null;
+  effective_at: string;
+  recorded_at: string;
+  reason: string;
+  accounting_event_id: string;
+}
+
 export interface Phase5FundCredit {
   id: string;
   investor_id: string;
   original_investor_id: string;
   branch_id: string;
+  account_id?: string | null;
+  account_label?: string | null;
   amount: string;
+  original_amount?: string;
+  committed_amount?: string;
+  has_allocations?: boolean;
   reference: string;
+  original_reference?: string;
   effective_at: string;
+  original_effective_at?: string;
   recorded_at: string;
   accounting_event_id: string | null;
+  is_reversed?: boolean;
+  reversal?: Phase5FundCreditReversal | null;
   correction_version: number;
+  amendment_version?: number;
   manual_review_required: boolean;
   attribution_corrections: Array<{
     id: string;
@@ -746,6 +790,7 @@ export interface Phase5FundCredit {
     recorded_at: string;
     reason: string;
   }>;
+  amendments?: Phase5FundCreditAmendment[];
 }
 
 export interface Phase5FundSummary {
@@ -1183,6 +1228,7 @@ function parsePurchase(value: unknown): Phase5Purchase {
   const row = requireRecord(value, 'Vehicle Purchase');
   for (const field of ['id', 'vehicle_id', 'company_id', 'branch_id']) requireUuid(row[field], `Purchase ${field}`);
   for (const field of ['purchase_cost', 'investor_fund_amount', 'running_capital_amount', 'seller_paid', 'seller_payable']) requireMoney(row[field], `Purchase ${field}`);
+  if (row.unfunded_amount !== undefined) requireMoney(row.unfunded_amount, 'Purchase unfunded_amount');
   if (
     typeof row.seller_name !== 'string' || typeof row.seller_phone !== 'string' ||
     !(row.investor_id === null || (typeof row.investor_id === 'string' && uuid.test(row.investor_id))) ||
@@ -1318,6 +1364,9 @@ function parseVehicleFinancialPosition(value: unknown): VehicleFinancialPosition
   }
   for (const field of ['purchase_cost', 'vehicle_expense_cost', 'total_vehicle_cost', 'investor_fund_cost', 'running_capital_cost', 'actual_net_collection']) {
     requireMoney(row[field], `Financial position ${field}`);
+  }
+  if (row.unfunded_purchase_cost !== undefined) {
+    requireMoney(row.unfunded_purchase_cost, 'Financial position unfunded_purchase_cost');
   }
   for (const field of ['buyer_receivable', 'buyer_refund_payable']) {
     if (row.sale_id === null) {
@@ -1661,6 +1710,8 @@ function parseInvestorFundActivity(value: unknown): InvestorFundActivity {
       !(row.vehicle_registration === null || typeof row.vehicle_registration === 'string') ||
       ![
         'FUND_CREDIT',
+        'FUND_CREDIT_REVERSAL',
+        'FUND_CREDIT_AMENDMENT',
         'PRINCIPAL_RETURN',
         'VEHICLE_COMMITMENT',
         'COMMITMENT_ADJUSTMENT',
@@ -2378,8 +2429,36 @@ export const phase5Api = {
         ) throw new Error('Invalid Fund Credit correction response.');
         return correction;
       });
-      return { ...row, attribution_corrections: attributionCorrections } as unknown as Phase5FundCredit;
+      const amendments = Array.isArray(row.amendments) ? row.amendments : [];
+      return {
+        ...row,
+        attribution_corrections: attributionCorrections,
+        amendments,
+      } as unknown as Phase5FundCredit;
     }));
+  },
+  editFundCredit(
+    companyId: string,
+    userId: string,
+    creditId: string,
+    input: {
+      mode: 'REVERSE_AND_REPLACE' | 'REVERSE_ONLY';
+      amount?: string;
+      account_id?: string;
+      reference?: string;
+      effective_at?: string;
+      reason: string;
+    },
+  ) {
+    requireUuid(creditId, 'Fund Credit id');
+    return phase5Mutation<Phase5FundCredit>(
+      companyId,
+      userId,
+      'investment',
+      `fund/credits/${creditId}/edit/`,
+      input,
+      'POST',
+    );
   },
   fundSummary(companyId: string, options: { branchId?: string; investorId?: string }, signal?: AbortSignal) {
     const path = queryPath(apiBase(companyId, 'investment'), 'fund/summary/', {

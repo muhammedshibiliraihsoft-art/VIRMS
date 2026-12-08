@@ -298,3 +298,70 @@ class FundCreditCorrectionCreateSerializer(serializers.Serializer):
         if not value:
             raise serializers.ValidationError("A correction reason is required.")
         return value
+
+
+class FundCreditEditSerializer(serializers.Serializer):
+    mode = serializers.ChoiceField(choices=("REVERSE_AND_REPLACE", "REVERSE_ONLY"))
+    amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False
+    )
+    account_id = serializers.UUIDField(required=False)
+    reference = serializers.CharField(max_length=200, trim_whitespace=True, required=False)
+    effective_at = serializers.DateTimeField(required=False, allow_null=True)
+    reason = serializers.CharField(max_length=500, trim_whitespace=True)
+
+    def validate_reason(self, value):
+        if len(value) < 3:
+            raise serializers.ValidationError("A reason of at least 3 characters is required.")
+        return value
+
+    def validate(self, attrs):
+        if attrs["mode"] == "REVERSE_AND_REPLACE":
+            errors = {}
+            if attrs.get("amount") is None:
+                errors["amount"] = "Amount is required."
+            if attrs.get("account_id") is None:
+                errors["account_id"] = "A Cash/Bank account is required."
+            if not (attrs.get("reference") or "").strip():
+                errors["reference"] = "A source reference is required."
+            if attrs.get("effective_at") is None:
+                errors["effective_at"] = "Date & time is required."
+            if errors:
+                raise serializers.ValidationError(errors)
+        return attrs
+
+
+class FundCreditEditSerializer(serializers.Serializer):
+    mode = serializers.ChoiceField(choices=("REVERSE_AND_REPLACE", "REVERSE_ONLY"))
+    amount = serializers.DecimalField(
+        max_digits=38,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+        required=False,
+    )
+    account_id = serializers.UUIDField(required=False)
+    reference = serializers.CharField(
+        max_length=200, trim_whitespace=True, required=False
+    )
+    effective_at = serializers.DateTimeField(required=False, allow_null=True)
+    reason = serializers.CharField(max_length=500, trim_whitespace=True)
+
+    def validate_reason(self, value):
+        if len(value) < 3:
+            raise serializers.ValidationError("A reason of at least 3 characters is required.")
+        return value
+
+    def validate(self, attrs):
+        if attrs["mode"] == "REVERSE_AND_REPLACE":
+            errors = {}
+            if attrs.get("amount") is None:
+                errors["amount"] = "Amount is required when editing a Fund Credit."
+            if attrs.get("account_id") is None:
+                errors["account_id"] = "Cash/Bank account is required when editing a Fund Credit."
+            if not (attrs.get("reference") or "").strip():
+                errors["reference"] = "A source reference is required when editing a Fund Credit."
+            if attrs.get("effective_at") is None:
+                errors["effective_at"] = "Effective date is required when editing a Fund Credit."
+            if errors:
+                raise serializers.ValidationError(errors)
+        return attrs

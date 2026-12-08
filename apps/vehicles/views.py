@@ -17,6 +17,7 @@ from .serializers import (
     VehicleListQuerySerializer,
     VehiclePurchasePaymentSerializer,
     VehiclePurchaseWriteSerializer,
+    VehicleExpenseBatchCreateSerializer,
     VehicleExpensePaymentSerializer,
     VehicleExpenseRefundSerializer,
     VehicleExpenseWriteSerializer,
@@ -360,6 +361,21 @@ class VehicleExpenseListCreateView(VehicleAPIView):
             key=request.headers.get("Idempotency-Key"),
             path=request.path,
             **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class VehicleExpenseBatchCreateView(VehicleAPIView):
+    def post(self, request, company_id, vehicle_id):
+        serializer = VehicleExpenseBatchCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.create_vehicle_expenses_batch(
+            actor=request.user,
+            company_id=company_id,
+            vehicle_id=vehicle_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            items=serializer.validated_data["items"],
         )
         return Response(result.body, status=result.status)
 

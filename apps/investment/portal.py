@@ -25,7 +25,8 @@ from apps.investment.models import (
     InvestorExitLossAllocation, InvestorExitLossApplication, InvestorExitOverpaymentDisposition,
     InvestorExitProfitPayment, InvestorExitRequest, InvestorExitRequestHistory,
     InvestorExitNoticeExtension, InvestorExitSettlementClosure, InvestorFundCredit,
-    InvestorFundCreditCorrection, InvestorFundUseAllocation,
+    InvestorFundCreditAmendment, InvestorFundCreditCorrection, InvestorFundCreditReversal,
+    InvestorFundUseAllocation,
     InvestorFundUse, InvestorFundUseAdjustment, InvestorInterimConfiguration,
     InvestorPrincipalReturn, InvestorPrincipalReturnAllocation,
     InvestorProfitCalendarConfiguration,
@@ -41,7 +42,12 @@ from apps.investment.models import (
     VehiclePrincipalRefundDebit,
     VehicleResultConfirmation,
 )
-from apps.investment.selectors import with_current_fund_credit_owner, with_fund_credit_available
+from apps.investment.selectors import (
+    exclude_reversed_fund_credits,
+    with_current_fund_credit_owner,
+    with_effective_fund_credit_state,
+    with_fund_credit_available,
+)
 from apps.tenants.models import CompanyModuleCode, CompanyModuleState, Tenant, TenantMembership
 from apps.tenants.selectors import current_interval
 
@@ -313,11 +319,47 @@ def self_fund_history(*, actor, company_id):
         "id", "effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
     )
 
+    credit_reversals = InvestorFundCreditReversal.objects.filter(
+        tenant=company, investor=investor,
+    ).annotate(
+        activity_amount=ExpressionWrapper(
+            -F("amount"), output_field=DecimalField(max_digits=38, decimal_places=2),
+        ),
+        branch_name=F("branch__name"),
+        activity_type=Value("FUND_CREDIT_REVERSAL", output_field=CharField(max_length=32)),
+        vehicle_registration=Value("", output_field=CharField()),
+    ).values(
+        "id", "effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+    )
+
+    credit_amendments = InvestorFundCreditAmendment.objects.filter(
+        tenant=company, credit_id__in=credit_ids,
+    ).filter(
+        ~Exists(
+            InvestorFundCreditCorrection.objects.filter(
+                credit_id=OuterRef("credit_id"),
+                created_at__gt=OuterRef("created_at"),
+            )
+        )
+    ).exclude(new_amount=F("previous_amount")).annotate(
+        activity_effective_at=F("new_effective_at"),
+        activity_amount=ExpressionWrapper(
+            F("new_amount") - F("previous_amount"),
+            output_field=DecimalField(max_digits=38, decimal_places=2),
+        ),
+        branch_name=F("credit__branch__name"),
+        activity_type=Value("FUND_CREDIT_AMENDMENT", output_field=CharField(max_length=32)),
+        vehicle_registration=Value("", output_field=CharField()),
+    ).values(
+        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+    )
+
     # The first queryset defines the common output column names. Values are
     # source-owned records; the union stays in PostgreSQL and is paginated there.
     return credits.union(
         returns, uses, adjustments, recoveries, principal_refunds,
-        exit_losses, credit_corrections_in, credit_corrections_out, all=True,
+        exit_losses, credit_corrections_in, credit_corrections_out,
+        credit_reversals, credit_amendments, all=True,
     ).order_by(
         "-effective_at", "-activity_type", "-id",
     )
@@ -388,17 +430,17 @@ def _investor_portal_snapshot(*, company, binding):
     )
 
     investor = binding.investor
-    credit_rows = with_fund_credit_available(with_current_fund_credit_owner(
-        InvestorFundCredit.objects.filter(tenant=company)
+    credit_rows = with_fund_credit_available(with_effective_fund_credit_state(
+        exclude_reversed_fund_credits(InvestorFundCredit.objects.filter(tenant=company))
     )).filter(current_investor_id=investor.pk)
     credit_ids = credit_rows.values("id")
     credit_totals = credit_rows.aggregate(
-        total=Sum("amount"), available=Sum("fund_available"),
+        total=Sum("effective_amount"), available=Sum("fund_available"),
         review_count=Count("id", filter=Q(fund_available__isnull=True)),
     )
     credit_total = credit_totals["total"] or 0
-    first_credit_at = credit_rows.order_by("effective_at", "id").values_list(
-        "effective_at", flat=True
+    first_credit_at = credit_rows.order_by("effective_effective_at", "id").values_list(
+        "effective_effective_at", flat=True
     ).first()
     return_total = InvestorPrincipalReturn.objects.filter(
         tenant=company, investor=investor,

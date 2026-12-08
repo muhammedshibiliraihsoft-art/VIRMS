@@ -539,6 +539,160 @@ def record_investor_interim_payment_reversal(
     return event, movement, data
 
 
+def _account_balance(*, tenant, account):
+    return (
+        AccountMovement.objects.filter(tenant=tenant, account=account).aggregate(
+            total=Sum("delta")
+        )["total"]
+        or Decimal("0.00")
+    )
+
+
+def record_investor_fund_credit_reversal(
+    *, tenant, credit, branch, account_id, amount, effective_at, reason, actor, accounting_revision,
+):
+    """Post an audited Cash/Bank outflow reversing an erroneous Fund Credit."""
+    if not connection.in_atomic_block:
+        raise RuntimeError("Investor Fund Credit reversals require an outer transaction.")
+    if (
+        credit.tenant_id != tenant.pk
+        or branch.tenant_id != tenant.pk
+        or credit.branch_id != branch.pk
+        or Decimal(amount) <= 0
+        or accounting_revision is None
+        or accounting_revision.tenant_id != tenant.pk
+        or accounting_revision.module_code != CompanyModuleCode.ACCOUNTING
+        or accounting_revision.state != CompanyModuleState.State.ENABLED
+    ):
+        raise ValidationError("Investor Fund Credit reversal source, Branch, or module scope does not match.")
+
+    account = _get_account(tenant, account_id, active=False)
+    current_balance = _account_balance(tenant=tenant, account=account)
+    if current_balance < Decimal(amount):
+        raise AccountingConflict(
+            f"Account '{account.label}' does not have enough balance to reverse this Fund Credit.",
+            code="ACCOUNTING_INSUFFICIENT_BALANCE",
+        )
+
+    event = _event_row(
+        tenant=tenant,
+        branch=branch,
+        event_type=AccountingEvent.EventType.CAPITAL_INFLOW_REVERSAL,
+        amount=Decimal(amount),
+        actor=actor,
+        revision=accounting_revision,
+        description=f"Investor Fund credit reversal: {reason[:200]}",
+        source_reference=f"FUND-CREDIT-REVERSAL-{credit.pk}",
+        effective_at=effective_at,
+    )
+    movement = AccountMovement.objects.create(
+        tenant=tenant,
+        event=event,
+        account=account,
+        delta=-Decimal(amount),
+    )
+    data = event_data(event)
+    data.update({"account_id": str(account.pk), "movement_id": str(movement.pk)})
+    return event, movement, account, data
+
+
+def record_investor_fund_credit_amendment(
+    *,
+    tenant,
+    credit,
+    branch,
+    old_account_id,
+    new_account_id,
+    old_amount,
+    new_amount,
+    old_effective_at,
+    new_effective_at,
+    new_reference,
+    version,
+    reason,
+    actor,
+    accounting_revision,
+):
+    """Post an audited Cash/Bank reversal and replacement inflow for a Fund Credit edit."""
+    if not connection.in_atomic_block:
+        raise RuntimeError("Investor Fund Credit amendments require an outer transaction.")
+    if (
+        credit.tenant_id != tenant.pk
+        or branch.tenant_id != tenant.pk
+        or credit.branch_id != branch.pk
+        or Decimal(old_amount) <= 0
+        or Decimal(new_amount) <= 0
+        or accounting_revision is None
+        or accounting_revision.tenant_id != tenant.pk
+        or accounting_revision.module_code != CompanyModuleCode.ACCOUNTING
+        or accounting_revision.state != CompanyModuleState.State.ENABLED
+    ):
+        raise ValidationError("Investor Fund Credit amendment source, Branch, or module scope does not match.")
+
+    lock_ids = sorted({old_account_id, new_account_id})
+    locked_accounts = {
+        row.pk: row
+        for row in AccountingAccount.objects.select_for_update()
+        .filter(tenant=tenant, pk__in=lock_ids)
+        .order_by("pk")
+    }
+    old_account = locked_accounts.get(old_account_id)
+    new_account = locked_accounts.get(new_account_id)
+    if old_account is None:
+        raise NotFound("Original Cash/Bank account not found.")
+    if new_account is None or not new_account.is_active:
+        raise NotFound("Cash/Bank account not found.")
+
+    old_balance = _account_balance(tenant=tenant, account=old_account)
+    if old_account.pk == new_account.pk:
+        if old_balance - Decimal(old_amount) + Decimal(new_amount) < 0:
+            raise AccountingConflict(
+                f"Account '{old_account.label}' balance would become negative after reducing this Fund Credit.",
+                code="ACCOUNTING_INSUFFICIENT_BALANCE",
+            )
+    elif old_balance - Decimal(old_amount) < 0:
+        raise AccountingConflict(
+            f"Account '{old_account.label}' does not have enough balance to move this Fund Credit to another account.",
+            code="ACCOUNTING_INSUFFICIENT_BALANCE",
+        )
+
+    reversal_event = _event_row(
+        tenant=tenant,
+        branch=branch,
+        event_type=AccountingEvent.EventType.CAPITAL_INFLOW_REVERSAL,
+        amount=Decimal(old_amount),
+        actor=actor,
+        revision=accounting_revision,
+        description=f"Investor Fund credit edit reversal (v{version}): {reason[:200]}",
+        source_reference=f"FUND-CREDIT-AMEND-REV-{credit.pk}-v{version}",
+        effective_at=old_effective_at,
+    )
+    AccountMovement.objects.create(
+        tenant=tenant,
+        event=reversal_event,
+        account=old_account,
+        delta=-Decimal(old_amount),
+    )
+    replacement_event = _event_row(
+        tenant=tenant,
+        branch=branch,
+        event_type=AccountingEvent.EventType.CAPITAL_INFLOW_AMENDMENT,
+        amount=Decimal(new_amount),
+        actor=actor,
+        revision=accounting_revision,
+        description=f"Investor Fund credit edit replacement (v{version}): {reason[:200]}",
+        source_reference=new_reference.strip(),
+        effective_at=new_effective_at,
+    )
+    AccountMovement.objects.create(
+        tenant=tenant,
+        event=replacement_event,
+        account=new_account,
+        delta=Decimal(new_amount),
+    )
+    return reversal_event, replacement_event, old_account, new_account
+
+
 def record_vehicle_company_share_recognition(
     *, tenant, result_confirmation, actor, accounting_revision,
 ):

@@ -120,8 +120,16 @@ def _constraint_name(exc):
 
 
 def _require_job_action(actor, action, company, branch, resource=None):
-    require_action(actor, action, company=company, branch=branch, resource=resource)
-    if not BranchAssignment.objects.filter(membership__user=actor, membership__tenant=company, branch=branch).filter(current_interval(), membership__in=actor.tenant_memberships.filter(current_interval())).exists():
+    current = require_action(actor, action, company=company, branch=branch, resource=resource)
+    scope = business_scope(actor=current, company=company)
+    if scope.is_company_accountant:
+        return
+    if not BranchAssignment.objects.filter(
+        membership__user=current, membership__tenant=company, branch=branch
+    ).filter(
+        current_interval(),
+        membership__in=current.tenant_memberships.filter(current_interval()),
+    ).exists():
         raise PermissionDenied("An active Branch assignment is required.")
 
 

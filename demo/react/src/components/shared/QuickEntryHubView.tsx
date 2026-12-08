@@ -470,11 +470,17 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
         }
         case 'register_vehicle': {
           const cost = Number(form.purchase_cost || '0');
-          const fund = form.investor_id ? Number(form.investor_fund_amount || form.purchase_cost || '0') : 0;
+          const fund = form.investor_id ? Number(form.investor_fund_amount || '0') : 0;
+          const running = Number(form.running_capital_amount || '0');
           if (!Number.isFinite(cost) || cost <= 0) throw new Error('Enter a valid Purchase cost.');
-          if (fund > cost) throw new Error('Investor Fund allocation cannot exceed Purchase cost.');
-          const running = (cost - fund).toFixed(2);
+          if (!Number.isFinite(fund) || fund < 0 || !Number.isFinite(running) || running < 0) {
+            throw new Error('Funding allocations cannot be negative.');
+          }
+          if (fund + running > cost) throw new Error('Investor Fund and Running Capital cannot exceed Purchase cost.');
           const initPay = Number(form.initial_payment_amount || '0');
+          if (initPay > fund + running) {
+            throw new Error('Allocate Investor Fund or Running Capital to cover the initial seller payment.');
+          }
           return phase5Mutation(companyId, userId, 'vehicle-management', 'stock-vehicles/', {
             registration: (form.registration ?? '').trim().toUpperCase(),
             model: (form.model ?? '').trim(),
@@ -484,7 +490,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             seller_phone: (form.seller_phone ?? '').trim(),
             investor_id: fund > 0 ? form.investor_id : null,
             investor_fund_amount: fund.toFixed(2),
-            running_capital_amount: running,
+            running_capital_amount: running.toFixed(2),
             purchased_at: form.purchased_at ? toIso(form.purchased_at) : undefined,
             allow_future_date: isFutureDateTime(form.purchased_at),
             initial_payment_amount: initPay.toFixed(2),
@@ -493,6 +499,8 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
         }
         case 'vehicle_expense': {
           if (!form.vehicle_id) throw new Error('Select a Vehicle.');
+          const isCompanyOnly = companyAccountant && form.funding_mode === 'COMPANY_ONLY';
+          const invPayload = isCompanyOnly ? { investor_id: null, company_only: true } : { investor_id: form.investor_id || null };
           if (invAttachment.productId) {
             return phase5Mutation(companyId, userId, 'vehicle-management', `vehicles/${form.vehicle_id}/expenses/`, {
               description: (form.description ?? '').trim(),
@@ -501,7 +509,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
               inventory_quantity: invAttachment.quantity,
               inventory_price_type: invAttachment.priceType,
               fitting_charge: invAttachment.fittingCharge || '0.00',
-              investor_id: form.investor_id || null,
+              ...invPayload,
               effective_at: toIso(form.effective_at),
             });
           }
@@ -509,18 +517,28 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             amount: form.amount,
             description: (form.description ?? '').trim(),
             ...(form.category_id ? { category_id: form.category_id } : {}),
-            investor_id: form.investor_id || null,
+            ...invPayload,
             effective_at: toIso(form.effective_at),
           });
         }
         case 'pay_seller': {
           const purchaseRow = selectedVehiclePurchaseQuery.data?.results?.[0];
           if (!purchaseRow) throw new Error('No Purchase record found for this Vehicle.');
+          const allocFund = (form.investor_fund_amount ?? '').trim();
+          const allocRun = (form.running_capital_amount ?? '').trim();
+          const hasAlloc = Boolean(allocFund || allocRun);
           return phase5Mutation(companyId, userId, 'vehicle-management', `purchases/${purchaseRow.id}/installments/`, {
             account_id: accountId,
             amount: form.amount,
             reference: (form.reference ?? '').trim(),
             effective_at: toIso(form.effective_at),
+            ...(hasAlloc
+              ? {
+                  ...(form.investor_id ? { investor_id: form.investor_id } : {}),
+                  investor_fund_amount: Number(allocFund || '0').toFixed(2),
+                  running_capital_amount: Number(allocRun || '0').toFixed(2),
+                }
+              : {}),
           });
         }
         case 'confirm_sale': {
@@ -890,27 +908,40 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
               </label>
             )}
 
+            {actionId === 'vehicle_expense' && companyAccountant && (
+              <label className={labelClass}>
+                <span>Funding Source</span>
+                <select
+                  value={form.funding_mode ?? 'FUND_FIRST'}
+                  onChange={(e) => {
+                    const mode = e.target.value;
+                    setForm((prev) => ({
+                      ...prev,
+                      funding_mode: mode,
+                      ...(mode === 'COMPANY_ONLY' ? { investor_id: '' } : {}),
+                    }));
+                  }}
+                  className={inputClass}
+                >
+                  <option value="FUND_FIRST">Investor Fund first (Default)</option>
+                  <option value="COMPANY_ONLY">Company Running Capital only</option>
+                </select>
+              </label>
+            )}
+
             {/* Investor Field */}
-            {['fund_credit', 'return_principal', 'register_vehicle', 'vehicle_expense'].includes(actionId) &&
+            {(['fund_credit', 'return_principal', 'register_vehicle'].includes(actionId) ||
+              (actionId === 'vehicle_expense' && form.funding_mode !== 'COMPANY_ONLY')) &&
               moduleEnabled('investment') && (
                 <label className={labelClass}>
                   <span>Investor {actionId === 'fund_credit' || actionId === 'return_principal' ? '*' : '(optional)'}</span>
                   <select
                     required={actionId === 'fund_credit' || actionId === 'return_principal'}
                     value={form.investor_id ?? ''}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setForm((prev) => ({
-                        ...prev,
-                        investor_id: val,
-                        ...(actionId === 'register_vehicle' && val && !prev.investor_fund_amount && prev.purchase_cost
-                          ? { investor_fund_amount: prev.purchase_cost }
-                          : {}),
-                      }));
-                    }}
+                    onChange={(e) => updateField('investor_id', e.target.value)}
                     className={inputClass}
                   >
-                    <option value="">{actionId === 'fund_credit' || actionId === 'return_principal' ? 'Select investor...' : 'None (Company Running Capital)'}</option>
+                    <option value="">{actionId === 'fund_credit' || actionId === 'return_principal' ? 'Select investor...' : 'None / Decide later'}</option>
                     {activeInvestors.map((inv) => (
                       <option key={inv.id} value={inv.id}>
                         {inv.name}
@@ -940,6 +971,10 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                 {actionId === 'pay_seller' && form.vehicle_id && purchaseForSelectedVehicle && (
                   <span className="text-[10px] font-semibold text-sky-700 dark:text-sky-300">
                     Seller: {purchaseForSelectedVehicle.seller_name} · Payable {formatMoney(purchaseForSelectedVehicle.seller_payable)}
+                    {(() => {
+                      const unfunded = Number(purchaseForSelectedVehicle.purchase_cost) - Number(purchaseForSelectedVehicle.investor_fund_amount) - Number(purchaseForSelectedVehicle.running_capital_amount);
+                      return unfunded > 0.001 ? ` · Unfunded Due ${formatMoney(unfunded.toFixed(2))}` : '';
+                    })()}
                   </span>
                 )}
               </label>
@@ -1063,14 +1098,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                     min="0.01"
                     step="0.01"
                     value={form.purchase_cost ?? ''}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setForm((prev) => ({
-                        ...prev,
-                        purchase_cost: val,
-                        ...(prev.investor_id ? { investor_fund_amount: val } : {}),
-                      }));
-                    }}
+                    onChange={(e) => updateField('purchase_cost', e.target.value)}
                     className={inputClass}
                   />
                 </label>
@@ -1102,6 +1130,21 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                       step="0.01"
                       value={form.investor_fund_amount ?? ''}
                       onChange={(e) => updateField('investor_fund_amount', e.target.value)}
+                      placeholder="0.00"
+                      className={inputClass}
+                    />
+                  </label>
+                )}
+                {companyAccountant && (
+                  <label className={labelClass}>
+                    <span>Running Capital Allocation (₹)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={form.running_capital_amount ?? ''}
+                      onChange={(e) => updateField('running_capital_amount', e.target.value)}
+                      placeholder="0.00"
                       className={inputClass}
                     />
                   </label>
@@ -1120,6 +1163,82 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                 </label>
               </>
             )}
+            {actionId === 'pay_seller' && companyAccountant && purchaseForSelectedVehicle && (() => {
+              const alreadyFunded = Number(purchaseForSelectedVehicle.investor_fund_amount) + Number(purchaseForSelectedVehicle.running_capital_amount);
+              const unfunded = Math.max(0, Number(purchaseForSelectedVehicle.purchase_cost) - alreadyFunded);
+              if (unfunded <= 0) return null;
+              const netPaidAfter = Number(purchaseForSelectedVehicle.seller_paid) + Number(form.amount || '0');
+              const needed = Math.max(0, netPaidAfter - alreadyFunded);
+              const suggestedAmt = (needed > 0 ? needed : unfunded).toFixed(2);
+              return (
+                <>
+                  {moduleEnabled('investment') && !purchaseForSelectedVehicle.investor_id && (
+                    <label className={labelClass}>
+                      <span>Investor (if allocating Investor Fund)</span>
+                      <select
+                        value={form.investor_id ?? ''}
+                        onChange={(e) => updateField('investor_id', e.target.value)}
+                        className={inputClass}
+                      >
+                        <option value="">None</option>
+                        {activeInvestors.map((inv) => (
+                          <option key={inv.id} value={inv.id}>
+                            {inv.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {moduleEnabled('investment') && (
+                    <label className={labelClass}>
+                      <span>Allocate Investor Fund Now (₹)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={form.investor_fund_amount ?? ''}
+                        onChange={(e) => updateField('investor_fund_amount', e.target.value)}
+                        placeholder="0.00"
+                        className={inputClass}
+                      />
+                    </label>
+                  )}
+                  <label className={labelClass}>
+                    <span>Allocate Running Capital Now (₹)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      value={form.running_capital_amount ?? ''}
+                      onChange={(e) => updateField('running_capital_amount', e.target.value)}
+                      placeholder="0.00"
+                      className={inputClass}
+                    />
+                  </label>
+                  <div className="sm:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+                    <span>
+                      Suggestion (not auto-applied): {purchaseForSelectedVehicle.investor_id ? `Investor Fund ${formatMoney(suggestedAmt)}` : `Running Capital ${formatMoney(suggestedAmt)}`}
+                    </span>
+                    {purchaseForSelectedVehicle.investor_id && moduleEnabled('investment') && (
+                      <button
+                        type="button"
+                        onClick={() => setForm((prev) => ({ ...prev, investor_fund_amount: suggestedAmt, running_capital_amount: '0.00' }))}
+                        className="rounded border border-amber-300 bg-white px-2 py-0.5 text-[10px] font-bold text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
+                      >
+                        Use Investor suggestion
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setForm((prev) => ({ ...prev, investor_fund_amount: '0.00', running_capital_amount: suggestedAmt }))}
+                      className="rounded border border-amber-300 bg-white px-2 py-0.5 text-[10px] font-bold text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
+                    >
+                      Use Running Capital suggestion
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
 
             {/* Confirm Sale Fields */}
             {actionId === 'confirm_sale' && (

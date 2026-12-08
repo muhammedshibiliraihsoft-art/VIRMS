@@ -174,19 +174,19 @@ export const InventoryPage: React.FC = () => {
   const userId = user?.id ?? '';
   const companyId = currentCompany?.id ?? '';
   const branchesQuery = useQuery({
-    queryKey: queryKeys.branches(userId, companyId, 0),
+    queryKey: queryKeys.phase5.branches(userId, companyId),
     queryFn: async ({ signal }) => {
       const all: Array<{ id: string; name: string }> = [];
       let p = 1;
       while (true) {
-        const res = await authApi.branches(companyId, p, signal);
+        const res = await authApi.phase5Branches(companyId, p, signal);
         all.push(...res.results);
         if (!res.next) break;
         p += 1;
       }
       return all;
     },
-    enabled: Boolean(userId && companyId) && typeof authApi.branches === 'function',
+    enabled: Boolean(userId && companyId) && typeof authApi.phase5Branches === 'function',
     retry: false,
   });
   const branches = useMemo(

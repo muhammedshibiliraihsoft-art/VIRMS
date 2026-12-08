@@ -16,9 +16,11 @@ INVESTOR_PROFIT_TIME_ZONE = ZoneInfo("Asia/Kolkata")
 
 from apps.accounts.audit import record_event
 from apps.accounts.policy import require_action
-from apps.accounting.models import AccountingAccount, AccountingEvent, AccountingSourceLink
+from apps.accounting.models import AccountMovement, AccountingAccount, AccountingEvent, AccountingSourceLink
 from apps.accounting.services import (
     record_capital_movement,
+    record_investor_fund_credit_amendment,
+    record_investor_fund_credit_reversal,
     record_investor_interim_payment,
     record_investor_interim_payment_reversal,
     record_investor_vehicle_profit_payment,
@@ -39,7 +41,9 @@ from apps.investment.models import (
     InvestorExitRequest,
     InvestorExitSettlementClosure,
     InvestorFundCredit,
+    InvestorFundCreditAmendment,
     InvestorFundCreditCorrection,
+    InvestorFundCreditReversal,
     InvestorFundUseAllocation,
     InvestorFundUseAdjustment,
     InvestorInterimConfiguration,
@@ -63,7 +67,12 @@ from apps.investment.models import (
     VehiclePrincipalRefundReview,
     VehicleResultConfirmation,
 )
-from apps.investment.selectors import with_current_fund_credit_owner, with_fund_credit_available
+from apps.investment.selectors import (
+    exclude_reversed_fund_credits,
+    with_current_fund_credit_owner,
+    with_effective_fund_credit_state,
+    with_fund_credit_available,
+)
 from apps.tenants.models import Branch, CompanyModuleCode, Tenant
 
 
@@ -144,6 +153,11 @@ def confirm_vehicle_result(
             raise DomainConflict(
                 "Vehicle result is not ready: collection, refund, or source checks remain open.",
                 code="VEHICLE_RESULT_NOT_READY",
+            )
+        if Decimal(position.get("unfunded_purchase_cost") or "0.00") > 0:
+            raise DomainConflict(
+                "Purchase has an unfunded seller payable balance. Fund and settle the Purchase allocation before confirming the final Vehicle result.",
+                code="PURCHASE_FUNDING_INCOMPLETE",
             )
         if position["profit_share_status"] == "AGREEMENT_SNAPSHOT_MISSING":
             raise DomainConflict(
@@ -334,33 +348,53 @@ def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_sour
             totals = prior.aggregate(investor=Sum("investor_principal"), running=Sum("running_capital"))
             confirmed = position.get("confirmed_result") or {}
             expenses = VehicleExpense.objects.filter(tenant=company, vehicle_id=sale.vehicle_id)
-            funding_changed = purchase.corrections.filter(created_at__gt=first.created_at).exists() or expenses.filter(
-                Q(created_at__gt=first.created_at) | Q(corrections__created_at__gt=first.created_at),
+            non_deferred_purchase_changed = purchase.corrections.filter(
+                created_at__gt=first.created_at, is_deferred_funding=False,
             ).exists()
-            if (
-                funding_changed or not confirmed.get("is_current")
-                or confirmed.get("result_kind") not in ("PROFIT", "BREAK_EVEN")
-                or Decimal(position["buyer_receivable"] or "0") != 0
-                or (totals["investor"] or Decimal("0")) != investor_amount
-                or (totals["running"] or Decimal("0")) != company_amount
-            ):
-                raise DomainConflict("Corrected capital sources require reconciliation.", code="RECOVERY_CORRECTION_REVIEW_REQUIRED")
-            review, created = VehicleCapitalRecoveryReview.objects.get_or_create(
-                tenant=company, recovery=first, source_version=expected_source_version,
-                defaults={"result_confirmation_id": confirmed["id"],
-                          "sale_correction_version": position["sale_correction_version"],
-                          "reason": reason, "actor": locked_actor},
+            deferred_purchase_changed = purchase.corrections.filter(
+                created_at__gt=first.created_at, is_deferred_funding=True,
+            ).exists()
+            expenses_or_sale_changed = (
+                expenses.filter(Q(created_at__gt=first.created_at) | Q(corrections__created_at__gt=first.created_at)).exists()
+                or sale.corrections.filter(created_at__gt=first.created_at).exists()
             )
-            if created:
-                record_event(action="investment.capital.recovery.confirm", actor=locked_actor, subject=locked_actor,
-                             company=company, branch=sale.branch, resource=review, reason=reason,
-                             metadata={"sale_id": str(sale.pk), "recovery_id": str(first.pk),
-                                       "source_version": expected_source_version, "cash_movement_created": False})
-            return DomainMutationResult(201 if created else 200, {
-                "id": str(review.pk), "review_only": True,
-                "investor_principal": format(totals["investor"] or Decimal("0"), ".2f"),
-                "running_capital": format(totals["running"] or Decimal("0"), ".2f"),
-            })
+            prior_investor_conflict = prior.filter(investor__isnull=False).exclude(
+                investor_id=effective_purchase_investor_id,
+            ).exists()
+            pure_deferred_progression = (
+                deferred_purchase_changed
+                and not non_deferred_purchase_changed
+                and not expenses_or_sale_changed
+                and not prior_investor_conflict
+            )
+            if not pure_deferred_progression:
+                funding_changed = non_deferred_purchase_changed or expenses.filter(
+                    Q(created_at__gt=first.created_at) | Q(corrections__created_at__gt=first.created_at),
+                ).exists()
+                if (
+                    funding_changed or not confirmed.get("is_current")
+                    or confirmed.get("result_kind") not in ("PROFIT", "BREAK_EVEN")
+                    or Decimal(position["buyer_receivable"] or "0") != 0
+                    or (totals["investor"] or Decimal("0")) != investor_amount
+                    or (totals["running"] or Decimal("0")) != company_amount
+                ):
+                    raise DomainConflict("Corrected capital sources require reconciliation.", code="RECOVERY_CORRECTION_REVIEW_REQUIRED")
+                review, created = VehicleCapitalRecoveryReview.objects.get_or_create(
+                    tenant=company, recovery=first, source_version=expected_source_version,
+                    defaults={"result_confirmation_id": confirmed["id"],
+                              "sale_correction_version": position["sale_correction_version"],
+                              "reason": reason, "actor": locked_actor},
+                )
+                if created:
+                    record_event(action="investment.capital.recovery.confirm", actor=locked_actor, subject=locked_actor,
+                                 company=company, branch=sale.branch, resource=review, reason=reason,
+                                 metadata={"sale_id": str(sale.pk), "recovery_id": str(first.pk),
+                                           "source_version": expected_source_version, "cash_movement_created": False})
+                return DomainMutationResult(201 if created else 200, {
+                    "id": str(review.pk), "review_only": True,
+                    "investor_principal": format(totals["investor"] or Decimal("0"), ".2f"),
+                    "running_capital": format(totals["running"] or Decimal("0"), ".2f"),
+                })
         totals = prior.aggregate(investor=Sum("investor_principal"), running=Sum("running_capital"))
         with localcontext() as context:
             context.prec = 80
@@ -414,9 +448,11 @@ def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_sour
                 recovered_by_credit = {row["credit_id"]: row["total"] for row in VehicleCapitalRecoveryCreditAllocation.objects.filter(
                     tenant=company, recovery__sale=sale,
                 ).values("credit_id").annotate(total=Sum("amount"))}
-                credits = with_current_fund_credit_owner(
-                    InvestorFundCredit.objects.select_for_update().filter(tenant=company)
-                ).filter(current_investor_id=investor.pk).order_by("effective_at", "id")
+                credits = with_effective_fund_credit_state(
+                    exclude_reversed_fund_credits(
+                        InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+                    )
+                ).filter(current_investor_id=investor.pk).order_by("effective_effective_at", "id")
                 for credit in credits:
                     source_usage = (usage.get(credit.pk) or Decimal("0")) + (adjustments.get(credit.pk) or Decimal("0"))
                     recovered = recovered_by_credit.get(credit.pk) or Decimal("0")
@@ -549,10 +585,12 @@ def _investor_profit_period_for_sale(*, company, investor_id, sale):
         ]
     else:
         first_credit_at = (
-            with_current_fund_credit_owner(InvestorFundCredit.objects.filter(tenant=company))
+            with_effective_fund_credit_state(
+                InvestorFundCredit.objects.filter(tenant=company, reversal__isnull=True)
+            )
             .filter(current_investor_id=investor_id)
-            .order_by("effective_at", "id")
-            .values_list("effective_at", flat=True)
+            .order_by("effective_effective_at", "id")
+            .values_list("effective_effective_at", flat=True)
             .first()
         )
         if not first_credit_at:
@@ -767,7 +805,7 @@ def _assert_vehicle_profit_payment_lots_and_refunds_clear(*, company, investor, 
         raise DomainConflict("Vehicle funding ownership requires review.", code="RECOVERY_REFUND_REVIEW_REQUIRED")
     first_recovery = recoveries[0].created_at
     expenses = list(VehicleExpense.objects.filter(tenant=company, vehicle_id=result.vehicle_id).prefetch_related("corrections"))
-    if purchase.corrections.filter(created_at__gt=first_recovery).exists() or any(
+    if purchase.corrections.filter(created_at__gt=first_recovery, is_deferred_funding=False).exists() or any(
         exp.created_at > first_recovery or any(row.created_at > first_recovery for row in exp.corrections.all())
         for exp in expenses
     ):
@@ -799,7 +837,7 @@ def _assert_vehicle_profit_payment_lots_and_refunds_clear(*, company, investor, 
         raise DomainConflict("Mixed-funded Sale correction requires review.", code="RECOVERY_REFUND_REVIEW_REQUIRED")
     elif running == 0 and refund_due > 0:
         credit_rows = with_current_fund_credit_owner(
-            InvestorFundCredit.objects.filter(tenant=company)
+            InvestorFundCredit.objects.filter(tenant=company, reversal__isnull=True)
         ).filter(current_investor_id=investor.pk)
         # Keep reserve reconciliation intact for single-lot or multi-lot sales
         reserve_calc = calculate_investor_only_refund_reserve(
@@ -1480,10 +1518,67 @@ def create_profit_share_agreement(
     )
 
 
+def _credit_allocations_summary(credit):
+    use_total = InvestorFundUseAllocation.objects.filter(
+        tenant_id=credit.tenant_id, credit=credit
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    adj_total = InvestorFundUseAdjustment.objects.filter(
+        tenant_id=credit.tenant_id, credit=credit
+    ).aggregate(total=Sum("amount_delta"))["total"] or Decimal("0.00")
+    rec_total = VehicleCapitalRecoveryCreditAllocation.objects.filter(
+        tenant_id=credit.tenant_id, credit=credit
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    ret_total = InvestorPrincipalReturnAllocation.objects.filter(
+        tenant_id=credit.tenant_id, credit=credit
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    ref_total = VehiclePrincipalRefundDebit.objects.filter(
+        tenant_id=credit.tenant_id, fund_credit=credit
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    loss_total = InvestorExitLossAllocation.objects.filter(
+        tenant_id=credit.tenant_id, credit=credit
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    with localcontext() as context:
+        context.prec = 80
+        committed = ret_total + use_total + adj_total - rec_total + ref_total + loss_total
+    has_allocations = bool(
+        getattr(credit, "has_fund_use", None)
+        or getattr(credit, "has_principal_return", None)
+        or InvestorFundUseAllocation.objects.filter(tenant_id=credit.tenant_id, credit=credit).exists()
+        or InvestorFundUseAdjustment.objects.filter(tenant_id=credit.tenant_id, credit=credit).exists()
+        or VehicleCapitalRecoveryCreditAllocation.objects.filter(tenant_id=credit.tenant_id, credit=credit).exists()
+        or InvestorPrincipalReturnAllocation.objects.filter(tenant_id=credit.tenant_id, credit=credit).exists()
+        or VehiclePrincipalRefundDebit.objects.filter(tenant_id=credit.tenant_id, fund_credit=credit).exists()
+        or InvestorExitLossAllocation.objects.filter(tenant_id=credit.tenant_id, credit=credit).exists()
+    )
+    return max(Decimal("0.00"), committed), has_allocations
+
+
 def _credit_data(credit):
-    link = AccountingSourceLink.objects.filter(investor_fund_credit=credit).select_related("event").first()
+    try:
+        link = credit.accounting_source_link
+    except AccountingSourceLink.DoesNotExist:
+        link = AccountingSourceLink.objects.filter(
+            investor_fund_credit=credit
+        ).select_related("event").first()
     corrections = list(credit.attribution_corrections.all())
     corrections.sort(key=lambda row: (row.version, str(row.pk)))
+    amendments = list(credit.amendments.select_related("previous_account", "new_account").all())
+    amendments.sort(key=lambda row: (row.version, str(row.pk)))
+    latest_amendment = amendments[-1] if amendments else None
+    try:
+        reversal = credit.reversal
+    except InvestorFundCreditReversal.DoesNotExist:
+        reversal = None
+    if latest_amendment is not None:
+        current_account = latest_amendment.new_account
+    elif link is not None and link.event_id is not None:
+        movements = list(link.event.movements.all())
+        current_account = movements[0].account if movements else None
+    else:
+        current_account = None
+    effective_amount = latest_amendment.new_amount if latest_amendment else credit.amount
+    effective_at_val = latest_amendment.new_effective_at if latest_amendment else credit.effective_at
+    effective_reference = latest_amendment.new_reference if latest_amendment else credit.reference
     current_investor_id = corrections[-1].to_investor_id if corrections else credit.investor_id
     manual_review_required = getattr(credit, "has_fund_use", None)
     if manual_review_required is None:
@@ -1495,17 +1590,45 @@ def _credit_data(credit):
         has_principal_return = InvestorPrincipalReturnAllocation.objects.filter(
             tenant_id=credit.tenant_id, credit=credit
         ).exists()
+    committed_amount, has_allocations = _credit_allocations_summary(credit)
     return {
         "id": str(credit.pk),
         "investor_id": str(current_investor_id),
         "original_investor_id": str(credit.investor_id),
         "branch_id": str(credit.branch_id),
-        "amount": format(credit.amount, ".2f"),
-        "reference": credit.reference,
-        "effective_at": credit.effective_at.isoformat(),
+        "account_id": str(current_account.pk) if current_account else None,
+        "account_label": current_account.label if current_account else None,
+        "amount": format(effective_amount, ".2f"),
+        "original_amount": format(credit.amount, ".2f"),
+        "committed_amount": format(Decimal("0.00") if reversal else committed_amount, ".2f"),
+        "has_allocations": has_allocations,
+        "reference": effective_reference,
+        "original_reference": credit.reference,
+        "effective_at": effective_at_val.isoformat(),
+        "original_effective_at": credit.effective_at.isoformat(),
         "recorded_at": credit.created_at.isoformat(),
-        "accounting_event_id": str(link.event_id) if link else None,
+        "accounting_event_id": (
+            str(latest_amendment.replacement_event_id)
+            if latest_amendment
+            else (str(link.event_id) if link else None)
+        ),
+        "is_reversed": reversal is not None,
+        "reversal": (
+            {
+                "id": str(reversal.pk),
+                "amount": format(reversal.amount, ".2f"),
+                "account_id": str(reversal.account_id),
+                "account_label": reversal.account.label if reversal.account else None,
+                "effective_at": reversal.effective_at.isoformat(),
+                "recorded_at": reversal.created_at.isoformat(),
+                "reason": reversal.reason,
+                "accounting_event_id": str(reversal.accounting_event_id),
+            }
+            if reversal is not None
+            else None
+        ),
         "correction_version": corrections[-1].version if corrections else 0,
+        "amendment_version": latest_amendment.version if latest_amendment else 0,
         "manual_review_required": bool(
             corrections and (manual_review_required or has_principal_return)
         ),
@@ -1520,6 +1643,27 @@ def _credit_data(credit):
                 "reason": row.reason,
             }
             for row in corrections
+        ],
+        "amendments": [
+            {
+                "id": str(row.pk),
+                "version": row.version,
+                "previous_amount": format(row.previous_amount, ".2f"),
+                "new_amount": format(row.new_amount, ".2f"),
+                "previous_account_id": str(row.previous_account_id),
+                "previous_account_label": row.previous_account.label if row.previous_account else None,
+                "new_account_id": str(row.new_account_id),
+                "new_account_label": row.new_account.label if row.new_account else None,
+                "previous_effective_at": row.previous_effective_at.isoformat(),
+                "new_effective_at": row.new_effective_at.isoformat(),
+                "previous_reference": row.previous_reference,
+                "new_reference": row.new_reference,
+                "reversal_event_id": str(row.reversal_event_id),
+                "replacement_event_id": str(row.replacement_event_id),
+                "recorded_at": row.created_at.isoformat(),
+                "reason": row.reason,
+            }
+            for row in amendments
         ],
     }
 
@@ -2031,11 +2175,11 @@ def _compute_investor_profit_period_projection(*, company, investor, actor, auth
         get_vehicle_financial_position,
     )
 
-    credit_rows = with_current_fund_credit_owner(
-        InvestorFundCredit.objects.filter(tenant=company)
+    credit_rows = with_effective_fund_credit_state(
+        InvestorFundCredit.objects.filter(tenant=company, reversal__isnull=True)
     ).filter(current_investor_id=investor.pk)
-    first_credit_at = credit_rows.order_by("effective_at", "id").values_list(
-        "effective_at", flat=True
+    first_credit_at = credit_rows.order_by("effective_effective_at", "id").values_list(
+        "effective_effective_at", flat=True
     ).first()
     configured = list(InvestorProfitCalendarConfiguration.objects.filter(
         tenant=company, investor=investor,
@@ -2672,9 +2816,15 @@ def list_fund_credits(*, actor, company_id, investor_id=None, branch_id=None):
         action="investment.fund.read",
         branch_id=branch_id,
     )
-    queryset = with_current_fund_credit_owner(
+    queryset = with_effective_fund_credit_state(
         InvestorFundCredit.objects.filter(tenant=company)
-        .select_related("investor", "branch")
+        .select_related(
+            "investor",
+            "branch",
+            "reversal",
+            "reversal__account",
+            "accounting_source_link__event",
+        )
         .annotate(
             has_fund_use=Exists(
                 InvestorFundUseAllocation.objects.filter(
@@ -2693,13 +2843,20 @@ def list_fund_credits(*, actor, company_id, investor_id=None, branch_id=None):
                 queryset=InvestorFundCreditCorrection.objects.select_related(
                     "from_investor", "to_investor"
                 ).order_by("version", "id"),
-            )
+            ),
+            Prefetch(
+                "amendments",
+                queryset=InvestorFundCreditAmendment.objects.select_related(
+                    "previous_account", "new_account"
+                ).order_by("version", "id"),
+            ),
+            "accounting_source_link__event__movements__account",
         )
     )
     if investor_id is not None:
         queryset = queryset.filter(current_investor_id=investor_id)
     queryset = _filter_branch_records(queryset, scope=scope, branch_id=branch_id)
-    return queryset.order_by("-effective_at", "-id")
+    return queryset.order_by("-effective_effective_at", "-id")
 
 
 def correct_fund_credit_investor(
@@ -2723,6 +2880,11 @@ def correct_fund_credit_investor(
         ).first()
         if credit is None:
             raise NotFound("Fund Credit not found.")
+        if InvestorFundCreditReversal.objects.filter(credit=credit).exists():
+            raise DomainConflict(
+                "This Fund credit has already been reversed.",
+                code="FUND_CREDIT_ALREADY_REVERSED",
+            )
         prior = credit.attribution_corrections.order_by("-version", "-id").first()
         from_investor_id = prior.to_investor_id if prior else credit.investor_id
         if str(from_investor_id) == str(to_investor_id):
@@ -2735,14 +2897,19 @@ def correct_fund_credit_investor(
         assert_investor_accepts_new_funding(company=company, investor=to_investor)
         if not reason:
             raise ValidationError({"reason": "A correction reason is required."})
+        latest_amendment = credit.amendments.order_by("-version", "-id").first()
+        effective_amount = latest_amendment.new_amount if latest_amendment else credit.amount
+        effective_at_val = (
+            latest_amendment.new_effective_at if latest_amendment else credit.effective_at
+        )
         correction = InvestorFundCreditCorrection.objects.create(
             tenant=company,
             credit=credit,
             version=(prior.version + 1 if prior else 1),
             from_investor_id=from_investor_id,
             to_investor=to_investor,
-            amount=credit.amount,
-            effective_at=credit.effective_at,
+            amount=effective_amount,
+            effective_at=effective_at_val,
             reason=reason,
             actor=locked_actor,
             module_revision=revisions[CompanyModuleCode.INVESTMENT],
@@ -2760,7 +2927,7 @@ def correct_fund_credit_investor(
                 "correction_id": str(correction.pk),
                 "old_investor_id": str(from_investor_id),
                 "new_investor_id": str(to_investor.pk),
-                "amount": format(credit.amount, ".2f"),
+                "amount": format(effective_amount, ".2f"),
                 "version": correction.version,
             },
         )
@@ -2781,6 +2948,281 @@ def correct_fund_credit_investor(
     )
 
 
+def edit_fund_credit(
+    *,
+    actor,
+    company_id,
+    credit_id,
+    mode,
+    reason,
+    key,
+    path,
+    amount=None,
+    account_id=None,
+    reference=None,
+    effective_at=None,
+):
+    reason = (reason or "").strip()
+    if mode not in {"REVERSE_AND_REPLACE", "REVERSE_ONLY"}:
+        raise ValidationError({"mode": "Unsupported Fund credit edit mode."})
+    if len(reason) < 3:
+        raise ValidationError({"reason": "A reason of at least 3 characters is required."})
+
+    if mode == "REVERSE_AND_REPLACE":
+        if amount is None or Decimal(amount) <= 0:
+            raise ValidationError({"amount": "Amount must be greater than zero."})
+        new_amount = Decimal(amount)
+        new_reference = (reference or "").strip()
+        if not new_reference:
+            raise ValidationError({"reference": "A reference is required."})
+        if account_id is None:
+            raise ValidationError({"account_id": "A Cash/Bank account is required."})
+        new_effective_at = _date_value(effective_at)
+        body = {
+            "credit_id": str(credit_id),
+            "mode": mode,
+            "amount": format(new_amount, ".2f"),
+            "account_id": str(account_id),
+            "reference": new_reference,
+            "effective_at": new_effective_at.isoformat(),
+            "reason": reason,
+        }
+        action_name = "investment.fund.credit.amend"
+    else:
+        when = _date_value(effective_at) if effective_at else None
+        new_amount = None
+        new_reference = ""
+        new_effective_at = when
+        body = {
+            "credit_id": str(credit_id),
+            "mode": mode,
+            "effective_at": when.isoformat() if when else None,
+            "reason": reason,
+        }
+        action_name = "investment.fund.credit.reverse"
+
+    source_branch_id = InvestorFundCredit.objects.filter(
+        tenant_id=company_id, pk=credit_id
+    ).values_list("branch_id", flat=True).first()
+    if source_branch_id is None:
+        raise NotFound("Fund Credit not found.")
+
+    def operation(company, branch, revisions, locked_actor):
+        credit = InvestorFundCredit.objects.select_for_update().filter(
+            tenant=company, pk=credit_id, branch=branch
+        ).first()
+        if credit is None:
+            raise NotFound("Fund Credit not found.")
+        if InvestorFundCreditReversal.objects.filter(credit=credit).exists():
+            raise DomainConflict(
+                "This Fund credit has already been reversed.",
+                code="FUND_CREDIT_ALREADY_REVERSED",
+            )
+        prior_correction = credit.attribution_corrections.order_by("-version", "-id").first()
+        current_investor_id = (
+            prior_correction.to_investor_id if prior_correction else credit.investor_id
+        )
+        investor = Investor.objects.select_for_update().filter(
+            tenant=company, pk=current_investor_id
+        ).first()
+        if investor is None:
+            raise NotFound("Investor not found.")
+        _assert_investor_not_in_exit(
+            company=company,
+            investor=investor,
+            message_open="Fund credit edits are blocked while Investor Exit is open.",
+            message_settled="Fund credit edits are unavailable after Investor Exit settlement.",
+        )
+
+        latest_amendment = credit.amendments.select_related("new_account").order_by(
+            "-version", "-id"
+        ).first()
+        old_amount = latest_amendment.new_amount if latest_amendment else credit.amount
+        old_effective_at = (
+            latest_amendment.new_effective_at if latest_amendment else credit.effective_at
+        )
+        old_reference = (
+            latest_amendment.new_reference if latest_amendment else credit.reference
+        )
+        if latest_amendment is not None:
+            old_account_id = latest_amendment.new_account_id
+        else:
+            link = (
+                AccountingSourceLink.objects.filter(
+                    tenant=company, investor_fund_credit=credit
+                )
+                .select_related("event")
+                .first()
+            )
+            movement = (
+                AccountMovement.objects.filter(tenant=company, event=link.event).first()
+                if link
+                else None
+            )
+            if movement is None:
+                raise DomainConflict(
+                    "Fund credit accounting source is missing.",
+                    code="FUND_CREDIT_SOURCE_MISSING",
+                )
+            old_account_id = movement.account_id
+
+        committed_amount, has_allocations = _credit_allocations_summary(credit)
+        avail_row = with_fund_credit_available(
+            InvestorFundCredit.objects.filter(tenant=company, pk=credit.pk)
+        ).first()
+        current_available = Decimal(_available_credit(avail_row))
+
+        if mode == "REVERSE_ONLY":
+            if has_allocations or current_available < old_amount:
+                raise DomainConflict(
+                    "This Fund credit has Vehicle funding, recovery, refund, exit loss, or Principal Return history and cannot be cancelled. Use Edit Details instead.",
+                    code="FUND_CREDIT_IN_USE",
+                )
+            event, _movement, old_account, _data = record_investor_fund_credit_reversal(
+                tenant=company,
+                credit=credit,
+                branch=branch,
+                account_id=old_account_id,
+                amount=old_amount,
+                effective_at=new_effective_at or old_effective_at,
+                reason=reason,
+                actor=locked_actor,
+                accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            )
+            reversal = InvestorFundCreditReversal.objects.create(
+                tenant=company,
+                investor_id=current_investor_id,
+                credit=credit,
+                branch=branch,
+                account=old_account,
+                accounting_event=event,
+                amount=old_amount,
+                effective_at=new_effective_at or old_effective_at,
+                reason=reason,
+                actor=locked_actor,
+                investment_module_revision=revisions[CompanyModuleCode.INVESTMENT],
+                accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            )
+            record_event(
+                action="investment.fund.credit.reverse",
+                actor=locked_actor,
+                subject=locked_actor,
+                company=company,
+                branch=branch,
+                resource=reversal,
+                reason=reason,
+                metadata={
+                    "credit_id": str(credit.pk),
+                    "investor_id": str(current_investor_id),
+                    "branch_id": str(branch.pk),
+                    "old_account_id": str(old_account.pk),
+                    "amount": format(old_amount, ".2f"),
+                    "old_reference": old_reference,
+                    "accounting_event_id": str(event.pk),
+                },
+            )
+            return DomainMutationResult(200, _credit_data(credit))
+
+        if (
+            new_amount == old_amount
+            and account_id == old_account_id
+            and new_effective_at == old_effective_at
+            and new_reference == old_reference
+        ):
+            raise ValidationError(
+                {
+                    "detail": "Change at least one field (Amount, Date, Account, or Reference) before saving."
+                }
+            )
+        if new_amount < committed_amount:
+            raise DomainConflict(
+                f"Amount cannot be lower than already used or returned principal ({format(committed_amount, '.2f')}).",
+                code="FUND_CREDIT_BELOW_USED",
+            )
+        reduction = old_amount - new_amount
+        if reduction > 0 and reduction > current_available:
+            raise DomainConflict(
+                "Reduction exceeds this credit's unreserved Available Fund.",
+                code="FUND_AVAILABLE_INSUFFICIENT",
+            )
+
+        next_version = (latest_amendment.version + 1) if latest_amendment else 1
+        rev_event, rep_event, old_account, new_account = (
+            record_investor_fund_credit_amendment(
+                tenant=company,
+                credit=credit,
+                branch=branch,
+                old_account_id=old_account_id,
+                new_account_id=account_id,
+                old_amount=old_amount,
+                new_amount=new_amount,
+                old_effective_at=old_effective_at,
+                new_effective_at=new_effective_at,
+                new_reference=new_reference,
+                version=next_version,
+                reason=reason,
+                actor=locked_actor,
+                accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            )
+        )
+        amendment = InvestorFundCreditAmendment.objects.create(
+            tenant=company,
+            credit=credit,
+            version=next_version,
+            previous_amount=old_amount,
+            new_amount=new_amount,
+            previous_account=old_account,
+            new_account=new_account,
+            previous_effective_at=old_effective_at,
+            new_effective_at=new_effective_at,
+            previous_reference=old_reference,
+            new_reference=new_reference,
+            reversal_event=rev_event,
+            replacement_event=rep_event,
+            reason=reason,
+            actor=locked_actor,
+            investment_module_revision=revisions[CompanyModuleCode.INVESTMENT],
+            accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+        )
+        record_event(
+            action="investment.fund.credit.amend",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=branch,
+            resource=amendment,
+            reason=reason,
+            metadata={
+                "credit_id": str(credit.pk),
+                "amendment_id": str(amendment.pk),
+                "investor_id": str(current_investor_id),
+                "branch_id": str(branch.pk),
+                "amount": format(new_amount, ".2f"),
+                "old_account_id": str(old_account.pk),
+                "new_account_id": str(new_account.pk),
+                "old_reference": old_reference,
+                "new_reference": new_reference,
+                "accounting_event_id": str(rep_event.pk),
+                "version": next_version,
+            },
+        )
+        return DomainMutationResult(200, _credit_data(credit))
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action=action_name,
+        module_codes=(CompanyModuleCode.INVESTMENT, CompanyModuleCode.ACCOUNTING),
+        idempotency_model=InvestmentIdempotencyRecord,
+        operation=operation,
+        branch_id=source_branch_id,
+    )
+
+
 def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
     company, scope, _ = read_scope(
         actor=actor,
@@ -2788,8 +3230,8 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
         action="investment.fund.read",
         branch_id=branch_id,
     )
-    credits = with_current_fund_credit_owner(
-        InvestorFundCredit.objects.filter(tenant=company)
+    credits = with_effective_fund_credit_state(
+        InvestorFundCredit.objects.filter(tenant=company, reversal__isnull=True)
     )
     returns = InvestorPrincipalReturn.objects.filter(tenant=company)
     if investor_id is not None:
@@ -2820,7 +3262,7 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
     credits = with_fund_credit_available(credits)
     credits = credits.annotate(fund_gross=Func(F("pk"), function="investment_credit_gross_available", output_field=DecimalField(max_digits=38, decimal_places=2)))
     credit_totals = credits.aggregate(
-        total=Sum("amount"), available=Sum("fund_available"),
+        total=Sum("effective_amount"), available=Sum("fund_available"),
         gross=Sum("fund_gross"),
         review_count=Count("id", filter=Q(fund_available__isnull=True)),
     )
@@ -3111,13 +3553,15 @@ def create_principal_return(
         if _has_credit_attribution_review(company=company, investor_id=investor.pk):
             raise DomainConflict("Fund recovery sources require review.", code="FUND_RECOVERY_REVIEW_REQUIRED")
         credits = list(
-            with_fund_credit_available(with_current_fund_credit_owner(
-                InvestorFundCredit.objects.select_for_update().filter(
-                    tenant=company, branch=branch
+            with_fund_credit_available(with_effective_fund_credit_state(
+                exclude_reversed_fund_credits(
+                    InvestorFundCredit.objects.select_for_update().filter(
+                        tenant=company, branch=branch
+                    )
                 )
             ))
             .filter(current_investor_id=investor.pk)
-            .order_by("effective_at", "id")
+            .order_by("effective_effective_at", "id")
         )
         if not credits:
             raise DomainConflict(
@@ -3224,7 +3668,9 @@ def interim_overview(*, actor, company_id, investor_id=None, branch_id=None):
         target_branch_ids = [branch_id] if branch_id is not None else list(scope.allowed_branch_ids)
         scoped_investor_ids = (
             set(
-                with_current_fund_credit_owner(InvestorFundCredit.objects.filter(tenant=company))
+                with_current_fund_credit_owner(
+                    InvestorFundCredit.objects.filter(tenant=company, reversal__isnull=True)
+                )
                 .filter(branch_id__in=target_branch_ids)
                 .values_list("current_investor_id", flat=True)
             )
