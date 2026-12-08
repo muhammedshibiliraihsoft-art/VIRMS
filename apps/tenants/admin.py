@@ -2,6 +2,7 @@ from urllib.parse import urlencode
 
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied, ValidationError
+from unfold.admin import ModelAdmin as UnfoldModelAdmin
 from django.db import transaction
 from django.db.models import Exists, OuterRef
 from django.http import HttpResponseForbidden, HttpResponseNotAllowed
@@ -58,7 +59,7 @@ def _private_admin_response(response):
 
 
 @admin.register(Tenant)
-class TenantAdmin(admin.ModelAdmin):
+class TenantAdmin(UnfoldModelAdmin):
     list_display = ("name", "slug", "is_active")
     list_filter = ("is_active",)
     search_fields = ("name", "slug")
@@ -131,7 +132,7 @@ class TenantAdmin(admin.ModelAdmin):
 
 
 @admin.register(Branch)
-class BranchAdmin(admin.ModelAdmin):
+class BranchAdmin(UnfoldModelAdmin):
     list_display = ("name", "tenant")
     list_select_related = ("tenant",)
     search_fields = ("name", "tenant__name")
@@ -201,7 +202,7 @@ class BranchAdmin(admin.ModelAdmin):
 
 
 @admin.register(TenantMembership)
-class TenantMembershipAdmin(admin.ModelAdmin):
+class TenantMembershipAdmin(UnfoldModelAdmin):
     list_display = ("user", "tenant", "effective_from", "effective_until")
     list_select_related = ("user", "tenant")
     search_fields = ("user__login_id", "tenant__name")
@@ -305,7 +306,7 @@ class TenantMembershipAdmin(admin.ModelAdmin):
 
 
 @admin.register(CompanyRoleGrant)
-class CompanyRoleGrantAdmin(admin.ModelAdmin):
+class CompanyRoleGrantAdmin(UnfoldModelAdmin):
     list_display = (
         "account",
         "company",
@@ -402,7 +403,7 @@ class CompanyRoleGrantAdmin(admin.ModelAdmin):
 
 
 @admin.register(BranchAssignment)
-class BranchAssignmentAdmin(admin.ModelAdmin):
+class BranchAssignmentAdmin(UnfoldModelAdmin):
     list_display = ("account", "company", "branch", "effective_from", "effective_until")
     list_select_related = ("membership__user", "membership__tenant", "branch")
     search_fields = (
@@ -492,7 +493,7 @@ class BranchAssignmentAdmin(admin.ModelAdmin):
 
 
 @admin.register(CompanyModuleState)
-class CompanyModuleStateAdmin(admin.ModelAdmin):
+class CompanyModuleStateAdmin(UnfoldModelAdmin):
     list_display = (
         "tenant",
         "module_code",
