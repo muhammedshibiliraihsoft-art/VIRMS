@@ -267,6 +267,14 @@ class VehicleExpenseWriteSerializer(serializers.Serializer):
         return attrs
 
 
+class VehicleExpenseBatchCreateSerializer(serializers.Serializer):
+    items = serializers.ListField(
+        child=VehicleExpenseWriteSerializer(),
+        min_length=1,
+        max_length=50,
+    )
+
+
 class VehicleExpensePaymentSerializer(serializers.Serializer):
     account_id = serializers.UUIDField()
     amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))

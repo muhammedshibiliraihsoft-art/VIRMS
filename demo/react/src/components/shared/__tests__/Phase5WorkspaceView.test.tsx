@@ -651,6 +651,44 @@ describe('Phase 5 Vehicle API workspace', () => {
     expect(body).not.toHaveProperty('investor_fund_amount');
     expect(body).not.toHaveProperty('running_capital_amount');
   });
+
+  it('allows adding multiple manual and inventory expenses together via batch submit', async () => {
+    const user = userEvent.setup();
+    mocks.phase5Mutation.mockResolvedValue({ vehicle_id: ids.vehicle, count: 2, results: [] });
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    await user.click(await screen.findByRole('button', { name: 'Add expense' }));
+
+    await user.type(screen.getByLabelText('Total vehicle expense *'), '500');
+    await user.type(screen.getByLabelText('Expense description (optional)'), 'Denting');
+
+    await user.click(screen.getByRole('button', { name: 'Add Expense' }));
+    expect(screen.getByRole('button', { name: 'Save All (2)' })).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Expense amount *'), '300');
+    await user.type(screen.getByLabelText('Description (optional)'), 'Polishing');
+    expect(screen.getByText(/2 items · Total ₹800\.00/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Save All (2)' }));
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalled());
+    expect(mocks.phase5Mutation.mock.calls[0]?.[2]).toBe('vehicle-management');
+    expect(mocks.phase5Mutation.mock.calls[0]?.[3]).toBe(`vehicles/${ids.vehicle}/expenses/batch/`);
+    expect(mocks.phase5Mutation.mock.calls[0]?.[4]).toEqual({
+      items: [
+        {
+          amount: '500',
+          description: 'Denting',
+          investor_id: null,
+          effective_at: expect.any(String),
+        },
+        {
+          amount: '300',
+          description: 'Polishing',
+          investor_id: null,
+          effective_at: expect.any(String),
+        },
+      ],
+    });
+  });
   it('loads Investor choices beyond the first page', async () => {
     const first = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', company_id: ids.company, name: 'First Investor', is_active: true };
     const later = { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', company_id: ids.company, name: 'Later Investor', is_active: true };

@@ -356,9 +356,12 @@ class GarageApiTests(GarageIntegrityTests):
         owner = make_user("garage-api-owner", role="owner", tenant=self.company)
         self.client.force_authenticate(user=owner)
         self.assertEqual(self.client.post(self.url, payload, format="json", HTTP_IDEMPOTENCY_KEY="owner-job").status_code, 403)
-        accountant = make_user("garage-api-unassigned", role="accountant", tenant=self.company)
-        self.client.force_authenticate(user=accountant)
+        unassigned = make_user("garage-api-unassigned", role=None, tenant=self.company)
+        self.client.force_authenticate(user=unassigned)
         self.assertEqual(self.client.post(self.url, payload, format="json", HTTP_IDEMPOTENCY_KEY="unassigned-job").status_code, 403)
+        company_accountant = make_user("garage-api-company-acc", role="accountant", tenant=self.company)
+        self.client.force_authenticate(user=company_accountant)
+        self.assertEqual(self.client.post(self.url, payload, format="json", HTTP_IDEMPOTENCY_KEY="company-acc-job").status_code, 201)
 
     def test_other_company_cannot_read_jobs(self):
         user = make_user("garage-other-company", role="accountant", tenant=self.other)
@@ -366,10 +369,23 @@ class GarageApiTests(GarageIntegrityTests):
         self.assertEqual(self.client.get(self.url).status_code, 403)
 
     def test_retry_rechecks_branch_assignment(self):
+        from apps.accounts.models import CompanyRoleGrant
+
+        branch_actor = make_user("garage-api-branch-acc", tenant=self.company)
+        membership = branch_actor.tenant_memberships.get(tenant=self.company)
+        CompanyRoleGrant.objects.create(
+            membership=membership,
+            role=CompanyRoleGrant.Role.ACCOUNTANT,
+            branch=self.branch,
+            assigned_by=self.actor,
+        )
+        assignment = BranchAssignment.objects.create(
+            membership=membership, branch=self.branch, assigned_by=self.actor
+        )
+        self.client.force_authenticate(user=branch_actor)
         payload = {"branch_id": str(self.branch.pk), "vehicle_id": str(self.vehicle.pk), "context": "EXTERNAL_CUSTOMER", "contact_name": "Customer"}
         first = self.client.post(self.url, payload, format="json", HTTP_IDEMPOTENCY_KEY="replay-branch")
         self.assertEqual(first.status_code, 201, first.content)
-        assignment = BranchAssignment.objects.get(membership__user=self.actor, branch=self.branch)
         assignment.effective_until = timezone.now()
         assignment.save(update_fields=["effective_until", "updated_at"])
         retry = self.client.post(self.url, payload, format="json", HTTP_IDEMPOTENCY_KEY="replay-branch")

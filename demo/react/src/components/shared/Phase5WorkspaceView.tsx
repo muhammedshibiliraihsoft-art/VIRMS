@@ -37,6 +37,25 @@ type FieldType = 'text' | 'money' | 'datetime' | 'select';
 interface FieldOption { value: string; label: string }
 interface FieldSpec { key: string; label: string; type: FieldType; required?: boolean; options?: FieldOption[]; help?: string; placeholder?: string }
 interface FormCommand { module: 'investment' | 'vehicle-management'; suffix: string; body: Record<string, unknown>; method?: 'POST' | 'PATCH' }
+interface ExpenseDraftRow {
+  localId: string;
+  mode: 'manual' | 'inventory';
+  category_id: string;
+  description: string;
+  amount: string;
+  inventory: InventoryAttachmentState;
+}
+
+function makeExpenseDraftRow(mode: 'manual' | 'inventory' = 'manual'): ExpenseDraftRow {
+  return {
+    localId: `exp-row-${Math.random().toString(36).slice(2, 10)}-${Date.now()}`,
+    mode,
+    category_id: '',
+    description: '',
+    amount: '',
+    inventory: EMPTY_INVENTORY_ATTACHMENT,
+  };
+}
 
 const PHASE5_ROOT = ['phase5'] as const;
 const VEHICLE_MODULE = 'vehicle_management';
@@ -471,6 +490,7 @@ export const Phase5WorkspaceView: React.FC<{
   const [expenseInventory, setExpenseInventory] = useState<InventoryAttachmentState>(
     EMPTY_INVENTORY_ATTACHMENT,
   );
+  const [expenseDraftRows, setExpenseDraftRows] = useState<ExpenseDraftRow[]>(() => [makeExpenseDraftRow('manual')]);
   const [message, setMessage] = useState<string | null>(null);
   const [fundAllocationEdited, setFundAllocationEdited] = useState(false);
   const [vehicleImageFile, setVehicleImageFile] = useState<File | null>(null);
@@ -782,6 +802,7 @@ export const Phase5WorkspaceView: React.FC<{
     }
     setFormValues(defaults);
     setExpenseInventory(EMPTY_INVENTORY_ATTACHMENT);
+    setExpenseDraftRows([makeExpenseDraftRow('manual')]);
   };
   const startEditWithSoldGuard = (kind: FormKind, targetId?: string) => {
     if (selectedVehicle?.is_sold) {
@@ -799,6 +820,7 @@ export const Phase5WorkspaceView: React.FC<{
     setRemoveVehicleImage(false);
     committedVehiclePatchRef.current = null;
     setExpenseInventory(EMPTY_INVENTORY_ATTACHMENT);
+    setExpenseDraftRows([makeExpenseDraftRow('manual')]);
     mutation.reset();
     if (wasVehicleRegistration) {
       onRegistrationClose?.();
@@ -945,6 +967,63 @@ export const Phase5WorkspaceView: React.FC<{
         }
         return null;
       }
+      if (action.kind === 'expense') {
+        if (!selectedVehicle || selectedVehicle.id !== action.targetId) {
+          throw new Error('Reload the Vehicle before adding an expense.');
+        }
+        const effectiveAtIso = toIso(values.effective_at);
+        const sharedInvestorId = values.investor_id || null;
+        const buildExpensePayload = (row: ExpenseDraftRow, index: number) => {
+          const isInv = row.mode === 'inventory' || Boolean(row.inventory.productId);
+          if (isInv) {
+            if (!row.inventory.productId) {
+              throw new Error(`Select an inventory product for item #${index + 1}.`);
+            }
+            return {
+              description: row.description.trim(),
+              ...(row.category_id ? { category_id: row.category_id } : {}),
+              inventory_product_id: row.inventory.productId,
+              inventory_quantity: row.inventory.quantity,
+              inventory_price_type: row.inventory.priceType,
+              fitting_charge: row.inventory.fittingCharge || '0.00',
+              investor_id: sharedInvestorId,
+              effective_at: effectiveAtIso,
+            };
+          }
+          const amt = row.amount.trim();
+          if (!amt || !isPositiveMoney(amt)) {
+            throw new Error(`Enter a valid positive amount for item #${index + 1}.`);
+          }
+          return {
+            amount: amt,
+            description: row.description.trim(),
+            ...(row.category_id ? { category_id: row.category_id } : {}),
+            investor_id: sharedInvestorId,
+            effective_at: effectiveAtIso,
+          };
+        };
+        if (expenseDraftRows.length <= 1) {
+          const row = expenseDraftRows[0] ?? makeExpenseDraftRow('manual');
+          const singleBody = buildExpensePayload(row, 0);
+          return phase5Mutation<unknown>(
+            currentCompany.id,
+            user.id,
+            'vehicle-management',
+            `vehicles/${selectedVehicle.id}/expenses/`,
+            singleBody,
+            'POST',
+          );
+        }
+        const items = expenseDraftRows.map((row, idx) => buildExpensePayload(row, idx));
+        return phase5Mutation<unknown>(
+          currentCompany.id,
+          user.id,
+          'vehicle-management',
+          `vehicles/${selectedVehicle.id}/expenses/batch/`,
+          { items },
+          'POST',
+        );
+      }
       const command = buildCommand(action, values, { selectedVehicle, purchase, expenses, sales, saleDetail: saleDetailQuery.data ?? null, investors, investorFilterId, branches, companyAccountant, investmentOn, expenseInventory });
       let submitBody: unknown = command.body;
       if (action.kind === 'vehicle' && vehicleImageFile && command.body && typeof command.body === 'object') {
@@ -1069,11 +1148,49 @@ export const Phase5WorkspaceView: React.FC<{
     },
     { enabled: Boolean(formAction?.kind === 'expense' && currentCompany?.id && user?.id && selectedVehicle?.branch_id) },
   );
+  const branchProductsList = expenseBranchProducts.data?.results ?? [];
+  const expenseRowCalcs = expenseDraftRows.map((row) => {
+    const selectedProd =
+      (row.inventory.selectedProduct?.id === row.inventory.productId
+        ? row.inventory.selectedProduct
+        : undefined) ??
+      branchProductsList.find((item) => item.id === row.inventory.productId);
+    return computeInventoryTotal(
+      selectedProd,
+      row.inventory.quantity,
+      row.inventory.priceType,
+      row.inventory.fittingCharge,
+    );
+  });
+  const hasAnyExpenseInvError =
+    formAction?.kind === 'expense' &&
+    expenseDraftRows.some(
+      (row, idx) =>
+        (row.mode === 'inventory' || Boolean(row.inventory.productId)) &&
+        Boolean(row.inventory.productId && expenseRowCalcs[idx]?.stockError),
+    );
+  const expenseGrandTotalCents = expenseDraftRows.reduce((sum, row, idx) => {
+    const isInv = row.mode === 'inventory' || Boolean(row.inventory.productId);
+    if (isInv) {
+      const totalStr = expenseRowCalcs[idx]?.totalStr;
+      if (!totalStr) return sum;
+      try {
+        return sum + moneyCents(totalStr);
+      } catch {
+        return sum;
+      }
+    }
+    try {
+      return row.amount.trim() ? sum + moneyCents(row.amount) : sum;
+    } catch {
+      return sum;
+    }
+  }, 0n);
   const selectedExpenseInvProduct =
     (expenseInventory.selectedProduct?.id === expenseInventory.productId
       ? expenseInventory.selectedProduct
       : undefined) ??
-    (expenseBranchProducts.data?.results ?? []).find(
+    branchProductsList.find(
       (item) => item.id === expenseInventory.productId,
     );
   const expenseInvCalc = computeInventoryTotal(
@@ -1335,126 +1452,308 @@ export const Phase5WorkspaceView: React.FC<{
           {formAction.kind === 'expenseRefund' && refundHasExcess && !categoriesQuery.isLoading && !categoriesQuery.error && incomeCategories.length === 0 && (
             <Notice tone="error">Create an active Company Income category before recording the excess as Income.</Notice>
           )}
-          {formAction.kind === 'expense' && selectedVehicle && (
-            <div className="mb-3">
-              <InventoryAttachmentSection
-                companyId={currentCompany?.id ?? ''}
-                userId={user?.id ?? ''}
-                branchId={selectedVehicle.branch_id}
-                value={expenseInventory}
-                onChange={setExpenseInventory}
-                disabled={mutation.isPending}
-                idPrefix="vehicle-expense-inv"
-              />
-            </div>
-          )}
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-            {formAction.kind === 'expense' && currentCompany && user && (
-              <SmartCategorySelect
-                companyId={currentCompany.id}
-                userId={user.id}
-                kind="VEHICLE_EXPENSE"
-                label="Expense category (optional)"
-                categories={allCategories}
-                canManage={companyAccountant && moduleOn(ACCOUNTING_MODULE)}
-                disabled={mutation.isPending}
-                value={formValues.category_id ?? ''}
-                onChange={(categoryId, categoryLabel) => {
-                  setFormValues((previous) => ({
-                    ...previous,
-                    category_id: categoryId,
-                    ...(categoryLabel && !previous.description ? { description: categoryLabel } : {}),
-                  }));
-                }}
-                placeholder="Search or add expense category..."
-              />
-            )}
-            {formAction.kind === 'expenseRefund' && refundHasExcess && currentCompany && user && (
-              <SmartCategorySelect
-                companyId={currentCompany.id}
-                userId={user.id}
-                kind="INCOME"
-                label="New Company Income category"
-                required
-                allowClear={false}
-                categories={allCategories}
-                canManage={companyAccountant && moduleOn(ACCOUNTING_MODULE)}
-                disabled={mutation.isPending}
-                value={formValues.excess_income_category_id ?? ''}
-                onChange={(categoryId) => {
-                  setFormValues((previous) => ({
-                    ...previous,
-                    excess_income_category_id: categoryId,
-                  }));
-                }}
-                placeholder="Search or add Income category..."
-              />
-            )}
-            {formFields
-              .filter((field) => !(formAction.kind === 'expenseRefund' && refundHasExcess && field.key === 'excess_income_category_id'))
-              .map((field) => (
-              <label key={field.key} className="flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
-                <span>{field.label}{field.required ? ' *' : ''}</span>
-                {field.type === 'select' ? (
-                  <select
-                    required={field.required}
-                    value={formValues[field.key] ?? ''}
+          {formAction.kind === 'expense' && selectedVehicle ? (
+            <div className="space-y-3">
+              {/* Shared Investor & Date defaults */}
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {companyAccountant && investmentOn && (
+                  <label className="flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                    <span>Investor</span>
+                    <select
+                      value={formValues.investor_id ?? ''}
+                      onChange={(event) => {
+                        const val = event.target.value;
+                        setFormValues((previous) => ({ ...previous, investor_id: val }));
+                      }}
+                      className="h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                    >
+                      <option value="">Select…</option>
+                      {visibleInvestors.map((investor) => (
+                        <option key={investor.id} value={investor.id}>{investor.name}</option>
+                      ))}
+                    </select>
+                    <span className="font-medium leading-4 text-gray-400">
+                      Available Investor Fund is used first; Company Running Capital covers the balance.
+                    </span>
+                  </label>
+                )}
+                <label className="flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                  <span>Effective date and time</span>
+                  <input
+                    type="datetime-local"
+                    value={formValues.effective_at ?? ''}
                     onChange={(event) => {
-                      const nextValue = event.target.value;
-                      setFormValues((previous) => {
-                        const updated = { ...previous, [field.key]: nextValue };
-                        if (
-                          field.key === 'investor_id' &&
-                          ['vehicle', 'purchase', 'vehicleEdit', 'purchaseCorrection'].includes(formAction.kind)
-                        ) {
-                          if (nextValue && !fundAllocationEdited && previous.purchase_cost) {
-                            updated.investor_fund_amount = previous.purchase_cost;
-                          } else if (!nextValue) {
-                            updated.investor_fund_amount = '';
-                            setFundAllocationEdited(false);
-                          }
-                        }
-                        return updated;
-                      });
+                      const val = event.target.value;
+                      setFormValues((previous) => ({ ...previous, effective_at: val }));
                     }}
                     className="h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                  />
+                </label>
+              </div>
+
+              {/* Expense line items */}
+              <div className="space-y-2.5">
+                {expenseDraftRows.map((row, idx) => {
+                  const isInvRow = row.mode === 'inventory' || Boolean(row.inventory.productId);
+                  const rowCalc = expenseRowCalcs[idx];
+                  const updateRow = (updater: (prev: ExpenseDraftRow) => ExpenseDraftRow) => {
+                    setExpenseDraftRows((prevRows) =>
+                      prevRows.map((item) => (item.localId === row.localId ? updater(item) : item)),
+                    );
+                  };
+                  return (
+                    <div
+                      key={row.localId}
+                      className="rounded-xl border border-[#e2d8ce] bg-[#faf7f4]/60 p-3 dark:border-zinc-700 dark:bg-zinc-950/40"
+                    >
+                      <div className="mb-2 flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-extrabold text-gray-700 dark:text-gray-200">
+                            Item #{idx + 1}
+                          </span>
+                          <div className="inline-flex rounded-lg border border-[#e2d8ce] bg-white p-0.5 text-[10px] font-bold dark:border-zinc-700 dark:bg-zinc-900">
+                            <button
+                              type="button"
+                              onClick={() => updateRow((r) => ({ ...r, mode: 'manual', inventory: EMPTY_INVENTORY_ATTACHMENT }))}
+                              className={`rounded-md px-2 py-0.5 ${!isInvRow ? 'bg-[#18181b] text-white dark:bg-white dark:text-black' : 'text-gray-600 dark:text-gray-300'}`}
+                            >
+                              Manual Expense
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '' }))}
+                              className={`rounded-md px-2 py-0.5 ${isInvRow ? 'bg-[#18181b] text-white dark:bg-white dark:text-black' : 'text-gray-600 dark:text-gray-300'}`}
+                            >
+                              Inventory Part
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {isInvRow && rowCalc?.totalStr && (
+                            <span className="text-xs font-extrabold tabular-nums text-gray-900 dark:text-white">
+                              {formatMoney(rowCalc.totalStr)}
+                            </span>
+                          )}
+                          {expenseDraftRows.length > 1 && (
+                            <button
+                              type="button"
+                              aria-label={`Remove item ${idx + 1}`}
+                              onClick={() => setExpenseDraftRows((prev) => prev.filter((item) => item.localId !== row.localId))}
+                              className="rounded-md border border-[#e2d8ce] px-2 py-0.5 text-[10px] font-bold text-red-600 hover:bg-red-50 dark:border-zinc-700 dark:text-red-400 dark:hover:bg-red-950/30"
+                            >
+                              Remove
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {idx === 0 && !isInvRow ? (
+                        <div className="mb-2">
+                          <InventoryAttachmentSection
+                            companyId={currentCompany?.id ?? ''}
+                            userId={user?.id ?? ''}
+                            branchId={selectedVehicle.branch_id}
+                            value={row.inventory}
+                            onChange={(nextInv) => updateRow((r) => ({
+                              ...r,
+                              mode: nextInv.productId ? 'inventory' : r.mode,
+                              inventory: nextInv,
+                            }))}
+                            disabled={mutation.isPending}
+                            idPrefix={`vehicle-expense-inv-${idx}`}
+                          />
+                        </div>
+                      ) : isInvRow ? (
+                        <div className="mb-2">
+                          <InventoryAttachmentSection
+                            companyId={currentCompany?.id ?? ''}
+                            userId={user?.id ?? ''}
+                            branchId={selectedVehicle.branch_id}
+                            value={row.inventory}
+                            onChange={(nextInv) => updateRow((r) => ({
+                              ...r,
+                              mode: nextInv.productId ? 'inventory' : 'manual',
+                              inventory: nextInv,
+                            }))}
+                            disabled={mutation.isPending}
+                            idPrefix={`vehicle-expense-inv-${idx}`}
+                          />
+                        </div>
+                      ) : null}
+
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                        {currentCompany && user && (
+                          <SmartCategorySelect
+                            companyId={currentCompany.id}
+                            userId={user.id}
+                            kind="VEHICLE_EXPENSE"
+                            label="Expense category (optional)"
+                            categories={allCategories}
+                            canManage={companyAccountant && moduleOn(ACCOUNTING_MODULE)}
+                            disabled={mutation.isPending}
+                            value={row.category_id}
+                            onChange={(categoryId, categoryLabel) => {
+                              updateRow((r) => ({
+                                ...r,
+                                category_id: categoryId,
+                                ...(categoryLabel && !r.description ? { description: categoryLabel } : {}),
+                              }));
+                            }}
+                            placeholder="Search or add expense category..."
+                          />
+                        )}
+                        {!isInvRow && (
+                          <label className="flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                            <span>{idx === 0 ? 'Total vehicle expense *' : 'Expense amount *'}</span>
+                            <input
+                              required
+                              type="text"
+                              inputMode="decimal"
+                              placeholder="0.00"
+                              value={row.amount}
+                              onChange={(event) => {
+                                const val = event.target.value;
+                                updateRow((r) => ({ ...r, amount: val }));
+                              }}
+                              className="h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                            />
+                          </label>
+                        )}
+                        <label className="flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                          <span>{idx === 0 ? 'Expense description (optional)' : 'Description (optional)'}</span>
+                          <input
+                            type="text"
+                            maxLength={500}
+                            value={row.description}
+                            onChange={(event) => {
+                              const val = event.target.value;
+                              updateRow((r) => ({ ...r, description: val }));
+                            }}
+                            className="h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                          />
+                        </label>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Add more items & summary bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-[#d9cec2] bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-900">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={mutation.isPending || expenseDraftRows.length >= 50}
+                    onClick={() => setExpenseDraftRows((prev) => [...prev, makeExpenseDraftRow('manual')])}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-[11px] font-bold text-gray-800 hover:bg-gray-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-gray-200 cursor-pointer"
                   >
-                    {field.key !== 'mode' && <option value="">Select…</option>}
-                    {(field.options ?? []).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
-                  </select>
-                ) : (
-                  <input
-                    required={field.required}
-                    type={field.type === 'money' ? 'text' : field.type === 'datetime' ? 'datetime-local' : 'text'}
-                    inputMode={field.type === 'money' ? 'decimal' : undefined}
-                    maxLength={field.type === 'text' ? 500 : undefined}
-                    placeholder={field.placeholder}
-                    value={formValues[field.key] ?? ''}
-                    onChange={(event) => {
-                      const nextValue = field.key === 'registration' ? event.target.value.toUpperCase() : event.target.value;
-                      if (field.key === 'investor_fund_amount') {
-                        setFundAllocationEdited(true);
-                      }
-                      setFormValues((previous) => {
-                        const updated = { ...previous, [field.key]: nextValue };
-                        if (
-                          field.key === 'purchase_cost' &&
-                          ['vehicle', 'purchase', 'vehicleEdit', 'purchaseCorrection'].includes(formAction.kind) &&
-                          previous.investor_id &&
-                          !fundAllocationEdited
-                        ) {
-                          updated.investor_fund_amount = nextValue;
-                        }
-                        return updated;
-                      });
+                    <Plus className="h-3.5 w-3.5" /> Add Expense
+                  </button>
+                  <button
+                    type="button"
+                    disabled={mutation.isPending || expenseDraftRows.length >= 50}
+                    onClick={() => setExpenseDraftRows((prev) => [...prev, makeExpenseDraftRow('inventory')])}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-[11px] font-bold text-gray-800 hover:bg-gray-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-gray-200 cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add Inventory Part
+                  </button>
+                </div>
+                <div className="text-xs font-extrabold tabular-nums text-gray-900 dark:text-white">
+                  {expenseDraftRows.length} {expenseDraftRows.length === 1 ? 'item' : 'items'} · Total {formatMoney(moneyFromCents(expenseGrandTotalCents))}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {formAction.kind === 'expenseRefund' && refundHasExcess && currentCompany && user && (
+                  <SmartCategorySelect
+                    companyId={currentCompany.id}
+                    userId={user.id}
+                    kind="INCOME"
+                    label="New Company Income category"
+                    required
+                    allowClear={false}
+                    categories={allCategories}
+                    canManage={companyAccountant && moduleOn(ACCOUNTING_MODULE)}
+                    disabled={mutation.isPending}
+                    value={formValues.excess_income_category_id ?? ''}
+                    onChange={(categoryId) => {
+                      setFormValues((previous) => ({
+                        ...previous,
+                        excess_income_category_id: categoryId,
+                      }));
                     }}
-                    className={`h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white${field.key === 'registration' ? ' uppercase' : ''}`}
+                    placeholder="Search or add Income category..."
                   />
                 )}
-                {field.help && <span className="font-medium leading-4 text-gray-400">{field.help}</span>}
-              </label>
-            ))}
-          </div>
+                {formFields
+                  .filter((field) => !(formAction.kind === 'expenseRefund' && refundHasExcess && field.key === 'excess_income_category_id'))
+                  .map((field) => (
+                  <label key={field.key} className="flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                    <span>{field.label}{field.required ? ' *' : ''}</span>
+                    {field.type === 'select' ? (
+                      <select
+                        required={field.required}
+                        value={formValues[field.key] ?? ''}
+                        onChange={(event) => {
+                          const nextValue = event.target.value;
+                          setFormValues((previous) => {
+                            const updated = { ...previous, [field.key]: nextValue };
+                            if (
+                              field.key === 'investor_id' &&
+                              ['vehicle', 'purchase', 'vehicleEdit', 'purchaseCorrection'].includes(formAction.kind)
+                            ) {
+                              if (nextValue && !fundAllocationEdited && previous.purchase_cost) {
+                                updated.investor_fund_amount = previous.purchase_cost;
+                              } else if (!nextValue) {
+                                updated.investor_fund_amount = '';
+                                setFundAllocationEdited(false);
+                              }
+                            }
+                            return updated;
+                          });
+                        }}
+                        className="h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                      >
+                        {field.key !== 'mode' && <option value="">Select…</option>}
+                        {(field.options ?? []).map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                      </select>
+                    ) : (
+                      <input
+                        required={field.required}
+                        type={field.type === 'money' ? 'text' : field.type === 'datetime' ? 'datetime-local' : 'text'}
+                        inputMode={field.type === 'money' ? 'decimal' : undefined}
+                        maxLength={field.type === 'text' ? 500 : undefined}
+                        placeholder={field.placeholder}
+                        value={formValues[field.key] ?? ''}
+                        onChange={(event) => {
+                          const nextValue = field.key === 'registration' ? event.target.value.toUpperCase() : event.target.value;
+                          if (field.key === 'investor_fund_amount') {
+                            setFundAllocationEdited(true);
+                          }
+                          setFormValues((previous) => {
+                            const updated = { ...previous, [field.key]: nextValue };
+                            if (
+                              field.key === 'purchase_cost' &&
+                              ['vehicle', 'purchase', 'vehicleEdit', 'purchaseCorrection'].includes(formAction.kind) &&
+                              previous.investor_id &&
+                              !fundAllocationEdited
+                            ) {
+                              updated.investor_fund_amount = nextValue;
+                            }
+                            return updated;
+                          });
+                        }}
+                        className={`h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white${field.key === 'registration' ? ' uppercase' : ''}`}
+                      />
+                    )}
+                    {field.help && <span className="font-medium leading-4 text-gray-400">{field.help}</span>}
+                  </label>
+                ))}
+              </div>
+            </>
+          )}
           {formAction.kind === 'expenseRefund' && refundHasExcess && refundExcessAmount && (
             <p role="status" className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
               Excess {formatMoney(refundExcessAmount)} will be recorded as a new Company Income entry with its own category and note. The actual refund remains one Cash/Bank receipt.
@@ -1477,13 +1776,15 @@ export const Phase5WorkspaceView: React.FC<{
           )}
           <div className="mt-3 flex items-center justify-end gap-2">
             <button type="button" onClick={closeForm} className="h-9 rounded-lg px-3 text-xs font-bold text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-zinc-800">Cancel</button>
-            <button type="submit" disabled={mutation.isPending || !allModuleStatesLoaded || Boolean(refundDestinationBlocked) || (isInventoryExpense && Boolean(expenseInvCalc.stockError))} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#18181b] px-3.5 text-xs font-bold text-white disabled:cursor-wait disabled:opacity-60 dark:bg-white dark:text-black">
+            <button type="submit" disabled={mutation.isPending || !allModuleStatesLoaded || Boolean(refundDestinationBlocked) || hasAnyExpenseInvError || (isInventoryExpense && Boolean(expenseInvCalc.stockError))} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#18181b] px-3.5 text-xs font-bold text-white disabled:cursor-wait disabled:opacity-60 dark:bg-white dark:text-black">
               {mutation.isPending ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : null}
               {mutation.isPending
                 ? 'Saving…'
-                : (formAction && ['vehicle', 'purchase', 'vehicleEdit', 'purchaseCorrection'].includes(formAction.kind) && isFutureDateTime(formValues.purchased_at))
-                  ? 'Confirm & Save'
-                  : 'Save'}
+                : formAction?.kind === 'expense' && expenseDraftRows.length > 1
+                  ? `Save All (${expenseDraftRows.length})`
+                  : (formAction && ['vehicle', 'purchase', 'vehicleEdit', 'purchaseCorrection'].includes(formAction.kind) && isFutureDateTime(formValues.purchased_at))
+                    ? 'Confirm & Save'
+                    : 'Save'}
             </button>
           </div>
           </form>
