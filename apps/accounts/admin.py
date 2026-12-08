@@ -2,8 +2,9 @@ from django import forms
 from django.contrib import admin
 from django.contrib import admin as django_admin
 from django.contrib import messages
-from django.contrib.admin.helpers import ActionForm
 from django.contrib.auth.admin import UserAdmin as BaseUserAdmin
+from unfold.admin import ModelAdmin as UnfoldModelAdmin
+from unfold.forms import ActionForm as UnfoldActionForm
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.db.models import Q
@@ -104,7 +105,7 @@ def _run_selected_accounts(request, queryset, operation, success_message):
     return None
 
 
-class LifecycleActionForm(ActionForm):
+class LifecycleActionForm(UnfoldActionForm):
     reason = forms.CharField(
         max_length=500,
         required=False,
@@ -113,7 +114,7 @@ class LifecycleActionForm(ActionForm):
 
 
 @admin.register(User)
-class UserAdmin(BaseUserAdmin):
+class UserAdmin(UnfoldModelAdmin, BaseUserAdmin):
     action_form = LifecycleActionForm
     list_display = ("login_id", "email", "is_active", "must_change_password", "password_reset_link")
     list_filter = ("is_active", "must_change_password")
@@ -311,7 +312,7 @@ class UserAdmin(BaseUserAdmin):
 
 
 @admin.register(PasswordResetRequest)
-class PasswordResetRequestAdmin(admin.ModelAdmin):
+class PasswordResetRequestAdmin(UnfoldModelAdmin):
     list_display = (
         "requested_login_id",
         "user",
