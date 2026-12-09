@@ -11,8 +11,8 @@ from apps.investment.views import (
     FundCreditListCreateView,
     FundCreditCorrectionCreateView,
     FundCreditEditView,
-    FundCreditEditView,
     FundSummaryView,
+    InvestorPoolSummaryView,
     InvestorDetailView,
     InvestorInterimConfigurationView,
     InvestorInterimPaymentView,
@@ -152,6 +152,7 @@ urlpatterns = [
         name="fund-credit-edit",
     ),
     path("fund/summary/", FundSummaryView.as_view(), name="fund-summary"),
+    path("pool-summary/", InvestorPoolSummaryView.as_view(), name="investor-pool-summary"),
     path("interim/overview/", InterimOverviewView.as_view(), name="interim-overview"),
     path(
         "fund/principal-returns/",

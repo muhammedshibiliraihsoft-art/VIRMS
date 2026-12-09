@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowUpRight, Clock3, X } from 'lucide-react';
+import { ArrowUpRight, Clock3, Layers, Wallet, Wrench, X } from 'lucide-react';
 import { useQuery } from '@tanstack/react-query';
 import { PrimaryBalanceCard } from '../PrimaryBalanceCard';
 import { MetricGrid } from '../MetricCard';
@@ -154,6 +154,9 @@ export const DashboardOverviewView: React.FC<DashboardOverviewViewProps> = ({
         </div>
       </div>
 
+      {/* Two-Pool Split: Strictly separated Investor Pool vs Company & Garage Pool */}
+      {hasCompanyWideAccountingRole && <TwoPoolSplitSection />}
+
       {/* Preserve the reference Dashboard lower row: fund position beside activity. */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
         <div className="lg:col-span-3 min-w-0">
@@ -270,6 +273,236 @@ export const DashboardOverviewView: React.FC<DashboardOverviewViewProps> = ({
         </div>
       )}
     </div>
+  );
+};
+
+function formatPoolInr(value: string | null | undefined): string {
+  if (value === null || value === undefined || value === '') return 'Unavailable';
+  const num = Number(value);
+  if (!Number.isFinite(num)) return 'Unavailable';
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    maximumFractionDigits: num % 1 === 0 ? 0 : 2,
+  }).format(num);
+}
+
+function sumPoolAmounts(a: string | null | undefined, b: string | null | undefined): string | null {
+  if (a === null || a === undefined || b === null || b === undefined) return null;
+  const numA = Number(a);
+  const numB = Number(b);
+  if (!Number.isFinite(numA) || !Number.isFinite(numB)) return null;
+  return (numA + numB).toFixed(2);
+}
+
+export const TwoPoolSplitSection: React.FC = () => {
+  const { status, user, currentCompany } = useAuth();
+  const moduleStates = useCompanyModuleStates();
+  const investmentEnabled = moduleStates.isSuccess && moduleStates.data.modules.some((row) => row.code === 'investment' && row.state === 'enabled');
+  const garageEnabled = moduleStates.isSuccess && moduleStates.data.modules.some((row) => row.code === 'garage' && row.state === 'enabled');
+  const canReadCompanyData = status === 'authenticated' && Boolean(currentCompany) && hasCompanyBranchReadRole(user);
+  const companyId = currentCompany?.id;
+  const userId = user?.id;
+
+  const investorPoolQuery = useQuery({
+    queryKey: userId && companyId ? ['companies', userId, companyId, 'investment', 'pool-summary'] : ['dashboard', 'investor-pool-summary', 'unavailable'],
+    queryFn: ({ signal }) => {
+      if (!companyId) throw new Error('A single authorized Company context is required.');
+      return phase5Api.investorPoolSummary(companyId, signal);
+    },
+    enabled: canReadCompanyData && investmentEnabled,
+    retry: false,
+  });
+
+  const companyPoolQuery = useQuery({
+    queryKey: userId && companyId ? ['companies', userId, companyId, 'garage', 'company-pool-summary'] : ['dashboard', 'company-pool-summary', 'unavailable'],
+    queryFn: ({ signal }) => {
+      if (!companyId) throw new Error('A single authorized Company context is required.');
+      return garageApi.companyPoolSummary(companyId, signal);
+    },
+    enabled: canReadCompanyData && garageEnabled,
+    retry: false,
+  });
+
+  const inv = investorPoolQuery.data;
+  const comp = companyPoolQuery.data;
+  const garageCostsAndLabour = comp ? sumPoolAmounts(comp.garage_direct_costs_total, comp.labour_paid_total) : null;
+  const netResultNum = comp ? Number(comp.net_accounting_result) : 0;
+
+  return (
+    <section aria-label="Two-Pool Split" className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      {/* Card 1: Investor Pool (Stock & Capital) — ZERO Company Running Capital */}
+      <div className="virms-glass-card rounded-[22px] p-4 sm:p-5 flex flex-col justify-between gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-full bg-blue-500/12 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+              <Wallet className="w-3.5 h-3.5" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-gray-950 dark:text-white truncate">
+                Investor Pool (Stock &amp; Capital)
+              </h3>
+              <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                Investor funds, stock vehicles &amp; buyer receivables
+              </p>
+            </div>
+          </div>
+          {inv && (
+            <span className="shrink-0 rounded-full bg-blue-500/10 px-2.5 py-0.5 text-[10px] font-bold text-blue-700 dark:text-blue-300">
+              {inv.active_investor_count} Investors
+            </span>
+          )}
+        </div>
+
+        {moduleStates.isLoading || investorPoolQuery.isLoading ? (
+          <p className="text-xs text-gray-500 py-2" role="status">Loading Investor Pool...</p>
+        ) : !investmentEnabled || investorPoolQuery.isError || !inv ? (
+          <p className="text-xs text-amber-700 dark:text-amber-300 py-2">Investor Pool summary unavailable.</p>
+        ) : (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+              <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-2.5">
+                <div className="text-[10px] font-semibold text-gray-500 dark:text-gray-400">Credited</div>
+                <div className="text-xs sm:text-sm font-extrabold tabular-nums text-gray-950 dark:text-white mt-0.5">
+                  {formatPoolInr(inv.credit_total)}
+                </div>
+              </div>
+              <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-2.5">
+                <div className="text-[10px] font-semibold text-gray-500 dark:text-gray-400">Deployed in Stock</div>
+                <div className="text-xs sm:text-sm font-extrabold tabular-nums text-gray-950 dark:text-white mt-0.5">
+                  {formatPoolInr(inv.used_total)}
+                </div>
+              </div>
+              <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-2.5">
+                <div className="text-[10px] font-semibold text-gray-500 dark:text-gray-400">Available</div>
+                <div className="text-xs sm:text-sm font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400 mt-0.5">
+                  {formatPoolInr(inv.available_amount)}
+                </div>
+              </div>
+              <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-2.5">
+                <div className="text-[10px] font-semibold text-gray-500 dark:text-gray-400">Profit Payable</div>
+                <div className="text-xs sm:text-sm font-extrabold tabular-nums text-gray-950 dark:text-white mt-0.5">
+                  {formatPoolInr(inv.investor_profit_payable)}
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-gray-100 dark:border-zinc-800/80 text-xs">
+              <div>
+                <div className="text-[10px] font-semibold text-gray-500 dark:text-gray-400">Stock Unsold / Sold</div>
+                <div className="font-bold tabular-nums text-gray-900 dark:text-white mt-0.5">
+                  {inv.unsold_stock_count} Unsold / {inv.sold_stock_count} Sold
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] font-semibold text-gray-500 dark:text-gray-400">Buyer Receivable</div>
+                <div className="font-extrabold tabular-nums text-red-600 dark:text-red-400 mt-0.5">
+                  {formatPoolInr(inv.stock_buyer_receivable)}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Card 2: Company & Garage Pool (Workshop, Running Capital & P&L) */}
+      <div className="virms-glass-card rounded-[22px] p-4 sm:p-5 flex flex-col justify-between gap-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-full bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+              <Wrench className="w-3.5 h-3.5" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="text-sm font-bold text-gray-950 dark:text-white truncate">
+                Company &amp; Garage Pool (Workshop, Running Capital &amp; P&amp;L)
+              </h3>
+              <p className="text-[11px] text-gray-500 dark:text-gray-400">
+                Running capital, customer jobs, expenses &amp; FIFO stock
+              </p>
+            </div>
+          </div>
+          {comp && (
+            <span className="shrink-0 rounded-full bg-amber-500/10 px-2.5 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300 tabular-nums">
+              Cash: {formatPoolInr(comp.cash_bank_balance)}
+            </span>
+          )}
+        </div>
+
+        {moduleStates.isLoading || companyPoolQuery.isLoading ? (
+          <p className="text-xs text-gray-500 py-2" role="status">Loading Company &amp; Garage Pool...</p>
+        ) : !garageEnabled || companyPoolQuery.isError || !comp ? (
+          <p className="text-xs text-amber-700 dark:text-amber-300 py-2">Company &amp; Garage Pool summary unavailable.</p>
+        ) : (
+          <div className="space-y-3">
+            {/* Company Running Capital */}
+            <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-2.5">
+              <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1.5">
+                <Layers className="w-3 h-3" />
+                <span>Company Running Capital</span>
+              </div>
+              <div className="grid grid-cols-3 gap-2 text-xs">
+                <div>
+                  <div className="text-[10px] text-gray-500 dark:text-gray-400">Contributed</div>
+                  <div className="font-extrabold tabular-nums text-gray-950 dark:text-white">{formatPoolInr(comp.running_capital_contributed)}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-gray-500 dark:text-gray-400">Recovered</div>
+                  <div className="font-extrabold tabular-nums text-gray-950 dark:text-white">{formatPoolInr(comp.running_capital_recovered)}</div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-gray-500 dark:text-gray-400">Outstanding</div>
+                  <div className="font-extrabold tabular-nums text-amber-700 dark:text-amber-300">{formatPoolInr(comp.running_capital_outstanding)}</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Customer Vehicles */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+              <div>
+                <div className="text-[10px] text-gray-500 dark:text-gray-400">Customer Jobs</div>
+                <div className="font-bold tabular-nums text-gray-900 dark:text-white">
+                  {comp.open_customer_jobs} Open / {comp.completed_customer_jobs} Done
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-gray-500 dark:text-gray-400">Billed</div>
+                <div className="font-bold tabular-nums text-gray-900 dark:text-white">{formatPoolInr(comp.garage_billed_total)}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-gray-500 dark:text-gray-400">Received</div>
+                <div className="font-bold tabular-nums text-emerald-700 dark:text-emerald-400">{formatPoolInr(comp.garage_received_total)}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-gray-500 dark:text-gray-400">Due</div>
+                <div className="font-extrabold tabular-nums text-red-600 dark:text-red-400">{formatPoolInr(comp.garage_outstanding_total)}</div>
+              </div>
+            </div>
+
+            {/* Garage Costs + Labour, Company Expenses, Net Result, Inventory FIFO Value */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-gray-100 dark:border-zinc-800/80 text-xs">
+              <div>
+                <div className="text-[10px] text-gray-500 dark:text-gray-400">Garage Costs + Labour</div>
+                <div className="font-bold tabular-nums text-gray-900 dark:text-white">{formatPoolInr(garageCostsAndLabour)}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-gray-500 dark:text-gray-400">Company Expenses</div>
+                <div className="font-bold tabular-nums text-gray-900 dark:text-white">{formatPoolInr(comp.company_expenses_total)}</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-gray-500 dark:text-gray-400">Net Result</div>
+                <div className={`font-extrabold tabular-nums ${netResultNum >= 0 ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'}`}>
+                  {formatPoolInr(comp.net_accounting_result)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-gray-500 dark:text-gray-400">Inventory FIFO Value</div>
+                <div className="font-bold tabular-nums text-gray-900 dark:text-white">{formatPoolInr(comp.inventory_fifo_value)}</div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
   );
 };
 

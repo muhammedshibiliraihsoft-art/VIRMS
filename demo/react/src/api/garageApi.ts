@@ -26,6 +26,27 @@ export interface GarageRevenueSummary {
   outstanding_total: string;
   receipt_event_count: number;
 }
+export interface CompanyPoolSummary {
+  company_id?: string;
+  branch_id?: string | null;
+  running_capital_contributed: string | null;
+  running_capital_recovered: string | null;
+  running_capital_outstanding: string | null;
+  customer_vehicle_count: number;
+  open_customer_jobs: number;
+  completed_customer_jobs: number;
+  garage_billed_total: string;
+  garage_received_total: string;
+  garage_outstanding_total: string;
+  garage_direct_costs_total: string;
+  labour_paid_total: string;
+  company_expenses_total: string;
+  recognized_income: string;
+  recognized_expense: string;
+  net_accounting_result: string;
+  inventory_fifo_value: string;
+  cash_bank_balance: string | null;
+}
 
 export interface GarageWork { id: string; description: string; actor_id: string; created_at: string }
 export interface GarageStatusChange { version: number; from_status: 'OPEN' | 'COMPLETED'; to_status: 'OPEN' | 'COMPLETED'; actor_id: string; created_at: string }
@@ -253,6 +274,41 @@ export const garageApi = {
     }
     if (!Number.isSafeInteger(value.receipt_event_count) || Number(value.receipt_event_count) < 0) throw new Error('Invalid Garage Revenue summary event count.');
     return value as unknown as GarageRevenueSummary;
+  },
+  async companyPoolSummary(companyId: string, signal?: AbortSignal): Promise<CompanyPoolSummary> {
+    const value = await requestApi(path(companyId, 'garage', 'company-pool-summary/'), { signal });
+    if (!isObject(value)) throw new Error('Invalid Company Pool summary response.');
+    if (value.company_id !== undefined) requireId(value.company_id);
+    if (value.branch_id !== undefined && value.branch_id !== null) requireId(value.branch_id);
+    const signedMoney = /^-?\d+\.\d{2}$/;
+    for (const field of ['running_capital_contributed', 'running_capital_recovered', 'running_capital_outstanding', 'cash_bank_balance']) {
+      const entry = value[field];
+      if (entry !== null && (typeof entry !== 'string' || !signedMoney.test(entry))) {
+        throw new Error(`Invalid Company Pool summary ${field}.`);
+      }
+    }
+    for (const field of ['customer_vehicle_count', 'open_customer_jobs', 'completed_customer_jobs']) {
+      if (!Number.isSafeInteger(value[field]) || Number(value[field]) < 0) {
+        throw new Error(`Invalid Company Pool summary ${field}.`);
+      }
+    }
+    for (const field of [
+      'garage_billed_total',
+      'garage_received_total',
+      'garage_outstanding_total',
+      'garage_direct_costs_total',
+      'labour_paid_total',
+      'company_expenses_total',
+      'recognized_income',
+      'recognized_expense',
+      'net_accounting_result',
+      'inventory_fifo_value',
+    ]) {
+      if (typeof value[field] !== 'string' || !signedMoney.test(value[field] as string)) {
+        throw new Error(`Invalid Company Pool summary ${field}.`);
+      }
+    }
+    return value as unknown as CompanyPoolSummary;
   },
   async jobs(
     companyId: string,

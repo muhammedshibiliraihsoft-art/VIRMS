@@ -849,6 +849,15 @@ class FundSummaryView(InvestmentAPIView):
         )
 
 
+class InvestorPoolSummaryView(InvestmentAPIView):
+    def get(self, request, company_id):
+        _reject_unknown(request.query_params, {"branch_id"})
+        filters = _query(FundLedgerQuerySerializer, request.query_params)
+        return Response(
+            services.pool_summary(actor=request.user, company_id=company_id, **filters)
+        )
+
+
 class PrincipalReturnListCreateView(InvestmentAPIView):
     def get(self, request, company_id):
         _reject_unknown(request.query_params, {"page", "branch_id", "investor_id"})

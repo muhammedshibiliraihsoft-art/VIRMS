@@ -108,4 +108,37 @@ describe('Garage API', () => {
     await garageApi.payPerson(id, id, id, body);
     expect((request.mock.calls[1][1]?.headers as Record<string, string>)['Idempotency-Key']).toBe((request.mock.calls[0][1]?.headers as Record<string, string>)['Idempotency-Key']);
   });
+
+  it('validates companyPoolSummary fields including nullable running capital and negative net result', async () => {
+    const summary = {
+      company_id: id,
+      branch_id: null,
+      running_capital_contributed: '15000.00',
+      running_capital_recovered: '5000.00',
+      running_capital_outstanding: '10000.00',
+      customer_vehicle_count: 4,
+      open_customer_jobs: 2,
+      completed_customer_jobs: 2,
+      garage_billed_total: '24000.00',
+      garage_received_total: '18000.00',
+      garage_outstanding_total: '6000.00',
+      garage_direct_costs_total: '4500.00',
+      labour_paid_total: '3500.00',
+      company_expenses_total: '2000.00',
+      recognized_income: '24000.00',
+      recognized_expense: '25000.00',
+      net_accounting_result: '-1000.00',
+      inventory_fifo_value: '12500.00',
+      cash_bank_balance: '85000.00',
+    };
+    request.mockResolvedValueOnce(summary);
+    await expect(garageApi.companyPoolSummary(id)).resolves.toEqual(summary);
+    expect(request).toHaveBeenCalledWith(`tenants/${id}/garage/company-pool-summary/`, { signal: undefined });
+
+    request.mockResolvedValueOnce({ ...summary, running_capital_outstanding: null });
+    await expect(garageApi.companyPoolSummary(id)).resolves.toMatchObject({ running_capital_outstanding: null });
+
+    request.mockResolvedValueOnce({ ...summary, open_customer_jobs: -1 });
+    await expect(garageApi.companyPoolSummary(id)).rejects.toThrow('Invalid Company Pool summary open_customer_jobs.');
+  });
 });

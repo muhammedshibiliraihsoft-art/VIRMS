@@ -385,6 +385,7 @@ export interface InvestorPortalSnapshot {
     committed_vehicle_total: string | null;
     use_adjustment_total: string | null;
     ledger_available_amount: string | null;
+    company_running_capital_on_vehicles?: string | null;
     withdrawal_eligible: boolean;
     status: 'ACTIVE' | 'RECONCILED' | 'EXIT_IN_PROGRESS' | 'EXIT_SETTLED' | 'PHASE8_RECONCILIATION_REQUIRED' | 'MANUAL_REVIEW_REQUIRED';
   };
@@ -404,7 +405,12 @@ export interface InvestorPortalSnapshot {
       confirmed_at: string;
       current: boolean;
     };
+    investor_fund_used?: string | null;
+    company_running_capital_used?: string | null;
   }>;
+  summary?: {
+    company_running_capital_on_vehicles?: string | null;
+  };
   interim: {
     status: 'CONFIGURED' | 'NOT_CONFIGURED';
     monthly_amount: string | null;
@@ -547,6 +553,26 @@ export interface Phase5Vehicle {
   sale_receivable?: string | null;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface InvestorPoolSummary {
+  company_id?: string;
+  branch_id?: string | null;
+  credit_total: string;
+  principal_return_total: string;
+  used_total: string;
+  reserved_amount: string;
+  available_amount: string;
+  investor_share_total: string;
+  investor_profit_payable: string;
+  active_investor_count: number;
+  stock_vehicle_count: number;
+  unsold_stock_count: number;
+  sold_stock_count: number;
+  stock_buyer_receivable: string;
+  stock_refund_obligation: string;
+  interim_due_count: number;
+  interim_due_total: string;
 }
 
 export interface Phase5Payment {
@@ -1455,9 +1481,15 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
     requireMoney(amount, `Investor ${field}`);
     return [field, amount];
   }));
+  if (fund.company_running_capital_on_vehicles !== undefined && fund.company_running_capital_on_vehicles !== null) {
+    requireMoney(fund.company_running_capital_on_vehicles, 'Investor fund position company running capital');
+  }
   const fundPosition = {
     ...fundAmounts,
     withdrawal_eligible: fund.withdrawal_eligible,
+    ...(fund.company_running_capital_on_vehicles !== undefined
+      ? { company_running_capital_on_vehicles: fund.company_running_capital_on_vehicles as string | null }
+      : {}),
     status: fund.status as InvestorPortalSnapshot['fund_position']['status'],
   } as InvestorPortalSnapshot['fund_position'];
   if (!Array.isArray(row.vehicles) || !Array.isArray(row.vehicle_results) || !Array.isArray(row.exit_requests)) {
@@ -1588,6 +1620,12 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
         current: result.current,
       };
     }
+    if (vehicle.investor_fund_used !== undefined && vehicle.investor_fund_used !== null) {
+      requireMoney(vehicle.investor_fund_used, 'Investor vehicle fund used');
+    }
+    if (vehicle.company_running_capital_used !== undefined && vehicle.company_running_capital_used !== null) {
+      requireMoney(vehicle.company_running_capital_used, 'Investor vehicle company running capital used');
+    }
     return {
       vehicle_id: vehicle.vehicle_id as string,
       registration: vehicle.registration as string,
@@ -1597,6 +1635,8 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
       sale_status: vehicle.sale_status as string,
       confirmed_result_status: vehicle.confirmed_result_status as InvestorPortalSnapshot['vehicles'][number]['confirmed_result_status'],
       ...(confirmedResult ? { confirmed_result: confirmedResult } : {}),
+      ...(vehicle.investor_fund_used !== undefined ? { investor_fund_used: vehicle.investor_fund_used as string | null } : {}),
+      ...(vehicle.company_running_capital_used !== undefined ? { company_running_capital_used: vehicle.company_running_capital_used as string | null } : {}),
     };
   });
   const exitRequests = row.exit_requests.map((item) => {
@@ -1708,6 +1748,19 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
       current: result.current,
     })),
     exit_requests: exitRequests,
+    ...(row.summary !== undefined && row.summary !== null ? (() => {
+      const summaryRow = requireRecord(row.summary, 'Investor portal summary');
+      if (summaryRow.company_running_capital_on_vehicles !== undefined && summaryRow.company_running_capital_on_vehicles !== null) {
+        requireMoney(summaryRow.company_running_capital_on_vehicles, 'Investor portal summary company running capital');
+      }
+      return {
+        summary: {
+          ...(summaryRow.company_running_capital_on_vehicles !== undefined
+            ? { company_running_capital_on_vehicles: summaryRow.company_running_capital_on_vehicles as string | null }
+            : {}),
+        },
+      };
+    })() : {}),
     ...(row.exit_settlement !== undefined ? { exit_settlement: row.exit_settlement as InvestorPortalSnapshot['exit_settlement'] } : {}),
   };
 }
@@ -2505,6 +2558,39 @@ export const phase5Api = {
       requireUuid(row.company_id, 'Fund summary Company id');
       for (const field of ['credit_total', 'principal_return_total', 'used_total', 'reserved_amount', 'available_amount']) requireMoney(row[field], `Fund summary ${field}`);
       return row as unknown as Phase5FundSummary;
+    });
+  },
+  investorPoolSummary(companyId: string, signal?: AbortSignal): Promise<InvestorPoolSummary> {
+    return requestApi<unknown>(`${apiBase(companyId, 'investment')}pool-summary/`, { signal }).then((value) => {
+      const row = requireRecord(value, 'Investor pool summary');
+      if (row.company_id !== undefined) requireUuid(row.company_id, 'Investor pool summary Company id');
+      if (row.branch_id !== undefined && row.branch_id !== null) requireUuid(row.branch_id, 'Investor pool summary Branch id');
+      for (const field of [
+        'credit_total',
+        'principal_return_total',
+        'used_total',
+        'reserved_amount',
+        'available_amount',
+        'investor_share_total',
+        'investor_profit_payable',
+        'stock_buyer_receivable',
+        'stock_refund_obligation',
+        'interim_due_total',
+      ]) {
+        requireMoney(row[field], `Investor pool summary ${field}`);
+      }
+      for (const field of [
+        'active_investor_count',
+        'stock_vehicle_count',
+        'unsold_stock_count',
+        'sold_stock_count',
+        'interim_due_count',
+      ]) {
+        if (!Number.isSafeInteger(row[field]) || (row[field] as number) < 0) {
+          throw new Error(`Invalid Investor pool summary ${field}.`);
+        }
+      }
+      return row as unknown as InvestorPoolSummary;
     });
   },
   investor(companyId: string, investorId: string, signal?: AbortSignal) {

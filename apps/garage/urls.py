@@ -1,9 +1,10 @@
 from django.urls import path
-from apps.garage.views import GarageReceiptCorrectionView, JobCustomerChargeView, JobCustomerCostBatchView, JobCustomerCostCancelView, JobCustomerCostCorrectionView, JobCustomerCostPaymentCorrectionView, JobCustomerCostPaymentView, JobCustomerCostRefundPreviewView, JobCustomerCostRefundView, JobCustomerCostView, JobCustomerReceiptView, JobDashboardSummaryView, JobDetailView, JobListCreateView, JobPrintView, JobRevenueSummaryView, JobStatusHistoryView, JobStatusView, JobStockCostCreateView, JobStockCostView, JobWorkView
+from apps.garage.views import CompanyGaragePoolSummaryView, GarageReceiptCorrectionView, JobCustomerChargeView, JobCustomerCostBatchView, JobCustomerCostCancelView, JobCustomerCostCorrectionView, JobCustomerCostPaymentCorrectionView, JobCustomerCostPaymentView, JobCustomerCostRefundPreviewView, JobCustomerCostRefundView, JobCustomerCostView, JobCustomerReceiptView, JobDashboardSummaryView, JobDetailView, JobListCreateView, JobPrintView, JobRevenueSummaryView, JobStatusHistoryView, JobStatusView, JobStockCostCreateView, JobStockCostView, JobWorkView
 
 urlpatterns = [
     path("jobs/dashboard-summary/", JobDashboardSummaryView.as_view(), name="job-dashboard-summary"),
     path("jobs/revenue-summary/", JobRevenueSummaryView.as_view(), name="job-revenue-summary"),
+    path("company-pool-summary/", CompanyGaragePoolSummaryView.as_view(), name="company-garage-pool-summary"),
     path("jobs/", JobListCreateView.as_view(), name="job-list-create"),
     path("jobs/<uuid:job_id>/", JobDetailView.as_view(), name="job-detail"),
     path("jobs/<uuid:job_id>/work/", JobWorkView.as_view(), name="job-work"),
