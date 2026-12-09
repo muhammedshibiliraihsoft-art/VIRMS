@@ -486,6 +486,7 @@ def _investor_portal_snapshot(*, company, binding):
     vehicles = []
     latest_results = []
     has_incomplete_capital_recovery = False
+    company_running_capital_on_vehicles = Decimal("0.00")
     confirmed_vehicle_ids = set(
         VehicleResultConfirmation.objects.filter(
             tenant=company, investor=investor,
@@ -529,6 +530,9 @@ def _investor_portal_snapshot(*, company, binding):
             actor=binding.account, company_id=company.pk,
             vehicle_id=vehicle_obj.pk, authorized_investor_id=investor.pk,
         )
+        with localcontext() as context:
+            context.prec = 80
+            company_running_capital_on_vehicles += Decimal(position["running_capital_cost"] or "0.00")
         confirmed = position["confirmed_result"]
         if (
             confirmed
@@ -545,6 +549,8 @@ def _investor_portal_snapshot(*, company, binding):
             "model": vehicle_obj.model,
             "branch_name": vehicle_obj.current_branch.name,
             "image_url": get_vehicle_image_url(vehicle_obj),
+            "investor_fund_used": position["investor_fund_cost"],
+            "company_running_capital_used": position["running_capital_cost"],
             # The Investor may see their own Vehicle and confirmed result, but
             # internal cost, Buyer balances, sale price, and protected agreement
             # configuration are not part of the private portal projection.
@@ -1089,6 +1095,7 @@ def _investor_portal_snapshot(*, company, binding):
             "committed_vehicle_total": None if has_manual_review else format(committed_vehicle_total, ".2f"),
             "use_adjustment_total": None if has_manual_review else format(use_adjustment_total, ".2f"),
             "ledger_available_amount": None if has_manual_review else format(available_ledger, ".2f"),
+            "company_running_capital_on_vehicles": format(company_running_capital_on_vehicles, ".2f"),
             "withdrawal_eligible": withdrawal_eligible,
             "status": fund_status,
         },

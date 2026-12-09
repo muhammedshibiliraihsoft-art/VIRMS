@@ -548,6 +548,11 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
               <p className="text-xs text-gray-600 dark:text-gray-300 mb-3">
                 {t('inv.fundCredited')}: <strong className="tabular-nums text-gray-950 dark:text-white">{money(fund.credit_total)}</strong>
               </p>
+              {moneyPaise(fund.company_running_capital_on_vehicles ?? profile.summary?.company_running_capital_on_vehicles) > 0n && (
+                <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 mb-2">
+                  Company Pool (Running Capital) Used: <strong className="tabular-nums">{money(fund.company_running_capital_on_vehicles ?? profile.summary?.company_running_capital_on_vehicles)}</strong>
+                </p>
+              )}
 
               <div className="flex flex-wrap gap-2">
                 <button
@@ -866,6 +871,16 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                         {vehicle.sale_status === 'NOT_SOLD' ? 'In stock' : vehicle.sale_status.replaceAll('_', ' ').toLowerCase()}
                       </span>
                     </div>
+                    {moneyPaise(vehicle.company_running_capital_used) > 0n && (
+                      <div className="flex items-center justify-between gap-2 border-t border-amber-500/20 bg-amber-50/90 px-3 py-1.5 text-[10px] dark:bg-amber-950/50">
+                        <span className="font-semibold text-amber-800 dark:text-amber-200 truncate">
+                          Company Pool (Running Capital) Used
+                        </span>
+                        <span className="font-extrabold tabular-nums text-amber-900 dark:text-amber-100 shrink-0">
+                          {money(vehicle.company_running_capital_used)}
+                        </span>
+                      </div>
+                    )}
                   </div>
                   <span className="sr-only">{vehicle.registration} · {vehicle.model}</span>
                 </button>
@@ -885,6 +900,28 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
             <Metric label="Usage adjustments" value={money(fund.use_adjustment_total)} tone="indigo" icon={<PieChart className="h-3.5 w-3.5" />} />
             <Metric label="Ledger available" value={money(fund.ledger_available_amount)} tone="emerald" highlighted icon={<TrendingUp className="h-3.5 w-3.5" />} className="col-span-2 sm:col-span-1" />
           </section>
+
+          {moneyPaise(fund.company_running_capital_on_vehicles ?? profile.summary?.company_running_capital_on_vehicles) > 0n && (
+            <section
+              aria-label="Company Pool Running Capital Summary"
+              className="virms-glass-card flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-400/40 bg-amber-50/75 px-4 py-2.5 dark:border-amber-700/40 dark:bg-amber-950/30"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-amber-800 dark:text-amber-300">
+                  Separate Pool
+                </span>
+                <span className="text-xs font-bold text-gray-900 dark:text-white">
+                  Company Pool (Running Capital) Used
+                </span>
+                <span className="text-[11px] text-gray-500 dark:text-gray-400 hidden sm:inline">
+                  — Company-funded expenses on your vehicles (not deducted from your Investor Fund)
+                </span>
+              </div>
+              <span className="text-sm font-extrabold tabular-nums text-amber-900 dark:text-amber-200">
+                {money(fund.company_running_capital_on_vehicles ?? profile.summary?.company_running_capital_on_vehicles)}
+              </span>
+            </section>
+          )}
 
           {fund.status === 'MANUAL_REVIEW_REQUIRED' && (
             <section className="virms-glass-card rounded-2xl border-amber-300/70 bg-amber-50/80 px-4 py-3 text-xs text-amber-950 dark:border-amber-700/50 dark:bg-amber-950/35 dark:text-amber-100">
@@ -929,6 +966,11 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                       <div className="min-w-0 flex-1">
                         <p className="truncate text-xs font-extrabold text-gray-950 dark:text-white">{vehicle.registration}</p>
                         <p className="truncate text-[10px] font-medium text-gray-500 dark:text-gray-400">{vehicle.model} · {vehicle.branch_name}</p>
+                        {moneyPaise(vehicle.company_running_capital_used) > 0n && (
+                          <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[9px] font-bold text-amber-800 dark:text-amber-300">
+                            Company Pool (Running Capital) Used: {money(vehicle.company_running_capital_used)}
+                          </span>
+                        )}
                       </div>
                       <div className="shrink-0 text-right">
                         <span className="inline-block rounded-full bg-rose-500/12 px-2 py-0.5 text-[9px] font-bold text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
@@ -1402,6 +1444,19 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                     {selectedVehicle.confirmed_result_status.replaceAll('_', ' ').toLowerCase()}
                   </span>
                 </div>
+
+                {moneyPaise(selectedVehicle.company_running_capital_used) > 0n && (
+                  <div className="mt-2.5 grid grid-cols-2 gap-2 rounded-xl border border-amber-400/30 bg-amber-500/15 px-3 py-2 text-[11px] backdrop-blur-md">
+                    <div>
+                      <div className="text-[9px] text-zinc-200">Investor Fund Used</div>
+                      <div className="font-extrabold tabular-nums">{money(selectedVehicle.investor_fund_used)}</div>
+                    </div>
+                    <div>
+                      <div className="text-[9px] text-amber-200">Company Pool (Running Capital) Used</div>
+                      <div className="font-extrabold tabular-nums text-amber-300">{money(selectedVehicle.company_running_capital_used)}</div>
+                    </div>
+                  </div>
+                )}
 
                 {selectedVehicle.confirmed_result && (
                   <div className="mt-2.5 grid grid-cols-3 gap-2 rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-[11px] backdrop-blur-md">

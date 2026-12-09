@@ -658,6 +658,167 @@ def revenue_summary(*, actor, company_id, branch_id=None):
     }
 
 
+def company_pool_summary(*, actor, company_id, branch_id=None):
+    """Return Company & Garage Pool summary metrics without mixing in Investor Pool."""
+    from uuid import UUID
+    from apps.accounting.company_periods import profit_event_expressions
+    from apps.inventory.models import InventoryProduct, StockBatch, StockMovement
+    from apps.vehicles.services import operational_summary
+
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    current = require_action(actor, "garage.job.read", company=company)
+    require_action(current, "accounting.report.read", company=company)
+    require_action(current, "vehicle.read", company=company)
+    scope = business_scope(actor=current, company=company)
+
+    branch_uuid = None
+    if branch_id is not None:
+        branch_uuid = UUID(str(branch_id))
+        branch_exists = Branch.objects.filter(pk=branch_uuid, tenant=company).exists()
+        if not branch_exists or (not scope.is_company_reader and branch_uuid not in scope.allowed_branch_ids):
+            raise NotFound("Branch not found.")
+
+    ops = operational_summary(actor=actor, company_id=company_id, branch_id=branch_uuid)
+    rev = revenue_summary(actor=actor, company_id=company_id, branch_id=branch_uuid)
+    _ = job_summary(actor=actor, company_id=company_id, branch_id=branch_uuid)
+
+    customer_jobs = GarageJob.objects.filter(
+        tenant=company, context=GarageJob.Context.EXTERNAL_CUSTOMER
+    )
+    if not scope.is_company_reader:
+        customer_jobs = customer_jobs.filter(branch_id__in=scope.allowed_branch_ids)
+    if branch_uuid is not None:
+        customer_jobs = customer_jobs.filter(branch_id=branch_uuid)
+    job_counts = customer_jobs.aggregate(
+        customer_vehicle_count=Count("vehicle_id", distinct=True),
+        open_customer_jobs=Count("id", filter=Q(status=GarageJob.Status.OPEN)),
+        completed_customer_jobs=Count("id", filter=Q(status=GarageJob.Status.COMPLETED)),
+    )
+
+    money = DecimalField(max_digits=38, decimal_places=2)
+    zero = Value(Decimal("0.00"), output_field=money)
+
+    returned_cost_qs = StockMovement.objects.filter(
+        garage_cost_id=OuterRef("pk"),
+        movement_type=StockMovement.MovementType.RETURN_IN,
+    )
+    latest_cost_amt = (
+        GarageCustomerCostCorrection.objects.filter(cost_id=OuterRef("pk"))
+        .order_by("-version", "-id")
+        .values("amount")[:1]
+    )
+    cost_qs = GarageCustomerCost.objects.filter(
+        job__tenant=company,
+        cancellation__isnull=True,
+    ).filter(~Exists(returned_cost_qs))
+    if not scope.is_company_reader:
+        cost_qs = cost_qs.filter(job__branch_id__in=scope.allowed_branch_ids)
+    if branch_uuid is not None:
+        cost_qs = cost_qs.filter(job__branch_id=branch_uuid)
+    garage_direct_costs_total = (
+        cost_qs.annotate(
+            current_amount=Coalesce(Subquery(latest_cost_amt, output_field=money), F("amount"), output_field=money)
+        ).aggregate(total=Coalesce(Sum("current_amount"), zero, output_field=money))["total"]
+        or Decimal("0.00")
+    )
+
+    acct_events = AccountingEvent.objects.filter(tenant=company).exclude(
+        owner_distribution_payment__isnull=False
+    )
+    if not scope.is_company_reader:
+        acct_events = acct_events.filter(branch_id__in=scope.allowed_branch_ids)
+    if branch_uuid is not None:
+        acct_events = acct_events.filter(branch_id=branch_uuid)
+    income_expr, expense_expr = profit_event_expressions()
+    net_amount_expr = ExpressionWrapper(F("amount") * F("effect_sign"), output_field=money)
+    acct_totals = acct_events.aggregate(
+        recognized_income=Coalesce(income_expr, zero, output_field=money),
+        recognized_expense=Coalesce(expense_expr, zero, output_field=money),
+        labour_paid=Coalesce(
+            Sum(
+                Case(
+                    When(event_type=AccountingEvent.EventType.LABOUR_PAYMENT, then=net_amount_expr),
+                    default=zero,
+                    output_field=money,
+                )
+            ),
+            zero,
+            output_field=money,
+        ),
+        company_expenses=Coalesce(
+            Sum(
+                Case(
+                    When(event_type=AccountingEvent.EventType.EXPENSE, then=net_amount_expr),
+                    default=zero,
+                    output_field=money,
+                )
+            ),
+            zero,
+            output_field=money,
+        ),
+    )
+    recognized_income = acct_totals["recognized_income"] or Decimal("0.00")
+    recognized_expense = acct_totals["recognized_expense"] or Decimal("0.00")
+    with localcontext() as context:
+        context.prec = max(80, len(recognized_income.as_tuple().digits) + 2, len(recognized_expense.as_tuple().digits) + 2)
+        net_accounting_result = recognized_income - recognized_expense
+
+    products = InventoryProduct.objects.filter(company=company)
+    if not scope.is_company_reader:
+        products = products.filter(branch_id__in=scope.allowed_branch_ids)
+    if branch_uuid is not None:
+        products = products.filter(branch_id=branch_uuid)
+    batch_vals = dict(
+        StockBatch.objects.filter(company=company, remaining_qty__gt=0)
+        .values("product_id")
+        .annotate(val=Sum(ExpressionWrapper(F("remaining_qty") * F("unit_purchase_price"), output_field=money)))
+        .values_list("product_id", "val")
+    )
+    with localcontext() as context:
+        context.prec = 80
+        inventory_fifo_value = sum(
+            (
+                Decimal(batch_vals.get(p.pk, Decimal(p.stock_qty) * Decimal(p.purchase_price)))
+                for p in products
+            ),
+            Decimal("0.00"),
+        )
+
+    cash_bank_balance = None
+    if scope.is_company_reader and branch_uuid is None:
+        cash_bank_balance = format(
+            AccountMovement.objects.filter(tenant=company).aggregate(
+                total=Coalesce(Sum("delta"), zero, output_field=money)
+            )["total"]
+            or Decimal("0.00"),
+            ".2f",
+        )
+
+    return {
+        "company_id": str(company.pk),
+        "branch_id": str(branch_uuid) if branch_uuid else None,
+        "running_capital_contributed": ops["running_capital_contributed"],
+        "running_capital_recovered": ops["running_capital_recovered"],
+        "running_capital_outstanding": ops["running_capital_outstanding"],
+        "customer_vehicle_count": job_counts["customer_vehicle_count"] or 0,
+        "open_customer_jobs": job_counts["open_customer_jobs"] or 0,
+        "completed_customer_jobs": job_counts["completed_customer_jobs"] or 0,
+        "garage_billed_total": rev["billed_charges_total"],
+        "garage_received_total": rev["actual_receipts_total"],
+        "garage_outstanding_total": rev["outstanding_total"],
+        "garage_direct_costs_total": format(garage_direct_costs_total, ".2f"),
+        "labour_paid_total": format(acct_totals["labour_paid"] or Decimal("0.00"), ".2f"),
+        "company_expenses_total": format(acct_totals["company_expenses"] or Decimal("0.00"), ".2f"),
+        "recognized_income": format(recognized_income, ".2f"),
+        "recognized_expense": format(recognized_expense, ".2f"),
+        "net_accounting_result": format(net_accounting_result, ".2f"),
+        "inventory_fifo_value": format(inventory_fifo_value, ".2f"),
+        "cash_bank_balance": cash_bank_balance,
+    }
+
+
 def get_job(*, actor, company_id, job_id):
     job = list_jobs(actor=actor, company_id=company_id).filter(pk=job_id).first()
     if job is None:

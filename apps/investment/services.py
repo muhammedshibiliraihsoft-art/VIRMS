@@ -3513,6 +3513,41 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
     return result
 
 
+def pool_summary(*, actor, company_id, branch_id=None):
+    """Return Investor Pool summary metrics without mixing in Company Running Capital."""
+    from apps.vehicles.services import operational_summary
+
+    company, _, _ = read_scope(
+        actor=actor,
+        company_id=company_id,
+        action="investment.fund.read",
+        branch_id=branch_id,
+    )
+    fund = fund_summary(actor=actor, company_id=company_id, branch_id=branch_id)
+    ops = operational_summary(actor=actor, company_id=company_id, branch_id=branch_id)
+    interim = interim_overview(actor=actor, company_id=company_id, branch_id=branch_id)
+    active_investor_count = Investor.objects.filter(tenant=company, is_active=True).count()
+    return {
+        "company_id": str(company.pk),
+        "branch_id": str(branch_id) if branch_id else None,
+        "credit_total": fund["credit_total"],
+        "principal_return_total": fund["principal_return_total"],
+        "used_total": fund["used_total"],
+        "reserved_amount": fund["reserved_amount"],
+        "available_amount": fund["available_amount"],
+        "investor_share_total": fund["investor_share_total"],
+        "investor_profit_payable": fund["investor_profit_payable"],
+        "active_investor_count": active_investor_count,
+        "stock_vehicle_count": ops["vehicle_count"],
+        "unsold_stock_count": ops["unsold_vehicle_count"],
+        "sold_stock_count": ops["sold_vehicle_count"],
+        "stock_buyer_receivable": ops["buyer_receivable"],
+        "stock_refund_obligation": ops["refund_obligation"],
+        "interim_due_count": interim["due_count"],
+        "interim_due_total": interim["due_total"],
+    }
+
+
 def create_fund_credit(
     *, actor, company_id, key, path, investor_id, branch_id, account_id,
     amount, reference, effective_at,

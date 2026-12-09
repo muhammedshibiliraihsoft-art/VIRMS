@@ -372,4 +372,28 @@ describe('Investor portal', () => {
     await user.click(mobileNav.querySelector('button:nth-child(3)')!);
     expect(onNavigateRoute).toHaveBeenCalledWith('Investor Fund');
   });
+
+  it('displays Company Pool (Running Capital) Used strictly distinct from Investor Fund when > 0', async () => {
+    mocks.investorPortalSelf.mockResolvedValue({
+      ...snapshot(),
+      summary: { company_running_capital_on_vehicles: '7500.00' },
+      vehicles: [
+        {
+          vehicle_id: ids.vehicle,
+          registration: 'KL 11 P 5050',
+          model: 'Hatchback',
+          branch_name: 'Central',
+          sale_status: 'NOT_SOLD',
+          confirmed_result_status: 'NOT_CONFIRMED',
+          investor_fund_used: '30000.00',
+          company_running_capital_used: '7500.00',
+        },
+      ],
+    });
+    renderView('Investor Fund');
+    const summaryBanner = await screen.findByLabelText('Company Pool Running Capital Summary');
+    expect(within(summaryBanner).getByText('Company Pool (Running Capital) Used')).toBeInTheDocument();
+    expect(within(summaryBanner).getByText('₹7,500.00')).toBeInTheDocument();
+    expect(screen.getByText(/Company Pool \(Running Capital\) Used: ₹7,500\.00/)).toBeInTheDocument();
+  });
 });

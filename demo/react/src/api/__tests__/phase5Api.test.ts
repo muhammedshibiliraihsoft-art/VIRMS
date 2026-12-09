@@ -810,6 +810,39 @@ describe('Phase 5 mutation idempotency', () => {
     expect(retryHeaders['Idempotency-Key']).toBe(firstHeaders['Idempotency-Key']);
   });
 
+  it('validates investorPoolSummary response and rejects invalid counts or missing amounts', async () => {
+    const poolSummary = {
+      company_id: ids.company,
+      branch_id: null,
+      credit_total: '500000.00',
+      principal_return_total: '50000.00',
+      used_total: '300000.00',
+      reserved_amount: '25000.00',
+      available_amount: '125000.00',
+      investor_share_total: '45000.00',
+      investor_profit_payable: '12000.00',
+      active_investor_count: 3,
+      stock_vehicle_count: 8,
+      unsold_stock_count: 5,
+      sold_stock_count: 3,
+      stock_buyer_receivable: '75000.00',
+      stock_refund_obligation: '0.00',
+      interim_due_count: 1,
+      interim_due_total: '5000.00',
+    };
+    requestMock.mockResolvedValueOnce(poolSummary);
+    await expect(phase5Api.investorPoolSummary(ids.company)).resolves.toEqual(poolSummary);
+    expect(requestMock).toHaveBeenLastCalledWith(`tenants/${ids.company}/investment/pool-summary/`, { signal: undefined });
+
+    requestMock.mockResolvedValueOnce({ ...poolSummary, unsold_stock_count: -1 });
+    await expect(phase5Api.investorPoolSummary(ids.company)).rejects.toThrow('Invalid Investor pool summary unsold_stock_count.');
+
+    const missingField = { ...poolSummary };
+    Reflect.deleteProperty(missingField, 'stock_buyer_receivable');
+    requestMock.mockResolvedValueOnce(missingField);
+    await expect(phase5Api.investorPoolSummary(ids.company)).rejects.toThrow('Invalid Investor pool summary stock_buyer_receivable response.');
+  });
+
   it('does not send a financial mutation if retry-key storage is unavailable', async () => {
     vi.stubGlobal('sessionStorage', {
       getItem: () => null,
