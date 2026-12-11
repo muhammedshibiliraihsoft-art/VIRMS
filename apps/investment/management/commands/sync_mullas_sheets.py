@@ -17,10 +17,13 @@ from apps.investment.models import Investor, InvestorProfitShareAgreement
 from apps.investment.services import (
     confirm_vehicle_result,
     create_fund_credit,
+    create_interim_configuration,
+    create_interim_payment,
     create_investor,
     create_profit_share_agreement,
     create_vehicle_capital_recovery,
     fund_summary,
+    update_investor,
 )
 from apps.tenants.models import Branch, Tenant
 from apps.tenants.selectors import current_interval
@@ -35,6 +38,10 @@ from apps.vehicles.services import (
 )
 
 IST = ZoneInfo("Asia/Kolkata")
+INVESTOR_NAME_ALIASES = {
+    "MARWAN": "MARVAN",
+}
+INTERIM_EXPENSE_CATEGORIES = {"investor share"}
 DEFAULT_SHEETS_DIR = Path(
     r"C:\Users\Admin\.gemini\antigravity\brain\ff3b1935-ae42-4966-b09a-7b7cce156b18\scratch"
 )
@@ -260,7 +267,8 @@ def _parse_sheet_bundle(sheets_dir: Path):
     for share_pct, rows in ((Decimal("33.0000"), s1_inv), (Decimal("50.0000"), s2_inv)):
         for r in rows[6:]:
             if len(r) >= 6 and r[1].strip():
-                investors_expected[r[1].strip()] = {
+                inv_name = INVESTOR_NAME_ALIASES.get(r[1].strip(), r[1].strip())
+                investors_expected[inv_name] = {
                     "share": share_pct,
                     "credit_total": _parse_inr(r[2]),
                     "available_amount": _parse_inr(r[3]),
@@ -273,7 +281,7 @@ def _parse_sheet_bundle(sheets_dir: Path):
     for r in s1_veh[6:]:
         if len(r) >= 13 and r[1].strip():
             reg = r[1].strip()
-            inv = r[2].strip()
+            inv = INVESTOR_NAME_ALIASES.get(r[2].strip(), r[2].strip())
             if reg == "KL10B7747" and not inv:
                 continue  # Blank row in mullas; KL10B7747 lives in 50-50 under BONE
             vehicles_meta[reg] = {
@@ -290,8 +298,9 @@ def _parse_sheet_bundle(sheets_dir: Path):
     for r in s2_veh[6:]:
         if len(r) >= 13 and r[1].strip():
             reg = r[1].strip()
+            inv = INVESTOR_NAME_ALIASES.get(r[2].strip(), r[2].strip())
             vehicles_meta[reg] = {
-                "investor": r[2].strip(),
+                "investor": inv,
                 "investor_capital": _parse_inr(r[3]),
                 "company_capital": _parse_inr(r[4]),
                 "sale_price": _parse_inr(r[5]),
@@ -306,11 +315,12 @@ def _parse_sheet_bundle(sheets_dir: Path):
         for row_idx, r in enumerate(rows[6:], start=1):
             if len(r) < 6 or not r[0].strip():
                 continue
+            raw_inv = r[1].strip()
             entries.append({
                 "sheet": sheet_tag,
                 "row_idx": row_idx,
                 "date": r[0].strip(),
-                "investor": r[1].strip(),
+                "investor": INVESTOR_NAME_ALIASES.get(raw_inv, raw_inv),
                 "vehicle": r[2].strip(),
                 "entry_type": r[3].strip(),
                 "in_out": r[4].strip(),
@@ -397,9 +407,23 @@ class Command(BaseCommand):
                     cat_map[norm] = res.body["id"]
 
             # 2. Reuse existing Investors (preserving exact UUIDs!) or create BONE
+            reverse_aliases = {target: src for src, target in INVESTOR_NAME_ALIASES.items()}
             investor_ids = {}
             for inv_name, cfg in investors_expected.items():
                 existing = Investor.objects.filter(tenant=company, name=inv_name).first()
+                if existing is None and inv_name in reverse_aliases:
+                    existing = Investor.objects.filter(
+                        tenant=company, name=reverse_aliases[inv_name]
+                    ).first()
+                    if existing is not None:
+                        update_investor(
+                            actor=accountant,
+                            company_id=company.pk,
+                            investor_id=existing.pk,
+                            key=_deterministic_key(company.pk, f"inv-rename:{existing.pk}:{inv_name}"),
+                            path=f"/api/v1/investment/investors/{existing.pk}/",
+                            values={"name": inv_name},
+                        )
                 if existing is not None:
                     inv_id = existing.pk
                 else:
@@ -444,9 +468,69 @@ class Command(BaseCommand):
                     effective_at=_parse_sheet_date(e["date"], 10, idx % 60),
                 )
 
-            # 4. Group vehicle entries per vehicle
+            # 3b. Extract "investor share" rows as Monthly Interim advance payouts (not vehicle expenses)
+            interim_rows = [
+                e for e in entries
+                if e["entry_type"] in ("Investor Used", "Company Used")
+                and e["expense_category"].strip().lower() in INTERIM_EXPENSE_CATEGORIES
+            ]
+            interim_row_keys = {(e["sheet"], e["row_idx"]) for e in interim_rows}
+            interim_by_investor = {}
+            for ir in interim_rows:
+                inv_name = ir["investor"]
+                if not inv_name and ir["vehicle"] in vehicles_meta:
+                    inv_name = vehicles_meta[ir["vehicle"]]["investor"]
+                interim_by_investor.setdefault(inv_name, []).append(ir)
+                reg = ir["vehicle"]
+                if reg and reg in vehicles_meta:
+                    meta = vehicles_meta[reg]
+                    amt = ir["amount"]
+                    if ir["entry_type"] == "Investor Used":
+                        meta["investor_capital"] -= amt
+                        if meta["sale_price"] > 0 and meta["buyer_received"] >= meta["sale_price"]:
+                            share_pct = investors_expected[inv_name]["share"]
+                            inv_delta = (amt * share_pct / Decimal("100")).quantize(Decimal("0.01"))
+                            co_delta = amt - inv_delta
+                            meta["investor_share_covered"] += inv_delta
+                            meta["company_share_covered"] += co_delta
+                            investors_expected[inv_name]["investor_share_total"] += inv_delta
+                        else:
+                            investors_expected[inv_name]["used_total"] -= amt
+                            investors_expected[inv_name]["available_amount"] += amt
+                    else:
+                        meta["company_capital"] -= amt
+
+            for inv_name, inv_interims in interim_by_investor.items():
+                inv_interims.sort(key=lambda r: (_parse_sheet_date(r["date"]), r["row_idx"]))
+                first_month = _parse_sheet_date(inv_interims[0]["date"]).date().replace(day=1)
+                monthly_cap = max(r["amount"] for r in inv_interims)
+                create_interim_configuration(
+                    actor=accountant,
+                    company_id=company.pk,
+                    investor_id=investor_ids[inv_name],
+                    amount=format(monthly_cap, ".2f"),
+                    effective_date=first_month,
+                    key=_deterministic_key(company.pk, f"intcfg:{inv_name}:{first_month.isoformat()}"),
+                    path=f"/api/v1/investment/investors/{investor_ids[inv_name]}/interim-configurations/",
+                )
+                for i_idx, ir in enumerate(inv_interims, start=1):
+                    create_interim_payment(
+                        actor=accountant,
+                        company_id=company.pk,
+                        investor_id=investor_ids[inv_name],
+                        branch_id=branch.pk,
+                        account_id=account.pk,
+                        amount=format(ir["amount"], ".2f"),
+                        effective_at=_parse_sheet_date(ir["date"], 12, i_idx % 60),
+                        key=_deterministic_key(company.pk, f"intpay:{ir['sheet']}:{ir['row_idx']}"),
+                        path=f"/api/v1/investment/investors/{investor_ids[inv_name]}/interim-payments/",
+                    )
+
+            # 4. Group vehicle entries per vehicle (excluding interim "investor share" rows)
             by_vehicle = {reg: [] for reg in vehicles_meta}
             for e in entries:
+                if (e["sheet"], e["row_idx"]) in interim_row_keys:
+                    continue
                 if e["entry_type"] != "Fund Added" and e["vehicle"]:
                     if e["vehicle"] not in by_vehicle:
                         raise CommandError(f"Entry references unknown vehicle '{e['vehicle']}'")
