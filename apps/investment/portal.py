@@ -487,6 +487,10 @@ def _investor_portal_snapshot(*, company, binding):
     latest_results = []
     has_incomplete_capital_recovery = False
     company_running_capital_on_vehicles = Decimal("0.00")
+    total_profit_sum = Decimal("0.00")
+    investor_profit_sum = Decimal("0.00")
+    company_profit_sum = Decimal("0.00")
+    confirmed_profit_vehicle_count = 0
     confirmed_vehicle_ids = set(
         VehicleResultConfirmation.objects.filter(
             tenant=company, investor=investor,
@@ -561,6 +565,16 @@ def _investor_portal_snapshot(*, company, binding):
             ),
         }
         if confirmed:
+            if (
+                confirmed["is_current"]
+                and confirmed["result_kind"] == VehicleResultConfirmation.ResultKind.PROFIT
+            ):
+                with localcontext() as context:
+                    context.prec = 80
+                    total_profit_sum += Decimal(confirmed["result_amount"])
+                    investor_profit_sum += Decimal(confirmed["investor_share_amount"])
+                    company_profit_sum += Decimal(confirmed["company_share_amount"])
+                    confirmed_profit_vehicle_count += 1
             portal_vehicle["confirmed_result"] = {
                 "result_kind": confirmed["result_kind"],
                 "investor_share_amount": confirmed["investor_share_amount"],
@@ -1118,6 +1132,12 @@ def _investor_portal_snapshot(*, company, binding):
         },
         "profit_period_status": profit_period_status,
         "profit_periods": display_profit_periods,
+        "profit_summary": None if has_manual_review else {
+            "total_profit": format(total_profit_sum, ".2f"),
+            "investor_profit": format(investor_profit_sum, ".2f"),
+            "company_profit": format(company_profit_sum, ".2f"),
+            "confirmed_profit_vehicle_count": confirmed_profit_vehicle_count,
+        },
         "unassigned_result_count": unassigned_result_count,
         "exit_requests": [_exit_request_data(row) for row in exit_list],
         "exit_settlement": exit_settlement_summary,

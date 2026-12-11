@@ -797,3 +797,120 @@ class InvestorPortalBindingTests(TestCase):
         self.assertEqual(projection.data["unassigned_result_count"], 1)
         self.assertEqual(projection.data["status"], "REVIEW_REQUIRED")
         self.assertEqual(projection.data["settlement_status"], "NOT_STARTED")
+
+    def test_portal_profit_summary_returns_total_investor_and_company_profit(self):
+        from decimal import Decimal
+        from apps.investment.models import InvestorProfitShareAgreement
+        from apps.investment.services import create_vehicle_capital_recovery
+
+        cash = AccountingAccount.objects.create(
+            tenant=self.company, account_type=AccountingAccount.AccountType.CASH,
+            label="Profit Summary Cash", created_by=self.accountant,
+        )
+        InvestorProfitShareAgreement.objects.create(
+            tenant=self.company, investor=self.investor, share_percentage=Decimal("40.0000"),
+            effective_at=timezone.now() - timedelta(days=30), actor=self.accountant,
+        )
+        self.assertEqual(
+            self.post(
+                f"investors/{self.investor.pk}/portal-binding/",
+                {"account_id": str(self.investor_user.pk)},
+            ).status_code,
+            201,
+        )
+        self.assertEqual(
+            self.post(
+                "fund/credits/",
+                {
+                    "investor_id": str(self.investor.pk),
+                    "branch_id": str(self.branch.pk),
+                    "account_id": str(cash.pk),
+                    "amount": "20000.00",
+                    "reference": "PROFIT-SUM-CREDIT",
+                    "effective_at": (timezone.now() - timedelta(days=10)).isoformat(),
+                },
+            ).status_code,
+            201,
+        )
+
+        def vm_post(suffix, body):
+            self.client.force_authenticate(user=self.accountant)
+            return self.client.post(
+                f"/api/v1/tenants/{self.company.pk}/vehicle-management/{suffix}",
+                body,
+                format="json",
+                HTTP_IDEMPOTENCY_KEY=str(uuid4()),
+            )
+
+        vehicle_resp = vm_post(
+            "vehicles/",
+            {"registration": "KL 07 PR 2026", "model": "SUV", "branch_id": str(self.branch.pk)},
+        )
+        self.assertEqual(vehicle_resp.status_code, 201, vehicle_resp.content)
+        vehicle_id = vehicle_resp.data["id"]
+
+        self.assertEqual(
+            vm_post(
+                "purchases/",
+                {
+                    "vehicle_id": vehicle_id,
+                    "branch_id": str(self.branch.pk),
+                    "purchase_cost": "10000.00",
+                    "seller_name": "Seller",
+                    "investor_id": str(self.investor.pk),
+                    "investor_fund_amount": "10000.00",
+                    "running_capital_amount": "0.00",
+                    "initial_payment_amount": "0.00",
+                },
+            ).status_code,
+            201,
+        )
+        sale_resp = vm_post(
+            "sales/",
+            {
+                "vehicle_id": vehicle_id,
+                "branch_id": str(self.branch.pk),
+                "sale_price": "15000.00",
+                "buyer_name": "Buyer",
+                "buyer_phone": "9999999999",
+            },
+        )
+        self.assertEqual(sale_resp.status_code, 201, sale_resp.content)
+        self.assertEqual(
+            vm_post(
+                f"sales/{sale_resp.data['id']}/receipts/",
+                {"account_id": str(cash.pk), "amount": "15000.00", "reference": "PROFIT-COLLECT"},
+            ).status_code,
+            201,
+        )
+        self.client.force_authenticate(user=self.accountant)
+        pos = self.client.get(
+            f"/api/v1/tenants/{self.company.pk}/vehicle-management/vehicles/{vehicle_id}/financial-position/"
+        ).data
+        create_vehicle_capital_recovery(
+            actor=self.accountant, company_id=self.company.pk,
+            sale_id=sale_resp.data["id"], expected_source_version=pos["source_version"],
+            reason="Recover principal", key="profit-sum-rec", path="/internal/profit-sum-rec/",
+        )
+        pos = self.client.get(
+            f"/api/v1/tenants/{self.company.pk}/vehicle-management/vehicles/{vehicle_id}/financial-position/"
+        ).data
+        conf = vm_post(
+            f"vehicles/{vehicle_id}/financial-position/confirm/",
+            {"expected_source_version": pos["source_version"], "reason": "Confirm 5000 profit"},
+        )
+        self.assertEqual(conf.status_code, 201, conf.content)
+
+        self.client.force_authenticate(user=self.investor_user)
+        portal = self.client.get(self.path("portal/self/"))
+        self.assertEqual(portal.status_code, 200, portal.content)
+        self.assertEqual(
+            portal.data["profit_summary"],
+            {
+                "total_profit": "5000.00",
+                "investor_profit": "2000.00",
+                "company_profit": "3000.00",
+                "confirmed_profit_vehicle_count": 1,
+            },
+        )
+        self.assertNotIn("investor_share_percentage_snapshot", portal.data["vehicles"][0])
