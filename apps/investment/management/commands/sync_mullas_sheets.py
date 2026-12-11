@@ -95,7 +95,6 @@ RESET_TRANSACTION_TABLES = [
     "investment_investorfundcreditamendment",
     "investment_investorfundcreditcorrection",
     "investment_investorfundcredit",
-    "investment_investorprofitshareagreement",
     "investment_investmentidempotencyrecord",
     "vehicles_vehicleexpensereversal",
     "vehicles_vehicleexpensepaymentcorrection",
@@ -113,6 +112,7 @@ RESET_TRANSACTION_TABLES = [
     "vehicles_vehicleinvestorresponsibility",
     "vehicles_vehiclebranchmovement",
     "vehicles_vehicle",
+    "investment_investorprofitshareagreement",
     "vehicles_vehicleidempotencyrecord",
 ]
 
