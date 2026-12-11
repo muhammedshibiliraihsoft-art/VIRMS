@@ -1797,6 +1797,24 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
     profit_period_status: row.profit_period_status as InvestorPortalSnapshot['profit_period_status'],
     unassigned_result_count: row.unassigned_result_count as number,
     profit_periods: profitPeriods,
+    ...(row.profit_summary !== undefined ? (() => {
+      if (row.profit_summary === null) return { profit_summary: null };
+      const profitSummary = requireRecord(row.profit_summary, 'Investor portal profit summary');
+      requireMoney(profitSummary.total_profit, 'Investor portal total profit');
+      requireMoney(profitSummary.investor_profit, 'Investor portal investor profit');
+      requireMoney(profitSummary.company_profit, 'Investor portal company profit');
+      if (!Number.isInteger(profitSummary.confirmed_profit_vehicle_count) || (profitSummary.confirmed_profit_vehicle_count as number) < 0) {
+        throw new Error('Invalid Investor portal confirmed profit vehicle count.');
+      }
+      return {
+        profit_summary: {
+          total_profit: profitSummary.total_profit as string,
+          investor_profit: profitSummary.investor_profit as string,
+          company_profit: profitSummary.company_profit as string,
+          confirmed_profit_vehicle_count: profitSummary.confirmed_profit_vehicle_count as number,
+        },
+      };
+    })() : {}),
     vehicle_results: vehicleResults.map((result) => ({
       vehicle_id: result.vehicle_id,
       sale_id: result.sale_id,

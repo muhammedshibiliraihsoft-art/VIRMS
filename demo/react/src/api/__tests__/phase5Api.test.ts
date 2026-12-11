@@ -960,6 +960,12 @@ describe('Phase 5 mutation idempotency', () => {
       profit_period_status: 'RECONCILED',
       unassigned_result_count: 0,
       profit_periods: [],
+      profit_summary: {
+        total_profit: '50300.00',
+        investor_profit: '16599.00',
+        company_profit: '33701.00',
+        confirmed_profit_vehicle_count: 3,
+      },
       vehicle_results: [],
       exit_requests: [],
     });
@@ -967,6 +973,12 @@ describe('Phase 5 mutation idempotency', () => {
     const snapshot = await phase5Api.investorPortalSelf(ids.company);
     expect(snapshot.fund_position.ledger_available_amount).toBe('-38300.00');
     expect(snapshot.fund_position.company_capital_overdraft).toBe('38300.00');
+    expect(snapshot.profit_summary).toEqual({
+      total_profit: '50300.00',
+      investor_profit: '16599.00',
+      company_profit: '33701.00',
+      confirmed_profit_vehicle_count: 3,
+    });
     expect(snapshot.vehicles[0].fund_entry_count).toBe(2);
     expect(snapshot.vehicles[0].net_committed_amount).toBe('25000.00');
     expect(snapshot.vehicles[0].fund_entries?.[0].category_label).toBe('Tire purchase');
