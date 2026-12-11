@@ -7,10 +7,13 @@ import {
   CarFront,
   ChevronDown,
   Clock3,
+  Eye,
+  EyeOff,
   LayoutDashboard,
   PieChart,
   Printer,
   RefreshCw,
+  Search,
   ShieldCheck,
   TrendingUp,
   Wallet,
@@ -87,6 +90,9 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
   const [recentModalOpen, setRecentModalOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
   const [fundHistoryExpanded, setFundHistoryExpanded] = useState(false);
+  const [amountsHidden, setAmountsHidden] = useState(false);
+  const [vehicleFilter, setVehicleFilter] = useState<'ALL' | 'NOT_SOLD' | 'SOLD'>('ALL');
+  const [vehicleSearch, setVehicleSearch] = useState('');
   const [navDirection, setNavDirection] = useState<'right' | 'left'>('right');
   const [swipeOffset, setSwipeOffset] = useState(0);
   const swipeRef = useRef<{
@@ -101,6 +107,19 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
     window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
     setFundHistoryExpanded(false);
   }, [routeKey]);
+
+  useEffect(() => {
+    if (!selectedVehicle && !selectedFundVehicle && !recentModalOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setSelectedVehicle(null);
+        setSelectedFundVehicle(null);
+        setRecentModalOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedVehicle, selectedFundVehicle, recentModalOpen]);
 
   const queryKey = currentCompany && user
     ? queryKeys.phase5.investorPortal(user.id, currentCompany.id)
@@ -200,6 +219,11 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
     if (!profile) {
       return {
         grossProfitText: '0.00',
+        totalProfitText: '0.00' as string | null,
+        investorProfitText: '0.00' as string | null,
+        companyProfitText: '0.00' as string | null,
+        profitDealsCount: 0,
+        investorShareRatioPct: 0,
         dealProfitPaidText: '0.00',
         interimPaidText: '0.00',
         lossSharePaise: 0n,
@@ -211,6 +235,29 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
     const dealProfitPaidPaise = profile.profit_periods.reduce((acc, p) => acc + moneyPaise(p.deal_profit_paid), 0n);
     const interimPaidPaise = profile.profit_periods.reduce((acc, p) => acc + moneyPaise(p.interim_paid), 0n);
     const lossSharePaise = profile.profit_periods.reduce((acc, p) => acc + moneyPaise(p.investor_loss_share), 0n);
+
+    const summaryIsManualReview = profile.profit_summary === null;
+    const investorProfitPaise = summaryIsManualReview
+      ? 0n
+      : profile.profit_summary
+        ? moneyPaise(profile.profit_summary.investor_profit)
+        : grossProfitPaise;
+    const companyProfitPaise = summaryIsManualReview
+      ? 0n
+      : profile.profit_summary
+        ? moneyPaise(profile.profit_summary.company_profit)
+        : 0n;
+    const totalProfitPaise = summaryIsManualReview
+      ? 0n
+      : profile.profit_summary
+        ? moneyPaise(profile.profit_summary.total_profit)
+        : investorProfitPaise + companyProfitPaise;
+    const profitDealsCount = summaryIsManualReview
+      ? 0
+      : profile.profit_summary
+        ? profile.profit_summary.confirmed_profit_vehicle_count
+        : profile.vehicle_results.filter((r) => r.status === 'CURRENT' && r.result_kind === 'PROFIT').length;
+    const investorShareRatioPct = percentOfTotal(clampNonNegBigInt(investorProfitPaise), clampNonNegBigInt(totalProfitPaise));
 
     const creditTotalPaise = moneyPaise(profile.fund_position.credit_total);
     const committedTotalPaise = moneyPaise(profile.fund_position.committed_vehicle_total);
@@ -242,6 +289,11 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
 
     return {
       grossProfitText: paiseToMoneyString(grossProfitPaise),
+      totalProfitText: summaryIsManualReview ? null : paiseToMoneyString(totalProfitPaise),
+      investorProfitText: summaryIsManualReview ? null : paiseToMoneyString(investorProfitPaise),
+      companyProfitText: summaryIsManualReview ? null : paiseToMoneyString(companyProfitPaise),
+      profitDealsCount,
+      investorShareRatioPct,
       dealProfitPaidText: paiseToMoneyString(dealProfitPaidPaise),
       interimPaidText: paiseToMoneyString(interimPaidPaise),
       lossSharePaise,
@@ -289,6 +341,8 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
 
   const profile = profileQuery.data;
   const fund = profile.fund_position;
+  const fmtMoney = (value: string | null | undefined) => money(value, amountsHidden);
+  const isRefreshing = profileQuery.isFetching || fundHistoryQuery.isFetching || interimHistoryQuery.isFetching;
   const goTo = (targetRoute: string) => {
     const fromIdx = NAV_ITEMS.findIndex((i) => i.key === routeKey);
     const toIdx = NAV_ITEMS.findIndex((i) => i.key === targetRoute);
@@ -390,7 +444,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
         <div className="absolute -bottom-24 -right-20 h-[420px] w-[420px] rounded-full bg-emerald-400/12 blur-3xl dark:bg-emerald-500/14" />
       </div>
 
-      {/* Formal Header (no card wrapper, compact) */}
+      {/* Formal Header with Privacy & Refresh Quick Controls */}
       <header className="px-1 pt-0.5 pb-1 flex flex-col gap-1">
         <div className="flex items-center justify-between gap-2">
           <div className="min-w-0">
@@ -400,6 +454,30 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
             <h1 className="truncate text-base font-extrabold tracking-tight text-gray-950 dark:text-white sm:text-xl leading-tight">
               Hi, {profile.name}
             </h1>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setAmountsHidden((prev) => !prev)}
+              aria-pressed={amountsHidden}
+              aria-label={amountsHidden ? t('inv.showBalance') : t('inv.hideBalance')}
+              title={amountsHidden ? t('inv.showBalance') : t('inv.hideBalance')}
+              className="virms-glass-pill inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[11px] font-bold text-gray-700 transition hover:bg-white active:scale-95 dark:text-gray-200 cursor-pointer"
+            >
+              {amountsHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
+              <span className="hidden sm:inline">{amountsHidden ? t('inv.showBalance') : t('inv.hideBalance')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              disabled={isRefreshing}
+              aria-label={t('inv.refreshData')}
+              title={t('inv.refreshData')}
+              className="virms-glass-pill inline-flex h-9 w-9 sm:w-auto sm:px-3 items-center justify-center gap-1.5 rounded-full text-[11px] font-bold text-gray-700 transition hover:bg-white active:scale-95 disabled:opacity-60 dark:text-gray-200 cursor-pointer"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">{t('inv.refreshData')}</span>
+            </button>
           </div>
         </div>
       </header>
@@ -417,6 +495,87 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
       {/* OVERVIEW BENTO DASHBOARD (NO EXIT & SETTLEMENT HERE) */}
       {showOverview && (
         <div key="overview" className={`${pageAnimClass} flex flex-col gap-2 sm:gap-2.5`}>
+          {/* MAIN TOP CARD: Current Profit Breakdown (Total Profit = Investor + Company) */}
+          <section
+            aria-label={t('inv.currentProfitTitle')}
+            className="virms-glass-card relative overflow-hidden rounded-2xl p-3.5 sm:p-4.5 ring-1 ring-emerald-500/20 dark:ring-emerald-400/20"
+          >
+            <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-emerald-500/12 blur-3xl dark:bg-emerald-500/18" aria-hidden="true" />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-emerald-500/12 text-emerald-700 ring-1 ring-emerald-500/25 dark:bg-emerald-500/20 dark:text-emerald-300">
+                  <TrendingUp className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="truncate text-xs sm:text-sm font-extrabold tracking-tight text-gray-950 dark:text-white">
+                    {t('inv.currentProfitTitle')}
+                  </h2>
+                  <p className="truncate text-[10px] sm:text-[11px] font-medium text-gray-500 dark:text-gray-400">
+                    {t('inv.currentProfitSubtitle')}
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="virms-glass-pill rounded-full px-2.5 py-0.5 text-[10px] font-bold text-gray-700 dark:text-gray-200">
+                  {aggregates.profitDealsCount} {aggregates.profitDealsCount === 1 ? 'Profit Deal' : 'Profit Deals'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => goTo('Investor Profit & Interim')}
+                  aria-label={t('inv.profitTitle')}
+                  className="inline-flex items-center gap-1 rounded-full bg-[#18181b] px-2.5 py-1 text-[10px] font-bold text-white shadow-xs transition hover:bg-black dark:bg-white dark:text-black cursor-pointer"
+                >
+                  <span>{t('inv.profitTitle')}</span>
+                  <ArrowUpRight className="h-3 w-3" />
+                </button>
+              </div>
+            </div>
+
+            <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5">
+              <div className="col-span-2 sm:col-span-1 rounded-xl border border-emerald-500/20 bg-gradient-to-br from-emerald-500/10 via-white/60 to-white/40 px-3.5 py-2.5 dark:border-emerald-400/20 dark:from-emerald-500/18 dark:via-zinc-900/60 dark:to-zinc-900/40">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800/80 dark:text-emerald-300/90">
+                  {t('inv.totalProfit')}
+                </p>
+                <p className="mt-1 truncate text-2xl font-extrabold tracking-tight tabular-nums text-gray-950 dark:text-white">
+                  {fmtMoney(aggregates.totalProfitText)}
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-black/6 bg-white/65 px-3 sm:px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.04]">
+                <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
+                  <span className="truncate">{t('inv.investorProfit')}</span>
+                </p>
+                <p className="mt-1 truncate text-base sm:text-xl font-extrabold tracking-tight tabular-nums text-emerald-700 dark:text-emerald-300">
+                  {fmtMoney(aggregates.investorProfitText)}
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-black/6 bg-white/65 px-3 sm:px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.04]">
+                <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                  <span className="h-2 w-2 shrink-0 rounded-full bg-slate-400 dark:bg-slate-500" />
+                  <span className="truncate">{t('inv.companyProfit')}</span>
+                </p>
+                <p className="mt-1 truncate text-base sm:text-xl font-extrabold tracking-tight tabular-nums text-slate-800 dark:text-slate-100">
+                  {fmtMoney(aggregates.companyProfitText)}
+                </p>
+              </div>
+            </div>
+
+            {aggregates.totalProfitText && moneyPaise(aggregates.totalProfitText) > 0n ? (
+              <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200/80 dark:bg-white/10" aria-hidden="true">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-emerald-400 transition-all duration-500"
+                  style={{ width: `${aggregates.investorShareRatioPct}%` }}
+                />
+              </div>
+            ) : (
+              <p className="mt-2 text-[10px] font-medium text-gray-500 dark:text-gray-400">
+                {t('inv.noProfitDealsYet')}
+              </p>
+            )}
+          </section>
+
           {/* Row 1: 3-Ring Gauge (4 cols) + Hero Ledger (4 cols) + 2x2 KPIs (4 cols on lg, 4x1 on sm/md) */}
           <div className="grid grid-cols-1 gap-2 sm:gap-2.5 sm:grid-cols-2 lg:grid-cols-12">
             {/* Compact Lightweight Glass Concentric 3-Ring Gauge Card */}
@@ -431,9 +590,9 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
               const availablePct = ringPct(fund.ledger_available_amount);
               const returnedPct = ringPct(fund.principal_return_total);
               const rings = [
-                { r: 58, pct: committedPct, color: '#15803d', label: 'Committed', value: money(fund.committed_vehicle_total) },
-                { r: 45, pct: availablePct, color: '#ea580c', label: 'Available', value: money(fund.ledger_available_amount) },
-                { r: 32, pct: returnedPct, color: '#f59e0b', label: 'Returned', value: money(fund.principal_return_total) },
+                { r: 58, pct: committedPct, color: '#15803d', label: 'Committed', value: fmtMoney(fund.committed_vehicle_total) },
+                { r: 45, pct: availablePct, color: '#ea580c', label: 'Available', value: fmtMoney(fund.ledger_available_amount) },
+                { r: 32, pct: returnedPct, color: '#f59e0b', label: 'Returned', value: fmtMoney(fund.principal_return_total) },
               ];
               return (
                 <section className="virms-glass-card rounded-2xl p-3 sm:p-3.5 lg:col-span-4 flex flex-col justify-between ring-1 ring-black/5 dark:ring-white/10">
@@ -441,7 +600,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                     <div className="min-w-0">
                       <h2 className="text-xs sm:text-sm font-extrabold tracking-tight text-gray-900 dark:text-white truncate">{t('inv.capitalUtilization')}</h2>
                       <p className="text-[10px] font-medium text-gray-500 dark:text-gray-400 truncate">
-                        Against {money(fund.credit_total)} total fund
+                        Against {fmtMoney(fund.credit_total)} total fund
                       </p>
                     </div>
                     <span className="virms-glass-pill shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold text-gray-700 dark:text-gray-200">
@@ -510,9 +669,9 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                     <span className="text-gray-600 dark:text-zinc-300 truncate">{t('inv.monthlyInterim')}</span>
                     <div className="flex items-center gap-2 shrink-0">
                       {profile.interim.due_total && moneyPaise(profile.interim.due_total) > 0n && (
-                        <span className="text-[10px] font-bold text-emerald-700 dark:text-lime-400">Due {money(profile.interim.due_total)}</span>
+                        <span className="text-[10px] font-bold text-emerald-700 dark:text-lime-400">Due {fmtMoney(profile.interim.due_total)}</span>
                       )}
-                      <strong className="tabular-nums text-gray-900 dark:text-white">{money(profile.interim.monthly_amount)}</strong>
+                      <strong className="tabular-nums text-gray-900 dark:text-white">{fmtMoney(profile.interim.monthly_amount)}</strong>
                     </div>
                   </div>
                 </section>
@@ -541,16 +700,16 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
 
               <div className="my-2.5 sm:my-3.5">
                 <p className="text-3xl sm:text-4xl font-extrabold tracking-tight tabular-nums text-gray-950 dark:text-white">
-                  {money(fund.ledger_available_amount)}
+                  {fmtMoney(fund.ledger_available_amount)}
                 </p>
               </div>
 
               <p className="text-xs text-gray-600 dark:text-gray-300 mb-3">
-                {t('inv.fundCredited')}: <strong className="tabular-nums text-gray-950 dark:text-white">{money(fund.credit_total)}</strong>
+                {t('inv.fundCredited')}: <strong className="tabular-nums text-gray-950 dark:text-white">{fmtMoney(fund.credit_total)}</strong>
               </p>
               {moneyPaise(fund.company_running_capital_on_vehicles ?? profile.summary?.company_running_capital_on_vehicles) > 0n && (
                 <p className="text-[11px] font-semibold text-amber-800 dark:text-amber-300 mb-2">
-                  Company Pool (Running Capital) Used: <strong className="tabular-nums">{money(fund.company_running_capital_on_vehicles ?? profile.summary?.company_running_capital_on_vehicles)}</strong>
+                  Company Pool (Running Capital) Used: <strong className="tabular-nums">{fmtMoney(fund.company_running_capital_on_vehicles ?? profile.summary?.company_running_capital_on_vehicles)}</strong>
                 </p>
               )}
 
@@ -558,21 +717,21 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 <button
                   type="button"
                   onClick={() => goTo('Stock / Investor')}
-                  className="rounded-full bg-blue-600 hover:bg-blue-700 px-3.5 py-1.5 text-[11px] font-bold text-white shadow-sm transition cursor-pointer"
+                  className="min-h-[34px] rounded-full bg-blue-600 hover:bg-blue-700 px-3.5 py-1.5 text-[11px] font-bold text-white shadow-sm transition active:scale-95 cursor-pointer"
                 >
                   {t('inv.activeVehicles')} ({profile.vehicles.length})
                 </button>
                 <button
                   type="button"
                   onClick={() => goTo('Investor Profit & Interim')}
-                  className="rounded-full bg-[#18181b] hover:bg-black px-3.5 py-1.5 text-[11px] font-bold text-white shadow-sm dark:bg-white dark:text-black cursor-pointer transition"
+                  className="min-h-[34px] rounded-full bg-[#18181b] hover:bg-black px-3.5 py-1.5 text-[11px] font-bold text-white shadow-sm transition active:scale-95 dark:bg-white dark:text-black cursor-pointer"
                 >
                   {t('inv.profitTitle')}
                 </button>
                 <button
                   type="button"
                   onClick={() => goTo('Investor Fund')}
-                  className="virms-glass-pill rounded-full hover:bg-white px-3.5 py-1.5 text-[11px] font-bold text-gray-800 dark:text-gray-100 cursor-pointer transition"
+                  className="virms-glass-pill min-h-[34px] rounded-full hover:bg-white px-3.5 py-1.5 text-[11px] font-bold text-gray-800 transition active:scale-95 dark:text-gray-100 cursor-pointer"
                 >
                   {t('inv.fundTitle')}
                 </button>
@@ -582,15 +741,16 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
             {/* Uniform Color-Coded 2x2 KPI Grid (4 cols on lg, full-width 4x1 on sm/md, 2x2 on mobile) */}
             <div className="grid min-w-0 grid-cols-2 gap-2 sm:col-span-2 sm:grid-cols-4 lg:col-span-4 lg:grid-cols-2">
               <Metric
-                label={t('inv.grossProfit')}
-                value={money(aggregates.grossProfitText)}
+                label={t('inv.dealProfitPaid')}
+                value={fmtMoney(aggregates.dealProfitPaidText)}
                 tone="emerald"
                 icon={<TrendingUp className="h-3.5 w-3.5" />}
                 subtext={`${profile.profit_periods.length} Periods`}
+                onClick={() => goTo('Investor Profit & Interim')}
               />
               <Metric
                 label={t('inv.committedVehicles')}
-                value={money(fund.committed_vehicle_total)}
+                value={fmtMoney(fund.committed_vehicle_total)}
                 tone="rose"
                 icon={<CarFront className="h-3.5 w-3.5" />}
                 subtext={`${committedPct}% Active`}
@@ -605,7 +765,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
               />
               <Metric
                 label={t('inv.principalReturned')}
-                value={money(fund.principal_return_total)}
+                value={fmtMoney(fund.principal_return_total)}
                 tone="amber"
                 icon={<Wallet className="h-3.5 w-3.5" />}
                 subtext={`${returnedPct}% Returned`}
@@ -718,7 +878,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                           </span>
                           <span className="block truncate text-[9px] text-gray-400 dark:text-gray-500">{formatDate(entry.effective_at)}</span>
                         </div>
-                        <strong className="shrink-0 tabular-nums font-bold text-gray-950 dark:text-white">{money(entry.amount)}</strong>
+                        <strong className="shrink-0 tabular-nums font-bold text-gray-950 dark:text-white">{fmtMoney(entry.amount)}</strong>
                       </div>
                     ))}
                   </div>
@@ -751,27 +911,14 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 </div>
                 <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                   {profile.vehicles.slice(0, 4).map((vehicle) => (
-                    <button
+                    <VehicleGalleryTile
                       key={vehicle.vehicle_id}
-                      type="button"
+                      vehicle={vehicle}
+                      soldLabel={t('inv.soldStatus')}
+                      notSoldLabel={t('inv.notSoldStatus')}
+                      compact
                       onClick={() => setSelectedVehicle(vehicle)}
-                      className="virms-glass-subcard group overflow-hidden rounded-xl p-1 text-left transition hover:-translate-y-0.5 cursor-pointer"
-                    >
-                      <div className="relative overflow-hidden rounded-lg">
-                        <VehicleImageSlot
-                          imageUrl={vehicle.image_url}
-                          alt={`${vehicle.registration} · ${vehicle.model}`}
-                          size="card"
-                          className="!rounded-lg"
-                        />
-                      </div>
-                      <div className="px-1.5 py-1.5">
-                        <p className="truncate text-[11px] font-extrabold text-gray-950 dark:text-white">{vehicle.registration}</p>
-                        <p className="truncate text-[9px] font-medium text-gray-500 dark:text-gray-400">
-                          {vehicle.sale_status === 'NOT_SOLD' ? 'In stock' : vehicle.sale_status.replaceAll('_', ' ').toLowerCase()}
-                        </p>
-                      </div>
-                    </button>
+                    />
                   ))}
                 </div>
               </section>
@@ -792,7 +939,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 {profile.profit_periods[0] ? (
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="text-sm font-extrabold tabular-nums text-emerald-700 dark:text-emerald-300">
-                      {money(profile.profit_periods[0].gross_investor_profit)}
+                      {fmtMoney(profile.profit_periods[0].gross_investor_profit)}
                     </span>
                     <span className="truncate text-[10px] text-gray-500 dark:text-gray-400">
                       {formatDate(profile.profit_periods[0].period_start)} – {formatDate(profile.profit_periods[0].period_end)}
@@ -816,11 +963,11 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 </div>
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="text-sm font-extrabold tabular-nums text-gray-950 dark:text-white">
-                    {money(profile.interim.monthly_amount)}
+                    {fmtMoney(profile.interim.monthly_amount)}
                   </span>
                   <span className="truncate text-[10px] text-gray-500 dark:text-gray-400">
                     {profile.interim.due_total && moneyPaise(profile.interim.due_total) > 0n
-                      ? `Due ${money(profile.interim.due_total)}`
+                      ? `Due ${fmtMoney(profile.interim.due_total)}`
                       : profile.interim.status.replaceAll('_', ' ').toLowerCase()}
                   </span>
                 </div>
@@ -830,75 +977,114 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
         </div>
       )}
 
-      {/* MY STOCK VEHICLES — CRISP FROSTED IMAGE GALLERY + BOTTOM GRADIENT POPUP */}
-      {/* VEHICLES GALLERY PAGE — Image-First Gallery */}
-      {showVehicles && (
-        <section key="vehicles" className={`${pageAnimClass} space-y-3`}>
-          <div className="virms-glass-card flex flex-wrap items-center justify-between gap-2 rounded-2xl px-4 py-2.5">
-            <p className="text-xs font-medium text-gray-600 dark:text-gray-300">{t('inv.galleryHint')}</p>
-            <span className="virms-glass-pill rounded-full px-3 py-1 text-xs font-bold text-gray-800 dark:text-gray-100">
-              {profile.vehicles.length} {t('inv.activeVehicles')}
-            </span>
-          </div>
-
-          {profile.vehicles.length === 0 ? (
-            <div className="virms-glass-card rounded-2xl p-8 text-center text-xs text-gray-500 dark:text-gray-400">
-              No Investor-funded Vehicles are linked to your profile.
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
-              {profile.vehicles.map((vehicle) => (
-                <button
-                  key={vehicle.vehicle_id}
-                  type="button"
-                  onClick={() => setSelectedVehicle(vehicle)}
-                  aria-label={`${vehicle.registration} · ${vehicle.model}`}
-                  className="group relative overflow-hidden rounded-2xl virms-glass-card p-1.5 text-left transition duration-300 hover:-translate-y-0.5 hover:shadow-2xl cursor-pointer"
-                >
-                  <div className="relative overflow-hidden rounded-[16px] ring-1 ring-black/6 dark:ring-white/15">
-                    <VehicleImageSlot
-                      imageUrl={vehicle.image_url}
-                      alt={`${vehicle.registration} · ${vehicle.model}`}
-                      size="card"
-                      className="!rounded-[16px]"
-                    />
-                    <div className="flex items-center justify-between gap-2 border-t border-black/5 bg-white/80 px-3 py-2.5 backdrop-blur-xl dark:border-white/10 dark:bg-gradient-to-r dark:from-zinc-900/90 dark:to-slate-900/90">
-                      <div className="min-w-0">
-                        <p className="truncate text-xs font-extrabold text-gray-950 dark:text-white">{vehicle.registration}</p>
-                        <p className="truncate text-[10px] font-medium text-gray-500 dark:text-zinc-300">{vehicle.model} · {vehicle.branch_name}</p>
-                      </div>
-                      <span className="shrink-0 rounded-full bg-black/5 px-2.5 py-0.5 text-[9px] font-bold uppercase text-gray-700 dark:bg-white/15 dark:text-white">
-                        {vehicle.sale_status === 'NOT_SOLD' ? 'In stock' : vehicle.sale_status.replaceAll('_', ' ').toLowerCase()}
-                      </span>
-                    </div>
-                    {moneyPaise(vehicle.company_running_capital_used) > 0n && (
-                      <div className="flex items-center justify-between gap-2 border-t border-amber-500/20 bg-amber-50/90 px-3 py-1.5 text-[10px] dark:bg-amber-950/50">
-                        <span className="font-semibold text-amber-800 dark:text-amber-200 truncate">
-                          Company Pool (Running Capital) Used
-                        </span>
-                        <span className="font-extrabold tabular-nums text-amber-900 dark:text-amber-100 shrink-0">
-                          {money(vehicle.company_running_capital_used)}
-                        </span>
-                      </div>
-                    )}
+      {/* MY STOCK VEHICLES — CRISP FROSTED IMAGE GALLERY + FILTER/SEARCH UX */}
+      {showVehicles && (() => {
+        const query = vehicleSearch.trim().toLowerCase();
+        const filteredVehicles = profile.vehicles.filter((vehicle) => {
+          const isSold = vehicle.sale_status !== 'NOT_SOLD';
+          if (vehicleFilter === 'SOLD' && !isSold) return false;
+          if (vehicleFilter === 'NOT_SOLD' && isSold) return false;
+          if (query && !vehicle.registration.toLowerCase().includes(query)) return false;
+          return true;
+        });
+        const filterChips: Array<{ key: 'ALL' | 'NOT_SOLD' | 'SOLD'; label: string; count: number }> = [
+          { key: 'ALL', label: t('inv.allVehiclesFilter'), count: profile.vehicles.length },
+          { key: 'NOT_SOLD', label: t('inv.notSoldStatus'), count: inStockCount },
+          { key: 'SOLD', label: t('inv.soldStatus'), count: soldCount },
+        ];
+        return (
+          <section key="vehicles" className={`${pageAnimClass} space-y-3`}>
+            <div className="virms-glass-card flex flex-col gap-2.5 rounded-2xl p-3 sm:px-4 sm:py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-medium text-gray-600 dark:text-gray-300">{t('inv.galleryHint')}</p>
+                <span className="virms-glass-pill rounded-full px-3 py-0.5 text-[11px] font-bold text-gray-800 dark:text-gray-100">
+                  {filteredVehicles.length} / {profile.vehicles.length} {t('inv.activeVehicles')}
+                </span>
+              </div>
+              {profile.vehicles.length > 0 && (
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter vehicles by sale status">
+                    {filterChips.map((chip) => {
+                      const active = vehicleFilter === chip.key;
+                      return (
+                        <button
+                          key={chip.key}
+                          type="button"
+                          onClick={() => setVehicleFilter(chip.key)}
+                          aria-pressed={active}
+                          className={`inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[11px] font-bold transition cursor-pointer ${
+                            active
+                              ? 'bg-[#18181b] text-white shadow-xs dark:bg-white dark:text-black'
+                              : 'virms-glass-pill text-gray-700 hover:bg-white dark:text-gray-200'
+                          }`}
+                        >
+                          <span>{chip.label}</span>
+                          <span className={`tabular-nums text-[10px] ${active ? 'opacity-80' : 'text-gray-500 dark:text-gray-400'}`}>
+                            {chip.count}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
-                  <span className="sr-only">{vehicle.registration} · {vehicle.model}</span>
-                </button>
-              ))}
+                  <div className="relative w-full sm:w-56">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
+                    <input
+                      type="search"
+                      value={vehicleSearch}
+                      onChange={(e) => setVehicleSearch(e.target.value)}
+                      placeholder={t('inv.searchVehiclePlaceholder')}
+                      aria-label={t('inv.searchVehiclePlaceholder')}
+                      className="h-8 w-full rounded-full border border-black/10 bg-white/80 pl-8 pr-3 text-xs font-medium text-gray-900 placeholder:text-gray-400 focus:border-blue-500 focus:outline-none dark:border-white/15 dark:bg-zinc-900/80 dark:text-white"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
-          )}
-        </section>
-      )}
+
+            {profile.vehicles.length === 0 ? (
+              <div className="virms-glass-card rounded-2xl p-8 text-center text-xs text-gray-500 dark:text-gray-400">
+                No Investor-funded Vehicles are linked to your profile.
+              </div>
+            ) : filteredVehicles.length === 0 ? (
+              <div className="virms-glass-card flex flex-col items-center justify-center gap-2.5 rounded-2xl p-8 text-center">
+                <p className="text-xs font-medium text-gray-500 dark:text-gray-400">{t('inv.noMatchingVehicles')}</p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVehicleFilter('ALL');
+                    setVehicleSearch('');
+                  }}
+                  className="virms-glass-pill inline-flex h-8 items-center rounded-full px-3.5 text-[11px] font-bold text-gray-800 dark:text-gray-100 cursor-pointer"
+                >
+                  {t('inv.showAllVehicles')}
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-2.5 sm:gap-3 md:grid-cols-3 lg:grid-cols-4">
+                {filteredVehicles.map((vehicle) => (
+                  <VehicleGalleryTile
+                    key={vehicle.vehicle_id}
+                    vehicle={vehicle}
+                    soldLabel={t('inv.soldStatus')}
+                    notSoldLabel={t('inv.notSoldStatus')}
+                    onClick={() => setSelectedVehicle(vehicle)}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* INVESTOR FUND PAGE */}
       {routeKey === 'Investor Fund' && (
         <div key="fund" className={`${pageAnimClass} space-y-3 sm:space-y-4`}>
           <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5" aria-label="Fund summary">
-            <Metric label="Fund credited" value={money(fund.credit_total)} tone="blue" icon={<ArrowDownLeft className="h-3.5 w-3.5" />} />
-            <Metric label="Principal returned" value={money(fund.principal_return_total)} tone="amber" icon={<Wallet className="h-3.5 w-3.5" />} />
-            <Metric label="Committed to vehicles" value={money(fund.committed_vehicle_total)} tone="rose" icon={<CarFront className="h-3.5 w-3.5" />} />
-            <Metric label="Usage adjustments" value={money(fund.use_adjustment_total)} tone="indigo" icon={<PieChart className="h-3.5 w-3.5" />} />
-            <Metric label="Ledger available" value={money(fund.ledger_available_amount)} tone="emerald" highlighted icon={<TrendingUp className="h-3.5 w-3.5" />} className="col-span-2 sm:col-span-1" />
+            <Metric label="Fund credited" value={fmtMoney(fund.credit_total)} tone="blue" icon={<ArrowDownLeft className="h-3.5 w-3.5" />} />
+            <Metric label="Principal returned" value={fmtMoney(fund.principal_return_total)} tone="amber" icon={<Wallet className="h-3.5 w-3.5" />} />
+            <Metric label="Committed to vehicles" value={fmtMoney(fund.committed_vehicle_total)} tone="rose" icon={<CarFront className="h-3.5 w-3.5" />} />
+            <Metric label="Usage adjustments" value={fmtMoney(fund.use_adjustment_total)} tone="indigo" icon={<PieChart className="h-3.5 w-3.5" />} />
+            <Metric label="Ledger available" value={fmtMoney(fund.ledger_available_amount)} tone="emerald" highlighted icon={<TrendingUp className="h-3.5 w-3.5" />} className="col-span-2 sm:col-span-1" />
           </section>
 
           {moneyPaise(fund.company_running_capital_on_vehicles ?? profile.summary?.company_running_capital_on_vehicles) > 0n && (
@@ -918,7 +1104,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 </span>
               </div>
               <span className="text-sm font-extrabold tabular-nums text-amber-900 dark:text-amber-200">
-                {money(fund.company_running_capital_on_vehicles ?? profile.summary?.company_running_capital_on_vehicles)}
+                {fmtMoney(fund.company_running_capital_on_vehicles ?? profile.summary?.company_running_capital_on_vehicles)}
               </span>
             </section>
           )}
@@ -968,7 +1154,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                         <p className="truncate text-[10px] font-medium text-gray-500 dark:text-gray-400">{vehicle.model} · {vehicle.branch_name}</p>
                         {moneyPaise(vehicle.company_running_capital_used) > 0n && (
                           <span className="mt-1 inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2 py-0.5 text-[9px] font-bold text-amber-800 dark:text-amber-300">
-                            Company Pool (Running Capital) Used: {money(vehicle.company_running_capital_used)}
+                            Company Pool (Running Capital) Used: {fmtMoney(vehicle.company_running_capital_used)}
                           </span>
                         )}
                       </div>
@@ -977,7 +1163,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                           {vehicleEntries.length} txns
                         </span>
                         <p className="mt-1 text-xs font-extrabold tabular-nums text-gray-950 dark:text-white">
-                          {hasTotal ? money(paiseToMoneyString(totalPaise < 0n ? -totalPaise : totalPaise)) : '₹0.00'}
+                          {hasTotal ? fmtMoney(paiseToMoneyString(totalPaise < 0n ? -totalPaise : totalPaise)) : fmtMoney('0.00')}
                         </p>
                       </div>
                     </button>
@@ -1045,7 +1231,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                             : 'bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
                         }`}
                       >
-                        {money(entry.amount)}
+                        {fmtMoney(entry.amount)}
                       </strong>
                     </li>
                   );
@@ -1066,10 +1252,10 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
       {routeKey === 'Investor Profit & Interim' && (
         <div key="profit" className={`${pageAnimClass} space-y-3 sm:space-y-4`}>
           <section className="grid grid-cols-2 gap-2.5 sm:grid-cols-4" aria-label="Profit summary">
-            <Metric label={t('inv.grossProfit')} value={money(aggregates.grossProfitText)} tone="emerald" highlighted icon={<TrendingUp className="h-3.5 w-3.5" />} />
-            <Metric label={t('inv.dealProfitPaid')} value={money(aggregates.dealProfitPaidText)} tone="blue" icon={<Wallet className="h-3.5 w-3.5" />} />
-            <Metric label={t('inv.interimPaid')} value={money(aggregates.interimPaidText)} tone="indigo" icon={<ArrowDownLeft className="h-3.5 w-3.5" />} />
-            <Metric label={t('inv.monthlyInterim')} value={money(profile.interim.monthly_amount)} tone="amber" icon={<PieChart className="h-3.5 w-3.5" />} subtext={profile.interim.payout_status.replaceAll('_', ' ')} />
+            <Metric label={t('inv.grossProfit')} value={fmtMoney(aggregates.grossProfitText)} tone="emerald" highlighted icon={<TrendingUp className="h-3.5 w-3.5" />} />
+            <Metric label={t('inv.dealProfitPaid')} value={fmtMoney(aggregates.dealProfitPaidText)} tone="blue" icon={<Wallet className="h-3.5 w-3.5" />} />
+            <Metric label={t('inv.interimPaid')} value={fmtMoney(aggregates.interimPaidText)} tone="indigo" icon={<ArrowDownLeft className="h-3.5 w-3.5" />} />
+            <Metric label={t('inv.monthlyInterim')} value={fmtMoney(profile.interim.monthly_amount)} tone="amber" icon={<PieChart className="h-3.5 w-3.5" />} subtext={profile.interim.payout_status.replaceAll('_', ' ')} />
           </section>
 
           <section className="virms-glass-card rounded-2xl p-4 sm:p-5 space-y-3.5">
@@ -1096,29 +1282,29 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                     <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                       <div className="rounded-xl bg-black/[0.03] px-2.5 py-1.5 dark:bg-white/[0.04]">
                         <p className="text-[9px] font-bold uppercase text-gray-500 dark:text-gray-400">Gross</p>
-                        <p className="text-xs font-extrabold tabular-nums text-emerald-700 dark:text-emerald-300">{money(period.gross_investor_profit)}</p>
+                        <p className="text-xs font-extrabold tabular-nums text-emerald-700 dark:text-emerald-300">{fmtMoney(period.gross_investor_profit)}</p>
                       </div>
                       <div className="rounded-xl bg-black/[0.03] px-2.5 py-1.5 dark:bg-white/[0.04]">
                         <p className="text-[9px] font-bold uppercase text-gray-500 dark:text-gray-400">Deal Paid</p>
-                        <p className="text-xs font-extrabold tabular-nums text-gray-950 dark:text-white">{money(period.deal_profit_paid)}</p>
+                        <p className="text-xs font-extrabold tabular-nums text-gray-950 dark:text-white">{fmtMoney(period.deal_profit_paid)}</p>
                       </div>
                       <div className="rounded-xl bg-black/[0.03] px-2.5 py-1.5 dark:bg-white/[0.04]">
                         <p className="text-[9px] font-bold uppercase text-gray-500 dark:text-gray-400">Interim</p>
-                        <p className="text-xs font-extrabold tabular-nums text-gray-950 dark:text-white">{money(period.interim_paid)}</p>
+                        <p className="text-xs font-extrabold tabular-nums text-gray-950 dark:text-white">{fmtMoney(period.interim_paid)}</p>
                       </div>
                       <div className="rounded-xl bg-black/[0.03] px-2.5 py-1.5 dark:bg-white/[0.04]">
                         <p className="text-[9px] font-bold uppercase text-gray-500 dark:text-gray-400">
                           {period.confirmed_snapshot ? 'Net' : 'Loss'}
                         </p>
                         <p className="text-xs font-extrabold tabular-nums text-blue-700 dark:text-blue-300">
-                          {period.confirmed_snapshot ? money(period.confirmed_snapshot.net_position) : money(period.investor_loss_share)}
+                          {period.confirmed_snapshot ? fmtMoney(period.confirmed_snapshot.net_position) : fmtMoney(period.investor_loss_share)}
                         </p>
                       </div>
                     </div>
 
                     {period.reconciliation_status === 'RESTATEMENT_REQUIRED' && period.confirmed_snapshot?.pending_restatement_adjustment !== null && period.confirmed_snapshot && (
                       <p className="rounded-xl bg-amber-500/12 px-2.5 py-1.5 text-[10px] font-semibold text-amber-800 dark:text-amber-200">
-                        Restatement pending: {money(period.confirmed_snapshot.pending_restatement_adjustment)}
+                        Restatement pending: {fmtMoney(period.confirmed_snapshot.pending_restatement_adjustment)}
                       </p>
                     )}
                   </li>
@@ -1131,11 +1317,11 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
               <div className="virms-glass-subcard rounded-2xl p-3.5 sm:p-4 md:col-span-4 flex flex-col justify-between">
                 <div>
                   <p className="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">Monthly Interim</p>
-                  <p className="mt-1.5 text-xl font-extrabold tabular-nums text-gray-950 dark:text-white">{money(profile.interim.monthly_amount)}</p>
+                  <p className="mt-1.5 text-xl font-extrabold tabular-nums text-gray-950 dark:text-white">{fmtMoney(profile.interim.monthly_amount)}</p>
                   <p className="mt-1 text-[11px] text-gray-500 dark:text-gray-400">{profile.interim.status === 'CONFIGURED' ? `Effective ${formatDate(profile.interim.effective_date)}` : 'No current configuration'}</p>
                   <p className="mt-1 text-[11px] font-medium text-gray-700 dark:text-gray-300">
                     Payout: {profile.interim.payout_status.toLowerCase().replaceAll('_', ' ')}
-                    {profile.interim.due_total && moneyPaise(profile.interim.due_total) > 0n ? ` · Due ${money(profile.interim.due_total)}` : ''}
+                    {profile.interim.due_total && moneyPaise(profile.interim.due_total) > 0n ? ` · Due ${fmtMoney(profile.interim.due_total)}` : ''}
                   </p>
                 </div>
                 {profile.interim.due_items && profile.interim.due_items.length > 0 && (
@@ -1143,7 +1329,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                     {profile.interim.due_items.map((item) => (
                       <li key={item.period_month} className="flex items-center justify-between gap-2 rounded-lg bg-black/[0.03] px-2.5 py-1 tabular-nums dark:bg-white/[0.04]">
                         <span className="font-medium">{item.period_label}</span>
-                        <span className="font-bold text-amber-700 dark:text-amber-300">Due {money(item.remaining_amount)}</span>
+                        <span className="font-bold text-amber-700 dark:text-amber-300">Due {fmtMoney(item.remaining_amount)}</span>
                       </li>
                     ))}
                   </ul>
@@ -1160,7 +1346,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                           {formatDate(result.effective_sale_date)} · {result.result_kind.toLowerCase()} · {result.status.toLowerCase().replaceAll('_', ' ')}
                         </span>
                         <strong className="font-bold tabular-nums text-gray-950 dark:text-white">
-                          Investor share {money(result.investor_share_amount)} · offset {money(result.loss_offset_applied)} · paid {money(result.deal_profit_paid)}
+                          Investor share {fmtMoney(result.investor_share_amount)} · offset {fmtMoney(result.loss_offset_applied)} · paid {fmtMoney(result.deal_profit_paid)}
                         </strong>
                       </li>
                     ))}
@@ -1190,7 +1376,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                         </p>
                         <p className="mt-0.5 text-[10px] text-gray-500 dark:text-gray-400">Paid {formatDate(payment.effective_at)}</p>
                       </div>
-                      <strong className={`text-xs font-extrabold tabular-nums sm:text-right ${payment.is_reversed ? 'text-gray-400 line-through' : 'text-emerald-700 dark:text-emerald-300'}`}>{money(payment.amount)}</strong>
+                      <strong className={`text-xs font-extrabold tabular-nums sm:text-right ${payment.is_reversed ? 'text-gray-400 line-through' : 'text-emerald-700 dark:text-emerald-300'}`}>{fmtMoney(payment.amount)}</strong>
                     </li>
                   ))}
                 </ul>
@@ -1229,14 +1415,14 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 )}
               </div>
               <p className="tabular-nums font-bold text-gray-950 dark:text-white">
-                Available principal {money(profile.exit_settlement.principal_available)} · Residual confirmed loss {money(profile.exit_settlement.residual_confirmed_loss)}
+                Available principal {fmtMoney(profile.exit_settlement.principal_available)} · Residual confirmed loss {fmtMoney(profile.exit_settlement.residual_confirmed_loss)}
               </p>
               {profile.exit_settlement.overpayment_dispositions && profile.exit_settlement.overpayment_dispositions.length > 0 && (
                 <ul className="space-y-1.5 border-t border-black/5 pt-2.5 text-[11px] dark:border-white/10">
                   {profile.exit_settlement.overpayment_dispositions.map((disp) => (
                     <li key={disp.id} className="rounded-xl bg-black/[0.03] px-3 py-2 dark:bg-white/[0.04]">
-                      Restatement overpayment ({disp.disposition.replaceAll('_', ' ').toLowerCase()}): {money(disp.original_amount)} · Repaid {money(disp.repaid_total)} · Remaining open {money(disp.remaining_balance)}
-                      {moneyPaise(disp.excess_amount) > 0n ? ` · Excess ${money(disp.excess_amount)} (refunded ${money(disp.refunded_total)}, due back ${money(disp.due_back_remaining)})` : ''}
+                      Restatement overpayment ({disp.disposition.replaceAll('_', ' ').toLowerCase()}): {fmtMoney(disp.original_amount)} · Repaid {fmtMoney(disp.repaid_total)} · Remaining open {fmtMoney(disp.remaining_balance)}
+                      {moneyPaise(disp.excess_amount) > 0n ? ` · Excess ${fmtMoney(disp.excess_amount)} (refunded ${fmtMoney(disp.refunded_total)}, due back ${fmtMoney(disp.due_back_remaining)})` : ''}
                     </li>
                   ))}
                 </ul>
@@ -1377,7 +1563,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                           <p className="text-[10px] text-gray-500 dark:text-gray-400">{formatDate(entry.effective_at)} · {entry.branch_name}</p>
                         </div>
                         <strong className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-extrabold tabular-nums ${isNeg ? 'bg-rose-500/10 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300' : 'bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'}`}>
-                          {money(entry.amount)}
+                          {fmtMoney(entry.amount)}
                         </strong>
                       </div>
                     );
@@ -1449,11 +1635,11 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                   <div className="mt-2.5 grid grid-cols-2 gap-2 rounded-xl border border-amber-400/30 bg-amber-500/15 px-3 py-2 text-[11px] backdrop-blur-md">
                     <div>
                       <div className="text-[9px] text-zinc-200">Investor Fund Used</div>
-                      <div className="font-extrabold tabular-nums">{money(selectedVehicle.investor_fund_used)}</div>
+                      <div className="font-extrabold tabular-nums">{fmtMoney(selectedVehicle.investor_fund_used)}</div>
                     </div>
                     <div>
                       <div className="text-[9px] text-amber-200">Company Pool (Running Capital) Used</div>
-                      <div className="font-extrabold tabular-nums text-amber-300">{money(selectedVehicle.company_running_capital_used)}</div>
+                      <div className="font-extrabold tabular-nums text-amber-300">{fmtMoney(selectedVehicle.company_running_capital_used)}</div>
                     </div>
                   </div>
                 )}
@@ -1462,15 +1648,15 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                   <div className="mt-2.5 grid grid-cols-3 gap-2 rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-[11px] backdrop-blur-md">
                     <div>
                       <div className="text-[9px] text-zinc-300">{t('inv.investorShare')}</div>
-                      <div className="font-extrabold tabular-nums">{money(selectedVehicle.confirmed_result.investor_share_amount)}</div>
+                      <div className="font-extrabold tabular-nums">{fmtMoney(selectedVehicle.confirmed_result.investor_share_amount)}</div>
                     </div>
                     <div>
                       <div className="text-[9px] text-zinc-300">{t('inv.dealProfitPaid')}</div>
-                      <div className="font-extrabold tabular-nums">{money(selectedVehicle.confirmed_result.deal_profit_paid)}</div>
+                      <div className="font-extrabold tabular-nums">{fmtMoney(selectedVehicle.confirmed_result.deal_profit_paid)}</div>
                     </div>
                     <div>
                       <div className="text-[9px] text-zinc-300">{t('inv.lossOffset')}</div>
-                      <div className="font-extrabold tabular-nums">{money(selectedVehicle.confirmed_result.loss_offset_applied)}</div>
+                      <div className="font-extrabold tabular-nums">{fmtMoney(selectedVehicle.confirmed_result.loss_offset_applied)}</div>
                     </div>
                   </div>
                 )}
@@ -1508,7 +1694,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                     <p className="font-bold truncate text-gray-950 dark:text-white">{activityLabel(entry.activity_type)}{entry.vehicle_registration ? ` · ${entry.vehicle_registration}` : ''}</p>
                     <p className="text-[10px] text-gray-500 dark:text-gray-400">{formatDate(entry.effective_at)} · {entry.branch_name}</p>
                   </div>
-                  <strong className="tabular-nums shrink-0 text-gray-950 dark:text-white">{money(entry.amount)}</strong>
+                  <strong className="tabular-nums shrink-0 text-gray-950 dark:text-white">{fmtMoney(entry.amount)}</strong>
                 </div>
               ))}
               {fundHistory.length === 0 && <Empty>No Fund credits, returns, or Vehicle commitments are recorded.</Empty>}
@@ -1660,6 +1846,63 @@ function Metric({
     );
   }
   return <div className={baseClass}>{content}</div>;
+}
+
+function VehicleGalleryTile({
+  vehicle,
+  soldLabel,
+  notSoldLabel,
+  compact = false,
+  onClick,
+}: {
+  vehicle: InvestorPortalSnapshot['vehicles'][number];
+  soldLabel: string;
+  notSoldLabel: string;
+  compact?: boolean;
+  onClick: () => void;
+}) {
+  const isSold = vehicle.sale_status !== 'NOT_SOLD';
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={`${vehicle.registration} · ${vehicle.model}`}
+      className={`group relative overflow-hidden border border-black/8 bg-zinc-100/80 text-left transition duration-200 hover:-translate-y-0.5 hover:shadow-xl dark:border-white/12 dark:bg-zinc-900 cursor-pointer ${
+        compact ? 'rounded-xl' : 'rounded-2xl'
+      }`}
+    >
+      <VehicleImageSlot
+        imageUrl={vehicle.image_url}
+        alt={`${vehicle.registration} · ${vehicle.model}`}
+        size="card"
+        className="!rounded-none !border-0"
+      />
+      <div
+        className={`pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-1.5 bg-gradient-to-t from-black/80 via-black/45 to-transparent ${
+          compact ? 'px-2 pb-1.5 pt-6' : 'px-2.5 pb-2 pt-7'
+        }`}
+      >
+        <span
+          className={`truncate font-extrabold tracking-tight text-white drop-shadow-xs ${
+            compact ? 'text-[11px]' : 'text-[11px] sm:text-xs'
+          }`}
+        >
+          {vehicle.registration}
+        </span>
+        <span
+          className={`shrink-0 rounded-full font-bold tracking-wide ${
+            compact ? 'px-1.5 py-0.5 text-[8px]' : 'px-2 py-0.5 text-[9px]'
+          } ${
+            isSold
+              ? 'bg-emerald-500/90 text-white'
+              : 'bg-white/20 text-white backdrop-blur-xs'
+          }`}
+        >
+          {isSold ? soldLabel : notSoldLabel}
+        </span>
+      </div>
+    </button>
+  );
 }
 
 function SectionTitle({ icon, title, count }: { icon: React.ReactNode; title: string; count: number }) {

@@ -427,6 +427,12 @@ export interface InvestorPortalSnapshot {
     source: 'DEFAULT_SIX_MONTHS' | 'ACCOUNTANT_CONFIGURED' | null;
   };
   profit_period_status: 'MANUAL_REVIEW_REQUIRED' | 'CALENDAR_NOT_AVAILABLE' | 'CALENDAR_NOT_ACTIVE' | 'REVIEW_REQUIRED' | 'CALCULATED_NOT_RECONCILED' | 'RESTATEMENT_REQUIRED' | 'RECONCILED';
+  profit_summary?: {
+    total_profit: string;
+    investor_profit: string;
+    company_profit: string;
+    confirmed_profit_vehicle_count: number;
+  } | null;
   unassigned_result_count: number;
   profit_periods: Array<{
     period_start: string;
