@@ -1,4 +1,5 @@
 ﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
@@ -110,6 +111,8 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
 
   useEffect(() => {
     if (!selectedVehicle && !selectedFundVehicle && !recentModalOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setSelectedVehicle(null);
@@ -118,7 +121,10 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [selectedVehicle, selectedFundVehicle, recentModalOpen]);
 
   const queryKey = currentCompany && user
@@ -1554,14 +1560,17 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
         </section>
       )}
 
-      {/* VEHICLE FUND & EXPENSES POPUP MODAL */}
-      {selectedFundVehicle && (() => {
+      </div>
+
+      {/* VEHICLE FUND & EXPENSES POPUP MODAL (PORTALED TO VIEWPORT) */}
+      {selectedFundVehicle && typeof document !== 'undefined' && createPortal((() => {
         const entries =
           selectedFundVehicle.fund_entries ??
           fundHistory.filter((e) => e.vehicle_registration === selectedFundVehicle.registration);
+        const totalCommitted = selectedFundVehicle.net_committed_amount ?? selectedFundVehicle.investor_fund_used;
         return (
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 sm:p-6 backdrop-blur-sm"
+            className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/65 p-2.5 sm:p-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-sm"
             role="presentation"
             onMouseDown={(event) => {
               if (event.target === event.currentTarget) setSelectedFundVehicle(null);
@@ -1571,11 +1580,11 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
               role="dialog"
               aria-modal="true"
               aria-label={`${selectedFundVehicle.registration} Expenses`}
-              className="virms-glass-card relative flex max-h-[82vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl p-4 sm:p-5 shadow-2xl"
+              className="virms-glass-card relative flex max-h-[85dvh] sm:max-h-[82vh] w-full max-w-md sm:max-w-lg md:max-w-xl flex-col overflow-hidden rounded-2xl p-3.5 sm:p-5 shadow-2xl"
             >
-              <div className="flex items-center justify-between gap-3 border-b border-black/6 pb-3 dark:border-white/10">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="h-11 w-13 shrink-0 overflow-hidden rounded-xl bg-zinc-100 dark:bg-zinc-800 ring-1 ring-black/6 dark:ring-white/10 flex items-center justify-center">
+              <div className="flex items-center justify-between gap-2.5 sm:gap-3 border-b border-black/6 pb-3 dark:border-white/10">
+                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+                  <div className="h-10 w-12 sm:h-11 sm:w-13 shrink-0 overflow-hidden rounded-xl bg-zinc-100 dark:bg-zinc-800 ring-1 ring-black/6 dark:ring-white/10 flex items-center justify-center">
                     {selectedFundVehicle.image_url ? (
                       <img src={selectedFundVehicle.image_url} alt={selectedFundVehicle.registration} className="h-full w-full object-cover" />
                     ) : (
@@ -1583,37 +1592,56 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                     )}
                   </div>
                   <div className="min-w-0">
-                    <h2 className="truncate text-sm font-extrabold text-gray-950 dark:text-white">{selectedFundVehicle.registration}</h2>
+                    <h2 className="truncate text-sm sm:text-base font-extrabold text-gray-950 dark:text-white">{selectedFundVehicle.registration}</h2>
                     <p className="truncate text-[11px] text-gray-500 dark:text-gray-400">{selectedFundVehicle.model} · {selectedFundVehicle.branch_name}</p>
                   </div>
                 </div>
-                <button
-                  type="button"
-                  aria-label={t('common.close')}
-                  onClick={() => setSelectedFundVehicle(null)}
-                  className="virms-glass-pill flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-gray-700 dark:text-gray-200 cursor-pointer"
-                >
-                  <X className="h-4 w-4" />
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="hidden xs:flex sm:flex flex-col items-end">
+                    <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
+                      {entries.length} {entries.length === 1 ? 'Entry' : 'Entries'}
+                    </span>
+                    <span className="text-xs font-extrabold tabular-nums text-gray-950 dark:text-white">
+                      {fmtMoney(totalCommitted)}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={t('common.close')}
+                    onClick={() => setSelectedFundVehicle(null)}
+                    className="virms-glass-pill flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-gray-700 dark:text-gray-200 cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
               </div>
 
-              <div className="mt-3 overflow-y-auto space-y-2 pr-0.5">
+              <div className="mt-2.5 sm:hidden flex items-center justify-between rounded-xl bg-black/[0.03] px-3 py-1.5 text-[11px] dark:bg-white/[0.05]">
+                <span className="font-semibold text-gray-500 dark:text-gray-400">
+                  {entries.length} {entries.length === 1 ? 'Entry' : 'Entries'}
+                </span>
+                <strong className="font-extrabold tabular-nums text-gray-950 dark:text-white">
+                  {fmtMoney(totalCommitted)}
+                </strong>
+              </div>
+
+              <div className="mt-2.5 sm:mt-3 overflow-y-auto overscroll-contain space-y-2 pr-0.5">
                 {entries.length === 0 ? (
                   <p className="py-6 text-center text-xs text-gray-500 dark:text-gray-400">No fund expenses or commitments recorded for this vehicle yet.</p>
                 ) : (
                   entries.map((entry) => {
                     const isNeg = entry.amount.startsWith('-');
                     return (
-                      <div key={`${entry.activity_type}:${entry.id}`} className="virms-glass-subcard flex items-center justify-between gap-2 rounded-2xl px-3.5 py-2.5">
-                        <div className="min-w-0">
-                          <p className="truncate text-xs font-bold text-gray-950 dark:text-white">
+                      <div key={`${entry.activity_type}:${entry.id}`} className="virms-glass-subcard flex items-center justify-between gap-2.5 rounded-2xl px-3 sm:px-3.5 py-2.5">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-xs sm:text-[13px] font-bold text-gray-950 dark:text-white">
                             {fundActivityTitle({
                               activity_type: entry.activity_type,
                               category_label: entry.category_label,
                               vehicle_registration: selectedFundVehicle.registration,
                             })}
                           </p>
-                          <p className="text-[10px] text-gray-500 dark:text-gray-400">{formatDate(entry.effective_at)} · {entry.branch_name}</p>
+                          <p className="truncate text-[10px] sm:text-[11px] text-gray-500 dark:text-gray-400">{formatDate(entry.effective_at)} · {entry.branch_name}</p>
                         </div>
                         <strong className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-extrabold tabular-nums ${isNeg ? 'bg-rose-500/10 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300' : 'bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'}`}>
                           {fmtMoney(entry.amount)}
@@ -1626,14 +1654,12 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
             </div>
           </div>
         );
-      })()}
-
-      </div>
+      })(), document.body)}
 
       {/* VEHICLE GALLERY POPUP MODAL (HIGH-CLARITY IMAGE + SMOOTH BOTTOM GRADIENT DETAILS) */}
-      {selectedVehicle && (
+      {selectedVehicle && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-6 backdrop-blur-sm"
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-3 sm:p-6 backdrop-blur-sm"
           role="presentation"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) setSelectedVehicle(null);
@@ -1716,13 +1742,14 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
               </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* RECENT ACTIVITY 40-RECORD MODAL */}
-      {recentModalOpen && (
+      {recentModalOpen && typeof document !== 'undefined' && createPortal(
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-3 sm:p-6 backdrop-blur-xs"
+          className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/55 p-2.5 sm:p-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-xs"
           role="presentation"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) setRecentModalOpen(false);
@@ -1732,7 +1759,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
             role="dialog"
             aria-modal="true"
             aria-label={t('inv.recentActivity')}
-            className="virms-glass-card flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl p-4 sm:p-5 shadow-2xl"
+            className="virms-glass-card flex max-h-[85dvh] sm:max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl p-4 sm:p-5 shadow-2xl"
           >
             <div className="mb-3 flex items-center justify-between border-b border-black/6 pb-3 dark:border-white/10">
               <h2 className="text-base font-extrabold text-gray-950 dark:text-white">{t('inv.recentActivity')}</h2>
@@ -1740,7 +1767,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="overflow-y-auto space-y-2 pr-1">
+            <div className="overflow-y-auto overscroll-contain space-y-2 pr-1">
               {fundHistory.slice(0, 40).map((entry) => (
                 <div key={`${entry.activity_type}:${entry.id}`} className="virms-glass-subcard flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-xs">
                   <div className="min-w-0">
@@ -1753,7 +1780,8 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
               {fundHistory.length === 0 && <Empty>No Fund credits, returns, or Vehicle commitments are recorded.</Empty>}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* UNIVERSAL FLOATING BOTTOM NAV BAR (Phone, Foldable, Tablet & Desktop) — Dual Pill Frosted Glass Bar */}
