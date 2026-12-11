@@ -8,6 +8,7 @@ from rest_framework.views import APIView
 
 from apps.accounts.policy import require_action
 from apps.common.business_scope import business_scope
+from apps.investment.models import Investor
 from apps.tenants.models import Branch, Tenant
 from apps.tenants.reports import build_report
 
@@ -56,6 +57,24 @@ class TenantReportView(APIView):
             raise ValidationError({"page_size": "Invalid page_size."}) from exc
 
         export = (request.query_params.get("export") or "").lower() in ("true", "1", "yes")
+        entry_type = (request.query_params.get("entry_type") or "all").strip().lower()
+        if entry_type not in {"all", "income", "expense"}:
+            raise ValidationError({"entry_type": "Must be one of: all, income, expense."})
+
+        investor_id_raw = (request.query_params.get("investor_id") or "").strip()
+        investor_id = None
+        if investor_id_raw and investor_id_raw.lower() != "all":
+            if investor_id_raw.lower() == "company":
+                investor_id = "company"
+            else:
+                try:
+                    investor_uuid = UUID(investor_id_raw)
+                except (ValueError, TypeError) as exc:
+                    raise ValidationError({"investor_id": "Invalid investor_id UUID."}) from exc
+                if not Investor.objects.filter(pk=investor_uuid, tenant=company).exists():
+                    raise NotFound("Investor not found in this company.")
+                investor_id = str(investor_uuid)
+
         payload = build_report(
             company=company,
             scope=scope,
@@ -64,6 +83,8 @@ class TenantReportView(APIView):
             from_date=request.query_params.get("from_date"),
             to_date=request.query_params.get("to_date"),
             search=request.query_params.get("search") or "",
+            entry_type=entry_type,
+            investor_id=investor_id,
             page=page,
             page_size=page_size,
             export=export,

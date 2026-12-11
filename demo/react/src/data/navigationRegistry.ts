@@ -301,6 +301,13 @@ export const navigationRegistry: NavGroup[] = [
         description: 'Capital deployment & available reserve',
       },
       {
+        id: 'rep-investor-income-expense',
+        label: 'Investor Income & Expense',
+        routeKey: 'Investor Income & Expense',
+        status: 'implemented',
+        description: 'Chronological income & expense register by Investor',
+      },
+      {
         id: 'rep-product-margin',
         label: 'Product Margin',
         routeKey: 'Product Margin',

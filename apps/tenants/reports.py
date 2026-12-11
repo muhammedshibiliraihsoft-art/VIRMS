@@ -73,6 +73,11 @@ REPORT_KEY_ALIASES = {
     "buyer-receivables": "buyer-receivables",
     "investor fund report": "investor-fund-report",
     "investor-fund-report": "investor-fund-report",
+    "investor income & expense": "investor-income-expense",
+    "investor income and expense": "investor-income-expense",
+    "investor-income-expense": "investor-income-expense",
+    "income & expense": "investor-income-expense",
+    "income-expense": "investor-income-expense",
     "garage-wise": "garage-wise",
     "garage jobs": "garage-jobs",
     "garage-jobs": "garage-jobs",
@@ -206,6 +211,8 @@ def build_report(
     from_date: str | None = None,
     to_date: str | None = None,
     search: str = "",
+    entry_type: str = "all",
+    investor_id: str | None = None,
     page: int = 1,
     page_size: int = 50,
     export: bool = False,
@@ -216,13 +223,17 @@ def build_report(
 
     starts_at, ends_at = _parse_date_bounds(from_date, to_date)
     builder = REPORT_BUILDERS[key]
-    meta = builder(
-        company=company,
-        scope=scope,
-        branch=branch,
-        starts_at=starts_at,
-        ends_at=ends_at,
-    )
+    builder_kwargs = {
+        "company": company,
+        "scope": scope,
+        "branch": branch,
+        "starts_at": starts_at,
+        "ends_at": ends_at,
+    }
+    if key == "investor-income-expense":
+        builder_kwargs["entry_type"] = entry_type
+        builder_kwargs["investor_id"] = investor_id
+    meta = builder(**builder_kwargs)
     filtered_rows = _filter_search(meta["rows"], search)
     paged_rows, pagination = _paginate_rows(
         filtered_rows, page=page, page_size=page_size, export=export
@@ -238,6 +249,8 @@ def build_report(
             "from_date": from_date or None,
             "to_date": to_date or None,
             "search": search or "",
+            "entry_type": entry_type or "all",
+            "investor_id": investor_id or None,
         },
         "summary": meta["summary"],
         "columns": meta["columns"],
@@ -1467,6 +1480,211 @@ def _build_product_margin(*, company, scope, branch, starts_at, ends_at):
     }
 
 
+_INCOME_EVENT_TYPES = (
+    AccountingEvent.EventType.INCOME,
+    AccountingEvent.EventType.VEHICLE_COMPANY_SHARE,
+    AccountingEvent.EventType.GARAGE_RECEIPT,
+    AccountingEvent.EventType.VEHICLE_SALE_RECEIPT,
+    AccountingEvent.EventType.VEHICLE_REFUND_IN,
+    AccountingEvent.EventType.PURCHASE_REFUND_IN,
+    AccountingEvent.EventType.INVESTOR_PROFIT_RECOVERY,
+    AccountingEvent.EventType.INVESTOR_EXIT_LOSS_RECOVERY,
+)
+
+_EXPENSE_EVENT_TYPES = (
+    AccountingEvent.EventType.EXPENSE,
+    AccountingEvent.EventType.GARAGE_COST_PAYMENT,
+    AccountingEvent.EventType.LABOUR_PAYMENT,
+    AccountingEvent.EventType.GARAGE_COST_REFUND,
+    AccountingEvent.EventType.VEHICLE_PAYMENT,
+    AccountingEvent.EventType.VEHICLE_SALE_REFUND,
+    AccountingEvent.EventType.INVESTOR_PROFIT_PAYMENT,
+    AccountingEvent.EventType.INVESTOR_INTERIM_PAYMENT,
+    AccountingEvent.EventType.INVESTOR_EXIT_PROFIT_PAYMENT,
+)
+
+
+def _resolve_event_investor_and_vehicle(ev):
+    link = getattr(ev, "source_link", None)
+    if link is None:
+        return None, "Company", "—"
+
+    if link.vehicle_purchase_payment_id:
+        purchase = link.vehicle_purchase_payment.purchase
+        inv = purchase.investor
+        return (str(inv.pk) if inv else None), (inv.name if inv else "Company"), purchase.vehicle.registration
+    if link.vehicle_expense_payment_id:
+        expense = link.vehicle_expense_payment.expense
+        inv = expense.investor
+        return (str(inv.pk) if inv else None), (inv.name if inv else "Company"), expense.vehicle.registration
+    if link.vehicle_expense_refund_id:
+        expense = link.vehicle_expense_refund.expense
+        inv = expense.investor
+        return (str(inv.pk) if inv else None), (inv.name if inv else "Company"), expense.vehicle.registration
+    if link.vehicle_purchase_refund_id:
+        purchase = link.vehicle_purchase_refund.purchase
+        inv = purchase.investor
+        return (str(inv.pk) if inv else None), (inv.name if inv else "Company"), purchase.vehicle.registration
+    if link.vehicle_sale_receipt_id:
+        vehicle = link.vehicle_sale_receipt.sale.vehicle
+        purchase = getattr(vehicle, "purchase", None)
+        inv = purchase.investor if purchase else None
+        return (str(inv.pk) if inv else None), (inv.name if inv else "Company"), vehicle.registration
+    if link.vehicle_sale_refund_id:
+        vehicle = link.vehicle_sale_refund.sale.vehicle
+        purchase = getattr(vehicle, "purchase", None)
+        inv = purchase.investor if purchase else None
+        return (str(inv.pk) if inv else None), (inv.name if inv else "Company"), vehicle.registration
+    if link.vehicle_result_confirmation_id:
+        vehicle = link.vehicle_result_confirmation.vehicle
+        purchase = getattr(vehicle, "purchase", None)
+        inv = purchase.investor if purchase else None
+        return (str(inv.pk) if inv else None), (inv.name if inv else "Company"), vehicle.registration
+    if link.investor_vehicle_profit_payment_id:
+        p = link.investor_vehicle_profit_payment
+        return str(p.investor_id), p.investor.name, p.result_confirmation.vehicle.registration
+    if link.investor_interim_payment_id:
+        p = link.investor_interim_payment
+        return str(p.investor_id), p.investor.name, "—"
+    if link.investor_profit_recovery_receipt_id:
+        p = link.investor_profit_recovery_receipt
+        return str(p.investor_id), p.investor.name, "—"
+    if link.investor_exit_loss_application_id:
+        p = link.investor_exit_loss_application
+        return str(p.investor_id), p.investor.name, "—"
+    if link.investor_exit_profit_payment_id:
+        p = link.investor_exit_profit_payment
+        return str(p.investor_id), p.investor.name, "—"
+    return None, "Company", "—"
+
+
+def _build_investor_income_expense(
+    *,
+    company,
+    scope,
+    branch,
+    starts_at,
+    ends_at,
+    entry_type: str = "all",
+    investor_id: str | None = None,
+):
+    allowed_types = _INCOME_EVENT_TYPES + _EXPENSE_EVENT_TYPES
+    qs = (
+        AccountingEvent.objects.filter(
+            tenant=company,
+            event_type__in=allowed_types,
+            **_branch_filter_kwargs(scope, branch, "branch_id"),
+        )
+        .exclude(owner_distribution_payment__isnull=False)
+        .select_related(
+            "branch",
+            "category",
+            "garage_customer_cost_refund",
+            "source_link",
+            "source_link__vehicle_purchase_payment__purchase__investor",
+            "source_link__vehicle_purchase_payment__purchase__vehicle",
+            "source_link__vehicle_expense_payment__expense__investor",
+            "source_link__vehicle_expense_payment__expense__vehicle",
+            "source_link__vehicle_expense_refund__expense__investor",
+            "source_link__vehicle_expense_refund__expense__vehicle",
+            "source_link__vehicle_purchase_refund__purchase__investor",
+            "source_link__vehicle_purchase_refund__purchase__vehicle",
+            "source_link__vehicle_sale_receipt__sale__vehicle__purchase__investor",
+            "source_link__vehicle_sale_refund__sale__vehicle__purchase__investor",
+            "source_link__vehicle_result_confirmation__vehicle__purchase__investor",
+            "source_link__investor_vehicle_profit_payment__investor",
+            "source_link__investor_vehicle_profit_payment__result_confirmation__vehicle",
+            "source_link__investor_interim_payment__investor",
+            "source_link__investor_profit_recovery_receipt__investor",
+            "source_link__investor_exit_loss_application__investor",
+            "source_link__investor_exit_profit_payment__investor",
+        )
+    )
+    # Chronological exact added order (oldest to newest by recorded_at, id)
+    qs = _apply_date_range(qs, "effective_at", starts_at, ends_at).order_by("recorded_at", "id")
+
+    income_set = set(_INCOME_EVENT_TYPES)
+    rows = []
+    total_income = Decimal("0.00")
+    total_expense = Decimal("0.00")
+
+    for ev in qs:
+        is_income = ev.event_type in income_set
+        if entry_type == "income" and not is_income:
+            continue
+        if entry_type == "expense" and is_income:
+            continue
+
+        row_investor_id, row_investor_name, vehicle_reg = _resolve_event_investor_and_vehicle(ev)
+        if investor_id == "company" and row_investor_id is not None:
+            continue
+        if investor_id and investor_id not in ("all", "company") and row_investor_id != investor_id:
+            continue
+
+        if ev.event_type == AccountingEvent.EventType.GARAGE_COST_REFUND:
+            refund = getattr(ev, "garage_customer_cost_refund", None)
+            applied = refund.applied_amount if refund is not None else Decimal("0.00")
+            net = _q2(-(applied * ev.effect_sign))
+            if net == Decimal("0.00"):
+                continue
+        else:
+            net = _q2(ev.amount * ev.effect_sign)
+
+        inc_amt = net if is_income else Decimal("0.00")
+        exp_amt = net if not is_income else Decimal("0.00")
+        total_income += inc_amt
+        total_expense += exp_amt
+
+        rows.append(
+            {
+                "recorded_at": ev.recorded_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"),
+                "branch_name": ev.branch.name if ev.branch else "Company",
+                "investor_name": row_investor_name,
+                "entry_type": "Income" if is_income else "Expense",
+                "category": ev.category.label if ev.category else ev.event_type.replace("_", " ").title(),
+                "reference": vehicle_reg if vehicle_reg != "—" else (ev.source_reference or "—"),
+                "description": ev.description or "—",
+                "income": _fmt(inc_amt) if is_income else "",
+                "expense": _fmt(exp_amt) if not is_income else "",
+            }
+        )
+
+    net_balance = _q2(total_income - total_expense)
+    return {
+        "name": "Investor Income & Expense",
+        "description": "Chronological register of Income and Expenses filterable by type and Investor",
+        "summary": [
+            {"label": "Total Income", "value": _inr(total_income)},
+            {"label": "Total Expense", "value": _inr(total_expense)},
+            {"label": "Net Balance", "value": _inr(net_balance)},
+            {"label": "Entries", "value": str(len(rows))},
+        ],
+        "columns": [
+            {"key": "recorded_at", "label": "Added At", "align": "center", "format": "text"},
+            {"key": "branch_name", "label": "Branch", "align": "left", "format": "text"},
+            {"key": "investor_name", "label": "Investor", "align": "left", "format": "text"},
+            {"key": "entry_type", "label": "Type", "align": "center", "format": "text"},
+            {"key": "category", "label": "Category / Event", "align": "left", "format": "text"},
+            {"key": "reference", "label": "Vehicle / Ref", "align": "left", "format": "text"},
+            {"key": "description", "label": "Description", "align": "left", "format": "text"},
+            {"key": "income", "label": "Income", "align": "right", "format": "currency"},
+            {"key": "expense", "label": "Expense", "align": "right", "format": "currency"},
+        ],
+        "rows": rows,
+        "totals": {
+            "recorded_at": "Total",
+            "branch_name": "",
+            "investor_name": "",
+            "entry_type": "",
+            "category": "",
+            "reference": "",
+            "description": "",
+            "income": _fmt(total_income),
+            "expense": _fmt(total_expense),
+        },
+    }
+
+
 REPORT_BUILDERS = {
     "company-consolidated": _build_company_consolidated,
     "company-result": _build_company_result,
@@ -1477,6 +1695,7 @@ REPORT_BUILDERS = {
     "sales": lambda **kw: _build_sales_and_receivables(**kw, only_receivables=False),
     "buyer-receivables": lambda **kw: _build_sales_and_receivables(**kw, only_receivables=True),
     "investor-fund-report": _build_investor_fund_report,
+    "investor-income-expense": _build_investor_income_expense,
     "garage-wise": _build_garage_wise,
     "garage-jobs": lambda **kw: _build_garage_jobs_and_receivables(**kw, only_receivables=False),
     "customer-garage-receivables": lambda **kw: _build_garage_jobs_and_receivables(
