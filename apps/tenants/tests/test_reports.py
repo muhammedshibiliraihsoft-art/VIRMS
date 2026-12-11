@@ -733,3 +733,112 @@ class PopulatedReportsReconciliationTests(TestCase):
         self.assertEqual(margin_rep["rows"][0]["fifo_cost"], "200.00")
         self.assertEqual(margin_rep["rows"][0]["retail_value"], "400.00")
         self.assertEqual(margin_rep["rows"][0]["margin"], "200.00")
+
+    def test_investor_income_expense_report_filters_and_preserves_added_order(self):
+        self.client.force_authenticate(self.accountant)
+        inv = self._post(
+            self._i_url("investors/"),
+            {"name": "Alpha Investor"},
+            "inv-alpha",
+        ).data
+        credit = self._post(
+            self._i_url("fund/credits/"),
+            {
+                "investor_id": inv["id"],
+                "branch_id": str(self.branch_a.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "5000.00",
+                "reference": "CR-ALPHA",
+                "effective_at": "2026-05-01T09:00:00Z",
+            },
+            "cr-alpha",
+        )
+        self.assertEqual(credit.status_code, 201, credit.content)
+
+        # 1. Company Expense
+        exp_res = self._post(
+            self._a_url("events/"),
+            {
+                "event_type": "EXPENSE",
+                "branch_id": str(self.branch_a.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "150.00",
+                "effective_at": "2026-05-02T10:00:00Z",
+                "description": "Office rent",
+                "source_reference": "EXP-1",
+            },
+            "exp-1",
+        )
+        self.assertEqual(exp_res.status_code, 201, exp_res.content)
+
+        # 2. Investor-funded Vehicle Purchase (immediate payment)
+        veh_res = self._post(
+            self._v_url("stock-vehicles/"),
+            {
+                "branch_id": str(self.branch_a.pk),
+                "registration": "KL07AA1001",
+                "model": "Swift",
+                "purchase_cost": "1000.00",
+                "seller_name": "Seller X",
+                "investor_id": inv["id"],
+                "investor_fund_amount": "1000.00",
+                "running_capital_amount": "0.00",
+                "payment_mode": "IMMEDIATE",
+                "account_id": str(self.cash.pk),
+                "payment_amount": "1000.00",
+                "payment_reference": "VP-1",
+                "purchased_at": "2026-05-03T10:00:00Z",
+            },
+            "veh-alpha",
+        )
+        self.assertEqual(veh_res.status_code, 201, veh_res.content)
+
+        # 3. Company Income
+        inc_res = self._post(
+            self._a_url("events/"),
+            {
+                "event_type": "INCOME",
+                "branch_id": str(self.branch_a.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "400.00",
+                "effective_at": "2026-05-04T10:00:00Z",
+                "description": "Service income",
+                "source_reference": "INC-1",
+            },
+            "inc-1",
+        )
+        self.assertEqual(inc_res.status_code, 201, inc_res.content)
+
+        # All entries in exact added order (Office rent -> Vehicle purchase payment -> Service income)
+        all_rep = self.client.get(self._r_url("investor-income-expense"))
+        self.assertEqual(all_rep.status_code, 200, all_rep.content)
+        descriptions = [r["description"] for r in all_rep.data["rows"]]
+        self.assertEqual(
+            descriptions,
+            ["Office rent", "Vehicle purchase payment: Seller X", "Service income"],
+        )
+
+        # Filter by Income
+        inc_only = self.client.get(self._r_url("investor-income-expense", "entry_type=income")).data
+        self.assertEqual([r["description"] for r in inc_only["rows"]], ["Service income"])
+
+        # Filter by Expense
+        exp_only = self.client.get(self._r_url("investor-income-expense", "entry_type=expense")).data
+        self.assertEqual(
+            [r["description"] for r in exp_only["rows"]],
+            ["Office rent", "Vehicle purchase payment: Seller X"],
+        )
+
+        # Filter by Investor
+        inv_only = self.client.get(
+            self._r_url("investor-income-expense", f"investor_id={inv['id']}")
+        ).data
+        self.assertEqual(
+            [r["description"] for r in inv_only["rows"]],
+            ["Vehicle purchase payment: Seller X"],
+        )
+        self.assertEqual(inv_only["rows"][0]["investor_name"], "Alpha Investor")
+
+        # Invalid entry_type -> 400
+        bad_type = self.client.get(self._r_url("investor-income-expense", "entry_type=other"))
+        self.assertEqual(bad_type.status_code, 400)

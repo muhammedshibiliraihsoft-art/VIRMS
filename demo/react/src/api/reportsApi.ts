@@ -32,6 +32,8 @@ export interface LiveReportResponse {
     from_date: string | null;
     to_date: string | null;
     search: string;
+    entry_type?: string;
+    investor_id?: string | null;
   };
   summary: ReportSummaryCard[];
   columns: ReportColumn[];
@@ -47,6 +49,8 @@ export interface ReportQueryParams {
   fromDate?: string;
   toDate?: string;
   search?: string;
+  entryType?: 'all' | 'income' | 'expense';
+  investorId?: string;
   page?: number;
   pageSize?: number;
   exportAll?: boolean;
@@ -64,6 +68,8 @@ export async function fetchTenantReport(
   if (params.fromDate) query.set('from_date', params.fromDate);
   if (params.toDate) query.set('to_date', params.toDate);
   if (params.search?.trim()) query.set('search', params.search.trim());
+  if (params.entryType && params.entryType !== 'all') query.set('entry_type', params.entryType);
+  if (params.investorId && params.investorId !== 'all') query.set('investor_id', params.investorId);
   if (params.page) query.set('page', String(params.page));
   if (params.pageSize) query.set('page_size', String(params.pageSize));
   if (params.exportAll) query.set('export', 'true');
@@ -86,6 +92,8 @@ export function useReportQuery(params: ReportQueryParams) {
       params.fromDate ?? '',
       params.toDate ?? '',
       params.search ?? '',
+      params.entryType ?? 'all',
+      params.investorId ?? 'all',
       params.page ?? 1,
       params.pageSize ?? 50,
     ],
