@@ -1,0 +1,308 @@
+"""Tests for negative Investor Available Fund, Portal category visibility, and Mullas Sheets sync."""
+
+from decimal import Decimal
+from pathlib import Path
+from unittest.mock import patch
+
+from django.core.management import call_command
+from django.test import TestCase
+from django.utils import timezone
+from rest_framework.test import APIClient
+
+from apps.accounts.models import CompanyRoleGrant, RoleAssignment, User
+from apps.accounting.models import AccountingAccount, AccountingCategory
+from apps.accounting.services import create_category
+from apps.common.domain_mutations import DomainConflict
+from apps.garage.models import GarageJob
+from apps.garage.services import create_job as create_garage_job
+from apps.investment.models import Investor, InvestorAccountBinding
+from apps.investment.portal import bind_account
+from apps.investment.services import (
+    create_fund_credit,
+    create_investor,
+    create_profit_share_agreement,
+    create_vehicle_capital_recovery,
+    fund_summary,
+    create_principal_return,
+)
+from apps.tenants.models import Branch, CompanyModuleCode, CompanyModuleState, Tenant, TenantMembership
+from apps.vehicles.models import Vehicle
+from apps.vehicles.services import (
+    correct_vehicle_expense,
+    create_sale,
+    create_stock_vehicle_with_purchase,
+    create_vehicle,
+    create_vehicle_expense,
+    get_vehicle_financial_position,
+)
+
+SHEETS_DIR = Path(
+    r"C:\Users\Admin\.gemini\antigravity\brain\ff3b1935-ae42-4966-b09a-7b7cce156b18\scratch"
+)
+
+
+def _setup_company_fixture():
+    past = timezone.now() - timezone.timedelta(days=60)
+    admin = User.objects.create_user(
+        login_id="admin_nf", email="admin_nf@example.com", password="Password123!",
+        account_kind="platform", is_active=True, must_change_password=False,
+    )
+    accountant = User.objects.create_user(
+        login_id="acc_nf", email="acc_nf@example.com", password="Password123!",
+        account_kind="company", is_active=True, must_change_password=False,
+    )
+    marwan_user = User.objects.create_user(
+        login_id="marwan", email="marwan@example.com", password="Password123!",
+        account_kind="company", is_active=True, must_change_password=False,
+    )
+    testac2_user = User.objects.create_user(
+        login_id="testac2", email="testac2@example.com", password="Password123!",
+        account_kind="company", is_active=True, must_change_password=False,
+    )
+
+    company = Tenant.objects.create(name="Mullas Cars", slug="mullas-cars", is_active=True)
+    branch = Branch.objects.create(tenant=company, name="testbr", is_active=True)
+
+    for u in (admin, accountant, marwan_user, testac2_user):
+        TenantMembership.objects.create(tenant=company, user=u, assigned_by=admin, effective_from=past)
+
+    RoleAssignment.objects.create(
+        user=admin, role=RoleAssignment.Role.BACK_OFFICE, assigned_by=admin, effective_from=past,
+    )
+    acc_membership = TenantMembership.objects.get(tenant=company, user=accountant)
+    CompanyRoleGrant.objects.create(
+        membership=acc_membership, role=CompanyRoleGrant.Role.ACCOUNTANT, assigned_by=admin, effective_from=past,
+    )
+    for inv_user in (marwan_user, testac2_user):
+        inv_membership = TenantMembership.objects.get(tenant=company, user=inv_user)
+        CompanyRoleGrant.objects.create(
+            membership=inv_membership, role=CompanyRoleGrant.Role.INVESTOR, assigned_by=admin, effective_from=past,
+        )
+    for mod in (
+        CompanyModuleCode.ACCOUNTING,
+        CompanyModuleCode.AUDIT_CORRECTIONS,
+        CompanyModuleCode.INVESTMENT,
+        CompanyModuleCode.VEHICLE_MANAGEMENT,
+        CompanyModuleCode.VEHICLE_EXPENSE_MANAGEMENT,
+        CompanyModuleCode.INVESTOR_PORTAL,
+        CompanyModuleCode.GARAGE,
+    ):
+        CompanyModuleState.objects.create(
+            tenant=company, module_code=mod, state=CompanyModuleState.State.ENABLED, version=1,
+            effective_from=past, changed_by=admin,
+        )
+
+    account = AccountingAccount.objects.create(
+        tenant=company, label="SBI", account_type=AccountingAccount.AccountType.BANK,
+        created_by=accountant, is_active=True,
+    )
+    return company, branch, account, admin, accountant, marwan_user, testac2_user
+
+
+class NegativeFundAndPortalVisibilityTests(TestCase):
+    def test_negative_fund_overdraft_recovery_and_blocked_withdrawal(self):
+        company, branch, account, admin, accountant, marwan_user, _ = _setup_company_fixture()
+        inv_res = create_investor(
+            actor=accountant, company_id=company.pk, key="inv-muhsin", path="/inv/", name="MUHSIN",
+        )
+        inv = Investor.objects.get(pk=inv_res.body["id"])
+        create_profit_share_agreement(
+            actor=admin, company_id=company.pk, investor_id=inv.pk,
+            share_percentage=Decimal("33.0000"),
+            effective_at=timezone.now() - timezone.timedelta(days=30),
+            key="agr-muhsin", path="/agr/",
+        )
+        bind_account(
+            actor=accountant, company_id=company.pk, investor_id=inv.pk,
+            key="bind-muhsin", path="/bind/", account_id=marwan_user.pk,
+        )
+
+        # Credit 100,000
+        create_fund_credit(
+            actor=accountant, company_id=company.pk, key="cred-1", path="/cred/",
+            investor_id=inv.pk, branch_id=branch.pk, account_id=account.pk,
+            amount=Decimal("100000.00"), reference="FUND-1",
+            effective_at=timezone.now() - timezone.timedelta(days=10),
+        )
+
+        # Purchase 125,000 -> goes -25,000.00!
+        v1 = create_stock_vehicle_with_purchase(
+            actor=accountant, company_id=company.pk, key="veh-1", path="/veh/",
+            branch_id=branch.pk, registration="KL02K8779", model="Test Car",
+            purchase_cost="125000.00", seller_name="Seller", seller_phone="9999999999",
+            investor_id=inv.pk, investor_fund_amount="125000.00", running_capital_amount="0.00",
+            purchased_at=timezone.now() - timezone.timedelta(days=5),
+            initial_payment_amount="125000.00", initial_payment_account_id=account.pk,
+            initial_payment_effective_at=timezone.now() - timezone.timedelta(days=5),
+        )
+        vid = v1.body["vehicle"]["id"]
+
+        # Expense 13,300 -> goes -38,300.00!
+        cat = create_category(
+            actor=accountant, company_id=company.pk, key="cat-tire", path="/cat/",
+            kind=AccountingCategory.Kind.VEHICLE_EXPENSE, label="Tire purchase",
+        )
+        exp = create_vehicle_expense(
+            actor=accountant, company_id=company.pk, vehicle_id=vid, key="exp-1", path="/exp/",
+            amount="13300.00", description="Tire purchase", category_id=cat.body["id"],
+            investor_id=inv.pk, effective_at=timezone.now() - timezone.timedelta(days=4),
+        )
+
+        summary = fund_summary(actor=accountant, company_id=company.pk, investor_id=inv.pk)
+        self.assertEqual(Decimal(summary["available_amount"]), Decimal("-38300.00"))
+
+        # Upward expense correction (+1,700 -> -40,000.00)
+        correct_vehicle_expense(
+            actor=accountant, company_id=company.pk, expense_id=exp.body["id"],
+            key="exp-corr-1", path="/exp-corr/",
+            amount="15000.00", reason="Extra tire cost",
+        )
+        summary2 = fund_summary(actor=accountant, company_id=company.pk, investor_id=inv.pk)
+        self.assertEqual(Decimal(summary2["available_amount"]), Decimal("-40000.00"))
+
+        # Cash principal return MUST still be blocked when negative!
+        with self.assertRaises(DomainConflict) as ctx:
+            create_principal_return(
+                actor=accountant, company_id=company.pk, key="ret-1", path="/ret/",
+                investor_id=inv.pk, branch_id=branch.pk, account_id=account.pk,
+                amount=Decimal("1000.00"), reference="RET-1",
+                effective_at=timezone.now(),
+            )
+        self.assertEqual(ctx.exception.get_codes()["code"], "FUND_AVAILABLE_INSUFFICIENT")
+
+        # Portal & Report reflect -40,000.00
+        client = APIClient()
+        client.force_authenticate(user=marwan_user)
+        portal_res = client.get(f"/api/v1/tenants/{company.pk}/investment/portal/self/")
+        self.assertEqual(portal_res.status_code, 200)
+        self.assertEqual(portal_res.data["fund_position"]["status"], "ACTIVE")
+        self.assertEqual(portal_res.data["fund_position"]["ledger_available_amount"], "-40000.00")
+
+        # Check portal vehicle fund_entries & fund-history category_label
+        veh_card = portal_res.data["vehicles"][0]
+        self.assertEqual(veh_card["fund_entry_count"], 3)
+        self.assertEqual(Decimal(veh_card["net_committed_amount"]), Decimal("140000.00"))
+        labels = [e["category_label"] for e in veh_card["fund_entries"]]
+        self.assertIn("Vehicle Purchase", labels)
+        self.assertIn("Tire purchase", labels)
+
+        hist_res = client.get(f"/api/v1/tenants/{company.pk}/investment/portal/self/fund-history/?page=1")
+        self.assertEqual(hist_res.status_code, 200)
+        for row in hist_res.data["results"]:
+            if row["activity_type"] in ("VEHICLE_COMMITMENT", "COMMITMENT_ADJUSTMENT"):
+                self.assertIn(row["source_kind"], ("PURCHASE", "EXPENSE"))
+                self.assertIsNotNone(row["category_label"])
+
+        acc_client = APIClient()
+        acc_client.force_authenticate(user=accountant)
+        rep_res = acc_client.get(f"/api/v1/tenants/{company.pk}/reports/investor-fund-report/")
+        self.assertEqual(rep_res.status_code, 200)
+        self.assertEqual(rep_res.data["rows"][0]["available"], "-40000.00")
+
+        # Sale & recovery reduces negative balance (-40,000 + 25,000 = -15,000)
+        sale = create_sale(
+            actor=accountant, company_id=company.pk, key="sale-1", path="/sale/",
+            vehicle_id=vid, branch_id=branch.pk, sale_price="200000.00",
+            buyer_name="Buyer", buyer_phone="8888888888",
+            sold_at=timezone.now() - timezone.timedelta(days=1),
+            initial_receipt_amount="25000.00", initial_receipt_account_id=account.pk,
+            initial_receipt_reference="REC-1",
+        )
+        pos = get_vehicle_financial_position(
+            actor=accountant, company_id=company.pk, vehicle_id=vid,
+        )
+        create_vehicle_capital_recovery(
+            actor=accountant, company_id=company.pk, sale_id=sale.body["id"],
+            expected_source_version=pos["source_version"], reason="Partial recovery",
+            key="rec-1", path="/rec/",
+        )
+        summary3 = fund_summary(actor=accountant, company_id=company.pk, investor_id=inv.pk)
+        self.assertEqual(Decimal(summary3["available_amount"]), Decimal("-15000.00"))
+
+
+class SyncMullasSheetsTests(TestCase):
+    def test_selective_reset_preserves_bindings_and_reconciles_both_sheets(self):
+        if not SHEETS_DIR.exists():
+            self.skipTest("Exported Google Sheets JSONs not present in scratch dir.")
+
+        company, branch, account, admin, accountant, marwan_user, testac2_user = _setup_company_fixture()
+
+        # Pre-populate existing investors + bindings + test data mirroring Neon DB
+        mansoorka = Investor.objects.get(pk=create_investor(
+            actor=accountant, company_id=company.pk, key="pre-man", path="/inv/", name="MANSOORKA",
+        ).body["id"])
+        marwan = Investor.objects.get(pk=create_investor(
+            actor=accountant, company_id=company.pk, key="pre-mar", path="/inv/", name="MARWAN",
+        ).body["id"])
+        muhsin = Investor.objects.get(pk=create_investor(
+            actor=accountant, company_id=company.pk, key="pre-muh", path="/inv/", name="MUHSIN MANU",
+        ).body["id"])
+        testac2_inv = Investor.objects.get(pk=create_investor(
+            actor=accountant, company_id=company.pk, key="pre-t2", path="/inv/", name="testac2",
+        ).body["id"])
+        test3_inv = Investor.objects.get(pk=create_investor(
+            actor=accountant, company_id=company.pk, key="pre-t3", path="/inv/", name="test3",
+        ).body["id"])
+
+        b_marwan = InvestorAccountBinding.objects.get(pk=bind_account(
+            actor=accountant, company_id=company.pk, investor_id=marwan.pk,
+            key="bind-mar", path="/bind/", account_id=marwan_user.pk,
+        ).body["id"])
+        b_testac2 = InvestorAccountBinding.objects.get(pk=bind_account(
+            actor=accountant, company_id=company.pk, investor_id=testac2_inv.pk,
+            key="bind-t2", path="/bind/", account_id=testac2_user.pk,
+        ).body["id"])
+
+        # Pre-existing test vehicle + garage job that MUST be wiped by --reset-transactions
+        test_veh_res = create_vehicle(
+            actor=accountant, company_id=company.pk, key="pre-veh", path="/veh/",
+            branch_id=branch.pk, registration="KL78TY6560", model="Old Test",
+        )
+        create_garage_job(
+            actor=accountant, company_id=company.pk, branch_id=branch.pk,
+            vehicle_id=test_veh_res.body["id"],
+            context=GarageJob.Context.EXTERNAL_CUSTOMER,
+            contact_name="bc", contact_phone="9999999999",
+            key="pre-job", path="/garage/",
+        )
+
+        call_command(
+            "sync_mullas_sheets",
+            "--company-name=Mullas Cars",
+            "--account-label=SBI",
+            f"--sheets-dir={SHEETS_DIR}",
+            "--reset-transactions",
+            "--apply",
+            "--confirm-company=Mullas Cars",
+        )
+
+        # 1. Verify all pre-existing Investor UUIDs and bindings survived 100%
+        self.assertTrue(Investor.objects.filter(pk=mansoorka.pk, name="MANSOORKA").exists())
+        self.assertTrue(Investor.objects.filter(pk=marwan.pk, name="MARWAN").exists())
+        self.assertTrue(Investor.objects.filter(pk=muhsin.pk, name="MUHSIN MANU").exists())
+        self.assertTrue(Investor.objects.filter(pk=testac2_inv.pk, name="testac2").exists())
+        self.assertTrue(Investor.objects.filter(pk=test3_inv.pk, name="test3").exists())
+        self.assertTrue(InvestorAccountBinding.objects.filter(pk=b_marwan.pk, investor=marwan, account=marwan_user).exists())
+        self.assertTrue(InvestorAccountBinding.objects.filter(pk=b_testac2.pk, investor=testac2_inv, account=testac2_user).exists())
+
+        # 2. Verify test vehicle & garage job were wiped
+        self.assertFalse(Vehicle.objects.filter(tenant=company, registration="KL78TY6560").exists())
+        self.assertEqual(GarageJob.objects.filter(tenant=company).count(), 0)
+
+        # 3. Verify BONE created, KLL10X4621 vehicle-only, KL10B7747 under BONE
+        bone = Investor.objects.get(tenant=company, name="BONE")
+        self.assertTrue(Vehicle.objects.filter(tenant=company, registration="KLL10X4621").exists())
+        self.assertTrue(Vehicle.objects.filter(tenant=company, registration="KL10B7747").exists())
+
+        # 4. Verify exact investor summaries
+        expected = {
+            muhsin.pk: (Decimal("500000.00"), Decimal("-38300.00"), Decimal("6930.00")),
+            marwan.pk: (Decimal("1000000.00"), Decimal("220000.00"), Decimal("16599.00")),
+            mansoorka.pk: (Decimal("1885000.00"), Decimal("1200.00"), Decimal("0.00")),
+            bone.pk: (Decimal("500000.00"), Decimal("500000.00"), Decimal("31600.00")),
+        }
+        for inv_pk, (exp_cred, exp_avail, exp_prof) in expected.items():
+            s = fund_summary(actor=accountant, company_id=company.pk, investor_id=inv_pk)
+            self.assertEqual(Decimal(s["credit_total"]), exp_cred)
+            self.assertEqual(Decimal(s["available_amount"]), exp_avail)
+            self.assertEqual(Decimal(s["investor_share_total"]), exp_prof)

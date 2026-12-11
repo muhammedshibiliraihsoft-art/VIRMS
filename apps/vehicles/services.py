@@ -749,14 +749,11 @@ def _allocate_fund_use(
     )
     available = {credit.pk: Decimal(_available_credit(credit)) for credit in credits}
     amount = _money(amount)
-    with localcontext() as context:
-        context.prec = 80
-        total = sum(available.values(), Decimal("0.00"))
-        if amount <= 0 or amount > total:
-            raise DomainConflict(
-                "The Investor does not have enough available Fund for this Vehicle Purchase.",
-                code="FUND_AVAILABLE_INSUFFICIENT",
-            )
+    if amount <= 0 or not credits:
+        raise DomainConflict(
+            "The Investor must have at least one active Fund credit lot for this Vehicle allocation.",
+            code="FUND_AVAILABLE_INSUFFICIENT",
+        )
     fund_use = InvestorFundUse.objects.create(
         tenant=company,
         investor=investor,
@@ -771,8 +768,20 @@ def _allocate_fund_use(
     with localcontext() as context:
         context.prec = 80
         remaining = Decimal(amount)
+        allocations = {}
         for credit in credits:
             part = min(max(available[credit.pk], Decimal("0.00")), remaining)
+            if part > 0:
+                allocations[credit.pk] = part
+                remaining -= part
+            if remaining == 0:
+                break
+        if remaining > 0:
+            latest_credit = credits[-1]
+            allocations[latest_credit.pk] = allocations.get(latest_credit.pk, Decimal("0.00")) + remaining
+            remaining = Decimal("0.00")
+        for credit in credits:
+            part = allocations.get(credit.pk, Decimal("0.00"))
             if part > 0:
                 InvestorFundUseAllocation.objects.create(
                     tenant=company,
@@ -781,14 +790,6 @@ def _allocate_fund_use(
                     amount=part,
                     actor=actor,
                 )
-                remaining -= part
-            if remaining == 0:
-                break
-    if remaining:
-        raise DomainConflict(
-            "The Investor's available Fund changed while allocating the Purchase.",
-            code="FUND_AVAILABLE_INSUFFICIENT",
-        )
 
 
 def _sale_payment_status(sale):
@@ -3054,12 +3055,13 @@ def create_purchase_installment(
                             InvestorFundCredit.objects.select_for_update().filter(tenant=company)
                         )
                     )).filter(current_investor_id=target_investor.pk).order_by("effective_effective_at", "id"))
-                    available = sum((max(Decimal("0.00"), Decimal(_available_credit(row))) for row in credits), Decimal("0.00"))
-                    if added_fund > available:
+                    if not credits:
                         raise DomainConflict(
-                            "Insufficient available Investor Fund for the requested allocation.",
+                            "The Investor must have at least one active Fund credit lot for the requested allocation.",
                             code="INSUFFICIENT_INVESTOR_FUND",
                         )
+                    for row in credits:
+                        _available_credit(row)
                 else:
                     if req_investor_id is not None and req_investor_id != current_investor_id:
                         raise ValidationError({"investor_id": "Select Investor only when allocating Investor Fund."})
@@ -3432,15 +3434,16 @@ def _record_single_vehicle_expense(
             with localcontext() as context:
                 context.prec = 80
                 if is_investor_in_exit(company=company, investor=investor):
-                    available = Decimal("0.00")
+                    fund_amount = Decimal("0.00")
                 else:
                     credits = list(with_fund_credit_available(with_effective_fund_credit_state(
                         exclude_reversed_fund_credits(
                             InvestorFundCredit.objects.select_for_update(of=("self",)).filter(tenant=company)
                         )
                     )).filter(current_investor_id=investor.pk).order_by("effective_effective_at", "id"))
-                    available = sum((max(Decimal("0.00"), Decimal(_available_credit(row))) for row in credits), Decimal("0.00"))
-                fund_amount = min(Decimal(effective_amount), available)
+                    for row in credits:
+                        _available_credit(row)
+                    fund_amount = Decimal(effective_amount) if credits else Decimal("0.00")
             if fund_amount > 0:
                 assert_investor_accepts_new_funding(company=company, investor=investor)
         else:
@@ -4088,12 +4091,29 @@ def _apply_fund_use_correction(
         .order_by("effective_effective_at", "id")
     )
     if delta > 0:
+        if not credits:
+            raise DomainConflict(
+                "The Investor must have at least one active Fund credit lot for this Vehicle cost correction.",
+                code="FUND_AVAILABLE_INSUFFICIENT",
+            )
         with localcontext() as context:
             context.prec = 80
             remaining = Decimal(delta)
+            allocations = {}
             for credit in credits:
                 available = max(Decimal("0.00"), Decimal(_available_credit(credit)))
                 part = min(available, remaining)
+                if part > 0:
+                    allocations[credit.pk] = part
+                    remaining -= part
+                if remaining == 0:
+                    break
+            if remaining > 0:
+                latest_credit = credits[-1]
+                allocations[latest_credit.pk] = allocations.get(latest_credit.pk, Decimal("0.00")) + remaining
+                remaining = Decimal("0.00")
+            for credit in credits:
+                part = allocations.get(credit.pk, Decimal("0.00"))
                 if part > 0:
                     InvestorFundUseAdjustment.objects.create(
                         tenant=company,
@@ -4106,14 +4126,6 @@ def _apply_fund_use_correction(
                         effective_at=effective_at,
                         reason=correction.reason,
                     )
-                    remaining -= part
-                if remaining == 0:
-                    break
-        if remaining > 0:
-            raise DomainConflict(
-                "Investor Fund availability changed while applying the Vehicle cost correction.",
-                code="FUND_AVAILABLE_INSUFFICIENT",
-            )
         return
 
     _release_source_fund_credits(
@@ -4447,9 +4459,9 @@ def correct_purchase(
                         InvestorFundCredit.objects.select_for_update().filter(tenant=company)
                     )
                 )).filter(current_investor_id=target_investor_id).order_by("effective_effective_at", "id"))
-                available = sum((max(Decimal("0.00"), Decimal(_available_credit(row))) for row in credits), Decimal("0.00"))
-                base_fund = Decimal(old_fund) if not investor_switched else Decimal("0.00")
-                new_fund = min(desired_fund, base_fund + available)
+                for row in credits:
+                    _available_credit(row)
+                new_fund = desired_fund if credits else (Decimal(old_fund) if not investor_switched else Decimal("0.00"))
         else:
             new_fund = Decimal("0.00")
 
@@ -4479,11 +4491,12 @@ def correct_purchase(
                     InvestorFundCredit.objects.select_for_update().filter(tenant=company)
                 )
             )).filter(current_investor_id=target_investor.pk).order_by("effective_effective_at", "id"))
-            available = sum((max(Decimal("0.00"), Decimal(_available_credit(row))) for row in credits), Decimal("0.00"))
+            for row in credits:
+                _available_credit(row)
             needed_extra = new_fund - (old_fund if target_investor.pk == current_investor_id else Decimal("0.00"))
-            if needed_extra > available:
+            if needed_extra > 0 and not credits:
                 raise DomainConflict(
-                    "Insufficient available Investor Fund for the requested allocation.",
+                    "The Investor must have at least one active Fund credit lot for the requested allocation.",
                     code="INSUFFICIENT_INVESTOR_FUND",
                 )
 
@@ -5202,20 +5215,21 @@ def correct_vehicle_expense(
             with localcontext() as context:
                 context.prec = 80
                 if target_investor is not None and is_investor_in_exit(company=company, investor=target_investor):
-                    available = Decimal("0.00")
+                    new_fund = Decimal("0.00")
                 else:
                     credits = list(with_fund_credit_available(with_effective_fund_credit_state(
                         exclude_reversed_fund_credits(
                             InvestorFundCredit.objects.select_for_update().filter(tenant=company)
                         )
                     )).filter(current_investor_id=target_investor_id).order_by("effective_effective_at", "id"))
-                    available = sum((max(Decimal("0.00"), Decimal(_available_credit(row))) for row in credits), Decimal("0.00"))
-                if investor_switched:
-                    new_fund = min(Decimal(target_amount), available)
-                elif target_amount != old_amount:
-                    new_fund = min(Decimal(target_amount), Decimal(old_fund) + available)
-                else:
-                    new_fund = old_fund
+                    for row in credits:
+                        _available_credit(row)
+                    if investor_switched:
+                        new_fund = Decimal(target_amount) if credits else Decimal("0.00")
+                    elif target_amount != old_amount:
+                        new_fund = Decimal(target_amount) if credits else Decimal(old_fund)
+                    else:
+                        new_fund = old_fund
 
         if (
             target_amount == old_amount

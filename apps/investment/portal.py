@@ -8,9 +8,9 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 from django.db.models import (
-    CharField, Count, DecimalField, Exists, ExpressionWrapper, F, Max, OuterRef, Q, Sum, Value,
+    Case, CharField, Count, DecimalField, Exists, ExpressionWrapper, F, Max, OuterRef, Q, Sum, Value, When,
 )
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, NullIf
 
 from apps.accounts.audit import record_event
 from apps.accounts.locks import locked_users
@@ -198,7 +198,12 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("branch__name"),
         activity_type=Value("FUND_CREDIT", output_field=CharField(max_length=32)),
         vehicle_registration=Value("", output_field=CharField()),
-    ).values("id", "effective_at", "amount", "branch_name", "activity_type", "vehicle_registration")
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
+    ).values(
+        "id", "effective_at", "amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
+    )
 
     returns = InvestorPrincipalReturn.objects.filter(
         tenant=company, investor=investor,
@@ -209,7 +214,12 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("branch__name"),
         activity_type=Value("PRINCIPAL_RETURN", output_field=CharField(max_length=32)),
         vehicle_registration=Value("", output_field=CharField()),
-    ).values("id", "effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration")
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
+    ).values(
+        "id", "effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
+    )
 
     uses = InvestorFundUse.objects.filter(
         tenant=company, investor=investor,
@@ -224,8 +234,28 @@ def self_fund_history(*, actor, company_id):
             F("expense__vehicle__registration"),
             Value("", output_field=CharField()),
         ),
+        source_kind=Case(
+            When(purchase_id__isnull=False, then=Value("PURCHASE")),
+            When(expense_id__isnull=False, then=Value("EXPENSE")),
+            default=Value(None),
+            output_field=CharField(max_length=16, null=True),
+        ),
+        category_label=Case(
+            When(purchase_id__isnull=False, then=Value("Vehicle Purchase")),
+            When(
+                expense_id__isnull=False,
+                then=Coalesce(
+                    NullIf(F("expense__category__label"), Value("")),
+                    NullIf(F("expense__description"), Value("")),
+                    Value("Vehicle Expense"),
+                ),
+            ),
+            default=Value(None),
+            output_field=CharField(max_length=255, null=True),
+        ),
     ).values(
-        "id", "effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     adjustments = InvestorFundUseAdjustment.objects.filter(
@@ -252,8 +282,30 @@ def self_fund_history(*, actor, company_id):
             F("expense_correction__expense__vehicle__registration"),
             Value("", output_field=CharField()),
         ),
+        source_kind=Case(
+            When(purchase_correction_id__isnull=False, then=Value("PURCHASE")),
+            When(expense_correction_id__isnull=False, then=Value("EXPENSE")),
+            default=Value(None),
+            output_field=CharField(max_length=16, null=True),
+        ),
+        category_label=Case(
+            When(purchase_correction_id__isnull=False, then=Value("Vehicle Purchase")),
+            When(
+                expense_correction_id__isnull=False,
+                then=Coalesce(
+                    NullIf(F("expense_correction__category__label"), Value("")),
+                    NullIf(F("expense_correction__expense__category__label"), Value("")),
+                    NullIf(F("expense_correction__description"), Value("")),
+                    NullIf(F("expense_correction__expense__description"), Value("")),
+                    Value("Vehicle Expense"),
+                ),
+            ),
+            default=Value(None),
+            output_field=CharField(max_length=255, null=True),
+        ),
     ).values(
-        "id", "effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     recoveries = VehicleCapitalRecoveryCreditAllocation.objects.filter(
@@ -264,8 +316,11 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("credit__branch__name"),
         activity_type=Value("CAPITAL_RECOVERY", output_field=CharField(max_length=32)),
         vehicle_registration=F("recovery__sale__vehicle__registration"),
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
     ).values(
-        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     principal_refunds = VehiclePrincipalRefundDebit.objects.filter(
@@ -278,8 +333,11 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("fund_credit__branch__name"),
         activity_type=Value("PRINCIPAL_REFUND_DEBIT", output_field=CharField(max_length=32)),
         vehicle_registration=F("refund__sale__vehicle__registration"),
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
     ).values(
-        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     exit_losses = InvestorExitLossAllocation.objects.filter(
@@ -292,8 +350,11 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("application__branch__name"),
         activity_type=Value("EXIT_LOSS_ALLOCATION", output_field=CharField(max_length=32)),
         vehicle_registration=F("application__loss_result__vehicle__registration"),
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
     ).values(
-        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     credit_corrections_in = InvestorFundCreditCorrection.objects.filter(
@@ -302,8 +363,11 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("credit__branch__name"),
         activity_type=Value("CREDIT_ATTRIBUTION_IN", output_field=CharField(max_length=32)),
         vehicle_registration=Value("", output_field=CharField()),
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
     ).values(
-        "id", "effective_at", "amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "effective_at", "amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     credit_corrections_out = InvestorFundCreditCorrection.objects.filter(
@@ -315,8 +379,11 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("credit__branch__name"),
         activity_type=Value("CREDIT_ATTRIBUTION_OUT", output_field=CharField(max_length=32)),
         vehicle_registration=Value("", output_field=CharField()),
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
     ).values(
-        "id", "effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     credit_reversals = InvestorFundCreditReversal.objects.filter(
@@ -328,8 +395,11 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("branch__name"),
         activity_type=Value("FUND_CREDIT_REVERSAL", output_field=CharField(max_length=32)),
         vehicle_registration=Value("", output_field=CharField()),
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
     ).values(
-        "id", "effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     credit_amendments = InvestorFundCreditAmendment.objects.filter(
@@ -350,8 +420,11 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("credit__branch__name"),
         activity_type=Value("FUND_CREDIT_AMENDMENT", output_field=CharField(max_length=32)),
         vehicle_registration=Value("", output_field=CharField()),
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
     ).values(
-        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     # The first queryset defines the common output column names. Values are
@@ -405,6 +478,8 @@ def fund_history_activity_data(row):
         "activity_type": row["activity_type"],
         "branch_name": row["branch_name"],
         "vehicle_registration": row["vehicle_registration"] or None,
+        "source_kind": row.get("source_kind") or None,
+        "category_label": row.get("category_label") or None,
     }
 
 
@@ -483,6 +558,88 @@ def _investor_portal_snapshot(*, company, binding):
         | Q(credit__return_allocations__isnull=False)
     ).exists() or bool(credit_totals["review_count"])
 
+    vehicle_fund_entries = {}
+    for use_row in (
+        InvestorFundUse.objects.filter(tenant=company, investor=investor)
+        .select_related("branch", "purchase", "expense", "expense__category")
+    ):
+        if use_row.purchase_id:
+            v_id = use_row.purchase.vehicle_id
+            src_kind = "PURCHASE"
+            cat_label = "Vehicle Purchase"
+        elif use_row.expense_id:
+            v_id = use_row.expense.vehicle_id
+            src_kind = "EXPENSE"
+            cat_label = (
+                use_row.expense.category.label
+                if use_row.expense.category_id and use_row.expense.category.label
+                else (use_row.expense.description or "Vehicle Expense")
+            )
+        else:
+            continue
+        vehicle_fund_entries.setdefault(v_id, []).append({
+            "_sort": (use_row.effective_at, str(use_row.pk)),
+            "id": str(use_row.pk),
+            "effective_at": use_row.effective_at.isoformat(),
+            "amount": format(-use_row.amount, ".2f"),
+            "activity_type": "VEHICLE_COMMITMENT",
+            "source_kind": src_kind,
+            "category_label": cat_label,
+            "branch_name": use_row.branch.name,
+        })
+    for adj_row in (
+        InvestorFundUseAdjustment.objects.filter(tenant=company, credit_id__in=credit_ids)
+        .filter(
+            Exists(
+                InvestorFundUse.objects.filter(
+                    tenant=company, investor=investor, purchase_id=OuterRef("purchase_correction__purchase_id"),
+                )
+            )
+            | Exists(
+                InvestorFundUse.objects.filter(
+                    tenant=company, investor=investor, expense_id=OuterRef("expense_correction__expense_id"),
+                )
+            )
+        )
+        .select_related(
+            "credit__branch",
+            "purchase_correction__purchase",
+            "expense_correction__expense",
+            "expense_correction__category",
+            "expense_correction__expense__category",
+        )
+    ):
+        if adj_row.purchase_correction_id:
+            v_id = adj_row.purchase_correction.purchase.vehicle_id
+            src_kind = "PURCHASE"
+            cat_label = "Vehicle Purchase"
+        elif adj_row.expense_correction_id:
+            v_id = adj_row.expense_correction.expense.vehicle_id
+            src_kind = "EXPENSE"
+            cat_label = (
+                (adj_row.expense_correction.category.label if adj_row.expense_correction.category_id else None)
+                or (
+                    adj_row.expense_correction.expense.category.label
+                    if adj_row.expense_correction.expense.category_id
+                    else None
+                )
+                or adj_row.expense_correction.description
+                or adj_row.expense_correction.expense.description
+                or "Vehicle Expense"
+            )
+        else:
+            continue
+        vehicle_fund_entries.setdefault(v_id, []).append({
+            "_sort": (adj_row.effective_at, str(adj_row.pk)),
+            "id": str(adj_row.pk),
+            "effective_at": adj_row.effective_at.isoformat(),
+            "amount": format(-adj_row.amount_delta, ".2f"),
+            "activity_type": "COMMITMENT_ADJUSTMENT",
+            "source_kind": src_kind,
+            "category_label": cat_label,
+            "branch_name": adj_row.credit.branch.name,
+        })
+
     vehicles = []
     latest_results = []
     has_incomplete_capital_recovery = False
@@ -547,6 +704,22 @@ def _investor_portal_snapshot(*, company, binding):
         ):
             has_incomplete_capital_recovery = True
 
+        raw_entries = sorted(
+            vehicle_fund_entries.get(vehicle_obj.pk, []),
+            key=lambda item: item["_sort"],
+            reverse=True,
+        )
+        fund_entries = [
+            {k: v for k, v in item.items() if k != "_sort"}
+            for item in raw_entries
+        ]
+        with localcontext() as context:
+            context.prec = 80
+            net_committed = sum(
+                (-Decimal(item["amount"]) for item in fund_entries),
+                Decimal("0.00"),
+            )
+
         portal_vehicle = {
             "vehicle_id": str(vehicle_obj.pk),
             "registration": vehicle_obj.registration,
@@ -555,6 +728,9 @@ def _investor_portal_snapshot(*, company, binding):
             "image_url": get_vehicle_image_url(vehicle_obj),
             "investor_fund_used": position["investor_fund_cost"],
             "company_running_capital_used": position["running_capital_cost"],
+            "fund_entries": fund_entries,
+            "fund_entry_count": len(fund_entries),
+            "net_committed_amount": format(net_committed, ".2f"),
             # The Investor may see their own Vehicle and confirmed result, but
             # internal cost, Buyer balances, sale price, and protected agreement
             # configuration are not part of the private portal projection.
