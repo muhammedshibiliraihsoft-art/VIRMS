@@ -498,7 +498,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
           {/* MAIN TOP CARD: Current Profit Breakdown (Total Profit = Investor + Company) */}
           <section
             aria-label={t('inv.currentProfitTitle')}
-            className="virms-glass-card relative overflow-hidden rounded-2xl p-3.5 sm:p-4.5 ring-1 ring-emerald-500/20 dark:ring-emerald-400/20"
+            className="virms-glass-card relative overflow-hidden rounded-2xl p-3.5 sm:p-4.5"
           >
             <div className="pointer-events-none absolute -right-12 -top-12 h-40 w-40 rounded-full bg-emerald-500/12 blur-3xl dark:bg-emerald-500/18" aria-hidden="true" />
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -532,7 +532,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
             </div>
 
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5">
-              <div className="col-span-2 sm:col-span-1 rounded-xl border border-emerald-500/20 bg-gradient-to-br from-emerald-500/10 via-white/60 to-white/40 px-3.5 py-2.5 dark:border-emerald-400/20 dark:from-emerald-500/18 dark:via-zinc-900/60 dark:to-zinc-900/40">
+              <div className="col-span-2 sm:col-span-1 rounded-xl border border-emerald-500/20 bg-gradient-to-br from-emerald-500/10 via-white/75 to-white/55 px-3.5 py-2.5 backdrop-blur-md shadow-[0_2px_10px_-4px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.92)] dark:border-emerald-400/20 dark:from-emerald-500/18 dark:via-zinc-900/60 dark:to-zinc-900/45 dark:shadow-[0_4px_14px_-6px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.12)]">
                 <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-800/80 dark:text-emerald-300/90">
                   {t('inv.totalProfit')}
                 </p>
@@ -541,7 +541,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 </p>
               </div>
 
-              <div className="rounded-xl border border-black/6 bg-white/65 px-3 sm:px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.04]">
+              <div className="virms-glass-subcard rounded-xl px-3 sm:px-3.5 py-2.5">
                 <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
                   <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
                   <span className="truncate">{t('inv.investorProfit')}</span>
@@ -551,7 +551,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 </p>
               </div>
 
-              <div className="rounded-xl border border-black/6 bg-white/65 px-3 sm:px-3.5 py-2.5 dark:border-white/10 dark:bg-white/[0.04]">
+              <div className="virms-glass-subcard rounded-xl px-3 sm:px-3.5 py-2.5">
                 <p className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
                   <span className="h-2 w-2 shrink-0 rounded-full bg-slate-400 dark:bg-slate-500" />
                   <span className="truncate">{t('inv.companyProfit')}</span>
