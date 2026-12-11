@@ -375,6 +375,16 @@ export interface InvestorProfitLossOffsetOptions {
   target_options: InvestorProfitLossOffsetTarget[];
 }
 
+export interface InvestorPortalVehicleFundEntry {
+  id: string;
+  effective_at: string;
+  amount: string;
+  activity_type: 'VEHICLE_COMMITMENT' | 'COMMITMENT_ADJUSTMENT';
+  source_kind: 'PURCHASE' | 'EXPENSE';
+  category_label: string;
+  branch_name: string;
+}
+
 export interface InvestorPortalSnapshot {
   investor_id: string;
   name: string;
@@ -407,6 +417,9 @@ export interface InvestorPortalSnapshot {
     };
     investor_fund_used?: string | null;
     company_running_capital_used?: string | null;
+    fund_entries?: InvestorPortalVehicleFundEntry[];
+    fund_entry_count?: number;
+    net_committed_amount?: string | null;
   }>;
   summary?: {
     company_running_capital_on_vehicles?: string | null;
@@ -532,6 +545,8 @@ export interface InvestorFundActivity {
     | 'CREDIT_ATTRIBUTION_OUT';
   branch_name: string;
   vehicle_registration: string | null;
+  source_kind?: 'PURCHASE' | 'EXPENSE' | null;
+  category_label?: string | null;
 }
 
 export interface InvestorInterimPaymentActivity {
@@ -1632,6 +1647,37 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
     if (vehicle.company_running_capital_used !== undefined && vehicle.company_running_capital_used !== null) {
       requireMoney(vehicle.company_running_capital_used, 'Investor vehicle company running capital used');
     }
+    let fundEntries: InvestorPortalVehicleFundEntry[] | undefined;
+    if (vehicle.fund_entries !== undefined) {
+      if (!Array.isArray(vehicle.fund_entries)) throw new Error('Invalid Investor vehicle fund entries.');
+      fundEntries = vehicle.fund_entries.map((rawEntry) => {
+        const entry = requireRecord(rawEntry, 'Investor vehicle fund entry');
+        requireUuid(entry.id, 'Investor vehicle fund entry id');
+        if (typeof entry.effective_at !== 'string' || Number.isNaN(Date.parse(entry.effective_at)) ||
+            !['VEHICLE_COMMITMENT', 'COMMITMENT_ADJUSTMENT'].includes(String(entry.activity_type)) ||
+            !['PURCHASE', 'EXPENSE'].includes(String(entry.source_kind)) ||
+            typeof entry.category_label !== 'string' ||
+            typeof entry.branch_name !== 'string') {
+          throw new Error('Invalid Investor vehicle fund entry.');
+        }
+        requireMoney(entry.amount, 'Investor vehicle fund entry amount');
+        return {
+          id: entry.id as string,
+          effective_at: entry.effective_at as string,
+          amount: entry.amount as string,
+          activity_type: entry.activity_type as InvestorPortalVehicleFundEntry['activity_type'],
+          source_kind: entry.source_kind as InvestorPortalVehicleFundEntry['source_kind'],
+          category_label: entry.category_label as string,
+          branch_name: entry.branch_name as string,
+        };
+      });
+    }
+    if (vehicle.fund_entry_count !== undefined && (!Number.isInteger(vehicle.fund_entry_count) || (vehicle.fund_entry_count as number) < 0)) {
+      throw new Error('Invalid Investor vehicle fund entry count.');
+    }
+    if (vehicle.net_committed_amount !== undefined && vehicle.net_committed_amount !== null) {
+      requireMoney(vehicle.net_committed_amount, 'Investor vehicle net committed amount');
+    }
     return {
       vehicle_id: vehicle.vehicle_id as string,
       registration: vehicle.registration as string,
@@ -1643,6 +1689,9 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
       ...(confirmedResult ? { confirmed_result: confirmedResult } : {}),
       ...(vehicle.investor_fund_used !== undefined ? { investor_fund_used: vehicle.investor_fund_used as string | null } : {}),
       ...(vehicle.company_running_capital_used !== undefined ? { company_running_capital_used: vehicle.company_running_capital_used as string | null } : {}),
+      ...(fundEntries !== undefined ? { fund_entries: fundEntries } : {}),
+      ...(vehicle.fund_entry_count !== undefined ? { fund_entry_count: vehicle.fund_entry_count as number } : {}),
+      ...(vehicle.net_committed_amount !== undefined ? { net_committed_amount: vehicle.net_committed_amount as string | null } : {}),
     };
   });
   const exitRequests = row.exit_requests.map((item) => {
@@ -1792,6 +1841,12 @@ function parseInvestorFundActivity(value: unknown): InvestorFundActivity {
       ].includes(String(row.activity_type))) {
     throw new Error('Invalid Investor Fund activity response.');
   }
+  if (row.source_kind !== undefined && row.source_kind !== null && !['PURCHASE', 'EXPENSE'].includes(String(row.source_kind))) {
+    throw new Error('Invalid Investor Fund activity response.');
+  }
+  if (row.category_label !== undefined && row.category_label !== null && typeof row.category_label !== 'string') {
+    throw new Error('Invalid Investor Fund activity response.');
+  }
   requireMoney(row.amount, 'Investor Fund activity amount');
   return {
     id: row.id as string,
@@ -1800,6 +1855,8 @@ function parseInvestorFundActivity(value: unknown): InvestorFundActivity {
     activity_type: row.activity_type as InvestorFundActivity['activity_type'],
     branch_name: row.branch_name,
     vehicle_registration: row.vehicle_registration as string | null,
+    ...(row.source_kind !== undefined ? { source_kind: row.source_kind as InvestorFundActivity['source_kind'] } : {}),
+    ...(row.category_label !== undefined ? { category_label: row.category_label as string | null } : {}),
   };
 }
 

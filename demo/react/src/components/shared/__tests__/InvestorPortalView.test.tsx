@@ -1,6 +1,6 @@
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { InvestorPortalView } from '../InvestorPortalView';
@@ -504,5 +504,107 @@ describe('Investor portal', () => {
     await user.type(screen.getByPlaceholderText('Search vehicle number…'), '5050');
     expect(screen.getByRole('button', { name: 'KL 11 P 5050 · Hatchback' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'KL 11 S 9090 · Sedan' })).not.toBeInTheDocument();
+  });
+
+  it('shows exact category_label and vehicle registration in Recent Activity, Fund History, and non-paginated Vehicle Popup Modal', async () => {
+    const user = userEvent.setup();
+    mocks.investorPortalSelf.mockResolvedValue({
+      ...snapshot(),
+      vehicles: [
+        {
+          vehicle_id: ids.vehicle,
+          registration: 'KL10B0649',
+          model: 'Swift',
+          branch_name: 'Central',
+          sale_status: 'NOT_SOLD',
+          confirmed_result_status: 'NOT_CONFIRMED',
+          investor_fund_used: '25000.00',
+          fund_entry_count: 2,
+          net_committed_amount: '25000.00',
+          fund_entries: [
+            {
+              id: ids.binding,
+              effective_at: '2026-05-05T09:00:00Z',
+              amount: '-5000.00',
+              activity_type: 'VEHICLE_COMMITMENT',
+              source_kind: 'EXPENSE',
+              category_label: 'Tire purchase',
+              branch_name: 'Central',
+            },
+            {
+              id: ids.user,
+              effective_at: '2026-05-03T09:00:00Z',
+              amount: '-20000.00',
+              activity_type: 'VEHICLE_COMMITMENT',
+              source_kind: 'PURCHASE',
+              category_label: 'Vehicle Purchase',
+              branch_name: 'Central',
+            },
+          ],
+        },
+      ],
+    });
+    // Simulate page 1 of fundHistory NOT containing KL10B0649 entries (e.g. they are on page 2)
+    // while another entry has COMMITMENT_ADJUSTMENT with category_label.
+    mocks.investorPortalFundHistory.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [
+        {
+          id: ids.exit,
+          effective_at: '2026-05-06T09:00:00Z',
+          amount: '1500.00',
+          activity_type: 'COMMITMENT_ADJUSTMENT',
+          branch_name: 'Central',
+          vehicle_registration: 'KL02K8779',
+          source_kind: 'EXPENSE',
+          category_label: 'Painting',
+        },
+      ],
+    });
+
+    renderView('Dashboard');
+    expect((await screen.findAllByText(/Vehicle commitment corrected · Painting · KL02K8779/)).length).toBeGreaterThan(0);
+
+    // Open Recent Activity Modal
+    await user.click(screen.getByRole('button', { name: /Recent Activity/i }));
+    const recentDialog = await screen.findByRole('dialog', { name: /Recent Activity/i });
+    expect(within(recentDialog).getByText('Vehicle commitment corrected · Painting · KL02K8779')).toBeInTheDocument();
+    await user.click(within(recentDialog).getByRole('button', { name: 'Close' }));
+
+    // Switch to Investor Fund view: vehicle card must use non-paginated fund_entry_count and net_committed_amount
+    cleanup();
+    renderView('Investor Fund');
+    expect(await screen.findByText('2 txns')).toBeInTheDocument();
+    expect(screen.getByText('₹25,000.00')).toBeInTheDocument();
+
+    // Click vehicle card to open popup modal and verify both categorized entries appear
+    await user.click(screen.getByRole('button', { name: /KL10B0649/i }));
+    const vehicleDialog = await screen.findByRole('dialog', { name: 'KL10B0649 Expenses' });
+    expect(within(vehicleDialog).getByText('Tire purchase · KL10B0649')).toBeInTheDocument();
+    expect(within(vehicleDialog).getByText('Vehicle Purchase · KL10B0649')).toBeInTheDocument();
+  });
+
+  it('renders negative ledger_available_amount cleanly in rose styling without breaking ring math', async () => {
+    const base = snapshot();
+    mocks.investorPortalSelf.mockResolvedValue({
+      ...base,
+      fund_position: {
+        ...base.fund_position,
+        credit_total: '500000.00',
+        committed_vehicle_total: '538300.00',
+        ledger_available_amount: '-38300.00',
+      },
+    });
+    renderView('Dashboard');
+    const negValues = await screen.findAllByText('-₹38,300.00');
+    expect(negValues.length).toBeGreaterThan(0);
+    expect(screen.queryByText(/NaN/)).not.toBeInTheDocument();
+
+    cleanup();
+    renderView('Investor Fund');
+    const fundNeg = await screen.findByText('-₹38,300.00');
+    expect(fundNeg.className).toContain('text-rose-');
   });
 });
