@@ -1285,6 +1285,9 @@ def _investor_portal_snapshot(*, company, binding):
             "committed_vehicle_total": None if has_manual_review else format(committed_vehicle_total, ".2f"),
             "use_adjustment_total": None if has_manual_review else format(use_adjustment_total, ".2f"),
             "ledger_available_amount": None if has_manual_review else format(available_ledger, ".2f"),
+            "company_capital_overdraft": (
+                "0.00" if (has_manual_review or available_ledger >= 0) else format(abs(available_ledger), ".2f")
+            ),
             "company_running_capital_on_vehicles": format(company_running_capital_on_vehicles, ".2f"),
             "withdrawal_eligible": withdrawal_eligible,
             "status": fund_status,

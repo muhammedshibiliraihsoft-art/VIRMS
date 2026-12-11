@@ -14,14 +14,16 @@ from apps.accounting.models import AccountingAccount, AccountingCategory
 from apps.accounting.services import create_category
 from apps.common.domain_mutations import DomainConflict
 from apps.garage.models import GarageJob
-from apps.garage.services import create_job as create_garage_job
+from apps.garage.services import company_pool_summary, create_job as create_garage_job
 from apps.investment.models import Investor, InvestorAccountBinding
 from apps.investment.portal import bind_account
 from apps.investment.services import (
+    confirm_vehicle_result,
     create_fund_credit,
     create_investor,
     create_profit_share_agreement,
     create_vehicle_capital_recovery,
+    create_vehicle_profit_payment,
     fund_summary,
     create_principal_return,
 )
@@ -219,6 +221,90 @@ class NegativeFundAndPortalVisibilityTests(TestCase):
         summary3 = fund_summary(actor=accountant, company_id=company.pk, investor_id=inv.pk)
         self.assertEqual(Decimal(summary3["available_amount"]), Decimal("-15000.00"))
 
+        # Check portal company_capital_overdraft and company_pool_summary while negative
+        portal_res2 = client.get(f"/api/v1/tenants/{company.pk}/investment/portal/self/")
+        self.assertEqual(portal_res2.status_code, 200)
+        self.assertEqual(portal_res2.data["fund_position"]["company_capital_overdraft"], "15000.00")
+        pool = company_pool_summary(actor=accountant, company_id=company.pk)
+        self.assertEqual(pool["investor_overdraft_outstanding"], "15000.00")
+
+        # Mixed-funded vehicle: Company Running Capital must recover FIRST before Investor Principal
+        # (receipt 1 = 70k recovers 60k Company Running Capital FIRST + 10k Investor Principal SECOND),
+        # and Profit payout must be blocked with COMPANY_CAPITAL_OVERDRAFT_UNSETTLED while available < 0!
+        v2 = create_stock_vehicle_with_purchase(
+            actor=accountant, company_id=company.pk, key="veh-2", path="/veh2/",
+            branch_id=branch.pk, registration="KL09MIX001", model="Mixed Car",
+            purchase_cost="100000.00", seller_name="Seller2", seller_phone="9999999998",
+            investor_id=inv.pk, investor_fund_amount="40000.00", running_capital_amount="60000.00",
+            purchased_at=timezone.now() - timezone.timedelta(days=2),
+            initial_payment_amount="100000.00", initial_payment_account_id=account.pk,
+            initial_payment_effective_at=timezone.now() - timezone.timedelta(days=2),
+        )
+        v2_id = v2.body["vehicle"]["id"]
+        # Available is now -15,000 - 40,000 = -55,000
+        sale2 = create_sale(
+            actor=accountant, company_id=company.pk, key="sale-2", path="/sale2/",
+            vehicle_id=v2_id, branch_id=branch.pk, sale_price="120000.00",
+            buyer_name="Buyer2", buyer_phone="8888888887",
+            sold_at=timezone.now() - timezone.timedelta(days=1),
+            initial_receipt_amount="70000.00", initial_receipt_account_id=account.pk,
+            initial_receipt_reference="REC-2",
+        )
+        from apps.vehicles.services import create_sale_receipt
+        from apps.investment.models import VehicleCapitalRecoveryReceiptAllocation
+        create_sale_receipt(
+            actor=accountant, company_id=company.pk, sale_id=sale2.body["id"],
+            key="rec-2b", path="/rec2b/", account_id=account.pk,
+            amount="50000.00", reference="REC-2B", effective_at=timezone.now(),
+        )
+        pos2 = get_vehicle_financial_position(actor=accountant, company_id=company.pk, vehicle_id=v2_id)
+        rec2 = create_vehicle_capital_recovery(
+            actor=accountant, company_id=company.pk, sale_id=sale2.body["id"],
+            expected_source_version=pos2["source_version"], reason="Mixed full recovery",
+            key="rec-2", path="/rec2/",
+        ).body
+        self.assertEqual(Decimal(rec2["running_capital"]), Decimal("60000.00"))
+        self.assertEqual(Decimal(rec2["investor_principal"]), Decimal("40000.00"))
+        # Receipt 1 (70k) must have recovered 60k Company Running Capital FIRST, then 10k Investor Principal
+        r_allocs = list(
+            VehicleCapitalRecoveryReceiptAllocation.objects.filter(recovery_id=rec2["id"])
+            .order_by("receipt__effective_at", "receipt__id")
+        )
+        self.assertEqual(r_allocs[0].running_capital, Decimal("60000.00"))
+        self.assertEqual(r_allocs[0].investor_principal, Decimal("10000.00"))
+        self.assertEqual(r_allocs[1].running_capital, Decimal("0.00"))
+        self.assertEqual(r_allocs[1].investor_principal, Decimal("30000.00"))
+
+        pos2c = get_vehicle_financial_position(actor=accountant, company_id=company.pk, vehicle_id=v2_id)
+        conf2 = confirm_vehicle_result(
+            actor=accountant, company_id=company.pk, vehicle_id=v2_id,
+            expected_source_version=pos2c["source_version"], reason="Confirm profit",
+            key="conf-2", path="/conf2/",
+        ).body
+        # Available is now -55,000 + 40,000 = -15,000 -> Profit payout MUST be blocked!
+        with self.assertRaises(DomainConflict) as p_ctx:
+            create_vehicle_profit_payment(
+                actor=accountant, company_id=company.pk,
+                result_confirmation_id=conf2["id"],
+                account_id=account.pk, amount="1000.00",
+                key="ppay-1", path="/ppay1/",
+            )
+        self.assertEqual(p_ctx.exception.get_codes()["code"], "COMPANY_CAPITAL_OVERDRAFT_UNSETTLED")
+
+        # Refill overdraft (+20,000 credit -> available becomes +5,000 >= 0) -> Profit payout succeeds!
+        create_fund_credit(
+            actor=accountant, company_id=company.pk, key="cred-refill", path="/cred-refill/",
+            investor_id=inv.pk, branch_id=branch.pk, account_id=account.pk,
+            amount=Decimal("20000.00"), reference="REFILL-1", effective_at=timezone.now(),
+        )
+        ppay = create_vehicle_profit_payment(
+            actor=accountant, company_id=company.pk,
+            result_confirmation_id=conf2["id"],
+            account_id=account.pk, amount="1000.00",
+            key="ppay-2", path="/ppay2/",
+        ).body
+        self.assertEqual(Decimal(ppay["amount"]), Decimal("1000.00"))
+
 
 class SyncMullasSheetsTests(TestCase):
     def test_selective_reset_preserves_bindings_and_reconciles_both_sheets(self):
@@ -306,3 +392,31 @@ class SyncMullasSheetsTests(TestCase):
             self.assertEqual(Decimal(s["credit_total"]), exp_cred)
             self.assertEqual(Decimal(s["available_amount"]), exp_avail)
             self.assertEqual(Decimal(s["investor_share_total"]), exp_prof)
+
+        # Verify company_pool_summary and portal/self/ overdraft fields after sync
+        pool = company_pool_summary(actor=accountant, company_id=company.pk)
+        self.assertEqual(pool["investor_overdraft_outstanding"], "38300.00")
+        self.assertEqual(
+            Decimal(pool["total_company_capital_deployed"]),
+            Decimal(pool["running_capital_outstanding"]) + Decimal("38300.00"),
+        )
+        muhsin_user = User.objects.create_user(
+            login_id="muhsin_u", email="muhsin_u@example.com", password="Password123!",
+            account_kind="company", is_active=True, must_change_password=False,
+        )
+        muhsin_m = TenantMembership.objects.create(
+            tenant=company, user=muhsin_user, assigned_by=admin, effective_from=timezone.now() - timezone.timedelta(days=1),
+        )
+        CompanyRoleGrant.objects.create(
+            membership=muhsin_m, role=CompanyRoleGrant.Role.INVESTOR, assigned_by=admin, effective_from=timezone.now() - timezone.timedelta(days=1),
+        )
+        bind_account(
+            actor=accountant, company_id=company.pk, investor_id=muhsin.pk,
+            key="bind-muhsin-sync", path="/bind/", account_id=muhsin_user.pk,
+        )
+        muhsin_client = APIClient()
+        muhsin_client.force_authenticate(user=muhsin_user)
+        p_res = muhsin_client.get(f"/api/v1/tenants/{company.pk}/investment/portal/self/")
+        self.assertEqual(p_res.status_code, 200)
+        self.assertEqual(p_res.data["fund_position"]["ledger_available_amount"], "-38300.00")
+        self.assertEqual(p_res.data["fund_position"]["company_capital_overdraft"], "38300.00")

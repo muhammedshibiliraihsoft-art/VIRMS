@@ -47,6 +47,20 @@ def _build_avail_sql():
     return avail_sql
 
 
+def _build_cap_assert_sql():
+    m0066 = import_module("apps.investment.migrations.0066_expense_and_recovery_reversal_sql_parity")
+    full_0066 = m0066._build_sql()
+    cap_sql = full_0066[
+        full_0066.index("CREATE OR REPLACE FUNCTION capital_recovery_assert_complete()") : full_0066.index(
+            "CREATE OR REPLACE FUNCTION investment_profit_period_source_version(reconciliation_id uuid)"
+        )
+    ]
+    old = "OR (recovered_company > 0 AND funded_investor > 0 AND recovered_investor < funded_investor)"
+    new = "OR (recovered_investor > 0 AND funded_company > 0 AND recovered_company < funded_company)"
+    assert cap_sql.count(old) == 1, "Expected 1 match in cap_sql"
+    return cap_sql.replace(old, new, 1)
+
+
 def _build_adj_guard_sql():
     m0024 = import_module("apps.vehicles.migrations.0024_vehicle_expense_edit_reversal_triggers")
     full_0024 = m0024.FORWARD_SQL
@@ -133,7 +147,7 @@ END; $$;
 
 
 def install_sql(apps, schema_editor):
-    sql = "\n".join([_build_avail_sql(), LOT_GUARD_SQL, _build_adj_guard_sql()])
+    sql = "\n".join([_build_avail_sql(), _build_cap_assert_sql(), LOT_GUARD_SQL, _build_adj_guard_sql()])
     schema_editor.execute(sql, params=None)
 
 
@@ -146,13 +160,18 @@ def restore_sql(apps, schema_editor):
             "CREATE OR REPLACE FUNCTION capital_recovery_assert_complete()"
         )
     ]
+    cap_0066 = full_0066[
+        full_0066.index("CREATE OR REPLACE FUNCTION capital_recovery_assert_complete()") : full_0066.index(
+            "CREATE OR REPLACE FUNCTION investment_profit_period_source_version(reconciliation_id uuid)"
+        )
+    ]
     full_0024 = m0024.FORWARD_SQL
     adj_0024 = full_0024[
         full_0024.index("CREATE OR REPLACE FUNCTION investor_fund_use_adjustment_current_owner_guard()") : full_0024.index(
             "CREATE OR REPLACE FUNCTION investor_fund_use_adjustment_assert_complete()"
         )
     ]
-    schema_editor.execute("\n".join([avail_0066, REVERSE_LOT_GUARD_SQL, adj_0024]), params=None)
+    schema_editor.execute("\n".join([avail_0066, cap_0066, REVERSE_LOT_GUARD_SQL, adj_0024]), params=None)
 
 
 class Migration(migrations.Migration):

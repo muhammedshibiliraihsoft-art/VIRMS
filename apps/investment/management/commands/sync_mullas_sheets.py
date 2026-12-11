@@ -658,6 +658,7 @@ class Command(BaseCommand):
             if connection.vendor == "postgresql":
                 with connection.cursor() as cur:
                     cur.execute("SET CONSTRAINTS ALL IMMEDIATE;")
+                    cur.execute("SET CONSTRAINTS ALL DEFERRED;")
 
             if not apply_changes:
                 transaction.set_rollback(True)
