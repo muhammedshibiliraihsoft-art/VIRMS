@@ -713,6 +713,16 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                   Company Pool (Running Capital) Used: <strong className="tabular-nums">{fmtMoney(fund.company_running_capital_on_vehicles ?? profile.summary?.company_running_capital_on_vehicles)}</strong>
                 </p>
               )}
+              {(() => {
+                const availPaise = moneyPaise(fund.ledger_available_amount);
+                const overdraftVal = fund.company_capital_overdraft ?? (availPaise < 0n ? paiseToMoneyString(-availPaise) : '0.00');
+                if (moneyPaise(overdraftVal) <= 0n) return null;
+                return (
+                  <p className="mb-2 rounded-xl border border-rose-300/60 bg-rose-50/80 px-2.5 py-1.5 text-[11px] font-semibold text-rose-800 dark:border-rose-700/50 dark:bg-rose-950/35 dark:text-rose-200">
+                    Company Capital Overdraft: <strong className="tabular-nums">{money(overdraftVal)}</strong> — Refilled first from vehicle sales before Profit payout.
+                  </p>
+                );
+              })()}
 
               <div className="flex flex-wrap gap-2">
                 <button
@@ -1087,6 +1097,33 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
             <Metric label="Usage adjustments" value={fmtMoney(fund.use_adjustment_total)} tone="indigo" icon={<PieChart className="h-3.5 w-3.5" />} />
             <Metric label="Ledger available" value={fmtMoney(fund.ledger_available_amount)} tone={moneyPaise(fund.ledger_available_amount) < 0n ? 'rose' : 'emerald'} highlighted icon={<TrendingUp className="h-3.5 w-3.5" />} className="col-span-2 sm:col-span-1" />
           </section>
+
+          {(() => {
+            const availPaise = moneyPaise(fund.ledger_available_amount);
+            const overdraftVal = fund.company_capital_overdraft ?? (availPaise < 0n ? paiseToMoneyString(-availPaise) : '0.00');
+            if (moneyPaise(overdraftVal) <= 0n) return null;
+            return (
+              <section
+                aria-label="Company Capital Overdraft Notice"
+                className="virms-glass-card flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-400/45 bg-rose-50/80 px-4 py-2.5 dark:border-rose-700/50 dark:bg-rose-950/35"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-rose-800 dark:text-rose-300">
+                    Overdraft
+                  </span>
+                  <span className="text-xs font-bold text-gray-900 dark:text-white">
+                    Company Capital Overdraft
+                  </span>
+                  <span className="text-[11px] text-rose-800 dark:text-rose-200">
+                    — Refilled first from vehicle recoveries before Profit payout
+                  </span>
+                </div>
+                <span className="text-sm font-extrabold tabular-nums text-rose-700 dark:text-rose-300">
+                  {money(overdraftVal)}
+                </span>
+              </section>
+            );
+          })()}
 
           {moneyPaise(fund.company_running_capital_on_vehicles ?? profile.summary?.company_running_capital_on_vehicles) > 0n && (
             <section

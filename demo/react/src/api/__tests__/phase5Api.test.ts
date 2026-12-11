@@ -920,6 +920,7 @@ describe('Phase 5 mutation idempotency', () => {
         committed_vehicle_total: '538300.00',
         use_adjustment_total: '0.00',
         ledger_available_amount: '-38300.00',
+        company_capital_overdraft: '38300.00',
         withdrawal_eligible: false,
         status: 'ACTIVE',
       },
@@ -965,6 +966,7 @@ describe('Phase 5 mutation idempotency', () => {
 
     const snapshot = await phase5Api.investorPortalSelf(ids.company);
     expect(snapshot.fund_position.ledger_available_amount).toBe('-38300.00');
+    expect(snapshot.fund_position.company_capital_overdraft).toBe('38300.00');
     expect(snapshot.vehicles[0].fund_entry_count).toBe(2);
     expect(snapshot.vehicles[0].net_committed_amount).toBe('25000.00');
     expect(snapshot.vehicles[0].fund_entries?.[0].category_label).toBe('Tire purchase');

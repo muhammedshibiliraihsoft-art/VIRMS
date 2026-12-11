@@ -454,6 +454,20 @@ export const TwoPoolSplitSection: React.FC = () => {
                   <div className="font-extrabold tabular-nums text-amber-700 dark:text-amber-300">{formatPoolInr(comp.running_capital_outstanding)}</div>
                 </div>
               </div>
+              {comp.investor_overdraft_outstanding && Number(comp.investor_overdraft_outstanding) > 0 && (
+                <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-black/5 pt-2 text-xs dark:border-white/10">
+                  <div>
+                    <div className="text-[10px] text-rose-700 dark:text-rose-300">Investor Overdraft (Refill 1st)</div>
+                    <div className="font-extrabold tabular-nums text-rose-700 dark:text-rose-300">{formatPoolInr(comp.investor_overdraft_outstanding)}</div>
+                  </div>
+                  {comp.total_company_capital_deployed && (
+                    <div>
+                      <div className="text-[10px] text-gray-500 dark:text-gray-400">Total Company Capital Deployed</div>
+                      <div className="font-extrabold tabular-nums text-gray-950 dark:text-white">{formatPoolInr(comp.total_company_capital_deployed)}</div>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Customer Vehicles */}

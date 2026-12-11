@@ -396,6 +396,7 @@ export interface InvestorPortalSnapshot {
     use_adjustment_total: string | null;
     ledger_available_amount: string | null;
     company_running_capital_on_vehicles?: string | null;
+    company_capital_overdraft?: string | null;
     withdrawal_eligible: boolean;
     status: 'ACTIVE' | 'RECONCILED' | 'EXIT_IN_PROGRESS' | 'EXIT_SETTLED' | 'PHASE8_RECONCILIATION_REQUIRED' | 'MANUAL_REVIEW_REQUIRED';
   };
@@ -1505,11 +1506,17 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
   if (fund.company_running_capital_on_vehicles !== undefined && fund.company_running_capital_on_vehicles !== null) {
     requireMoney(fund.company_running_capital_on_vehicles, 'Investor fund position company running capital');
   }
+  if (fund.company_capital_overdraft !== undefined && fund.company_capital_overdraft !== null) {
+    requireMoney(fund.company_capital_overdraft, 'Investor fund position company capital overdraft');
+  }
   const fundPosition = {
     ...fundAmounts,
     withdrawal_eligible: fund.withdrawal_eligible,
     ...(fund.company_running_capital_on_vehicles !== undefined
       ? { company_running_capital_on_vehicles: fund.company_running_capital_on_vehicles as string | null }
+      : {}),
+    ...(fund.company_capital_overdraft !== undefined
+      ? { company_capital_overdraft: fund.company_capital_overdraft as string | null }
       : {}),
     status: fund.status as InvestorPortalSnapshot['fund_position']['status'],
   } as InvestorPortalSnapshot['fund_position'];

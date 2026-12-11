@@ -32,6 +32,8 @@ export interface CompanyPoolSummary {
   running_capital_contributed: string | null;
   running_capital_recovered: string | null;
   running_capital_outstanding: string | null;
+  investor_overdraft_outstanding?: string | null;
+  total_company_capital_deployed?: string | null;
   customer_vehicle_count: number;
   open_customer_jobs: number;
   completed_customer_jobs: number;
@@ -284,6 +286,12 @@ export const garageApi = {
     for (const field of ['running_capital_contributed', 'running_capital_recovered', 'running_capital_outstanding', 'cash_bank_balance']) {
       const entry = value[field];
       if (entry !== null && (typeof entry !== 'string' || !signedMoney.test(entry))) {
+        throw new Error(`Invalid Company Pool summary ${field}.`);
+      }
+    }
+    for (const field of ['investor_overdraft_outstanding', 'total_company_capital_deployed']) {
+      const entry = value[field];
+      if (entry !== undefined && entry !== null && (typeof entry !== 'string' || !signedMoney.test(entry))) {
         throw new Error(`Invalid Company Pool summary ${field}.`);
       }
     }

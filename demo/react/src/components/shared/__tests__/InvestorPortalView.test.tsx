@@ -595,16 +595,20 @@ describe('Investor portal', () => {
         credit_total: '500000.00',
         committed_vehicle_total: '538300.00',
         ledger_available_amount: '-38300.00',
+        company_capital_overdraft: '38300.00',
       },
     });
     renderView('Dashboard');
     const negValues = await screen.findAllByText('-₹38,300.00');
     expect(negValues.length).toBeGreaterThan(0);
+    expect(screen.getByText(/Company Capital Overdraft:/)).toBeInTheDocument();
     expect(screen.queryByText(/NaN/)).not.toBeInTheDocument();
 
     cleanup();
     renderView('Investor Fund');
     const fundNeg = await screen.findByText('-₹38,300.00');
     expect(fundNeg.className).toContain('text-rose-');
+    const overdraftBanner = screen.getByLabelText('Company Capital Overdraft Notice');
+    expect(within(overdraftBanner).getByText('₹38,300.00')).toBeInTheDocument();
   });
 });

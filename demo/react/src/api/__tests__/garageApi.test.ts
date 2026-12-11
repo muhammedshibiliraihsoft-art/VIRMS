@@ -140,5 +140,18 @@ describe('Garage API', () => {
 
     request.mockResolvedValueOnce({ ...summary, open_customer_jobs: -1 });
     await expect(garageApi.companyPoolSummary(id)).rejects.toThrow('Invalid Company Pool summary open_customer_jobs.');
+
+    request.mockResolvedValueOnce({
+      ...summary,
+      investor_overdraft_outstanding: '38300.00',
+      total_company_capital_deployed: '48300.00',
+    });
+    await expect(garageApi.companyPoolSummary(id)).resolves.toMatchObject({
+      investor_overdraft_outstanding: '38300.00',
+      total_company_capital_deployed: '48300.00',
+    });
+
+    request.mockResolvedValueOnce({ ...summary, investor_overdraft_outstanding: 'bad' });
+    await expect(garageApi.companyPoolSummary(id)).rejects.toThrow('Invalid Company Pool summary investor_overdraft_outstanding.');
   });
 });
