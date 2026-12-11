@@ -43,6 +43,7 @@ DEFAULT_SHEETS_DIR = Path(
 # NEVER includes Tenant, Branch, User, Membership, RoleGrant, InvestorAccountBinding,
 # Investor, AccountingAccount, or AccountingCategory.
 RESET_TRANSACTION_TABLES = [
+    "accounting_fund_credit_reference_key",
     "garage_garagecustomerreceipt",
     "garage_garagecostrefund",
     "garage_garagecostpayment",
@@ -110,6 +111,7 @@ RESET_TRANSACTION_TABLES = [
     "vehicles_vehiclepurchasecorrection",
     "vehicles_vehiclepurchase",
     "vehicles_vehicleinvestorresponsibility",
+    "vehicles_vehiclebranchmovement",
     "vehicles_vehicle",
     "vehicles_vehicleidempotencyrecord",
 ]
