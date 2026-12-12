@@ -170,7 +170,18 @@ export const TopBar: React.FC<TopBarProps> = ({
         className="hidden lg:flex items-center gap-1 overflow-x-auto scrollbar-none px-1"
       >
         {tabs.map((tab) => {
-          const isActive = activeTab === tab.key;
+          const groupMatch = navigationGroups.some((group) => {
+            const matchesGroup =
+              (tab.key === 'Overview' && group.id === 'dashboard') ||
+              (tab.key === 'Vehicles' && group.id === 'vehicles') ||
+              (tab.key === 'Garage Jobs' && group.id === 'garage-operations') ||
+              (tab.key === 'Inventory' && group.id === 'inventory') ||
+              (tab.key === 'Investor Fund' && group.id === 'investment-management') ||
+              (tab.key === 'Accounting' && group.id === 'company-accounting') ||
+              (tab.key === 'Reports' && group.id === 'reports');
+            return matchesGroup && group.children.some((child) => child.routeKey === activeTab);
+          });
+          const isActive = activeTab === tab.key || groupMatch;
           return (
             <button
               key={tab.key}

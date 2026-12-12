@@ -1,7 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Package, Search, X } from 'lucide-react';
-import { InventoryPriceType, InventoryProduct } from '../../api/inventoryApi';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { ChevronDown, Package, Plus, Search, X } from 'lucide-react';
+import {
+  CreateInventoryProductInput,
+  inventoryApi,
+  InventoryPriceType,
+  InventoryProduct,
+  RecordStockInInput,
+} from '../../api/inventoryApi';
 import { useInventoryProducts } from '../../api/inventoryQueries';
+import { queryKeys } from '../../api/queryKeys';
 
 export interface InventoryAttachmentState {
   productId: string;
@@ -143,6 +151,32 @@ export const InventoryAttachmentSection: React.FC<Props> = ({
   const [cachedProduct, setCachedProduct] = useState<InventoryProduct | null>(
     value.selectedProduct ?? null,
   );
+  const [quickAddOpen, setQuickAddOpen] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newUnit, setNewUnit] = useState('pcs');
+  const [newPurchasePrice, setNewPurchasePrice] = useState('');
+  const [newRetailPrice, setNewRetailPrice] = useState('');
+  const [newOpeningStock, setNewOpeningStock] = useState('1');
+  const [stockInOpen, setStockInOpen] = useState(false);
+  const [stockInQty, setStockInQty] = useState('1');
+  const queryClient = useQueryClient();
+  const createProductMutation = useMutation({
+    mutationFn: (input: CreateInventoryProductInput) => inventoryApi.createProduct(input),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.inventory.base(userId, companyId),
+      });
+    },
+  });
+  const recordStockInMutation = useMutation({
+    mutationFn: ({ productId, input }: { productId: string; input: RecordStockInInput }) =>
+      inventoryApi.recordStockIn(productId, input),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.inventory.base(userId, companyId),
+      });
+    },
+  });
   const containerRef = useRef<HTMLDivElement>(null);
 
   const productsQuery = useInventoryProducts(
@@ -305,6 +339,110 @@ export const InventoryAttachmentSection: React.FC<Props> = ({
                   </span>
                 </button>
               ))}
+              {!disabled && branchId && (
+                <div className="mt-1 border-t border-[#efe7df] pt-1 dark:border-zinc-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      createProductMutation.reset();
+                      setNewName(search.trim());
+                      setDropdownOpen(false);
+                      setQuickAddOpen(true);
+                    }}
+                    className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-[11px] font-bold text-[var(--theme-primary)] hover:bg-[var(--theme-primary-subtle)] cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add new product to branch{search.trim() ? ` (“${search.trim()}”)` : ''}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          {quickAddOpen && !disabled && branchId && (
+            <div className="mt-2 space-y-2 rounded-lg border border-[var(--theme-primary)]/40 bg-white p-2.5 dark:bg-zinc-900">
+              <div className="flex items-center justify-between text-[11px] font-bold text-gray-900 dark:text-white">
+                <span>Quick Add Branch Inventory Product</span>
+                <button type="button" onClick={() => setQuickAddOpen(false)} className="text-[10px] text-gray-500 hover:text-gray-800 cursor-pointer">Cancel</button>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  type="text"
+                  aria-label="New product name"
+                  placeholder="Product name *"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  className="h-8 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                />
+                <input
+                  type="text"
+                  aria-label="Product unit"
+                  placeholder="Unit (pcs, ltr...)"
+                  value={newUnit}
+                  onChange={(e) => setNewUnit(e.target.value)}
+                  className="h-8 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                />
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  aria-label="Purchase price"
+                  placeholder="Purchase price (₹) *"
+                  value={newPurchasePrice}
+                  onChange={(e) => setNewPurchasePrice(e.target.value)}
+                  className="h-8 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                />
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  aria-label="Retail price"
+                  placeholder="Retail price (₹) *"
+                  value={newRetailPrice}
+                  onChange={(e) => setNewRetailPrice(e.target.value)}
+                  className="h-8 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                />
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  aria-label="Opening stock"
+                  placeholder="Opening stock qty"
+                  value={newOpeningStock}
+                  onChange={(e) => setNewOpeningStock(e.target.value)}
+                  className="h-8 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                />
+                <button
+                  type="button"
+                  disabled={createProductMutation.isPending || !newName.trim() || !newPurchasePrice || !newRetailPrice}
+                  onClick={async () => {
+                    try {
+                      const created = await createProductMutation.mutateAsync({
+                        company_id: companyId,
+                        branch_id: branchId,
+                        name: newName.trim(),
+                        unit: newUnit.trim() || 'pcs',
+                        purchase_price: newPurchasePrice,
+                        retail_price: newRetailPrice,
+                        ...(newOpeningStock.trim() ? { opening_stock: newOpeningStock.trim() } : {}),
+                      });
+                      setQuickAddOpen(false);
+                      setNewName('');
+                      setNewPurchasePrice('');
+                      setNewRetailPrice('');
+                      handleSelectProduct(created);
+                    } catch {
+                      // error shown below
+                    }
+                  }}
+                  className="h-8 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
+                >
+                  {createProductMutation.isPending ? 'Creating…' : 'Create & Select'}
+                </button>
+              </div>
+              {createProductMutation.isError && (
+                <p role="alert" className="text-[11px] font-semibold text-red-600">
+                  {createProductMutation.error instanceof Error ? createProductMutation.error.message : 'Could not create product.'}
+                </p>
+              )}
             </div>
           )}
         </div>
@@ -387,9 +525,68 @@ export const InventoryAttachmentSection: React.FC<Props> = ({
           </div>
 
           {calc.stockError && (
-            <p role="alert" className="text-[11px] font-bold text-red-600">
-              {calc.stockError}
-            </p>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p role="alert" className="text-[11px] font-bold text-red-600">
+                  {calc.stockError}
+                </p>
+                {!disabled && selectedProduct && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      recordStockInMutation.reset();
+                      setStockInOpen((prev) => !prev);
+                    }}
+                    className="inline-flex h-7 items-center gap-1 rounded-md border border-[#e2d8ce] bg-white px-2 text-[10px] font-bold text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-gray-200 cursor-pointer"
+                  >
+                    <Plus className="h-3 w-3" /> {stockInOpen ? 'Hide Stock-In' : 'Quick Stock-In'}
+                  </button>
+                )}
+              </div>
+              {stockInOpen && selectedProduct && (
+                <div className="flex flex-wrap items-end gap-2 rounded-lg border border-[#e2d8ce] bg-white p-2 dark:border-zinc-700 dark:bg-zinc-950">
+                  <label className="flex flex-col gap-0.5 text-[10px] font-bold text-gray-600 dark:text-gray-300">
+                    <span>Add stock ({selectedProduct.unit}) *</span>
+                    <input
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      aria-label="Stock-in quantity"
+                      value={stockInQty}
+                      onChange={(e) => setStockInQty(e.target.value)}
+                      className="h-8 w-28 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={recordStockInMutation.isPending || !stockInQty || Number(stockInQty) <= 0}
+                    onClick={async () => {
+                      try {
+                        await recordStockInMutation.mutateAsync({
+                          productId: selectedProduct.id,
+                          input: { company_id: companyId, quantity: stockInQty },
+                        });
+                        const nextStock = (Number(selectedProduct.stock_qty) + Number(stockInQty)).toFixed(2);
+                        const updated = { ...selectedProduct, stock_qty: nextStock };
+                        setCachedProduct(updated);
+                        onChange({ ...value, selectedProduct: updated });
+                        setStockInOpen(false);
+                      } catch {
+                        // error shown below
+                      }
+                    }}
+                    className="h-8 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
+                  >
+                    {recordStockInMutation.isPending ? 'Adding…' : 'Record Stock-In'}
+                  </button>
+                  {recordStockInMutation.isError && (
+                    <p role="alert" className="w-full text-[11px] font-semibold text-red-600">
+                      {recordStockInMutation.error instanceof Error ? recordStockInMutation.error.message : 'Stock-In failed.'}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
           )}
 
           {/* Live Auto-Total Preview Card */}

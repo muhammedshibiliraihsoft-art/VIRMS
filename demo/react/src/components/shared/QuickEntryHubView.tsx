@@ -42,6 +42,7 @@ type EntryActionId =
   | 'return_principal'
   | 'customer_vehicle'
   | 'garage_job'
+  | 'garage_charge'
   | 'garage_cost'
   | 'garage_receipt'
   | 'labour_payment'
@@ -143,6 +144,14 @@ const ENTRY_ACTIONS: EntryActionSpec[] = [
     subtitle: 'Add direct cost or inventory spares to an open customer job.',
     badge: 'Job Cost',
     keywords: ['job cost', 'garage cost', 'spares', 'material', 'voucher'],
+  },
+  {
+    id: 'garage_charge',
+    pool: 'company',
+    title: 'Set / Update Garage Charge',
+    subtitle: 'Set or adjust the customer billing charge for a garage job.',
+    badge: 'Billing · Charge',
+    keywords: ['charge', 'billing', 'garage charge', 'estimate', 'bill'],
   },
   {
     id: 'garage_receipt',
@@ -273,7 +282,21 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
     opening_stock: '0.00',
   }));
   const [invAttachment, setInvAttachment] = useState<InventoryAttachmentState>(EMPTY_INVENTORY_ATTACHMENT);
-  const [statusBanner, setStatusBanner] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
+  const [statusBanner, setStatusBanner] = useState<{
+    tone: 'success' | 'error';
+    text: string;
+    nextSteps?: Array<{ label: string; targetActionId: EntryActionId; prefill?: Record<string, string> }>;
+  } | null>(null);
+  const [inlineStaffOpen, setInlineStaffOpen] = useState(false);
+  const [inlineStaffName, setInlineStaffName] = useState('');
+  const [inlineStaffPhone, setInlineStaffPhone] = useState('');
+  const [inlineStaffBusy, setInlineStaffBusy] = useState(false);
+  const [inlineStaffError, setInlineStaffError] = useState<string | null>(null);
+  const [inlineAccountOpen, setInlineAccountOpen] = useState(false);
+  const [inlineAccountType, setInlineAccountType] = useState<'CASH' | 'BANK'>('CASH');
+  const [inlineAccountLabel, setInlineAccountLabel] = useState('');
+  const [inlineAccountBusy, setInlineAccountBusy] = useState(false);
+  const [inlineAccountError, setInlineAccountError] = useState<string | null>(null);
 
   const moduleQuery = useCompanyModuleStates();
   const modulesMap = useMemo(
@@ -597,6 +620,16 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             reference: (form.reference ?? '').trim(),
           });
         }
+        case 'garage_charge': {
+          if (!form.job_id) throw new Error('Select an Open Garage Job.');
+          const targetJob = openJobs.find((j) => j.id === form.job_id);
+          return garageApi.charge(companyId, userId, form.job_id, {
+            amount: form.amount,
+            expected_version: targetJob?.charge_version ?? 0,
+            reason: (form.reason ?? '').trim() || 'Garage charge update',
+            ...(form.reference?.trim() ? { reference: form.reference.trim() } : {}),
+          });
+        }
         case 'garage_receipt': {
           if (!form.job_id) throw new Error('Select an Open Garage Job.');
           return garageApi.receipt(companyId, userId, form.job_id, {
@@ -683,11 +716,26 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
           throw new Error('Choose an entry action.');
       }
     },
-    onSuccess: async () => {
+    onSuccess: async (resultData) => {
       await invalidateAllQuickCaches();
       const spec = ENTRY_ACTIONS.find((a) => a.id === actionId);
       const msg = `${spec?.title ?? 'Entry'} saved to ledger.`;
-      setStatusBanner({ tone: 'success', text: msg });
+      const resObj = resultData && typeof resultData === 'object' ? (resultData as Record<string, unknown>) : null;
+      const createdId = typeof resObj?.id === 'string' ? resObj.id : typeof resObj?.vehicle_id === 'string' ? resObj.vehicle_id : '';
+      let nextSteps: Array<{ label: string; targetActionId: EntryActionId; prefill?: Record<string, string> }> | undefined;
+      if (actionId === 'register_vehicle' && createdId) {
+        nextSteps = [
+          { label: 'Next: Add Vehicle Expense', targetActionId: 'vehicle_expense', prefill: { vehicle_id: createdId } },
+          { label: 'Next: Pay Seller', targetActionId: 'pay_seller', prefill: { vehicle_id: createdId } },
+        ];
+      } else if (actionId === 'customer_vehicle') {
+        nextSteps = [{ label: 'Next: New Garage Job Card', targetActionId: 'garage_job' }];
+      } else if (actionId === 'add_product' && createdId) {
+        nextSteps = [{ label: 'Next: Stock In Product', targetActionId: 'stock_in', prefill: { product_id: createdId } }];
+      } else if (actionId === 'garage_charge' && form.job_id) {
+        nextSteps = [{ label: 'Next: Garage Receipt', targetActionId: 'garage_receipt', prefill: { job_id: form.job_id } }];
+      }
+      setStatusBanner({ tone: 'success', text: msg, nextSteps });
       onSuccess?.('Saved from Quick Entry', msg);
       setInvAttachment(EMPTY_INVENTORY_ATTACHMENT);
       setForm((prev) => ({
@@ -853,7 +901,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
           {statusBanner && (
             <div
               role={statusBanner.tone === 'error' ? 'alert' : 'status'}
-              className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-semibold ${
+              className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-semibold ${
                 statusBanner.tone === 'error'
                   ? 'border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300'
                   : 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300'
@@ -863,6 +911,27 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                 {statusBanner.tone === 'success' && <CheckCircle2 className="h-4 w-4 shrink-0" />}
                 <span>{statusBanner.text}</span>
               </span>
+              {statusBanner.nextSteps && statusBanner.nextSteps.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {statusBanner.nextSteps.map((step) => (
+                    <button
+                      key={step.targetActionId}
+                      type="button"
+                      onClick={() => {
+                        const targetSpec = ENTRY_ACTIONS.find((a) => a.id === step.targetActionId);
+                        if (!targetSpec) return;
+                        selectAction(targetSpec);
+                        if (step.prefill) {
+                          setForm((prev) => ({ ...prev, ...step.prefill }));
+                        }
+                      }}
+                      className="h-7 rounded-lg bg-[#18181b] px-2.5 text-[10px] font-bold text-white hover:bg-black dark:bg-white dark:text-black cursor-pointer"
+                    >
+                      {step.label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1001,7 +1070,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             )}
 
             {/* Garage Job Select */}
-            {['garage_cost', 'garage_receipt'].includes(actionId) && (
+            {['garage_cost', 'garage_charge', 'garage_receipt'].includes(actionId) && (
               <label className={labelClass}>
                 <span>Open Garage Job *</span>
                 <select
@@ -1020,12 +1089,24 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
               </label>
             )}
 
-            {/* Labour Staff Select */}
+            {/* Labour Staff Select + Inline Quick Add Staff */}
             {actionId === 'labour_payment' && (
-              <label className={labelClass}>
-                <span>Staff / Mechanic *</span>
+              <div className="flex min-w-0 flex-col gap-1">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                  <span>Staff / Mechanic *</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInlineStaffError(null);
+                      setInlineStaffOpen((prev) => !prev);
+                    }}
+                    className="text-[10px] font-bold text-[var(--theme-primary)] hover:underline cursor-pointer"
+                  >
+                    {inlineStaffOpen ? 'Close staff form' : '+ Add Staff'}
+                  </button>
+                </div>
                 <select
-                  required
+                  required={!inlineStaffOpen}
                   value={form.person_id ?? ''}
                   onChange={(e) => updateField('person_id', e.target.value)}
                   className={inputClass}
@@ -1037,7 +1118,59 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                     </option>
                   ))}
                 </select>
-              </label>
+                {inlineStaffOpen && (
+                  <div className="mt-1 space-y-1.5 rounded-lg border border-[#e2d8ce] bg-[#faf8f6] p-2 dark:border-zinc-700 dark:bg-zinc-900">
+                    <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                      <input
+                        type="text"
+                        aria-label="New staff name"
+                        placeholder="Full name *"
+                        value={inlineStaffName}
+                        onChange={(e) => setInlineStaffName(e.target.value)}
+                        className={inputClass}
+                      />
+                      <input
+                        type="text"
+                        aria-label="New staff phone"
+                        placeholder="Phone (optional)"
+                        value={inlineStaffPhone}
+                        onChange={(e) => setInlineStaffPhone(e.target.value)}
+                        className={inputClass}
+                      />
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={inlineStaffBusy || !inlineStaffName.trim() || !(form.branch_id || branches[0]?.id)}
+                        onClick={async () => {
+                          setInlineStaffBusy(true);
+                          setInlineStaffError(null);
+                          try {
+                            const created = await garageApi.createPerson(companyId, userId, {
+                              branch_id: form.branch_id || branches[0]?.id,
+                              name: inlineStaffName.trim(),
+                              phone: inlineStaffPhone.trim(),
+                            });
+                            await queryClient.invalidateQueries({ queryKey: ['garage', userId, companyId, 'labour-people'] });
+                            updateField('person_id', created.id);
+                            setInlineStaffName('');
+                            setInlineStaffPhone('');
+                            setInlineStaffOpen(false);
+                          } catch (err) {
+                            setInlineStaffError(extractError(err));
+                          } finally {
+                            setInlineStaffBusy(false);
+                          }
+                        }}
+                        className="h-8 rounded-lg bg-[#18181b] px-3 text-[11px] font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
+                      >
+                        {inlineStaffBusy ? 'Adding…' : 'Create & Select'}
+                      </button>
+                      {inlineStaffError && <span role="alert" className="text-[10px] text-red-600">{inlineStaffError}</span>}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Inventory Product Select */}
@@ -1454,10 +1587,10 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             )}
 
             {/* Amount Field for direct monetary actions */}
-            {(['fund_credit', 'return_principal', 'pay_seller', 'buyer_receipt', 'garage_receipt', 'labour_payment', 'company_income', 'company_expense', 'account_transfer'].includes(actionId) ||
+            {(['fund_credit', 'return_principal', 'pay_seller', 'buyer_receipt', 'garage_charge', 'garage_receipt', 'labour_payment', 'company_income', 'company_expense', 'account_transfer'].includes(actionId) ||
               (['vehicle_expense', 'garage_cost'].includes(actionId) && !invAttachment.productId)) && (
               <label className={labelClass}>
-                <span>Amount (₹) *</span>
+                <span>{actionId === 'garage_charge' ? 'Customer Charge (₹) *' : 'Amount (₹) *'}</span>
                 <input
                   required
                   type="number"
@@ -1470,14 +1603,28 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
               </label>
             )}
 
-            {/* Cash / Bank Account Field */}
+            {/* Cash / Bank Account Field + Inline Add Account */}
             {(['fund_credit', 'return_principal', 'pay_seller', 'buyer_receipt', 'garage_receipt', 'labour_payment'].includes(actionId) ||
               (actionId === 'register_vehicle' && Number(form.initial_payment_amount || '0') > 0) ||
               (actionId === 'confirm_sale' && Number(form.initial_receipt_amount || '0') > 0)) && (
-              <label className={labelClass}>
-                <span>Cash / Bank Account *</span>
+              <div className="flex min-w-0 flex-col gap-1">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                  <span>Cash / Bank Account *</span>
+                  {companyAccountant && moduleEnabled('accounting') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setInlineAccountError(null);
+                        setInlineAccountOpen((prev) => !prev);
+                      }}
+                      className="text-[10px] font-bold text-[var(--theme-primary)] hover:underline cursor-pointer"
+                    >
+                      {inlineAccountOpen ? 'Close account form' : '+ Add Account'}
+                    </button>
+                  )}
+                </div>
                 <select
-                  required
+                  required={!inlineAccountOpen}
                   value={form.account_id ?? activeAccounts[0]?.id ?? ''}
                   onChange={(e) => updateField('account_id', e.target.value)}
                   className={inputClass}
@@ -1489,7 +1636,56 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                     </option>
                   ))}
                 </select>
-              </label>
+                {inlineAccountOpen && companyAccountant && (
+                  <div className="mt-1 space-y-1.5 rounded-lg border border-[#e2d8ce] bg-[#faf8f6] p-2 dark:border-zinc-700 dark:bg-zinc-900">
+                    <div className="grid grid-cols-[95px_minmax(0,1fr)_auto] gap-1.5">
+                      <select
+                        aria-label="Quick account type"
+                        value={inlineAccountType}
+                        onChange={(e) => setInlineAccountType(e.target.value as 'CASH' | 'BANK')}
+                        className={inputClass}
+                      >
+                        <option value="CASH">Cash</option>
+                        <option value="BANK">Bank</option>
+                      </select>
+                      <input
+                        type="text"
+                        aria-label="Quick account name"
+                        placeholder="Account name *"
+                        value={inlineAccountLabel}
+                        onChange={(e) => setInlineAccountLabel(e.target.value)}
+                        className={inputClass}
+                      />
+                      <button
+                        type="button"
+                        disabled={inlineAccountBusy || !inlineAccountLabel.trim()}
+                        onClick={async () => {
+                          setInlineAccountBusy(true);
+                          setInlineAccountError(null);
+                          try {
+                            const created = await accountingMutation<{ id: string }>(companyId, userId, 'accounts/', 'POST', {
+                              account_type: inlineAccountType,
+                              label: inlineAccountLabel.trim(),
+                            });
+                            await queryClient.invalidateQueries({ queryKey: queryKeys.accountingBase(userId, companyId) });
+                            if (created?.id) updateField('account_id', created.id);
+                            setInlineAccountLabel('');
+                            setInlineAccountOpen(false);
+                          } catch (err) {
+                            setInlineAccountError(extractError(err));
+                          } finally {
+                            setInlineAccountBusy(false);
+                          }
+                        }}
+                        className="h-9 rounded-lg bg-[#18181b] px-2.5 text-[11px] font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
+                      >
+                        {inlineAccountBusy ? 'Adding…' : 'Create'}
+                      </button>
+                    </div>
+                    {inlineAccountError && <span role="alert" className="block text-[10px] text-red-600">{inlineAccountError}</span>}
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Transfer From / To Accounts */}
@@ -1547,14 +1743,15 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
               </label>
             )}
 
-            {actionId === 'account_transfer' && (
+            {(actionId === 'account_transfer' || actionId === 'garage_charge') && (
               <label className={labelClass}>
-                <span>Reason *</span>
+                <span>Reason {actionId === 'garage_charge' ? '*' : '*'}</span>
                 <input
                   required
                   maxLength={300}
                   value={form.reason ?? ''}
                   onChange={(e) => updateField('reason', e.target.value)}
+                  placeholder={actionId === 'garage_charge' ? 'Service / repair billing reason' : undefined}
                   className={inputClass}
                 />
               </label>
@@ -1572,7 +1769,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
               </label>
             )}
 
-            {['fund_credit', 'return_principal', 'pay_seller', 'buyer_receipt', 'garage_cost', 'garage_receipt', 'company_income', 'company_expense', 'account_transfer', 'add_product', 'stock_in'].includes(actionId) && (
+            {['fund_credit', 'return_principal', 'pay_seller', 'buyer_receipt', 'garage_charge', 'garage_cost', 'garage_receipt', 'company_income', 'company_expense', 'account_transfer', 'add_product', 'stock_in'].includes(actionId) && (
               <label className={labelClass}>
                 <span>
                   Reference / Voucher{' '}

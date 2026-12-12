@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { accountingAccounts, accountingCategories } from '../../api/accountingApi';
+import { AccountingCategory, accountingAccounts, accountingCategories, accountingMutation } from '../../api/accountingApi';
 import { garageApi, GarageCustomerCost } from '../../api/garageApi';
 import { queryKeys } from '../../api/queryKeys';
 import { GarageCostPaymentCorrection } from './GarageCostPaymentCorrection';
@@ -26,6 +26,17 @@ export const GarageCostPayments: React.FC<Props> = ({ companyId, userId, jobId, 
   const [incomeCategoryId, setIncomeCategoryId] = useState('');
   const [incomeDescription, setIncomeDescription] = useState('');
   const [requestedAmount, setRequestedAmount] = useState('');
+  const [newIncomeCatOpen, setNewIncomeCatOpen] = useState(false);
+  const [newIncomeCatLabel, setNewIncomeCatLabel] = useState('');
+  const createIncomeCategoryMutation = useMutation({
+    mutationFn: (label: string) => accountingMutation<AccountingCategory>(companyId, userId, 'categories/', 'POST', { kind: 'INCOME', label: label.trim() }),
+    onSuccess: async (created) => {
+      await client.invalidateQueries({ queryKey: queryKeys.accountingCategories(userId, companyId) });
+      setIncomeCategoryId(created.id);
+      setNewIncomeCatLabel('');
+      setNewIncomeCatOpen(false);
+    },
+  });
   const preview = useQuery({
     queryKey: ['garage', userId, companyId, 'refund-preview', jobId, cost.id, requestedAmount],
     queryFn: ({ signal }) => garageApi.customerCostRefundPreview(companyId, jobId, cost.id, requestedAmount, signal),
@@ -109,9 +120,24 @@ export const GarageCostPayments: React.FC<Props> = ({ companyId, userId, jobId, 
       {preview.isError && requestedAmount === refundAmount && <p role="alert" className="text-xs text-red-600">Refund split could not be calculated. Review the amount and retry.</p>}
       {hasCurrentPreview && <p className="text-xs">Applied to Job cost ₹{preview.data.applied_amount} · Remaining for another record ₹{preview.data.excess_amount}. Posting rechecks these amounts.</p>}
       {hasExcess && <>
-        <label htmlFor="garage-refund-income-category" className="block text-xs">Income category for excess amount</label><select id="garage-refund-income-category" className={input} required value={incomeCategoryId} onChange={event => setIncomeCategoryId(event.target.value)}><option value="">Select Income category</option>{categories.data?.filter(category => category.kind === 'INCOME' && category.is_active).map(category => <option key={category.id} value={category.id}>{category.label}</option>)}</select>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label htmlFor="garage-refund-income-category" className="block text-xs">Income category for excess amount</label>
+          <button type="button" onClick={() => { createIncomeCategoryMutation.reset(); setNewIncomeCatOpen((v) => !v); }} className="text-[11px] font-bold text-[var(--theme-primary)] hover:underline cursor-pointer">
+            {newIncomeCatOpen ? 'Close category form' : '+ Add Income category'}
+          </button>
+        </div>
+        <select id="garage-refund-income-category" className={input} required value={incomeCategoryId} onChange={event => setIncomeCategoryId(event.target.value)}><option value="">Select Income category</option>{categories.data?.filter(category => category.kind === 'INCOME' && category.is_active).map(category => <option key={category.id} value={category.id}>{category.label}</option>)}</select>
+        {newIncomeCatOpen && (
+          <div className="flex flex-wrap items-center gap-2 rounded border border-gray-200 bg-gray-50 p-2 dark:border-zinc-700 dark:bg-zinc-900">
+            <input type="text" aria-label="New Income category name" maxLength={80} placeholder="Category label *" value={newIncomeCatLabel} onChange={(e) => setNewIncomeCatLabel(e.target.value)} className={input + ' flex-1'} />
+            <button type="button" disabled={createIncomeCategoryMutation.isPending || !newIncomeCatLabel.trim()} onClick={() => createIncomeCategoryMutation.mutate(newIncomeCatLabel)} className="rounded bg-[#18181b] px-2.5 py-1.5 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">
+              {createIncomeCategoryMutation.isPending ? 'Saving…' : 'Create Category'}
+            </button>
+            {createIncomeCategoryMutation.isError && <p role="alert" className="w-full text-xs text-red-600">{createIncomeCategoryMutation.error instanceof Error ? createIncomeCategoryMutation.error.message : 'Category could not be created.'}</p>}
+          </div>
+        )}
         {categories.isPending && <p role="status" className="text-xs">Loading Income categories…</p>}{categories.isError && <p role="alert" className="text-xs text-red-600">Income categories could not be loaded.</p>}
-        {categories.isSuccess && categories.data.filter(category => category.kind === 'INCOME' && category.is_active).length === 0 && <p className="text-xs text-amber-700">Create an active Income category in Accounting first, then retry this refund.</p>}
+        {categories.isSuccess && categories.data.filter(category => category.kind === 'INCOME' && category.is_active).length === 0 && !newIncomeCatOpen && <p className="text-xs text-amber-700">No active Income category found — click &ldquo;+ Add Income category&rdquo; above.</p>}
         <label htmlFor="garage-refund-income-note" className="block text-xs">Why is the excess Company Income?</label><textarea id="garage-refund-income-note" className={input} maxLength={500} required value={incomeDescription} onChange={event => setIncomeDescription(event.target.value)} />
         <p className="text-xs text-gray-500">The extra amount is recorded as a separate Income item only after you choose its category and explain it. No automatic Income classification.</p>
       </>}

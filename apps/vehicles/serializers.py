@@ -100,7 +100,7 @@ class VehicleRegisterQuerySerializer(serializers.Serializer):
     search = serializers.CharField(max_length=80, required=False, allow_blank=False)
     context = serializers.ChoiceField(choices=("all", "stock", "customer"), required=False, default="all")
     status = serializers.ChoiceField(
-        choices=("all", "unsold", "in_work", "sold", "purchased", "customer_vehicles"),
+        choices=("all", "unsold", "in_work", "sold", "advanced", "purchased", "customer_vehicles"),
         required=False,
         default="all",
     )
@@ -151,6 +151,12 @@ class VehiclePurchaseWriteSerializer(serializers.Serializer):
     )
     initial_payment_account_id = serializers.UUIDField(required=False, allow_null=True)
     initial_payment_effective_at = serializers.DateTimeField(required=False)
+    initial_payment_kind = serializers.ChoiceField(
+        choices=("ADVANCE", "FULL", "BALANCE"),
+        required=False,
+        allow_null=True,
+        default=None,
+    )
     image = serializers.FileField(required=False, allow_null=True)
     allow_future_date = serializers.BooleanField(required=False, default=False)
 
@@ -188,6 +194,12 @@ class StockVehiclePurchaseWriteSerializer(serializers.Serializer):
     )
     initial_payment_account_id = serializers.UUIDField(required=False, allow_null=True)
     initial_payment_effective_at = serializers.DateTimeField(required=False)
+    initial_payment_kind = serializers.ChoiceField(
+        choices=("ADVANCE", "FULL", "BALANCE"),
+        required=False,
+        allow_null=True,
+        default=None,
+    )
     image = serializers.FileField(required=False, allow_null=True)
 
     def validate_image(self, value):
@@ -211,6 +223,12 @@ class VehiclePurchasePaymentSerializer(serializers.Serializer):
     amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.00"))
     effective_at = serializers.DateTimeField(required=False)
     reference = serializers.CharField(max_length=200, required=False, allow_blank=True, default="")
+    payment_kind = serializers.ChoiceField(
+        choices=("ADVANCE", "FULL", "BALANCE"),
+        required=False,
+        allow_null=True,
+        default=None,
+    )
     investor_id = serializers.UUIDField(required=False, allow_null=True)
     investor_fund_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, allow_null=True, default=None
@@ -371,6 +389,8 @@ class VehicleSaleWriteSerializer(serializers.Serializer):
     buyer_name = serializers.CharField(max_length=160, trim_whitespace=True)
     buyer_phone = serializers.CharField(max_length=40, trim_whitespace=True)
     sold_at = serializers.DateTimeField(required=False)
+    is_handed_over = serializers.BooleanField(required=False, default=True)
+    handover_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
     initial_receipt_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00")
     )
@@ -392,7 +412,14 @@ class VehicleSaleWriteSerializer(serializers.Serializer):
                 raise serializers.ValidationError({"initial_receipt_account_id": "Cash/Bank account is required when recording a payment at sale."})
             if not (attrs.get("initial_receipt_reference") or "").strip():
                 raise serializers.ValidationError({"initial_receipt_reference": "A bank transaction ID or cash voucher number is required."})
+        if not attrs.get("is_handed_over", True) and attrs.get("handover_at") is not None:
+            raise serializers.ValidationError({"handover_at": "Handover date cannot be set when the vehicle is not handed over."})
         return attrs
+
+
+class VehicleSaleHandoverSerializer(serializers.Serializer):
+    handover_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
+    note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
 
 
 class VehicleSaleReceiptSerializer(serializers.Serializer):

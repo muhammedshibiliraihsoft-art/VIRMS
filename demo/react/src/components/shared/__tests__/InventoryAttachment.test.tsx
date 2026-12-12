@@ -30,6 +30,8 @@ vi.mock('../../../api/accountingApi', () => ({
 vi.mock('../../../api/inventoryApi', () => ({
   inventoryApi: {
     listProducts: vi.fn(),
+    createProduct: vi.fn(),
+    recordStockIn: vi.fn(),
   },
 }));
 
@@ -208,5 +210,43 @@ describe('GarageCustomerFinance inventory auto-price integration', () => {
     );
     expect(calc.stockError).toBeNull();
     expect(calc.totalStr).toBe('1.01');
+  });
+
+  it('allows creating a new branch product and recording quick stock-in inline without losing form state', async () => {
+    mockedInventoryApi.listProducts.mockResolvedValue({
+      count: 0,
+      next: null,
+      previous: null,
+      results: [],
+    });
+    const createdProduct = { ...product, stock_qty: '1.00', retail_price: '200.00', purchase_price: '120.00' };
+    mockedInventoryApi.createProduct.mockResolvedValueOnce(createdProduct);
+    mockedInventoryApi.recordStockIn.mockResolvedValueOnce({} as never);
+
+    renderFinance();
+    fireEvent.click(await screen.findByRole('button', { name: 'Add cost' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle product list' }));
+    fireEvent.click(await screen.findByRole('button', { name: /Add new product to branch/i }));
+
+    fireEvent.change(screen.getByLabelText('New product name'), { target: { value: 'Brake Pad' } });
+    fireEvent.change(screen.getByLabelText('Purchase price'), { target: { value: '120.00' } });
+    fireEvent.change(screen.getByLabelText('Retail price'), { target: { value: '200.00' } });
+    fireEvent.change(screen.getByLabelText('Opening stock'), { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create & Select' }));
+
+    await waitFor(() => expect(mockedInventoryApi.createProduct).toHaveBeenCalledWith(
+      expect.objectContaining({ company_id: companyId, branch_id: branchId, name: 'Brake Pad' }),
+    ));
+
+    const qtyInput = await screen.findByLabelText(/Quantity/i);
+    fireEvent.change(qtyInput, { target: { value: '3' } });
+    fireEvent.click(await screen.findByRole('button', { name: /Quick Stock-In/i }));
+    fireEvent.change(screen.getByLabelText('Stock-in quantity'), { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Record Stock-In' }));
+
+    await waitFor(() => expect(mockedInventoryApi.recordStockIn).toHaveBeenCalledWith(
+      createdProduct.id,
+      { company_id: companyId, quantity: '5' },
+    ));
   });
 });

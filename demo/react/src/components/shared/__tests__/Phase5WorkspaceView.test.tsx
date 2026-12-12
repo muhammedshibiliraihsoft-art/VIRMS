@@ -1748,4 +1748,132 @@ describe('Phase 5 Vehicle API workspace', () => {
     expect(officeSrcdoc).toContain('₹2,400.00');
     expect(officeSrcdoc).toContain('₹3,600.00');
   });
+
+  it('renders Monthly Interim Due, Plans, and History inline without popup modals', async () => {
+    const user = userEvent.setup();
+    renderView('Investor Fund');
+    await user.click(screen.getByRole('tab', { name: /Monthly Interim/i }));
+    expect(await screen.findByRole('region', { name: 'Due Monthly Payouts' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Investor Monthly Plans' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Interim Payment History' })).toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: 'Monthly Interim Details' })).not.toBeInTheDocument();
+  });
+
+  it('chains direct Vehicle Expense creation with immediate payment when Pay Now is checked', async () => {
+    const user = userEvent.setup();
+    const createdExpenseId = '99999999-9999-4999-8999-999999999999';
+    mocks.accountingAccounts.mockResolvedValue([
+      { id: ids.account, company_id: ids.company, name: 'Main Cash', label: 'Main Cash', account_type: 'CASH', is_active: true },
+    ]);
+    mocks.phase5Mutation
+      .mockResolvedValueOnce({ id: createdExpenseId, amount: '1250.00' })
+      .mockResolvedValueOnce({ id: 'payment-1' });
+
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    await user.click(await screen.findByRole('button', { name: 'Add expense' }));
+    await user.type(screen.getByPlaceholderText('0.00'), '1250.00');
+    await user.click(screen.getByRole('checkbox', { name: /Record cash \/ bank payment immediately/i }));
+    await user.selectOptions(await screen.findByLabelText(/Cash \/ Bank account/i), ids.account);
+    await user.type(screen.getByPlaceholderText('Direct payment'), 'EXP-NOW-1');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenNthCalledWith(
+      1,
+      ids.company,
+      ids.user,
+      'vehicle-management',
+      `vehicles/${ids.vehicle}/expenses/`,
+      expect.objectContaining({ amount: '1250.00' }),
+      'POST',
+    ));
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenNthCalledWith(
+      2,
+      ids.company,
+      ids.user,
+      'vehicle-management',
+      `expenses/${createdExpenseId}/installments/`,
+      expect.objectContaining({
+        account_id: ids.account,
+        amount: '1250.00',
+        reference: 'EXP-NOW-1',
+      }),
+      'POST',
+    ));
+  });
+
+  it('shows unified Receipt, Refund, Correction, and Workspace actions on Vehicle Sales rows', async () => {
+    mocks.phase5Api.sales.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{
+        id: ids.sale,
+        vehicle_id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        vehicle_registration: 'KL01AA1111',
+        vehicle_model: 'Sedan',
+        branch_name: 'Central',
+        buyer_name: 'Buyer One',
+        buyer_phone: '9999999999',
+        sale_price: '250000.00',
+        net_received: '200000.00',
+        receivable: '50000.00',
+        refund_payable: '0.00',
+        sold_at: '2026-11-10T00:00:00Z',
+        investor_funded: false,
+        corrections: [],
+      }],
+    });
+    const onOpenWorkspace = vi.fn();
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <Phase5WorkspaceView routeKey="Vehicle Sales" onOpenVehicleWorkspace={onOpenWorkspace} />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByRole('button', { name: 'Add Receipt' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Buyer Refund' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Correct Price' })).toBeEnabled();
+    await userEvent.click(screen.getByRole('button', { name: 'Workspace' }));
+    expect(onOpenWorkspace).toHaveBeenCalledWith(ids.vehicle);
+  });
+
+  it('shows Advanced vs Sold and allows marking a Not Handed Over sale as handed over', async () => {
+    mocks.phase5Api.sales.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{
+        id: ids.sale,
+        vehicle_id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        vehicle_registration: 'KL01HV2222',
+        vehicle_model: 'SUV',
+        branch_name: 'Central',
+        buyer_name: 'Buyer Two',
+        buyer_phone: '9999999999',
+        sale_price: '250000.00',
+        net_received: '50000.00',
+        receivable: '200000.00',
+        refund_payable: '0.00',
+        sold_at: '2026-11-10T00:00:00Z',
+        is_handed_over: false,
+        handover_at: null,
+        investor_funded: false,
+        corrections: [],
+      }],
+    });
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <Phase5WorkspaceView routeKey="Vehicle Sales" />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText('Advanced')).toBeInTheDocument();
+    expect(screen.getByText('Not Handed Over')).toBeInTheDocument();
+    const handoverBtn = screen.getByRole('button', { name: 'Mark Handed Over' });
+    await userEvent.click(handoverBtn);
+    expect(await screen.findByText('Mark vehicle handed over')).toBeInTheDocument();
+  });
 });

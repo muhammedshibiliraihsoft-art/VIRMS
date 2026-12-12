@@ -2081,3 +2081,28 @@ Eligible normal Investor Profit paid while Active remains valid history and cann
 - Verification used disposable PostgreSQL 15 with Django 5.2.18. The focused Phase 8 regression batch passed 32 tests, including stale direct-write rejection, no surviving payment/accounting artifacts after rejection, and cross-path Loss concurrency.
 - Local checks passed: `manage.py check`, `manage.py makemigrations --check --dry-run`, and `git diff --check`. No React source changed in this closure slice.
 - Source changes remain local to `codex/audit` until its push is verified. No deployment or production database was involved.
+
+### ADDITION — Sale status (Advanced vs. Sold), Handover tracking, Gross/Net Profit & Acquisition breakdown (2026-12-12)
+
+**Status:** APPROVED BUSINESS DECISION
+**Effective documentation state:** Current V2 addition
+
+**Rule**
+- **Advanced vs. Sold Display Status:** A Stock Vehicle with a confirmed Sale whose net Buyer collection is `UNPAID` or `PARTIAL` (or has an unresolved `REFUND_PENDING` balance) is classified in operational/portal status as **Advanced** (not `Sold`). A Vehicle reaches **Sold** status only when the full agreed Sale Price is collected (`PAID`). Historical `VehicleSale` immutability and backend collection guards remain unchanged.
+- **Handover Tracking:** Record optional `handover_at` and handover state on `VehicleSale` (or an append-only handover record). When confirming a Sale (or completing full collection to `Sold`), the UI defaults to **Handed Over** (checkbox ticked by default, with an editable handover date); if unticked, the Vehicle remains `Sold` with an explicit **Not Handed Over** indicator until an authorized Accountant marks it handed over. Measure `days_to_handover` from `purchased_at` to `handover_at` (for legacy sold vehicles with no separate handover record, fall back only if marked handed over).
+- **Gross vs. Net Profit (excluding Interim):**
+  - On **Sold Vehicle cards**, `Gross Profit = Agreed Sale Price − Acquisition Cost`, and `Net Profit = Agreed Sale Price − (Acquisition Cost + Approved Expenses)`.
+  - On the **Overview Profit Filter** (applying across `Total Profit`, `Investor Profit`, and `Company Profit`, **excluding Monthly Interim**): `Gross Profit` reflects confirmed positive deal results before loss offsets/adjustments (and vehicle margin before expenses where applicable), while `Net Profit` reflects confirmed deal results after approved loss offsets/adjustments; uncollected/partial (`Advanced`) deals remain clearly distinguished from fully collected (`Sold`) profit via Received vs. Pending indicators.
+- **Acquisition Payment Breakdown:** Classify Purchase cash installments (`VehiclePurchasePayment`) as Advance vs. Full/Balance acquisition payments so Fund Position and Reports display *"Advance paid for acquisition"* separately from *"Full amount paid for acquisition"*, alongside standard Vehicle Expense categories.
+
+**Scope**
+- Stock Vehicle Sale lifecycle presentation, handover tracking, Vehicle/Overview profit projections, and Purchase payment categorization.
+
+**Preserve unchanged**
+- `Total Vehicle Cost = Purchase Cost + Approved Expenses` counted once; full Buyer collection gate before final Investor/Company settlement; no guaranteed `Committed Return (%)`; manual Loss confirmation; and immutable accounting/sale history.
+
+**Supersedes**
+- SUPERSEDES earlier wording that labeled any confirmed `VehicleSale` as `Sold` regardless of partial collection (`PARTIAL` / `UNPAID` now map to `Advanced` until `PAID`).
+
+**Implementation impact**
+- Add audited handover tracking (`handover_at`), `VehiclePurchasePayment.payment_kind`, and updated register/portal projections without altering `VehicleResultConfirmation.source_version` hashes.

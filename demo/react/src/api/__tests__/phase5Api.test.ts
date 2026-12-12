@@ -908,4 +908,119 @@ describe('Phase 5 mutation idempotency', () => {
       }),
     );
   });
+
+  it('parses portal vehicle fund_entries, category_label, source_kind, and negative ledger_available_amount', async () => {
+    requestMock.mockResolvedValueOnce({
+      investor_id: ids.vehicle,
+      name: 'MUHSIN MANU',
+      binding_id: ids.sale,
+      fund_position: {
+        credit_total: '500000.00',
+        principal_return_total: '0.00',
+        committed_vehicle_total: '538300.00',
+        use_adjustment_total: '0.00',
+        ledger_available_amount: '-38300.00',
+        company_capital_overdraft: '38300.00',
+        withdrawal_eligible: false,
+        status: 'ACTIVE',
+      },
+      vehicles: [{
+        vehicle_id: ids.vehicle,
+        registration: 'KL10B0649',
+        model: 'Swift',
+        branch_name: 'Central',
+        sale_status: 'NOT_SOLD',
+        confirmed_result_status: 'NOT_CONFIRMED',
+        investor_fund_used: '25000.00',
+        fund_entry_count: 2,
+        net_committed_amount: '25000.00',
+        fund_entries: [
+          {
+            id: ids.sale,
+            effective_at: '2026-05-04T09:00:00Z',
+            amount: '-5000.00',
+            activity_type: 'VEHICLE_COMMITMENT',
+            source_kind: 'EXPENSE',
+            category_label: 'Tire purchase',
+            branch_name: 'Central',
+          },
+          {
+            id: ids.user,
+            effective_at: '2026-05-03T09:00:00Z',
+            amount: '-20000.00',
+            activity_type: 'VEHICLE_COMMITMENT',
+            source_kind: 'PURCHASE',
+            category_label: 'Vehicle Purchase',
+            branch_name: 'Central',
+          },
+        ],
+      }],
+      interim: { status: 'NOT_CONFIGURED', monthly_amount: null, effective_date: null, payout_status: 'NOT_RECONCILED' },
+      profit_calendar: { status: 'NOT_AVAILABLE', start_date: null, duration_months: null, source: null },
+      profit_period_status: 'RECONCILED',
+      unassigned_result_count: 0,
+      profit_periods: [],
+      profit_summary: {
+        total_profit: '50300.00',
+        investor_profit: '16599.00',
+        company_profit: '33701.00',
+        confirmed_profit_vehicle_count: 3,
+      },
+      vehicle_results: [],
+      exit_requests: [],
+    });
+
+    const snapshot = await phase5Api.investorPortalSelf(ids.company);
+    expect(snapshot.fund_position.ledger_available_amount).toBe('-38300.00');
+    expect(snapshot.fund_position.company_capital_overdraft).toBe('38300.00');
+    expect(snapshot.profit_summary).toEqual({
+      total_profit: '50300.00',
+      investor_profit: '16599.00',
+      company_profit: '33701.00',
+      confirmed_profit_vehicle_count: 3,
+    });
+    expect(snapshot.vehicles[0].fund_entry_count).toBe(2);
+    expect(snapshot.vehicles[0].net_committed_amount).toBe('25000.00');
+    expect(snapshot.vehicles[0].fund_entries?.[0].category_label).toBe('Tire purchase');
+    expect(snapshot.vehicles[0].fund_entries?.[1].source_kind).toBe('PURCHASE');
+
+    requestMock.mockResolvedValueOnce({
+      count: 2,
+      next: null,
+      previous: null,
+      results: [
+        {
+          id: ids.sale,
+          effective_at: '2026-05-04T09:00:00Z',
+          amount: '-5000.00',
+          activity_type: 'VEHICLE_COMMITMENT',
+          branch_name: 'Central',
+          vehicle_registration: 'KL10B0649',
+          source_kind: 'EXPENSE',
+          category_label: 'Tire purchase',
+        },
+        {
+          id: ids.user,
+          effective_at: '2026-05-01T09:00:00Z',
+          amount: '500000.00',
+          activity_type: 'FUND_CREDIT',
+          branch_name: 'Central',
+          vehicle_registration: null,
+          source_kind: null,
+          category_label: null,
+        },
+      ],
+    });
+
+    const history = await phase5Api.investorPortalFundHistory(ids.company, 1);
+    expect(history.results[0]).toMatchObject({
+      source_kind: 'EXPENSE',
+      category_label: 'Tire purchase',
+      vehicle_registration: 'KL10B0649',
+    });
+    expect(history.results[1]).toMatchObject({
+      source_kind: null,
+      category_label: null,
+    });
+  });
 });

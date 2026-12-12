@@ -1,6 +1,6 @@
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.db import IntegrityError, transaction
-from django.db.models import Count, DecimalField, Exists, ExpressionWrapper, F, OuterRef, Prefetch, Q, Subquery, Sum, Value
+from django.db.models import Case, Count, DecimalField, Exists, ExpressionWrapper, F, OuterRef, Prefetch, Q, Subquery, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 from decimal import Decimal, ROUND_HALF_UP, localcontext
@@ -796,12 +796,43 @@ def company_pool_summary(*, actor, company_id, branch_id=None):
             ".2f",
         )
 
+    from apps.investment.models import Investor, InvestorFundCredit
+    from apps.investment.selectors import (
+        exclude_reversed_fund_credits,
+        with_effective_fund_credit_state,
+        with_fund_credit_available,
+    )
+
+    active_investor_ids = Investor.objects.filter(tenant=company, is_active=True).values("id")
+    inv_credit_qs = with_fund_credit_available(
+        with_effective_fund_credit_state(
+            exclude_reversed_fund_credits(InvestorFundCredit.objects.filter(tenant=company))
+        )
+    ).filter(current_investor_id__in=active_investor_ids)
+    if not scope.is_company_reader:
+        inv_credit_qs = inv_credit_qs.filter(branch_id__in=scope.allowed_branch_ids)
+    if branch_uuid is not None:
+        inv_credit_qs = inv_credit_qs.filter(branch_id=branch_uuid)
+    inv_totals = (
+        inv_credit_qs.values("current_investor_id")
+        .annotate(total_avail=Sum("fund_available"))
+    )
+    with localcontext() as context:
+        context.prec = 80
+        investor_overdraft_outstanding = sum(
+            (abs(Decimal(row["total_avail"])) for row in inv_totals if row["total_avail"] is not None and Decimal(row["total_avail"]) < 0),
+            Decimal("0.00"),
+        )
+        total_company_capital_deployed = Decimal(ops["running_capital_outstanding"]) + investor_overdraft_outstanding
+
     return {
         "company_id": str(company.pk),
         "branch_id": str(branch_uuid) if branch_uuid else None,
         "running_capital_contributed": ops["running_capital_contributed"],
         "running_capital_recovered": ops["running_capital_recovered"],
         "running_capital_outstanding": ops["running_capital_outstanding"],
+        "investor_overdraft_outstanding": format(investor_overdraft_outstanding, ".2f"),
+        "total_company_capital_deployed": format(total_company_capital_deployed, ".2f"),
         "customer_vehicle_count": job_counts["customer_vehicle_count"] or 0,
         "open_customer_jobs": job_counts["open_customer_jobs"] or 0,
         "completed_customer_jobs": job_counts["completed_customer_jobs"] or 0,

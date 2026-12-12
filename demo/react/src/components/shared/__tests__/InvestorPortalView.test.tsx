@@ -1,6 +1,6 @@
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { InvestorPortalView } from '../InvestorPortalView';
@@ -504,5 +504,184 @@ describe('Investor portal', () => {
     await user.type(screen.getByPlaceholderText('Search vehicle number…'), '5050');
     expect(screen.getByRole('button', { name: 'KL 11 P 5050 · Hatchback' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'KL 11 S 9090 · Sedan' })).not.toBeInTheDocument();
+  });
+
+  it('shows exact category_label and vehicle registration in Recent Activity, Fund History, and non-paginated Vehicle Popup Modal', async () => {
+    const user = userEvent.setup();
+    mocks.investorPortalSelf.mockResolvedValue({
+      ...snapshot(),
+      vehicles: [
+        {
+          vehicle_id: ids.vehicle,
+          registration: 'KL10B0649',
+          model: 'Swift',
+          branch_name: 'Central',
+          sale_status: 'NOT_SOLD',
+          confirmed_result_status: 'NOT_CONFIRMED',
+          investor_fund_used: '25000.00',
+          fund_entry_count: 2,
+          net_committed_amount: '25000.00',
+          fund_entries: [
+            {
+              id: ids.binding,
+              effective_at: '2026-05-05T09:00:00Z',
+              amount: '-5000.00',
+              activity_type: 'VEHICLE_COMMITMENT',
+              source_kind: 'EXPENSE',
+              category_label: 'Tire purchase',
+              branch_name: 'Central',
+            },
+            {
+              id: ids.user,
+              effective_at: '2026-05-03T09:00:00Z',
+              amount: '-20000.00',
+              activity_type: 'VEHICLE_COMMITMENT',
+              source_kind: 'PURCHASE',
+              category_label: 'Vehicle Purchase',
+              branch_name: 'Central',
+            },
+          ],
+        },
+      ],
+    });
+    // Simulate page 1 of fundHistory NOT containing KL10B0649 entries (e.g. they are on page 2)
+    // while another entry has COMMITMENT_ADJUSTMENT with category_label.
+    mocks.investorPortalFundHistory.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [
+        {
+          id: ids.exit,
+          effective_at: '2026-05-06T09:00:00Z',
+          amount: '1500.00',
+          activity_type: 'COMMITMENT_ADJUSTMENT',
+          branch_name: 'Central',
+          vehicle_registration: 'KL02K8779',
+          source_kind: 'EXPENSE',
+          category_label: 'Painting',
+        },
+      ],
+    });
+
+    renderView('Dashboard');
+    expect((await screen.findAllByText(/Vehicle commitment corrected · Painting · KL02K8779/)).length).toBeGreaterThan(0);
+
+    // Open Recent Activity Modal
+    await user.click(screen.getByRole('button', { name: /Recent Activity/i }));
+    const recentDialog = await screen.findByRole('dialog', { name: /Recent Activity/i });
+    expect(within(recentDialog).getByText('Vehicle commitment corrected · Painting · KL02K8779')).toBeInTheDocument();
+    await user.click(within(recentDialog).getByRole('button', { name: 'Close' }));
+
+    // Switch to Investor Fund view: vehicle card must use non-paginated fund_entry_count and net_committed_amount
+    cleanup();
+    renderView('Investor Fund');
+    expect(await screen.findByText('2 txns')).toBeInTheDocument();
+    expect(screen.getByText('₹25,000.00')).toBeInTheDocument();
+
+    // Click vehicle card to open popup modal and verify both categorized entries appear
+    await user.click(screen.getByRole('button', { name: /KL10B0649/i }));
+    const vehicleDialog = await screen.findByRole('dialog', { name: 'KL10B0649 Expenses' });
+    expect(within(vehicleDialog).getByText('Tire purchase · KL10B0649')).toBeInTheDocument();
+    expect(within(vehicleDialog).getByText('Vehicle Purchase · KL10B0649')).toBeInTheDocument();
+  });
+
+  it('renders negative ledger_available_amount cleanly in rose styling without breaking ring math', async () => {
+    const base = snapshot();
+    mocks.investorPortalSelf.mockResolvedValue({
+      ...base,
+      fund_position: {
+        ...base.fund_position,
+        credit_total: '500000.00',
+        committed_vehicle_total: '538300.00',
+        ledger_available_amount: '-38300.00',
+        company_capital_overdraft: '38300.00',
+      },
+    });
+    renderView('Dashboard');
+    const negValues = await screen.findAllByText('-₹38,300.00');
+    expect(negValues.length).toBeGreaterThan(0);
+    expect(screen.getByText(/Company Capital Overdraft:/)).toBeInTheDocument();
+    expect(screen.queryByText(/NaN/)).not.toBeInTheDocument();
+
+    cleanup();
+    renderView('Investor Fund');
+    const fundNeg = await screen.findByText('-₹38,300.00');
+    expect(fundNeg.className).toContain('text-rose-');
+    const overdraftBanner = screen.getByLabelText('Company Capital Overdraft Notice');
+    expect(within(overdraftBanner).getByText('₹38,300.00')).toBeInTheDocument();
+  });
+
+  it('toggles Gross vs Net Profit, displays 1Y tracker, Returns Performance windows, Company Profit deals, and Granular Expense Breakdown', async () => {
+    const user = userEvent.setup();
+    const base = snapshot();
+    mocks.investorPortalSelf.mockResolvedValue({
+      ...base,
+      expense_breakdown: [
+        { category: 'Advance paid for acquisition', source_kind: 'PURCHASE', amount: '20000.00', entry_count: 1 },
+        { category: 'Ownership transfer charges', source_kind: 'EXPENSE', amount: '1500.00', entry_count: 1 },
+      ],
+      profit_summary: {
+        total_profit: '12000.00',
+        investor_profit: '4800.00',
+        company_profit: '7200.00',
+        confirmed_profit_vehicle_count: 1,
+        gross: { total_profit: '15000.00', investor_profit: '6000.00', company_profit: '9000.00' },
+        net: { total_profit: '12000.00', investor_profit: '4800.00', company_profit: '7200.00' },
+        company_profit_deals: [
+          {
+            vehicle_id: ids.vehicle,
+            registration: 'KL 11 P 5050',
+            model: 'Hatchback',
+            sold_at: '2026-11-10',
+            gross_profit: '15000.00',
+            net_profit: '12000.00',
+            investor_share_amount: '4800.00',
+            company_share_amount: '7200.00',
+          },
+        ],
+        provisional_advanced_count: 1,
+        provisional_collected_total: '35000.00',
+        provisional_pending_total: '5000.00',
+      },
+      monthly_performance_12m: [
+        { key: '2026-11', label: 'NOV', year: 2026, sold_count: 1, advanced_count: 0, net_profit: '4800.00', company_profit: '7200.00', total_net_profit: '12000.00' },
+      ],
+      returns_performance: [
+        { period: '3M', months: 3, committed_capital: '30000.00', absolute_net_profit: '4800.00', actual_return_pct: '16.00', interim_paid_total: '1000.00', vehicle_count: 1, sold_count: 1 },
+        { period: '1Y', months: 12, committed_capital: '60000.00', absolute_net_profit: '12000.00', actual_return_pct: '20.00', interim_paid_total: '3000.00', vehicle_count: 2, sold_count: 2 },
+      ],
+    });
+
+    renderView('Dashboard');
+    const profitCard = await screen.findByRole('region', { name: 'Current Profit' });
+    expect(within(profitCard).getByText('₹12,000.00')).toBeInTheDocument();
+    expect(within(profitCard).getByText('₹4,800.00')).toBeInTheDocument();
+    expect(within(profitCard).getByText('₹7,200.00')).toBeInTheDocument();
+    expect(within(profitCard).getByText(/Received: ₹35,000\.00/)).toBeInTheDocument();
+    expect(within(profitCard).getByText(/Pending: ₹5,000\.00/)).toBeInTheDocument();
+
+    await user.click(within(profitCard).getByRole('button', { name: 'Gross Profit' }));
+    expect(within(profitCard).getByText('₹15,000.00')).toBeInTheDocument();
+    expect(within(profitCard).getByText('₹6,000.00')).toBeInTheDocument();
+    expect(within(profitCard).getByText('₹9,000.00')).toBeInTheDocument();
+
+    expect(screen.getByText('1-Year Vehicles Sold & Net Profit')).toBeInTheDocument();
+
+    cleanup();
+    renderView('Investor Fund');
+    expect(await screen.findByText('Advance paid for acquisition')).toBeInTheDocument();
+    expect(screen.getByText('Ownership transfer charges')).toBeInTheDocument();
+
+    cleanup();
+    renderView('Investor Profit & Interim');
+    const returnsCard = await screen.findByRole('region', { name: 'Returns Performance Analytics' });
+    expect(within(returnsCard).getByText('20.00%')).toBeInTheDocument();
+    await user.click(within(returnsCard).getByRole('button', { name: '3M' }));
+    expect(within(returnsCard).getByText('16.00%')).toBeInTheDocument();
+
+    const compSection = screen.getByRole('region', { name: 'Company Share From Your Investments' });
+    expect(within(compSection).getByText(/KL 11 P 5050/)).toBeInTheDocument();
+    expect(within(compSection).getAllByText('₹7,200.00').length).toBeGreaterThanOrEqual(2);
   });
 });

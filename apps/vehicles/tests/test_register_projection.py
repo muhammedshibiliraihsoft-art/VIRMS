@@ -433,8 +433,88 @@ class VehicleRegisterProjectionApiTests(TestCase):
         unsold_ids = {row["id"] for row in unsold_resp.data["results"]}
         self.assertEqual(unsold_ids, {str(v_b.pk)})
 
+        # Unpaid/partial sale moves to ADVANCED until fully paid
+        adv_resp = self.client.get(self.path("register-summary/?context=stock&status=advanced"))
+        self.assertEqual(adv_resp.status_code, 200, adv_resp.content)
+        self.assertEqual([row["id"] for row in adv_resp.data["results"]], [str(v_a.pk)])
+        self.assertEqual(adv_resp.data["results"][0]["status"], "ADVANCED")
+
+        pre_paid_sold = self.client.get(self.path("register-summary/?context=stock&status=sold"))
+        self.assertEqual(pre_paid_sold.status_code, 200, pre_paid_sold.content)
+        self.assertEqual(pre_paid_sold.data["results"], [])
+
+        # Collect full payment -> transitions from ADVANCED to SOLD
+        receipt_a = self.post(f"sales/{sale_a.data['id']}/receipts/", {
+            "account_id": str(self.cash.pk), "amount": "4000.00", "reference": "FULL-A",
+        }, "filter-receipt-a")
+        self.assertEqual(receipt_a.status_code, 201, receipt_a.content)
+
         sold_resp = self.client.get(self.path("register-summary/?context=stock&status=sold"))
         self.assertEqual(sold_resp.status_code, 200, sold_resp.content)
         sold_ids = {row["id"] for row in sold_resp.data["results"]}
         self.assertEqual(sold_ids, {str(v_a.pk)})
+        self.assertEqual(sold_resp.data["results"][0]["status"], "SOLD")
+
+    def test_handover_tracking_and_financial_projection_metrics(self):
+        self.client.force_authenticate(user=self.company_accountant)
+        v = self.create_vehicle("KL01HV1001")
+        purchased_at = (timezone.now() - timezone.timedelta(days=5)).isoformat()
+        purchase = self.post("purchases/", {
+            "vehicle_id": str(v.pk), "branch_id": str(self.branch_a.pk),
+            "purchase_cost": "10000.00", "seller_name": "Seller HV",
+            "investor_fund_amount": "0.00", "running_capital_amount": "10000.00",
+            "initial_payment_amount": "3000.00", "account_id": str(self.cash.pk),
+            "purchased_at": purchased_at,
+        }, "hv-purchase")
+        self.assertEqual(purchase.status_code, 201, purchase.content)
+        self.assertEqual(purchase.data["payments"][0]["payment_kind"], "ADVANCE")
+
+        exp = self.post("expenses/", {
+            "vehicle_id": str(v.pk), "branch_id": str(self.branch_a.pk),
+            "amount": "2000.00", "description": "Maintenance costs",
+            "investor_fund_amount": "0.00", "running_capital_amount": "2000.00",
+        }, "hv-exp")
+        self.assertEqual(exp.status_code, 201, exp.content)
+
+        # Confirm sale with is_handed_over=False & partial initial payment -> ADVANCED, Not Handed Over
+        sale = self.post("sales/", {
+            "vehicle_id": str(v.pk), "branch_id": str(self.branch_a.pk),
+            "sale_price": "15000.00", "buyer_name": "Buyer HV", "buyer_phone": "+919900000000",
+            "initial_receipt_amount": "5000.00", "initial_receipt_account_id": str(self.cash.pk),
+            "is_handed_over": False,
+        }, "hv-sale")
+        self.assertEqual(sale.status_code, 201, sale.content)
+        self.assertFalse(sale.data["is_handed_over"])
+        self.assertIsNone(sale.data["handover_at"])
+
+        adv_reg = self.client.get(self.path("register-summary/?context=stock&status=advanced")).data["results"][0]
+        self.assertEqual(adv_reg["status"], "ADVANCED")
+        self.assertEqual(adv_reg["acquisition_cost"], "10000.00")
+        self.assertEqual(adv_reg["expenses_total"], "2000.00")
+        self.assertEqual(adv_reg["collected_amount"], "5000.00")
+        self.assertEqual(adv_reg["pending_receivable"], "10000.00")
+        self.assertFalse(adv_reg["is_handed_over"])
+        self.assertIsNone(adv_reg["days_to_handover"])
+
+        # Collect remaining 10,000 -> SOLD (Not Handed Over)
+        self.assertEqual(
+            self.post(f"sales/{sale.data['id']}/receipts/", {
+                "account_id": str(self.cash.pk), "amount": "10000.00", "reference": "BAL-HV",
+            }, "hv-bal").status_code,
+            201,
+        )
+        # Mark handed over 3 days after purchase -> append-only VehicleSaleHandover
+        handover_dt = (timezone.now() - timezone.timedelta(days=2)).isoformat()
+        hv = self.post(f"sales/{sale.data['id']}/handover/", {
+            "handover_at": handover_dt, "note": "Delivered keys",
+        }, "hv-complete")
+        self.assertEqual(hv.status_code, 201, hv.content)
+        self.assertTrue(hv.data["is_handed_over"])
+
+        sold_reg = self.client.get(self.path("register-summary/?context=stock&status=sold")).data["results"][0]
+        self.assertEqual(sold_reg["status"], "SOLD")
+        self.assertEqual(sold_reg["gross_profit"], "5000.00")
+        self.assertEqual(sold_reg["net_profit"], "3000.00")
+        self.assertEqual(sold_reg["days_to_handover"], 3)
+
 

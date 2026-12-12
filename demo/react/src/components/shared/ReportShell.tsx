@@ -4,6 +4,7 @@ import {
   Search,
   Printer,
   Download,
+  FileSpreadsheet,
   Building2,
   Calendar,
   ChevronLeft,
@@ -15,7 +16,7 @@ import { Data, Garage } from '../../types';
 import { useAuth } from '../../auth/AuthContext';
 import { useAccountingBranches } from '../../api/accountingQueries';
 import { phase5Api } from '../../api/phase5Api';
-import { fetchTenantReport, useReportQuery, type LiveReportResponse } from '../../api/reportsApi';
+import { downloadTenantReportXlsx, fetchTenantReport, useReportQuery, type LiveReportResponse } from '../../api/reportsApi';
 import { downloadFormalCsv, type FormalDocumentSpec } from '../../utils/formalPrint';
 import { FormalPrintModal } from './FormalPrintModal';
 
@@ -32,7 +33,7 @@ const ALL_REPORT_CARDS = [
   { id: 'Company Consolidated', title: 'Company Consolidated', category: 'Executive', desc: 'Combined operational results, revenues and expenses' },
   { id: 'Garage-wise', title: 'Garage-wise Performance', category: 'Branch', desc: 'Attributed components and receipts by workshop' },
   { id: 'Vehicle Cost', title: 'Vehicle Cost Ledger', category: 'Vehicles', desc: 'Purchase, expense and parts issue breakdown' },
-  { id: 'Investor Fund Report', title: 'Investor Fund Ledger', category: 'Investment', desc: 'Capital deployment, reserves and available funds' },
+  { id: 'Investor Fund Report', title: 'Investor Fund Report', category: 'Investment', desc: 'Capital summary, per-Investor vehicle cost & detailed fund utilization' },
   { id: 'Investor Income & Expense', title: 'Investor Income & Expense', category: 'Investment', desc: 'Chronological Income & Expense register filterable by type and Investor' },
   { id: 'Company Expenses', title: 'Expense Register', category: 'Accounting', desc: 'Vehicle and company operational expenses' },
   { id: 'Garage Jobs', title: 'Garage Jobs & Work Orders', category: 'Operations', desc: 'Work order billings, receipts and balances' },
@@ -78,6 +79,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
   const [toDate, setToDate] = useState('');
   const [entryType, setEntryType] = useState<'all' | 'income' | 'expense'>('all');
   const [investorId, setInvestorId] = useState<string>('all');
+  const [detailMode, setDetailMode] = useState<'summary' | 'detailed'>('summary');
   const [page, setPage] = useState(1);
   const [activeReportKey, setActiveReportKey] = useState<string>(
     isDirectory ? 'Company Consolidated' : activeRoute,
@@ -87,11 +89,28 @@ export const ReportShell: React.FC<ReportShellProps> = ({
   const isIncomeExpenseReport =
     currentReportKey === 'Investor Income & Expense' ||
     currentReportKey === 'investor-income-expense';
+  const isFundUtilizationReport =
+    currentReportKey === 'Investor Fund Report' ||
+    currentReportKey === 'investor-fund-report' ||
+    currentReportKey === 'Investor Fund Utilization' ||
+    currentReportKey === 'investor-fund-utilization';
+  const isVehicleCostReport =
+    currentReportKey === 'Vehicle Cost' ||
+    currentReportKey === 'vehicle-cost';
+  const supportsInvestorFilter =
+    isIncomeExpenseReport || isFundUtilizationReport || isVehicleCostReport;
+  const supportsDetailMode = isVehicleCostReport || isFundUtilizationReport;
+
+  useEffect(() => {
+    if (isFundUtilizationReport || isVehicleCostReport) {
+      setDetailMode('summary');
+    }
+  }, [isFundUtilizationReport, isVehicleCostReport]);
 
   const investorsQuery = useQuery({
     queryKey: ['reports', 'investors', currentCompany?.id ?? ''],
     queryFn: ({ signal }) => phase5Api.investors(currentCompany?.id ?? '', 1, signal),
-    enabled: Boolean(currentCompany?.id && isIncomeExpenseReport),
+    enabled: Boolean(currentCompany?.id && supportsInvestorFilter),
   });
   const investors = investorsQuery.data?.results ?? [];
 
@@ -105,7 +124,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
 
   useEffect(() => {
     setPage(1);
-  }, [currentReportKey, selectedGarage, fromDate, toDate, entryType, investorId]);
+  }, [currentReportKey, selectedGarage, fromDate, toDate, entryType, investorId, detailMode]);
 
   useEffect(() => {
     if (!isCompanyWideReader && selectedGarage === 'all' && branches.length === 1) {
@@ -124,7 +143,8 @@ export const ReportShell: React.FC<ReportShellProps> = ({
     toDate: toDate || undefined,
     search: searchQuery || undefined,
     entryType: isIncomeExpenseReport ? entryType : undefined,
-    investorId: isIncomeExpenseReport ? investorId : undefined,
+    investorId: supportsInvestorFilter ? investorId : undefined,
+    detailMode: supportsDetailMode ? detailMode : undefined,
     page,
     pageSize: 50,
     enabled: Boolean(currentCompany?.id),
@@ -144,33 +164,71 @@ export const ReportShell: React.FC<ReportShellProps> = ({
   const [printError, setPrintError] = useState<string | null>(null);
   const [printSpec, setPrintSpec] = useState<FormalDocumentSpec | null>(null);
 
-  const buildReportPrintSpec = (payload: LiveReportResponse): FormalDocumentSpec => ({
-    companyName: currentCompany?.name ?? 'VIRMS',
-    branchName: payload.filters.branch_name,
-    title: payload.name,
-    subtitle: payload.description,
-    documentCode: payload.report_key.toUpperCase(),
-    orientation: payload.columns.length >= 6 ? 'landscape' : 'portrait',
-    metadata: [
-      { label: 'Branch Scope', value: payload.filters.branch_name },
-      {
-        label: 'Date Range',
-        value:
-          payload.filters.from_date || payload.filters.to_date
-            ? `${payload.filters.from_date ?? 'Start'} to ${payload.filters.to_date ?? 'Today'}`
-            : 'All Dates',
-      },
-      { label: 'Search Filter', value: payload.filters.search || 'None' },
-      { label: 'Records', value: String(payload.pagination.total_count) },
-    ],
-    kpis: payload.summary,
-    sections: [
-      {
-        columns: payload.columns,
-        rows: payload.rows,
-        totals: payload.totals ?? null,
-      },
-    ],
+  const buildReportPrintSpec = (payload: LiveReportResponse): FormalDocumentSpec => {
+    const isInvFund =
+      payload.report_key === 'investor-fund-report' ||
+      payload.report_key === 'investor-fund-utilization';
+    return {
+      companyName: currentCompany?.name ?? 'VIRMS',
+      investorName: isInvFund ? payload.filters.investor_label || 'All Investors' : undefined,
+      branchName: payload.filters.branch_name,
+      title: payload.name,
+      subtitle: payload.description,
+      documentCode: payload.report_key.toUpperCase(),
+      orientation: payload.columns.length >= 6 || isInvFund ? 'landscape' : 'portrait',
+      metadata: isInvFund
+        ? []
+        : [
+            { label: 'Branch Scope', value: payload.filters.branch_name },
+            {
+              label: 'Date Range',
+              value:
+                payload.filters.from_date || payload.filters.to_date
+                  ? `${payload.filters.from_date ?? 'Start'} to ${payload.filters.to_date ?? 'Today'}`
+                  : 'All Dates',
+            },
+            { label: 'Search Filter', value: payload.filters.search || 'None' },
+            ...(payload.filters.detail_mode
+              ? [
+                  {
+                    label: 'Detail Mode',
+                    value: payload.filters.detail_mode === 'detailed' ? 'Detailed' : 'Undetailed',
+                  },
+                ]
+              : []),
+            { label: 'Records', value: String(payload.pagination.total_count) },
+          ],
+      kpis: payload.summary,
+      sections:
+        payload.sections && payload.sections.length > 0
+          ? payload.sections.map((sec) => ({
+              title: sec.title,
+              subtitle: sec.subtitle,
+              columns: sec.columns,
+              rows: sec.rows,
+              totals: sec.totals ?? null,
+            }))
+          : [
+              {
+                columns: payload.columns,
+                rows: payload.rows,
+                totals: payload.totals ?? null,
+              },
+            ],
+    };
+  };
+
+  const buildReportParams = () => ({
+    companyId: currentCompany!.id,
+    reportKey: currentReportKey,
+    branchId: effectiveBranchId,
+    fromDate: fromDate || undefined,
+    toDate: toDate || undefined,
+    search: searchInput.trim() || undefined,
+    entryType: isIncomeExpenseReport ? entryType : undefined,
+    investorId: supportsInvestorFilter ? investorId : undefined,
+    detailMode: supportsDetailMode ? detailMode : undefined,
+    exportAll: true,
   });
 
   const handleOpenPrint = async () => {
@@ -179,17 +237,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
     setPrintLoading(true);
     setPrintError(null);
     try {
-      const full = await fetchTenantReport({
-        companyId: currentCompany.id,
-        reportKey: currentReportKey,
-        branchId: effectiveBranchId,
-        fromDate: fromDate || undefined,
-        toDate: toDate || undefined,
-        search: searchQuery || undefined,
-        entryType: isIncomeExpenseReport ? entryType : undefined,
-        investorId: isIncomeExpenseReport ? investorId : undefined,
-        exportAll: true,
-      });
+      const full = await fetchTenantReport(buildReportParams());
       setPrintSpec(buildReportPrintSpec(full));
     } catch (err) {
       setPrintError(err instanceof Error ? err.message : 'Could not load report for printing.');
@@ -201,17 +249,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
   const handleDownloadCsv = async () => {
     if (!currentCompany?.id) return;
     try {
-      const full = await fetchTenantReport({
-        companyId: currentCompany.id,
-        reportKey: currentReportKey,
-        branchId: effectiveBranchId,
-        fromDate: fromDate || undefined,
-        toDate: toDate || undefined,
-        search: searchQuery || undefined,
-        entryType: isIncomeExpenseReport ? entryType : undefined,
-        investorId: isIncomeExpenseReport ? investorId : undefined,
-        exportAll: true,
-      });
+      const full = await fetchTenantReport(buildReportParams());
       downloadFormalCsv(
         `${full.report_key}-${new Date().toISOString().slice(0, 10)}`,
         [{ columns: full.columns, rows: full.rows, totals: full.totals ?? null }],
@@ -219,6 +257,16 @@ export const ReportShell: React.FC<ReportShellProps> = ({
     } catch (err) {
       setPrintOpen(true);
       setPrintError(err instanceof Error ? err.message : 'Could not export CSV.');
+    }
+  };
+
+  const handleDownloadExcel = async () => {
+    if (!currentCompany?.id) return;
+    try {
+      await downloadTenantReportXlsx(buildReportParams());
+    } catch (err) {
+      setPrintOpen(true);
+      setPrintError(err instanceof Error ? err.message : 'Could not export Excel workbook.');
     }
   };
 
@@ -250,48 +298,73 @@ export const ReportShell: React.FC<ReportShellProps> = ({
 
         {/* Global Controls */}
         <div className="flex items-center gap-2 flex-wrap">
-          {/* Type & Investor Filters for Investor Income & Expense */}
+          {/* Type Filter for Investor Income & Expense */}
           {isIncomeExpenseReport && (
-            <>
-              <div
-                role="group"
-                aria-label="Filter by entry type"
-                className="flex items-center p-0.5 rounded-full bg-white dark:bg-zinc-800 border border-[#e2d8ce] dark:border-zinc-700 text-xs font-semibold"
-              >
-                {(['all', 'income', 'expense'] as const).map((opt) => (
-                  <button
-                    key={opt}
-                    type="button"
-                    onClick={() => setEntryType(opt)}
-                    className={`px-3 py-1 rounded-full text-xs font-bold capitalize transition cursor-pointer ${
-                      entryType === opt
-                        ? 'bg-[#18181b] text-white dark:bg-white dark:text-black'
-                        : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {opt === 'all' ? 'All' : opt === 'income' ? 'Income' : 'Expense'}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white dark:bg-zinc-800 border border-[#e2d8ce] dark:border-zinc-700 text-xs font-semibold text-gray-700 dark:text-gray-300">
-                <Users className="w-3.5 h-3.5 text-gray-500" />
-                <select
-                  aria-label="Filter by investor"
-                  value={investorId}
-                  onChange={(e) => setInvestorId(e.target.value)}
-                  className="bg-transparent border-none focus:outline-none cursor-pointer pr-2 font-bold"
+            <div
+              role="group"
+              aria-label="Filter by entry type"
+              className="flex items-center p-0.5 rounded-full bg-white dark:bg-zinc-800 border border-[#e2d8ce] dark:border-zinc-700 text-xs font-semibold"
+            >
+              {(['all', 'income', 'expense'] as const).map((opt) => (
+                <button
+                  key={opt}
+                  type="button"
+                  onClick={() => setEntryType(opt)}
+                  className={`px-3 py-1 rounded-full text-xs font-bold capitalize transition cursor-pointer ${
+                    entryType === opt
+                      ? 'bg-[#18181b] text-white dark:bg-white dark:text-black'
+                      : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+                  }`}
                 >
-                  <option value="all">All Investors</option>
-                  <option value="company">Company Only</option>
-                  {investors.map((inv) => (
-                    <option key={inv.id} value={inv.id}>
-                      {inv.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </>
+                  {opt === 'all' ? 'All' : opt === 'income' ? 'Income' : 'Expense'}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Summary (Undetailed) vs Detailed Toggle */}
+          {supportsDetailMode && (
+            <div
+              role="group"
+              aria-label="Report detail mode"
+              className="flex items-center p-0.5 rounded-full bg-white dark:bg-zinc-800 border border-[#e2d8ce] dark:border-zinc-700 text-xs font-semibold"
+            >
+              {(['summary', 'detailed'] as const).map((modeOpt) => (
+                <button
+                  key={modeOpt}
+                  type="button"
+                  onClick={() => setDetailMode(modeOpt)}
+                  className={`px-3 py-1 rounded-full text-xs font-bold transition cursor-pointer ${
+                    detailMode === modeOpt
+                      ? 'bg-[#18181b] text-white dark:bg-white dark:text-black'
+                      : 'text-gray-600 dark:text-gray-300 hover:text-gray-900 dark:hover:text-white'
+                  }`}
+                >
+                  {modeOpt === 'summary' ? 'Undetailed' : 'Detailed'}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Investor Filter */}
+          {supportsInvestorFilter && (
+            <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white dark:bg-zinc-800 border border-[#e2d8ce] dark:border-zinc-700 text-xs font-semibold text-gray-700 dark:text-gray-300">
+              <Users className="w-3.5 h-3.5 text-gray-500" />
+              <select
+                aria-label="Filter by investor"
+                value={investorId}
+                onChange={(e) => setInvestorId(e.target.value)}
+                className="bg-transparent border-none focus:outline-none cursor-pointer pr-2 font-bold"
+              >
+                <option value="all">All Investors</option>
+                {!isFundUtilizationReport && <option value="company">Company Only</option>}
+                {investors.map((inv) => (
+                  <option key={inv.id} value={inv.id}>
+                    {inv.name}
+                  </option>
+                ))}
+              </select>
+            </div>
           )}
 
           {/* Branch Selector */}
@@ -336,6 +409,17 @@ export const ReportShell: React.FC<ReportShellProps> = ({
 
           <button
             type="button"
+            onClick={handleDownloadExcel}
+            title="Export Excel (.xlsx)"
+            aria-label="Export Excel"
+            className="h-8 px-3 rounded-full bg-emerald-600 text-white hover:bg-emerald-700 flex items-center gap-1.5 text-xs font-semibold transition cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Excel</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleDownloadCsv}
             title="Export CSV"
             aria-label="Export CSV"
@@ -347,13 +431,13 @@ export const ReportShell: React.FC<ReportShellProps> = ({
 
           <button
             type="button"
-            onClick={handleOpenPrint}
-            title="Print / Save PDF"
+            onClick={() => void handleOpenPrint()}
+            title="Print / Save A4 PDF"
             aria-label="Print report"
             className="h-8 px-3 rounded-full bg-[#18181b] text-white hover:bg-black flex items-center gap-1.5 text-xs font-semibold transition cursor-pointer"
           >
             <Printer className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Print / PDF</span>
+            <span>Print / A4 PDF</span>
           </button>
         </div>
       </div>
@@ -564,6 +648,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
         <FormalPrintModal
           spec={printSpec}
           csvFilename={printSpec ? `${currentReportKey.toLowerCase().replace(/\s+/g, '-')}-${new Date().toISOString().slice(0, 10)}` : undefined}
+          onDownloadExcel={currentCompany?.id ? handleDownloadExcel : undefined}
           isLoading={printLoading}
           error={printError}
           onClose={() => setPrintOpen(false)}

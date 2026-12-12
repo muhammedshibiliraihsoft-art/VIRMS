@@ -37,6 +37,8 @@ export interface AllVehiclesViewProps {
   onSelectRoute?: (routeKey: string) => void;
 }
 
+type RegisterDisplayStatus = VehicleStatus | 'Advanced' | 'Registered';
+
 interface VehicleRegisterCard {
   id: string;
   number: string;
@@ -45,15 +47,15 @@ interface VehicleRegisterCard {
   branchName: string;
   person: string;
   personLabel: string;
-  status: VehicleStatus | 'Registered';
+  status: RegisterDisplayStatus;
   totalCost: string | null;
   financialAvailable: boolean;
   source: VehicleRegisterRow;
 }
 
 function mapRegisterRow(row: VehicleRegisterRow): VehicleRegisterCard {
-  const statuses: Record<VehicleRegisterRow['status'], VehicleStatus | 'Registered'> = {
-    IN_WORK: 'In work', SOLD: 'Sold', IN_SERVICE: 'In service', COMPLETED: 'Completed',
+  const statuses: Record<VehicleRegisterRow['status'], RegisterDisplayStatus> = {
+    IN_WORK: 'In work', ADVANCED: 'Advanced', SOLD: 'Sold', IN_SERVICE: 'In service', COMPLETED: 'Completed',
     PURCHASED: 'Purchased', REGISTERED: 'Registered',
   };
   return {
@@ -77,9 +79,31 @@ function salePaymentBadge(status?: SalePaymentStatus | null) {
     PAID: { label: 'Fully Paid', cls: 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' },
     PARTIAL: { label: 'Partially Paid', cls: 'border border-orange-200 bg-orange-50 text-orange-700 dark:border-orange-900 dark:bg-orange-950/40 dark:text-orange-300' },
     UNPAID: { label: 'Unpaid', cls: 'border border-red-200 bg-red-50 text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300' },
+    REFUND_PENDING: { label: 'Refund Pending', cls: 'border border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300' },
   };
-  const cfg = styles[status];
-  return <span className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${cfg.cls}`}>{cfg.label}</span>;
+  const style = styles[status];
+  return <span className={`inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[8px] font-bold ${style.cls}`}>{style.label}</span>;
+}
+
+function handoverBadge(row: VehicleRegisterRow) {
+  if (!row.sale_id) return null;
+  if (row.is_handed_over === false) {
+    return (
+      <span className="inline-flex shrink-0 items-center rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[8px] font-bold text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+        Not Handed Over
+      </span>
+    );
+  }
+  return null;
+}
+
+function signedProfitClass(amount: string | null | undefined) {
+  if (!amount) return 'text-gray-900 dark:text-white';
+  const num = Number(amount);
+  if (Number.isNaN(num)) return 'text-gray-900 dark:text-white';
+  if (num > 0) return 'text-emerald-700 dark:text-emerald-400';
+  if (num < 0) return 'text-red-600 dark:text-red-400';
+  return 'text-gray-700 dark:text-gray-300';
 }
 
 function formatApiMoney(value: string | null): string {
@@ -104,7 +128,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [page, setPage] = useState(1);
   const [groupsOpen, setGroupsOpen] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<'All' | 'Unsold' | 'Sold' | 'In work' | 'Purchased'>('All');
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Unsold' | 'Advanced' | 'Sold' | 'In work' | 'Purchased'>('All');
   const [investorFilterId, setInvestorFilterId] = useState<string>('');
   const [viewMode, setViewMode] = useState<EntityViewMode>('cards');
 
@@ -123,9 +147,10 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   // All Vehicles & Stock / Investor both show Stock / Investor vehicles; Customer Vehicles lives on its own page.
   const context = mode === 'customer' ? 'customer' : 'stock';
   const status = statusFilter === 'Unsold' ? 'unsold'
-    : statusFilter === 'Sold' ? 'sold'
-      : statusFilter === 'In work' ? 'in_work'
-        : statusFilter === 'Purchased' ? 'purchased' : 'all';
+    : statusFilter === 'Advanced' ? 'advanced'
+      : statusFilter === 'Sold' ? 'sold'
+        : statusFilter === 'In work' ? 'in_work'
+          : statusFilter === 'Purchased' ? 'purchased' : 'all';
   const canRead = authStatus === 'authenticated' && Boolean(currentCompany) && hasCompanyBranchReadRole(user);
   const vehicleModuleOn = moduleQuery.isSuccess && moduleQuery.data.modules.some(
     (row) => row.code === 'vehicle_management' && row.state === 'enabled',
@@ -346,6 +371,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
       completedCustomerJobs: summary?.completed_customer_jobs ?? 0,
       stockInWork: summary?.stock_in_work ?? 0,
       stockPurchased: summary?.stock_purchased ?? 0,
+      stockAdvanced: summary?.stock_advanced ?? 0,
       stockSold: summary?.stock_sold ?? 0,
     };
   }, [registerQuery.data]);
@@ -355,17 +381,19 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
     [registerQuery.data?.results],
   );
   const displayCount = (value: number) => kpiStatus === 'ready' ? String(value) : kpiStatus === 'loading' ? '…' : 'Unavailable';
+  const stockUnsoldCount = Math.max(0, stats.stockCount - stats.stockSold - stats.stockAdvanced);
   const pageKpis: PageKpiItem[] = mode === 'customer' ? [
     { label: 'Customer Vehicles', value: String(stats.customerCount) },
     { label: 'Open Customer Jobs', value: String(stats.openCustomerJobs) },
     { label: 'Completed Customer Jobs', value: String(stats.completedCustomerJobs) },
   ] : [
     { label: 'Total Vehicles', value: String(stats.stockCount) },
-    { label: 'Unsold Vehicles', value: String(Math.max(0, stats.stockCount - stats.stockSold)) },
+    { label: 'Unsold Vehicles', value: String(stockUnsoldCount) },
+    ...(stats.stockAdvanced > 0 ? [{ label: 'Advanced Vehicles', value: String(stats.stockAdvanced) }] : []),
     { label: 'Sold Vehicles', value: String(stats.stockSold) },
   ];
 
-  const getStatusBadge = (status: VehicleStatus | 'Registered') => {
+  const getStatusBadge = (status: RegisterDisplayStatus) => {
     switch (status) {
       case 'In work':
         return (
@@ -374,9 +402,15 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
             In work
           </span>
         );
+      case 'Advanced':
+        return (
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[8px] sm:text-[9px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300 border border-amber-300/70 shrink-0">
+            Advanced
+          </span>
+        );
       case 'Sold':
         return (
-          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[8px] sm:text-[9px] font-bold bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-gray-300 border border-gray-200/70 dark:border-zinc-700 shrink-0">
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[8px] sm:text-[9px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300 border border-emerald-200/70 dark:border-emerald-800 shrink-0">
             Sold
           </span>
         );
@@ -459,7 +493,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
               aria-label="Filter by sale status"
               className="flex items-center p-0.5 bg-gray-100/80 dark:bg-zinc-800/80 rounded-full border border-gray-200/60 dark:border-zinc-700 text-xs font-semibold"
             >
-              {(['All', 'Unsold', 'Sold'] as const).map((nextStatus) => {
+              {(['All', 'Unsold', 'Advanced', 'Sold'] as const).map((nextStatus) => {
                 const isActive = statusFilter === nextStatus;
                 return (
                   <button
@@ -623,7 +657,8 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                             {veh.number}
                           </h2>
                           <div className="flex shrink-0 items-center gap-1">
-                            {veh.status === 'Sold' && salePaymentBadge(veh.source.sale_payment_status)}
+                            {(veh.status === 'Sold' || veh.status === 'Advanced') && salePaymentBadge(veh.source.sale_payment_status)}
+                            {handoverBadge(veh.source)}
                             {getStatusBadge(veh.status)}
                           </div>
                         </div>
@@ -638,6 +673,73 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                           <span className="opacity-60">·</span>
                           <span className="shrink-0 opacity-75">{veh.personLabel}</span>
                         </div>
+                        {/* Stock Financial Breakdown per Card Type */}
+                        {veh.type !== 'Customer' && veh.financialAvailable && (() => {
+                          const acqCost = veh.source.acquisition_cost ?? veh.source.purchase_cost;
+                          const expCost = veh.source.expenses_total ?? '0.00';
+                          const isSoldCard = veh.status === 'Sold';
+                          const isAdvCard = veh.status === 'Advanced';
+                          const pendingNum = Number(veh.source.pending_receivable ?? veh.source.sale_receivable ?? 0);
+                          return (
+                            <div className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-1 rounded-md border border-[#f2ebe4] bg-[#faf8f5] px-2 py-1.5 text-[10px] dark:border-zinc-800 dark:bg-zinc-900/70">
+                              <div>
+                                <div className="text-[8px] font-semibold uppercase tracking-wide text-gray-400">Acquisition</div>
+                                <div className="font-bold tabular-nums text-gray-900 dark:text-white">
+                                  {acqCost !== null ? formatApiMoney(acqCost) : '—'}
+                                </div>
+                              </div>
+                              <div>
+                                <div className="text-[8px] font-semibold uppercase tracking-wide text-gray-400">Expenses</div>
+                                <div className="font-bold tabular-nums text-gray-900 dark:text-white">
+                                  {veh.source.expenses_total !== undefined ? (veh.source.expenses_total !== null ? formatApiMoney(veh.source.expenses_total) : '—') : formatApiMoney(expCost)}
+                                </div>
+                              </div>
+                              {isSoldCard && veh.source.gross_profit !== undefined && veh.source.gross_profit !== null && (
+                                <div>
+                                  <div className="text-[8px] font-semibold uppercase tracking-wide text-gray-400">Gross Profit</div>
+                                  <div className={`font-extrabold tabular-nums ${signedProfitClass(veh.source.gross_profit)}`}>
+                                    {formatApiMoney(veh.source.gross_profit)}
+                                  </div>
+                                </div>
+                              )}
+                              {isSoldCard && veh.source.net_profit !== undefined && veh.source.net_profit !== null && (
+                                <div>
+                                  <div className="text-[8px] font-semibold uppercase tracking-wide text-gray-400">Net Profit</div>
+                                  <div className={`font-extrabold tabular-nums ${signedProfitClass(veh.source.net_profit)}`}>
+                                    {formatApiMoney(veh.source.net_profit)}
+                                  </div>
+                                </div>
+                              )}
+                              {isSoldCard && (
+                                <div>
+                                  <div className="text-[8px] font-semibold uppercase tracking-wide text-gray-400">Acq to Handover</div>
+                                  <div className="font-bold tabular-nums text-gray-900 dark:text-white">
+                                    {veh.source.days_to_handover !== null && veh.source.days_to_handover !== undefined
+                                      ? `${veh.source.days_to_handover}d`
+                                      : (veh.source.is_handed_over === false ? 'Not handed over' : '—')}
+                                  </div>
+                                </div>
+                              )}
+                              {(isSoldCard || isAdvCard) && (veh.source.collected_amount !== undefined || veh.source.sale_receivable) && (
+                                <div>
+                                  <div className="text-[8px] font-semibold uppercase tracking-wide text-gray-400">Collection</div>
+                                  <div className="flex flex-wrap items-center gap-1 text-[9px] font-extrabold tabular-nums">
+                                    {veh.source.collected_amount && (
+                                      <span className="text-emerald-700 dark:text-emerald-400">
+                                        {formatApiMoney(veh.source.collected_amount)}
+                                      </span>
+                                    )}
+                                    {pendingNum > 0 && (
+                                      <span className="text-red-600 dark:text-red-400">
+                                        · Due {formatApiMoney(veh.source.pending_receivable ?? veh.source.sale_receivable ?? '0.00')}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </button>
 
                       {/* Bottom Action / Total Cost Row */}
@@ -653,7 +755,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                                 ? formatApiMoney(veh.totalCost)
                                 : 'Unavailable'}
                           </div>
-                          {veh.status === 'Sold' && veh.source.sale_receivable && Number(veh.source.sale_receivable) > 0 && (
+                          {(veh.status === 'Sold' || veh.status === 'Advanced') && veh.source.sale_receivable && Number(veh.source.sale_receivable) > 0 && (
                             <div className="mt-0.5 text-[10px] font-extrabold tabular-nums text-red-600 dark:text-red-400">
                               Receivable {formatApiMoney(veh.source.sale_receivable)}
                             </div>
@@ -719,7 +821,8 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                               {veh.type === 'Stock / Investor' ? 'Stock' : veh.type}
                             </span>
                             {getStatusBadge(veh.status)}
-                            {veh.status === 'Sold' && salePaymentBadge(veh.source.sale_payment_status)}
+                            {(veh.status === 'Sold' || veh.status === 'Advanced') && salePaymentBadge(veh.source.sale_payment_status)}
+                            {handoverBadge(veh.source)}
                           </div>
                         </td>
                         <td className="px-3 py-2 text-[11px] text-gray-600 dark:text-gray-300">
@@ -899,13 +1002,39 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
             >
               <div className="flex items-center justify-between text-[11px] font-semibold">
                 <span>Unsold</span>
-                <span className="text-[10px] opacity-80">{displayCount(Math.max(0, stats.stockCount - stats.stockSold))} items</span>
+                <span className="text-[10px] opacity-80">{displayCount(stockUnsoldCount)} items</span>
               </div>
               <div className="w-full h-1 rounded-full bg-gray-200 dark:bg-zinc-700 overflow-hidden">
                 <div
                   className="h-full bg-blue-500 rounded-full"
                   style={{
-                    width: `${stats.stockCount > 0 ? (Math.max(0, stats.stockCount - stats.stockSold) / stats.stockCount) * 100 : 0}%`,
+                    width: `${stats.stockCount > 0 ? (stockUnsoldCount / stats.stockCount) * 100 : 0}%`,
+                  }}
+                />
+              </div>
+            </button>
+
+            {/* Advanced Stock */}
+            <button
+              onClick={() => {
+                setStatusFilter((prev) => (prev === 'Advanced' ? 'All' : 'Advanced'));
+                setPage(1);
+              }}
+              className={`w-full flex flex-col gap-1 p-2 rounded-xl text-left transition cursor-pointer ${
+                statusFilter === 'Advanced'
+                  ? 'bg-black text-white dark:bg-white dark:text-black shadow-xs'
+                  : 'hover:bg-gray-100/70 dark:hover:bg-zinc-800/60 text-gray-800 dark:text-gray-200'
+              }`}
+            >
+              <div className="flex items-center justify-between text-[11px] font-semibold">
+                <span>Advanced</span>
+                <span className="text-[10px] opacity-80">{displayCount(stats.stockAdvanced)} items</span>
+              </div>
+              <div className="w-full h-1 rounded-full bg-gray-200 dark:bg-zinc-700 overflow-hidden">
+                <div
+                  className="h-full bg-amber-500 rounded-full"
+                  style={{
+                    width: `${stats.stockCount > 0 ? (stats.stockAdvanced / stats.stockCount) * 100 : 0}%`,
                   }}
                 />
               </div>

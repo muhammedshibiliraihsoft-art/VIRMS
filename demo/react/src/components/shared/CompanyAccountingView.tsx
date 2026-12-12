@@ -136,6 +136,11 @@ export const CompanyAccountingView: React.FC<{
   const [toolsPage, setToolsPage] = useState(1);
   const [targetPage, setTargetPage] = useState(1);
   const [printOpen, setPrintOpen] = useState(false);
+  const [inlineAccField, setInlineAccField] = useState<string | null>(null);
+  const [inlineAccType, setInlineAccType] = useState<'CASH' | 'BANK'>('CASH');
+  const [inlineAccLabel, setInlineAccLabel] = useState('');
+  const [inlineAccBusy, setInlineAccBusy] = useState(false);
+  const [inlineAccError, setInlineAccError] = useState<string | null>(null);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -249,6 +254,7 @@ export const CompanyAccountingView: React.FC<{
       category_id: event?.category_id ?? activeCategories.find((category) => category.is_active && (action === 'INCOME' || action === 'EXPENSE' ? category.kind === action : true))?.id ?? '',
       target_event_id: '',
       new_target_event_id: '',
+      settle_now: '',
       from_account_id: event?.from_account_id ?? activeAccounts[0]?.id ?? '',
       to_account_id: event?.to_account_id ?? activeAccounts.find((account) => account.id !== (event?.from_account_id ?? activeAccounts[0]?.id))?.id ?? '',
     };
@@ -262,9 +268,11 @@ export const CompanyAccountingView: React.FC<{
       next.description = event.description;
     }
     if (action === 'REALLOCATION' && options.applicationId) next.new_target_event_id = '';
-    setForm(next);
+      setForm(next);
     setTargetPage(1);
     setError(null);
+    setInlineAccField(null);
+    setInlineAccError(null);
     setDialog({ mode: 'form', action, eventId: event?.id, applicationId: options.applicationId });
   }
 
@@ -424,11 +432,36 @@ export const CompanyAccountingView: React.FC<{
           break;
       }
       if (!path) throw new Error('Unsupported Accounting action.');
-      await accountingMutation(companyId, userId, path, method, body);
+      const savedEvent = await accountingMutation<{ id?: string }>(companyId, userId, path, method, body);
+      if ((dialog.action === 'INCOME' || dialog.action === 'EXPENSE') && form.settle_now === '1') {
+        if (!form.account_id) throw new Error('Select a Cash / Bank account to record the immediate settlement.');
+        if (!savedEvent?.id) throw new Error('Accrual saved, but missing event ID for immediate settlement.');
+        try {
+          await accountingMutation(
+            companyId,
+            userId,
+            dialog.action === 'INCOME' ? 'receipts/' : 'payments/',
+            'POST',
+            {
+              amount: form.amount,
+              branch_id: selectedBranchValue,
+              account_id: form.account_id,
+              target_event_id: savedEvent.id,
+              effective_at: dateValue,
+              description: form.description.trim(),
+              source_reference: form.source_reference.trim(),
+            },
+          );
+        } catch (settleErr) {
+          await queryClient.invalidateQueries({ queryKey: queryKeys.accountingBase(userId, companyId) });
+          const settleDetail = settleErr instanceof Error ? settleErr.message : 'Settlement failed.';
+          throw new Error(`Accrual record was saved, but immediate cash/bank settlement failed: ${settleDetail}`, { cause: settleErr });
+        }
+      }
       await queryClient.invalidateQueries({ queryKey: queryKeys.accountingBase(userId, companyId) });
       setDialog(null);
       setSelectedEventId(null);
-      onSuccess?.('Accounting record saved.');
+      onSuccess?.(form.settle_now === '1' && (dialog.action === 'INCOME' || dialog.action === 'EXPENSE') ? 'Accrual and Cash/Bank settlement saved.' : 'Accounting record saved.');
     } catch (mutationError) {
       setError(mutationError instanceof Error ? mutationError.message : 'The Accounting request failed.');
     } finally {
@@ -442,13 +475,82 @@ export const CompanyAccountingView: React.FC<{
   }
 
   function renderSelect(name: string, label: string, value: string, options: Array<{ id: string; label: string }>, required = true) {
+    const canQuickAddAccount =
+      isCompanyAccountant &&
+      moduleState === 'enabled' &&
+      (name === 'account_id' || name === 'from_account_id' || name === 'to_account_id');
     return (
       <div>
-        <label className={labelClass} htmlFor={`accounting-${name}`}>{label}</label>
+        <div className="mb-1 flex items-center justify-between gap-2">
+          <label className={labelClass.replace('mb-1 block ', '')} htmlFor={`accounting-${name}`}>{label}</label>
+          {canQuickAddAccount && (
+            <button
+              type="button"
+              onClick={() => {
+                setInlineAccError(null);
+                setInlineAccLabel('');
+                setInlineAccField((cur) => (cur === name ? null : name));
+              }}
+              className="text-[10px] font-bold text-[var(--theme-primary)] hover:underline cursor-pointer"
+            >
+              {inlineAccField === name ? 'Close account form' : '+ Add account'}
+            </button>
+          )}
+        </div>
         <select id={`accounting-${name}`} className={inputClass} value={value} required={required} onChange={(event) => update(name, event.target.value)}>
           <option value="">Select…</option>
           {options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
         </select>
+        {canQuickAddAccount && inlineAccField === name && (
+          <div className="mt-2 space-y-2 rounded-lg border border-[#e2d8ce] bg-[#faf8f6] p-2.5 dark:border-zinc-700 dark:bg-zinc-900">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[110px_minmax(0,1fr)_auto]">
+              <select
+                aria-label="New account type"
+                value={inlineAccType}
+                onChange={(e) => setInlineAccType(e.target.value as 'CASH' | 'BANK')}
+                className={inputClass}
+              >
+                <option value="CASH">Cash</option>
+                <option value="BANK">Bank</option>
+              </select>
+              <input
+                type="text"
+                aria-label="New account name"
+                placeholder="Account name *"
+                value={inlineAccLabel}
+                onChange={(e) => setInlineAccLabel(e.target.value)}
+                className={inputClass}
+              />
+              <button
+                type="button"
+                disabled={inlineAccBusy || !inlineAccLabel.trim()}
+                onClick={async () => {
+                  if (!user || !currentCompany) return;
+                  setInlineAccBusy(true);
+                  setInlineAccError(null);
+                  try {
+                    const created = await accountingMutation<{ id: string }>(companyId, userId, 'accounts/', 'POST', {
+                      account_type: inlineAccType,
+                      label: inlineAccLabel.trim(),
+                    });
+                    await queryClient.invalidateQueries({ queryKey: queryKeys.accountingBase(userId, companyId) });
+                    if (created?.id) update(name, created.id);
+                    setInlineAccField(null);
+                    setInlineAccLabel('');
+                  } catch (accErr) {
+                    setInlineAccError(accErr instanceof Error ? accErr.message : 'Account creation failed.');
+                  } finally {
+                    setInlineAccBusy(false);
+                  }
+                }}
+                className="h-9 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
+              >
+                {inlineAccBusy ? 'Adding…' : 'Create'}
+              </button>
+            </div>
+            {inlineAccError && <p role="alert" className="text-[11px] text-red-600">{inlineAccError}</p>}
+          </div>
+        )}
       </div>
     );
   }
@@ -652,7 +754,21 @@ export const CompanyAccountingView: React.FC<{
                       <td className="px-3.5 py-2.5 text-gray-700 dark:text-gray-300">{row.branch_name ?? 'Company-wide'}</td>
                       <td className="px-3.5 py-2.5 font-bold text-gray-900 dark:text-gray-100">{row.event_type.replace('_', ' ')}{row.effect_sign === -1 ? ' · reversal' : ''}</td>
                       <td className="px-3.5 py-2.5"><span className="block font-semibold text-gray-900 dark:text-gray-100">{row.description}</span><span className="text-[10px] text-gray-500">{row.source_reference}{row.category_name ? ` · ${row.category_name}` : ''}</span></td>
-                      <td className={`whitespace-nowrap px-3.5 py-2.5 text-right font-mono font-bold ${row.effect_sign === -1 ? 'text-red-600 dark:text-red-400' : 'text-gray-900 dark:text-gray-100'}`}>{row.effect_sign === -1 ? '−' : ''}{formatINR(row.amount)}</td>
+                      <td className={`whitespace-nowrap px-3.5 py-2.5 text-right font-mono font-bold ${row.effect_sign === -1 ? 'text-red-600 dark:text-red-400' : 'text-gray-900 dark:text-gray-100'}`}>
+                        <span>{row.effect_sign === -1 ? '−' : ''}{formatINR(row.amount)}</span>
+                        {canAccount && (row.event_type === 'INCOME' || row.event_type === 'EXPENSE') && row.effect_sign === 1 && !row.reversal_of_id && (
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              handleRowSelect(row);
+                            }}
+                            className="ml-2 rounded border border-[#e2d8ce] px-1.5 py-0.5 font-sans text-[10px] font-bold text-gray-700 hover:bg-white dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
+                          >
+                            Settle
+                          </button>
+                        )}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -745,6 +861,20 @@ export const CompanyAccountingView: React.FC<{
               {renderInput('description', 'Description', form.description)}
               {renderInput('source_reference', 'Source / reference', form.source_reference)}
               {renderInput('effective_at', 'Effective date and time', form.effective_at, 'datetime-local')}
+              {canAccount && !dialog.eventId && (
+                <div className="space-y-2 rounded-xl border border-[#e2d8ce] bg-[#faf8f6] p-3 dark:border-zinc-700 dark:bg-zinc-900">
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-gray-800 dark:text-gray-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={form.settle_now === '1'}
+                      onChange={(event) => update('settle_now', event.target.checked ? '1' : '')}
+                      className="h-4 w-4 rounded border-gray-300 accent-[var(--theme-primary)]"
+                    />
+                    <span>Record {dialog.action === 'INCOME' ? 'Cash / Bank Receipt' : 'Cash / Bank Payment'} immediately</span>
+                  </label>
+                  {form.settle_now === '1' && renderSelect('account_id', 'Cash / Bank account', form.account_id, activeAccounts.map((account) => ({ id: account.id, label: `${account.label} (${account.account_type})` })))}
+                </div>
+              )}
             </>}
             {(dialog.action === 'RECEIPT' || dialog.action === 'PAYMENT') && <>
               {renderInput('amount', 'Actual amount (₹)', form.amount, 'number', { min: '0.01', step: '0.01' })}

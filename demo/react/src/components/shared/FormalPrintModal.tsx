@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
-import { Printer, Download, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Printer, Download, FileSpreadsheet, X } from 'lucide-react';
 import {
   buildFormalDocumentHtml,
   downloadFormalCsv,
   type FormalDocumentSpec,
+  type FormalPrintColorMode,
   type FormalPrintOrientation,
 } from '../../utils/formalPrint';
 import { printHtml } from '../../utils/garagePrint';
@@ -19,6 +20,7 @@ interface FormalPrintModalProps {
   copyOptions?: FormalPrintCopyOption[];
   defaultCopyId?: string;
   csvFilename?: string;
+  onDownloadExcel?: () => Promise<void>;
   isLoading?: boolean;
   error?: string | null;
   onClose: () => void;
@@ -29,10 +31,13 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
   copyOptions,
   defaultCopyId,
   csvFilename,
+  onDownloadExcel,
   isLoading = false,
   error = null,
   onClose,
 }) => {
+  const [excelDownloading, setExcelDownloading] = useState(false);
+  const [excelError, setExcelError] = useState<string | null>(null);
   const [selectedCopyId, setSelectedCopyId] = useState<string>(
     () => defaultCopyId ?? copyOptions?.[0]?.id ?? '',
   );
@@ -46,10 +51,16 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
   const [orientation, setOrientation] = useState<FormalPrintOrientation>(
     activeSpec?.orientation ?? 'portrait',
   );
+  const [colorMode, setColorMode] = useState<FormalPrintColorMode>('color');
+  const specOrientation = activeSpec?.orientation ?? 'portrait';
+
+  useEffect(() => {
+    setOrientation(specOrientation);
+  }, [specOrientation, selectedCopyId]);
 
   const html = useMemo(
-    () => (activeSpec ? buildFormalDocumentHtml(activeSpec, orientation) : ''),
-    [activeSpec, orientation],
+    () => (activeSpec ? buildFormalDocumentHtml(activeSpec, orientation, colorMode) : ''),
+    [activeSpec, orientation, colorMode],
   );
 
   return (
@@ -72,7 +83,7 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
               {activeSpec?.title ?? 'Print / PDF Preview'}
             </h2>
             <p className="text-xs text-gray-500 dark:text-gray-400">
-              Formal A4 white/black layout (Outfit + Noto Sans Malayalam). Choose orientation, then Print / Save as PDF.
+              Formal A4 layout (Outfit + Noto Sans Malayalam). Choose Color or Black &amp; White and orientation, then Print / Save as PDF.
             </p>
           </div>
           <button
@@ -121,9 +132,50 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
                 </button>
               ))}
             </div>
+            <div className="flex items-center gap-1.5" role="group" aria-label="Color mode">
+              {([
+                { id: 'color', label: 'Color' },
+                { id: 'bw', label: 'Black & White' },
+              ] as const).map((cm) => (
+                <button
+                  key={cm.id}
+                  type="button"
+                  aria-pressed={colorMode === cm.id}
+                  onClick={() => setColorMode(cm.id)}
+                  className={`rounded-lg border px-3 py-1.5 font-semibold cursor-pointer ${
+                    colorMode === cm.id
+                      ? 'border-blue-600 bg-blue-600 text-white'
+                      : 'border-gray-300 bg-white text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200'
+                  }`}
+                >
+                  {cm.label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="flex items-center gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {onDownloadExcel && (
+              <button
+                type="button"
+                disabled={excelDownloading || isLoading}
+                onClick={async () => {
+                  setExcelError(null);
+                  setExcelDownloading(true);
+                  try {
+                    await onDownloadExcel();
+                  } catch (err) {
+                    setExcelError(err instanceof Error ? err.message : 'Excel export failed.');
+                  } finally {
+                    setExcelDownloading(false);
+                  }
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-800 hover:bg-emerald-100 disabled:opacity-50 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200 cursor-pointer"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                {excelDownloading ? 'Exporting…' : 'Download Excel (.xlsx)'}
+              </button>
+            )}
             {activeSpec && csvFilename && (
               <button
                 type="button"
@@ -146,14 +198,14 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
           </div>
         </div>
 
+        {(error || excelError) && (
+          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+            {excelError || error}
+          </p>
+        )}
         {isLoading && (
           <p role="status" className="py-8 text-center text-xs text-gray-500">
             Preparing full statement for print…
-          </p>
-        )}
-        {error && (
-          <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-            {error}
           </p>
         )}
         {html && !isLoading && (

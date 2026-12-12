@@ -242,6 +242,11 @@ class VehiclePurchase(TimestampedUUIDModel):
 
 
 class VehiclePurchasePayment(TimestampedUUIDModel):
+    class PaymentKind(models.TextChoices):
+        ADVANCE = "ADVANCE", "Advance paid for acquisition"
+        FULL = "FULL", "Full amount paid for acquisition"
+        BALANCE = "BALANCE", "Balance paid for acquisition"
+
     tenant = models.ForeignKey(
         "tenants.Tenant", on_delete=models.PROTECT, related_name="vehicle_purchase_payments"
     )
@@ -252,6 +257,9 @@ class VehiclePurchasePayment(TimestampedUUIDModel):
         "tenants.Branch", on_delete=models.PROTECT, related_name="vehicle_purchase_payments"
     )
     amount = models.DecimalField(max_digits=38, decimal_places=2)
+    payment_kind = models.CharField(
+        max_length=16, choices=PaymentKind.choices, default=PaymentKind.FULL
+    )
     account = models.ForeignKey(
         "accounting.AccountingAccount", on_delete=models.PROTECT, related_name="vehicle_purchase_payments"
     )
@@ -270,7 +278,11 @@ class VehiclePurchasePayment(TimestampedUUIDModel):
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=Q(amount__gt=0), name="vehicle_purchase_payment_amount_ck")
+            models.CheckConstraint(condition=Q(amount__gt=0), name="vehicle_purchase_payment_amount_ck"),
+            models.CheckConstraint(
+                condition=Q(payment_kind__in=("ADVANCE", "FULL", "BALANCE")),
+                name="vehicle_purchase_payment_kind_ck",
+            ),
         ]
         indexes = [
             models.Index(fields=("tenant", "purchase", "effective_at", "id"), name="vehicle_purchase_payment_idx")
@@ -890,6 +902,8 @@ class VehicleSale(TimestampedUUIDModel):
     buyer_name = models.CharField(max_length=160)
     buyer_phone = models.CharField(max_length=40)
     sold_at = models.DateTimeField()
+    is_handed_over = models.BooleanField(default=True)
+    handover_at = models.DateTimeField(null=True, blank=True)
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="vehicle_sales_recorded"
     )
@@ -901,6 +915,10 @@ class VehicleSale(TimestampedUUIDModel):
         constraints = [
             models.CheckConstraint(condition=Q(sale_price__gt=0), name="vehicle_sale_price_ck"),
             models.CheckConstraint(condition=Q(buyer_name__gt="") & Q(buyer_phone__gt=""), name="vehicle_sale_buyer_ck"),
+            models.CheckConstraint(
+                condition=Q(is_handed_over=False, handover_at__isnull=True) | Q(is_handed_over=True),
+                name="vehicle_sale_handover_ck",
+            ),
         ]
         indexes = [models.Index(fields=("tenant", "branch", "sold_at", "id"), name="vehicle_sale_scope_idx")]
 
@@ -913,6 +931,34 @@ class VehicleSale(TimestampedUUIDModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Confirmed Vehicle Sales are retained.")
+
+
+class VehicleSaleHandover(TimestampedUUIDModel):
+    """Append-only handover event when a Sale was recorded before vehicle handover."""
+
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="vehicle_sale_handovers")
+    sale = models.OneToOneField(VehicleSale, on_delete=models.PROTECT, related_name="handover_record")
+    branch = models.ForeignKey("tenants.Branch", on_delete=models.PROTECT, related_name="vehicle_sale_handovers")
+    handover_at = models.DateTimeField()
+    note = models.CharField(max_length=500, blank=True, default="")
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="vehicle_sale_handovers_recorded"
+    )
+    vehicle_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="vehicle_sale_handovers"
+    )
+
+    class Meta:
+        indexes = [models.Index(fields=("tenant", "sale", "handover_at", "id"), name="vehicle_sale_handover_idx")]
+
+    def save(self, *args, **kwargs):
+        self.note = (self.note or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Vehicle Sale handover records are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Vehicle Sale handover records are retained.")
 
 
 class VehicleSaleCorrection(TimestampedUUIDModel):

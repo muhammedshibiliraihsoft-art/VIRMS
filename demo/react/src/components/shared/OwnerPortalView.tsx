@@ -9,6 +9,7 @@ import {
   Landmark,
   LayoutDashboard,
   Package,
+  Printer,
   RefreshCw,
   ShieldCheck,
   TrendingUp,
@@ -28,6 +29,9 @@ import { useAccountingAccounts } from '../../api/accountingQueries';
 import { garageApi, GarageJob } from '../../api/garageApi';
 import { inventoryApi } from '../../api/inventoryApi';
 import { phase5Api, VehicleRegisterRow } from '../../api/phase5Api';
+import { downloadTenantReportXlsx } from '../../api/reportsApi';
+import type { FormalDocumentSpec } from '../../utils/formalPrint';
+import { FormalPrintModal } from './FormalPrintModal';
 import { useAuth } from '../../auth/AuthContext';
 
 export const OWNER_PORTAL_TABS = [
@@ -242,6 +246,7 @@ export const OwnerPortalView: React.FC<Props> = ({
   const [vehicleSearch, setVehicleSearch] = useState('');
   const [expandedVehicleId, setExpandedVehicleId] = useState<string | null>(null);
   const [expandedPeriodId, setExpandedPeriodId] = useState<string | null>(null);
+  const [printOpen, setPrintOpen] = useState(false);
   const swipeRef = useRef<{
     startX: number;
     startY: number;
@@ -537,15 +542,26 @@ export const OwnerPortalView: React.FC<Props> = ({
           </h1>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void refreshAll()}
-          aria-label="Refresh owner portal"
-          className="virms-glass-pill inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[11px] font-bold text-gray-700 dark:text-gray-200 cursor-pointer hover:opacity-90 active:scale-95 transition"
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-          <span className="hidden sm:inline">Refresh</span>
-        </button>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setPrintOpen(true)}
+            aria-label="Export Owner Summary"
+            className="virms-glass-pill inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[11px] font-bold text-gray-700 dark:text-gray-200 cursor-pointer hover:opacity-90 active:scale-95 transition"
+          >
+            <Printer className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Print / Export</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void refreshAll()}
+            aria-label="Refresh owner portal"
+            className="virms-glass-pill inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full px-3 text-[11px] font-bold text-gray-700 dark:text-gray-200 cursor-pointer hover:opacity-90 active:scale-95 transition"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Refresh</span>
+          </button>
+        </div>
       </header>
 
       {/* Desktop/Tablet Segmented Tab Strip (No overlap, responsive) */}
@@ -1267,6 +1283,67 @@ export const OwnerPortalView: React.FC<Props> = ({
           </div>
         </nav>
       )}
+      {printOpen && (() => {
+        const spec: FormalDocumentSpec = {
+          companyName: currentCompany?.name ?? 'VIRMS',
+          title: `Owner Executive Statement — ${currentCompany?.name ?? 'Company'}`,
+          subtitle: `Consolidated Overview (${branchId ? 'Branch Filtered' : 'All Authorized Branches'})`,
+          documentCode: `OWN-${companyId.slice(0, 8).toUpperCase()}`,
+          orientation: 'landscape',
+          metadata: [
+            { label: 'Accounting Result', value: money(resultQuery.data?.accounting_result_amount ?? '0.00') },
+            { label: 'Investor Pool Available', value: money(fundSummaryQuery.data?.available_amount ?? '0.00') },
+            { label: 'Vehicle Sales Total', value: money(vehicleOpSummaryQuery.data?.current_sale_price_total ?? '0.00') },
+            { label: 'Buyer Receivable', value: money(vehicleOpSummaryQuery.data?.buyer_receivable ?? '0.00') },
+          ],
+          sections: [
+            {
+              title: 'Cash & Bank Accounts',
+              columns: [
+                { key: 'label', label: 'Account', align: 'left', format: 'text' },
+                { key: 'type', label: 'Type', align: 'left', format: 'text' },
+                { key: 'branch', label: 'Scope', align: 'left', format: 'text' },
+                { key: 'balance', label: 'Balance', align: 'right', format: 'currency' },
+              ],
+              rows: (accountsQuery.data ?? []).map((acc: AccountingAccount) => ({
+                label: acc.label,
+                type: acc.account_type,
+                branch: branchId ? 'Selected Branch' : 'Company Wide',
+                balance: acc.current_balance ?? '0.00',
+              })),
+            },
+            {
+              title: 'Owner Profit Distribution Periods',
+              columns: [
+                { key: 'period', label: 'Period', align: 'left', format: 'text' },
+                { key: 'result', label: 'Accounting Result', align: 'right', format: 'currency' },
+                { key: 'distributable', label: 'Distributable Amount', align: 'right', format: 'currency' },
+                { key: 'confirmed', label: 'Confirmed', align: 'left', format: 'text' },
+              ],
+              rows: (periodConfirmations ?? []).map((p: CompanyPeriodConfirmation) => ({
+                period: `${p.period_type.toUpperCase()} · ${formatDate(p.period_start)} – ${formatDate(p.period_end)}`,
+                result: p.accounting_result,
+                distributable: p.distributable_amount,
+                confirmed: formatDate(p.confirmed_at),
+              })),
+            },
+          ],
+          signatures: ['Owner / Director', 'Authorized Signatory'],
+        };
+        return (
+          <FormalPrintModal
+            spec={spec}
+            csvFilename={`owner-statement-${new Date().toISOString().slice(0, 10)}`}
+            onDownloadExcel={companyId ? () => downloadTenantReportXlsx({
+              companyId,
+              reportKey: 'Company Consolidated',
+              branchId: selectedGarage || 'all',
+              exportAll: true,
+            }) : undefined}
+            onClose={() => setPrintOpen(false)}
+          />
+        );
+      })()}
     </main>
   );
 };

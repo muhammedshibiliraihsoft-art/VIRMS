@@ -1,3 +1,4 @@
+from django.http import HttpResponse
 from rest_framework.exceptions import ValidationError
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated
@@ -107,6 +108,21 @@ class InvestorPortalSelfView(InvestmentAPIView):
         if request.query_params:
             raise ValidationError({"query": "No filters are supported."})
         return Response(portal.self_profile(actor=request.user, company_id=company_id))
+
+
+class InvestorPortalExportView(InvestmentAPIView):
+    def get(self, request, company_id):
+        _reject_unknown(request.query_params, {"export_format"})
+        export_format = (request.query_params.get("export_format") or "xlsx").strip().lower()
+        if export_format != "xlsx":
+            raise ValidationError({"export_format": "Only xlsx export is supported on this endpoint."})
+        filename, xlsx_bytes = portal.export_self_portal_xlsx(actor=request.user, company_id=company_id)
+        response = HttpResponse(
+            xlsx_bytes,
+            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
+        response["Content-Disposition"] = f'attachment; filename="{filename}"'
+        return response
 
 
 class InvestorPortalFundHistoryView(InvestmentAPIView):

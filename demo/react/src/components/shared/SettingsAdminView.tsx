@@ -385,7 +385,10 @@ export const SettingsAdminView: React.FC<SettingsAdminViewProps> = ({
 
       {/* Tab 2: Garages / Branches */}
       {canShowBranchesTab && visibleTab === 'garages-branches' && (
-        <BackendBranchesPanel onSuccessMessage={onSuccessMessage} />
+        <BackendBranchesPanel
+          onSuccessMessage={onSuccessMessage}
+          onOpenUsersAccess={isMainCompanyAccountant ? () => setActiveTab('users-access') : undefined}
+        />
       )}
 
       {/* Tab 3: Demo Data */}
@@ -552,8 +555,12 @@ const SettingsModulesPanel: React.FC = () => {
   );
 };
 
-const BackendBranchesPanel: React.FC<{ onSuccessMessage: (msg: string) => void }> = ({
+const BackendBranchesPanel: React.FC<{
+  onSuccessMessage: (msg: string) => void;
+  onOpenUsersAccess?: () => void;
+}> = ({
   onSuccessMessage,
+  onOpenUsersAccess,
 }) => {
   const { currentCompany, user } = useAuth();
   const queryClient = useQueryClient();
@@ -651,20 +658,31 @@ const BackendBranchesPanel: React.FC<{ onSuccessMessage: (msg: string) => void }
               PostgreSQL branches registered for this company.
             </p>
           </div>
-          {canCreateBranch && (
-            <button
-              type="button"
-              onClick={() => {
-                setBranchName('');
-                setSubmitError(null);
-                setIsAddModalOpen(true);
-              }}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#18181b] hover:bg-black text-white text-xs font-bold transition cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5 text-[var(--theme-primary)]" />
-              <span>Add Branch</span>
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenUsersAccess && (
+              <button
+                type="button"
+                onClick={onOpenUsersAccess}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#e2d8ce] bg-white hover:bg-gray-50 text-xs font-bold text-gray-800 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-100 transition cursor-pointer"
+              >
+                <span>Manage Users &amp; Branch Access</span>
+              </button>
+            )}
+            {canCreateBranch && (
+              <button
+                type="button"
+                onClick={() => {
+                  setBranchName('');
+                  setSubmitError(null);
+                  setIsAddModalOpen(true);
+                }}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-[#18181b] hover:bg-black text-white text-xs font-bold transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5 text-[var(--theme-primary)]" />
+                <span>Add Branch</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="overflow-x-auto">

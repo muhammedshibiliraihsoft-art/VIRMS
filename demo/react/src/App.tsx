@@ -456,7 +456,14 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
       },
     ]);
 
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    if (status === 'authenticated' && currentCompany) {
+      await queryClient.invalidateQueries();
+      setIsRefreshing(false);
+      setStatusMessages((prev) => prev.filter((m) => m.id !== loadingId));
+      showStatusMessage('success', 'Workspace refreshed', 'All live company records re-synced from server.', 3000);
+      return;
+    }
     setData(initialData);
     setActivities(initialActivities);
 
@@ -580,6 +587,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
               onRecordReceipt={() => handleSelectRoute('Collections')}
               onNewSale={() => handleSelectRoute('Vehicle Sales')}
               onOpenAccounts={() => handleSelectRoute('Accounting')}
+              onSelectRoute={handleSelectRoute}
               onSelectActivity={(item) =>
                 showStatusMessage('info', `Selected ${item.code}: ${item.title}`, undefined, 2500)
               }
@@ -646,6 +654,11 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
             initialVehicleId={registerVehicleId}
             openRegistration={openVehicleRegistration}
             onRegistrationClose={() => setOpenVehicleRegistration(false)}
+            onSelectRoute={handleSelectRoute}
+            onOpenVehicleWorkspace={(vehicleId) => {
+              setRegisterVehicleId(vehicleId);
+              handleSelectRoute('Sold Vehicles');
+            }}
           />
         </React.Suspense>
       ) : isVehiclesView && investorOnly ? (
@@ -711,7 +724,14 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         activeRoute === 'Sale Corrections & Refunds' ||
         activeRoute === 'Running Capital' ? (
         <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Phase 5 workspace…</div>}>
-          <Phase5WorkspaceView routeKey={activeRoute} />
+          <Phase5WorkspaceView
+            routeKey={activeRoute}
+            onSelectRoute={handleSelectRoute}
+            onOpenVehicleWorkspace={(vehicleId) => {
+              setRegisterVehicleId(vehicleId);
+              handleSelectRoute('Sold Vehicles');
+            }}
+          />
         </React.Suspense>
       ) : activeRoute === 'Company Income' ||
         activeRoute === 'Company Expenses' ||

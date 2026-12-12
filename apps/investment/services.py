@@ -473,8 +473,8 @@ def _allocate_and_create_capital_recovery(
         if prior_investor > investor_amount or prior_company > company_amount or prior_investor + prior_company > collected:
             raise DomainConflict("Existing recoveries exceed current sources.", code="RECOVERY_CORRECTION_REVIEW_REQUIRED")
         available_collection = collected - prior_investor - prior_company
-        investor_recovery = min(available_collection, investor_amount - prior_investor)
-        company_recovery = min(available_collection - investor_recovery, company_amount - prior_company)
+        company_recovery = min(available_collection, company_amount - prior_company)
+        investor_recovery = min(available_collection - company_recovery, investor_amount - prior_investor)
     if investor_recovery + company_recovery <= 0:
         raise DomainConflict("No collected capital is available to recover.", code="RECOVERY_NOT_AVAILABLE")
 
@@ -494,9 +494,9 @@ def _allocate_and_create_capital_recovery(
             available = receipt.amount - (already.get("investor") or Decimal("0")) - (already.get("running") or Decimal("0"))
             if available < 0:
                 raise DomainConflict("Receipt allocations exceed the source.", code="RECOVERY_SOURCE_CHANGED")
-            investor_part = min(available, investor_left)
-            available -= investor_part
             company_part = min(available, company_left)
+            available -= company_part
+            investor_part = min(available, investor_left)
             investor_left -= investor_part
             company_left -= company_part
             if investor_part or company_part:
@@ -521,11 +521,16 @@ def _allocate_and_create_capital_recovery(
             recovered_by_credit = {row["credit_id"]: row["total"] for row in VehicleCapitalRecoveryCreditAllocation.objects.filter(
                 tenant=company, recovery__sale=sale, recovery__reversal__isnull=True,
             ).values("credit_id").annotate(total=Sum("amount"))}
-            credits = with_effective_fund_credit_state(
-                exclude_reversed_fund_credits(
-                    InvestorFundCredit.objects.select_for_update().filter(tenant=company)
-                )
-            ).filter(current_investor_id=investor.pk).order_by("effective_effective_at", "id")
+            credits = list(
+                with_fund_credit_available(with_effective_fund_credit_state(
+                    exclude_reversed_fund_credits(
+                        InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+                    )
+                )).filter(current_investor_id=investor.pk).order_by("effective_effective_at", "id")
+            )
+            credits.sort(
+                key=lambda c: 0 if (c.fund_available is not None and Decimal(c.fund_available) < 0) else 1
+            )
             for credit in credits:
                 source_usage = (usage.get(credit.pk) or Decimal("0")) + (adjustments.get(credit.pk) or Decimal("0"))
                 recovered = recovered_by_credit.get(credit.pk) or Decimal("0")
@@ -559,6 +564,24 @@ def _allocate_and_create_capital_recovery(
                  company=company, branch=sale.branch, resource=recovery, reason=reason,
                  metadata=metadata)
     return recovery
+
+
+def _assert_no_company_capital_overdraft(*, company, investor):
+    total_available = (
+        with_fund_credit_available(with_effective_fund_credit_state(
+            exclude_reversed_fund_credits(
+                InvestorFundCredit.objects.filter(tenant=company)
+            )
+        ))
+        .filter(current_investor_id=investor.pk)
+        .aggregate(total=Sum("fund_available"))["total"]
+        or Decimal("0.00")
+    )
+    if Decimal(total_available) < 0:
+        raise DomainConflict(
+            "Company Capital overdraft (negative Investor Available Fund) must be refilled before paying out Investor Profit.",
+            code="COMPANY_CAPITAL_OVERDRAFT_UNSETTLED",
+        )
 
 
 def _investor_exit_block_state(*, company, investor):
@@ -980,6 +1003,7 @@ def create_vehicle_profit_payment(
         _assert_investor_offsets_current(
             actor=locked_actor, company=company, investor=investor,
         )
+        _assert_no_company_capital_overdraft(company=company, investor=investor)
         vehicle = Vehicle.objects.select_for_update().filter(
             tenant=company, pk=preview.vehicle_id,
         ).first()
@@ -1374,6 +1398,7 @@ def create_profit_loss_offset(
         _assert_investor_offsets_current(
             actor=locked_actor, company=company, investor=investor,
         )
+        _assert_no_company_capital_overdraft(company=company, investor=investor)
         current_positions = {}
         for row in (loss, profit):
             current_positions[row.vehicle_id] = get_vehicle_financial_position(
@@ -2108,6 +2133,7 @@ def create_interim_payment(
             message_open="Interim payouts are blocked while Investor Exit is open.",
             message_settled="Interim payouts are unavailable after Investor Exit settlement.",
         )
+        _assert_no_company_capital_overdraft(company=company, investor=investor)
         if _investor_has_stale_vehicle_result(actor=locked_actor, company=company, investor=investor):
             raise DomainConflict(
                 "Interim payouts are blocked while confirmed Vehicle results require review.",

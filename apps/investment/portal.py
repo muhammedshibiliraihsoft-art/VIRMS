@@ -1,6 +1,6 @@
 """Company-scoped account binding and default-deny Investor self resolution."""
 
-from decimal import Decimal, localcontext
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 from datetime import timezone as datetime_timezone
 from zoneinfo import ZoneInfo
 
@@ -8,9 +8,9 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 from django.db.models import (
-    CharField, Count, DecimalField, Exists, ExpressionWrapper, F, Max, OuterRef, Q, Sum, Value,
+    Case, CharField, Count, DecimalField, Exists, ExpressionWrapper, F, Max, OuterRef, Q, Subquery, Sum, Value, When,
 )
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, NullIf
 
 from apps.accounts.audit import record_event
 from apps.accounts.locks import locked_users
@@ -184,13 +184,189 @@ def self_profile(*, actor, company_id):
     return _investor_portal_snapshot(company=company, binding=binding)
 
 
+def export_self_portal_xlsx(*, actor, company_id) -> tuple[str, bytes]:
+    """Generate a private multi-sheet Excel (.xlsx) statement for the bound Investor."""
+    from apps.common.excel_export import build_excel_workbook
+
+    company, binding = _self_portal_context(actor=actor, company_id=company_id)
+    snapshot = _investor_portal_snapshot(company=company, binding=binding)
+    fund_rows = list(self_fund_history(actor=actor, company_id=company_id)[:1000])
+    fund = snapshot["fund_position"]
+    profit = snapshot["profit_summary"]
+
+    overview_rows = [
+        {"metric": "Total Fund Credited", "value": fund.get("credit_total") or "0.00"},
+        {"metric": "Committed to Vehicles", "value": fund.get("committed_vehicle_total") or "0.00"},
+        {"metric": "Principal Returned", "value": fund.get("principal_return_total") or "0.00"},
+        {"metric": "Available Balance", "value": fund.get("ledger_available_amount") or "0.00"},
+        {"metric": "Company Running Capital on Your Vehicles", "value": fund.get("company_running_capital_on_vehicles") or "0.00"},
+        {"metric": "Total Profit (Gross Deals)", "value": (profit or {}).get("gross", {}).get("total_profit") or "Manual Review"},
+        {"metric": "Investor Profit (Gross)", "value": (profit or {}).get("gross", {}).get("investor_profit") or "Manual Review"},
+        {"metric": "Company Share from Your Investments (Gross)", "value": (profit or {}).get("gross", {}).get("company_profit") or "Manual Review"},
+        {"metric": "Total Profit (Net Deals)", "value": (profit or {}).get("net", {}).get("total_profit") or "Manual Review"},
+        {"metric": "Investor Profit (Net, Excl. Interim)", "value": (profit or {}).get("net", {}).get("investor_profit") or "Manual Review"},
+        {"metric": "Company Share from Your Investments (Net)", "value": (profit or {}).get("net", {}).get("company_profit") or "Manual Review"},
+    ]
+
+    vehicle_rows = [
+        {
+            "registration": v["registration"],
+            "model": v["model"],
+            "branch_name": v["branch_name"],
+            "display_status": v["display_status"],
+            "handover_status": (
+                "Handed Over" if v.get("is_handed_over")
+                else ("Not Handed Over" if v["display_status"] in ("SOLD", "ADVANCED") else "—")
+            ),
+            "days_to_handover": v.get("days_to_handover") if v.get("days_to_handover") is not None else "",
+            "acquisition_cost": v.get("acquisition_cost") or "0.00",
+            "expenses_total": v.get("expenses_total") or "0.00",
+            "collected_amount": v.get("collected_amount") or "",
+            "pending_receivable": v.get("pending_receivable") or "",
+            "gross_profit": v.get("gross_profit") or "",
+            "net_profit": v.get("net_profit") or "",
+            "investor_share": (v.get("confirmed_result") or {}).get("investor_share_amount") or "",
+            "company_share": (v.get("confirmed_result") or {}).get("company_share_amount") or "",
+        }
+        for v in snapshot["vehicles"]
+    ]
+
+    expense_rows = [
+        {
+            "category": row["category"],
+            "source_kind": row["source_kind"],
+            "entry_count": row["entry_count"],
+            "amount": row["amount"],
+        }
+        for row in snapshot.get("expense_breakdown", [])
+    ]
+
+    returns_rows = [
+        {
+            "period": row["period"],
+            "committed_capital": row["committed_capital"],
+            "absolute_net_profit": row["absolute_net_profit"],
+            "actual_return_pct": row["actual_return_pct"],
+            "interim_paid_total": row["interim_paid_total"],
+            "vehicle_count": row["vehicle_count"],
+            "sold_count": row["sold_count"],
+        }
+        for row in snapshot.get("returns_performance", [])
+    ]
+
+    history_rows = [
+        {
+            "effective_at": row["effective_at"].strftime("%Y-%m-%d") if hasattr(row["effective_at"], "strftime") else str(row["effective_at"])[:10],
+            "branch_name": row["branch_name"],
+            "activity_type": row["activity_type"].replace("_", " ").title(),
+            "category_label": row.get("category_label") or "",
+            "vehicle_registration": row.get("vehicle_registration") or "",
+            "amount": format(row["amount"], ".2f"),
+        }
+        for row in fund_rows
+    ]
+
+    sections = [
+        {
+            "title": "Overview & Profit",
+            "columns": [
+                {"key": "metric", "label": "Metric", "align": "left", "format": "text"},
+                {"key": "value", "label": "Amount (INR)", "align": "right", "format": "currency"},
+            ],
+            "rows": overview_rows,
+        },
+        {
+            "title": "Vehicles",
+            "columns": [
+                {"key": "registration", "label": "Registration", "align": "left", "format": "text"},
+                {"key": "model", "label": "Model", "align": "left", "format": "text"},
+                {"key": "branch_name", "label": "Branch", "align": "left", "format": "text"},
+                {"key": "display_status", "label": "Status", "align": "center", "format": "text"},
+                {"key": "handover_status", "label": "Handover", "align": "center", "format": "text"},
+                {"key": "days_to_handover", "label": "Days to Handover", "align": "right", "format": "number"},
+                {"key": "acquisition_cost", "label": "Acquisition Cost", "align": "right", "format": "currency"},
+                {"key": "expenses_total", "label": "Expenses", "align": "right", "format": "currency"},
+                {"key": "collected_amount", "label": "Received", "align": "right", "format": "currency"},
+                {"key": "pending_receivable", "label": "Pending", "align": "right", "format": "currency"},
+                {"key": "gross_profit", "label": "Gross Profit", "align": "right", "format": "currency"},
+                {"key": "net_profit", "label": "Net Profit", "align": "right", "format": "currency"},
+                {"key": "investor_share", "label": "Investor Share", "align": "right", "format": "currency"},
+                {"key": "company_share", "label": "Company Share", "align": "right", "format": "currency"},
+            ],
+            "rows": vehicle_rows,
+        },
+        {
+            "title": "Expense Breakdown",
+            "columns": [
+                {"key": "category", "label": "Category", "align": "left", "format": "text"},
+                {"key": "source_kind", "label": "Type", "align": "center", "format": "text"},
+                {"key": "entry_count", "label": "Entries", "align": "right", "format": "number"},
+                {"key": "amount", "label": "Amount", "align": "right", "format": "currency"},
+            ],
+            "rows": expense_rows,
+        },
+        {
+            "title": "Returns Performance",
+            "columns": [
+                {"key": "period", "label": "Period", "align": "center", "format": "text"},
+                {"key": "committed_capital", "label": "Committed Capital", "align": "right", "format": "currency"},
+                {"key": "absolute_net_profit", "label": "Absolute Net Profit", "align": "right", "format": "currency"},
+                {"key": "actual_return_pct", "label": "Actual Return (%)", "align": "right", "format": "percent"},
+                {"key": "interim_paid_total", "label": "Interim Paid", "align": "right", "format": "currency"},
+                {"key": "vehicle_count", "label": "Vehicles", "align": "right", "format": "number"},
+                {"key": "sold_count", "label": "Sold", "align": "right", "format": "number"},
+            ],
+            "rows": returns_rows,
+        },
+        {
+            "title": "Fund Activity",
+            "columns": [
+                {"key": "effective_at", "label": "Date", "align": "center", "format": "text"},
+                {"key": "branch_name", "label": "Branch", "align": "left", "format": "text"},
+                {"key": "activity_type", "label": "Activity", "align": "left", "format": "text"},
+                {"key": "category_label", "label": "Category", "align": "left", "format": "text"},
+                {"key": "vehicle_registration", "label": "Vehicle", "align": "left", "format": "text"},
+                {"key": "amount", "label": "Amount", "align": "right", "format": "currency"},
+            ],
+            "rows": history_rows,
+        },
+    ]
+
+    xlsx_bytes = build_excel_workbook(
+        title=f"Investor Portfolio Statement — {snapshot['name']}",
+        subtitle="Fund Position, Vehicles, Returns Performance & Activity",
+        company_name=company.name,
+        metadata=[
+            {"label": "Investor", "value": snapshot["name"]},
+            {"label": "Status", "value": fund.get("status", "ACTIVE")},
+        ],
+        sections=sections,
+    )
+    safe_name = "".join(ch if ch.isalnum() or ch in ("-", "_") else "-" for ch in snapshot["name"].lower()).strip("-") or "investor"
+    return f"investor-statement-{safe_name}.xlsx", xlsx_bytes
+
+
 def self_fund_history(*, actor, company_id):
     """Return a paginatable, private activity query for the server-bound Investor."""
+    from apps.vehicles.models import VehiclePurchasePayment
+
     company, binding = _self_portal_context(actor=actor, company_id=company_id)
     investor = binding.investor
     credit_ids = with_current_fund_credit_owner(
         InvestorFundCredit.objects.filter(tenant=company)
     ).filter(current_investor_id=investor.pk).values("id")
+    use_payment_kind_sq = Subquery(
+        VehiclePurchasePayment.objects.filter(purchase_id=OuterRef("purchase_id"))
+        .order_by("-effective_at", "-id")
+        .values("payment_kind")[:1],
+        output_field=CharField(max_length=16, null=True),
+    )
+    corr_payment_kind_sq = Subquery(
+        VehiclePurchasePayment.objects.filter(purchase_id=OuterRef("purchase_correction__purchase_id"))
+        .order_by("-effective_at", "-id")
+        .values("payment_kind")[:1],
+        output_field=CharField(max_length=16, null=True),
+    )
 
     credits = InvestorFundCredit.objects.filter(
         tenant=company, investor=investor,
@@ -198,7 +374,12 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("branch__name"),
         activity_type=Value("FUND_CREDIT", output_field=CharField(max_length=32)),
         vehicle_registration=Value("", output_field=CharField()),
-    ).values("id", "effective_at", "amount", "branch_name", "activity_type", "vehicle_registration")
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
+    ).values(
+        "id", "effective_at", "amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
+    )
 
     returns = InvestorPrincipalReturn.objects.filter(
         tenant=company, investor=investor,
@@ -209,11 +390,17 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("branch__name"),
         activity_type=Value("PRINCIPAL_RETURN", output_field=CharField(max_length=32)),
         vehicle_registration=Value("", output_field=CharField()),
-    ).values("id", "effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration")
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
+    ).values(
+        "id", "effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
+    )
 
     uses = InvestorFundUse.objects.filter(
         tenant=company, investor=investor,
     ).annotate(
+        _purchase_pay_kind=use_payment_kind_sq,
         activity_amount=ExpressionWrapper(
             -F("amount"), output_field=DecimalField(max_digits=38, decimal_places=2),
         ),
@@ -224,8 +411,36 @@ def self_fund_history(*, actor, company_id):
             F("expense__vehicle__registration"),
             Value("", output_field=CharField()),
         ),
+        source_kind=Case(
+            When(purchase_id__isnull=False, then=Value("PURCHASE")),
+            When(expense_id__isnull=False, then=Value("EXPENSE")),
+            default=Value(None),
+            output_field=CharField(max_length=16, null=True),
+        ),
+        category_label=Case(
+            When(
+                purchase_id__isnull=False,
+                then=Case(
+                    When(_purchase_pay_kind="ADVANCE", then=Value("Advance paid for acquisition")),
+                    When(_purchase_pay_kind__in=("FULL", "BALANCE"), then=Value("Full amount paid for acquisition")),
+                    default=Value("Vehicle Purchase"),
+                    output_field=CharField(max_length=255),
+                ),
+            ),
+            When(
+                expense_id__isnull=False,
+                then=Coalesce(
+                    NullIf(F("expense__category__label"), Value("")),
+                    NullIf(F("expense__description"), Value("")),
+                    Value("Vehicle Expense"),
+                ),
+            ),
+            default=Value(None),
+            output_field=CharField(max_length=255, null=True),
+        ),
     ).values(
-        "id", "effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     adjustments = InvestorFundUseAdjustment.objects.filter(
@@ -242,6 +457,7 @@ def self_fund_history(*, actor, company_id):
             )
         )
     ).annotate(
+        _purchase_pay_kind=corr_payment_kind_sq,
         activity_amount=ExpressionWrapper(
             -F("amount_delta"), output_field=DecimalField(max_digits=38, decimal_places=2),
         ),
@@ -252,8 +468,38 @@ def self_fund_history(*, actor, company_id):
             F("expense_correction__expense__vehicle__registration"),
             Value("", output_field=CharField()),
         ),
+        source_kind=Case(
+            When(purchase_correction_id__isnull=False, then=Value("PURCHASE")),
+            When(expense_correction_id__isnull=False, then=Value("EXPENSE")),
+            default=Value(None),
+            output_field=CharField(max_length=16, null=True),
+        ),
+        category_label=Case(
+            When(
+                purchase_correction_id__isnull=False,
+                then=Case(
+                    When(_purchase_pay_kind="ADVANCE", then=Value("Advance paid for acquisition")),
+                    When(_purchase_pay_kind__in=("FULL", "BALANCE"), then=Value("Full amount paid for acquisition")),
+                    default=Value("Vehicle Purchase"),
+                    output_field=CharField(max_length=255),
+                ),
+            ),
+            When(
+                expense_correction_id__isnull=False,
+                then=Coalesce(
+                    NullIf(F("expense_correction__category__label"), Value("")),
+                    NullIf(F("expense_correction__expense__category__label"), Value("")),
+                    NullIf(F("expense_correction__description"), Value("")),
+                    NullIf(F("expense_correction__expense__description"), Value("")),
+                    Value("Vehicle Expense"),
+                ),
+            ),
+            default=Value(None),
+            output_field=CharField(max_length=255, null=True),
+        ),
     ).values(
-        "id", "effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     recoveries = VehicleCapitalRecoveryCreditAllocation.objects.filter(
@@ -264,8 +510,11 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("credit__branch__name"),
         activity_type=Value("CAPITAL_RECOVERY", output_field=CharField(max_length=32)),
         vehicle_registration=F("recovery__sale__vehicle__registration"),
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
     ).values(
-        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     principal_refunds = VehiclePrincipalRefundDebit.objects.filter(
@@ -278,8 +527,11 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("fund_credit__branch__name"),
         activity_type=Value("PRINCIPAL_REFUND_DEBIT", output_field=CharField(max_length=32)),
         vehicle_registration=F("refund__sale__vehicle__registration"),
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
     ).values(
-        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     exit_losses = InvestorExitLossAllocation.objects.filter(
@@ -292,8 +544,11 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("application__branch__name"),
         activity_type=Value("EXIT_LOSS_ALLOCATION", output_field=CharField(max_length=32)),
         vehicle_registration=F("application__loss_result__vehicle__registration"),
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
     ).values(
-        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     credit_corrections_in = InvestorFundCreditCorrection.objects.filter(
@@ -302,8 +557,11 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("credit__branch__name"),
         activity_type=Value("CREDIT_ATTRIBUTION_IN", output_field=CharField(max_length=32)),
         vehicle_registration=Value("", output_field=CharField()),
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
     ).values(
-        "id", "effective_at", "amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "effective_at", "amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     credit_corrections_out = InvestorFundCreditCorrection.objects.filter(
@@ -315,8 +573,11 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("credit__branch__name"),
         activity_type=Value("CREDIT_ATTRIBUTION_OUT", output_field=CharField(max_length=32)),
         vehicle_registration=Value("", output_field=CharField()),
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
     ).values(
-        "id", "effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     credit_reversals = InvestorFundCreditReversal.objects.filter(
@@ -328,8 +589,11 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("branch__name"),
         activity_type=Value("FUND_CREDIT_REVERSAL", output_field=CharField(max_length=32)),
         vehicle_registration=Value("", output_field=CharField()),
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
     ).values(
-        "id", "effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     credit_amendments = InvestorFundCreditAmendment.objects.filter(
@@ -350,8 +614,11 @@ def self_fund_history(*, actor, company_id):
         branch_name=F("credit__branch__name"),
         activity_type=Value("FUND_CREDIT_AMENDMENT", output_field=CharField(max_length=32)),
         vehicle_registration=Value("", output_field=CharField()),
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value(None, output_field=CharField(max_length=255, null=True)),
     ).values(
-        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type", "vehicle_registration",
+        "id", "activity_effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
     )
 
     # The first queryset defines the common output column names. Values are
@@ -405,6 +672,8 @@ def fund_history_activity_data(row):
         "activity_type": row["activity_type"],
         "branch_name": row["branch_name"],
         "vehicle_registration": row["vehicle_registration"] or None,
+        "source_kind": row.get("source_kind") or None,
+        "category_label": row.get("category_label") or None,
     }
 
 
@@ -419,14 +688,29 @@ def _self_binding(*, actor, company):
     return binding
 
 
+def _purchase_acquisition_label(purchase_obj):
+    if purchase_obj is None:
+        return "Vehicle Purchase"
+    payments = sorted(purchase_obj.payments.all(), key=lambda row: (row.effective_at, str(row.pk)))
+    if not payments:
+        return "Vehicle Purchase"
+    if any(p.payment_kind in ("FULL", "BALANCE") for p in payments):
+        return "Full amount paid for acquisition"
+    if any(p.payment_kind == "ADVANCE" for p in payments):
+        return "Advance paid for acquisition"
+    return "Vehicle Purchase"
+
+
 def _investor_portal_snapshot(*, company, binding):
-    from apps.investment.finance import exact_money_difference, summarize_investor_profit_periods
+    from apps.investment.finance import _add_months, exact_money_difference, summarize_investor_profit_periods
     from apps.vehicles.models import Vehicle
     from apps.vehicles.services import (
         _effective_expense_investor_ids_qs,
         _expense_effective_state,
         _is_expense_stock_returned,
         _purchase_effective_state,
+        _sale_handover_state,
+        _sale_payment_status,
         get_vehicle_financial_position,
         get_vehicle_image_url,
     )
@@ -483,6 +767,90 @@ def _investor_portal_snapshot(*, company, binding):
         | Q(credit__return_allocations__isnull=False)
     ).exists() or bool(credit_totals["review_count"])
 
+    vehicle_fund_entries = {}
+    for use_row in (
+        InvestorFundUse.objects.filter(tenant=company, investor=investor)
+        .select_related("branch", "purchase", "expense", "expense__category")
+        .prefetch_related("purchase__payments")
+    ):
+        if use_row.purchase_id:
+            v_id = use_row.purchase.vehicle_id
+            src_kind = "PURCHASE"
+            cat_label = _purchase_acquisition_label(use_row.purchase)
+        elif use_row.expense_id:
+            v_id = use_row.expense.vehicle_id
+            src_kind = "EXPENSE"
+            cat_label = (
+                use_row.expense.category.label
+                if use_row.expense.category_id and use_row.expense.category.label
+                else (use_row.expense.description or "Vehicle Expense")
+            )
+        else:
+            continue
+        vehicle_fund_entries.setdefault(v_id, []).append({
+            "_sort": (use_row.effective_at, str(use_row.pk)),
+            "id": str(use_row.pk),
+            "effective_at": use_row.effective_at.isoformat(),
+            "amount": format(-use_row.amount, ".2f"),
+            "activity_type": "VEHICLE_COMMITMENT",
+            "source_kind": src_kind,
+            "category_label": cat_label,
+            "branch_name": use_row.branch.name,
+        })
+    for adj_row in (
+        InvestorFundUseAdjustment.objects.filter(tenant=company, credit_id__in=credit_ids)
+        .filter(
+            Exists(
+                InvestorFundUse.objects.filter(
+                    tenant=company, investor=investor, purchase_id=OuterRef("purchase_correction__purchase_id"),
+                )
+            )
+            | Exists(
+                InvestorFundUse.objects.filter(
+                    tenant=company, investor=investor, expense_id=OuterRef("expense_correction__expense_id"),
+                )
+            )
+        )
+        .select_related(
+            "credit__branch",
+            "purchase_correction__purchase",
+            "expense_correction__expense",
+            "expense_correction__category",
+            "expense_correction__expense__category",
+        )
+        .prefetch_related("purchase_correction__purchase__payments")
+    ):
+        if adj_row.purchase_correction_id:
+            v_id = adj_row.purchase_correction.purchase.vehicle_id
+            src_kind = "PURCHASE"
+            cat_label = _purchase_acquisition_label(adj_row.purchase_correction.purchase)
+        elif adj_row.expense_correction_id:
+            v_id = adj_row.expense_correction.expense.vehicle_id
+            src_kind = "EXPENSE"
+            cat_label = (
+                (adj_row.expense_correction.category.label if adj_row.expense_correction.category_id else None)
+                or (
+                    adj_row.expense_correction.expense.category.label
+                    if adj_row.expense_correction.expense.category_id
+                    else None
+                )
+                or adj_row.expense_correction.description
+                or adj_row.expense_correction.expense.description
+                or "Vehicle Expense"
+            )
+        else:
+            continue
+        vehicle_fund_entries.setdefault(v_id, []).append({
+            "_sort": (adj_row.effective_at, str(adj_row.pk)),
+            "id": str(adj_row.pk),
+            "effective_at": adj_row.effective_at.isoformat(),
+            "amount": format(-adj_row.amount_delta, ".2f"),
+            "activity_type": "COMMITMENT_ADJUSTMENT",
+            "source_kind": src_kind,
+            "category_label": cat_label,
+            "branch_name": adj_row.credit.branch.name,
+        })
+
     vehicles = []
     latest_results = []
     has_incomplete_capital_recovery = False
@@ -490,6 +858,13 @@ def _investor_portal_snapshot(*, company, binding):
     total_profit_sum = Decimal("0.00")
     investor_profit_sum = Decimal("0.00")
     company_profit_sum = Decimal("0.00")
+    investor_loss_offset_sum = Decimal("0.00")
+    confirmed_loss_investor_sum = Decimal("0.00")
+    confirmed_loss_company_sum = Decimal("0.00")
+    company_profit_deals = []
+    provisional_advanced_count = 0
+    provisional_collected_total = Decimal("0.00")
+    provisional_pending_total = Decimal("0.00")
     confirmed_profit_vehicle_count = 0
     confirmed_vehicle_ids = set(
         VehicleResultConfirmation.objects.filter(
@@ -502,8 +877,12 @@ def _investor_portal_snapshot(*, company, binding):
         | Q(direct_expenses__pk__in=_effective_expense_investor_ids_qs(investor.pk))
         | Q(result_confirmations__investor=investor),
         tenant=company,
-    ).select_related("current_branch", "confirmed_sale", "purchase").prefetch_related(
+    ).select_related("current_branch", "confirmed_sale", "confirmed_sale__handover_record", "purchase").prefetch_related(
         "purchase__corrections",
+        "purchase__payments",
+        "confirmed_sale__receipts",
+        "confirmed_sale__refunds",
+        "confirmed_sale__corrections",
         "direct_expenses__reversal",
         "direct_expenses__corrections",
         "direct_expenses__corrections__investor",
@@ -547,6 +926,58 @@ def _investor_portal_snapshot(*, company, binding):
         ):
             has_incomplete_capital_recovery = True
 
+        raw_entries = sorted(
+            vehicle_fund_entries.get(vehicle_obj.pk, []),
+            key=lambda item: item["_sort"],
+            reverse=True,
+        )
+        fund_entries = [
+            {k: v for k, v in item.items() if k != "_sort"}
+            for item in raw_entries
+        ]
+        with localcontext() as context:
+            context.prec = 80
+            net_committed = sum(
+                (-Decimal(item["amount"]) for item in fund_entries),
+                Decimal("0.00"),
+            )
+
+        sale_obj = getattr(vehicle_obj, "confirmed_sale", None)
+        sale_pay_status = _sale_payment_status(sale_obj)
+        handover = _sale_handover_state(sale_obj)
+        display_status = (
+            "SOLD" if sale_pay_status == "PAID"
+            else "ADVANCED" if sale_obj is not None
+            else "IN_STOCK"
+        )
+        days_to_handover = None
+        if (
+            purchase_state is not None
+            and handover["is_handed_over"]
+            and handover["handover_at"] is not None
+        ):
+            p_date = timezone.localdate(purchase_state["purchased_at"], INVESTOR_PROFIT_TIME_ZONE)
+            h_date = timezone.localdate(handover["handover_at"], INVESTOR_PROFIT_TIME_ZONE)
+            days_to_handover = max(0, (h_date - p_date).days)
+        acq_cost_dec = Decimal(position["purchase_cost"] or "0.00")
+        exp_cost_dec = Decimal(position["vehicle_expense_cost"] or "0.00")
+        total_cost_dec = Decimal(position["total_vehicle_cost"] or "0.00")
+        sale_price_str = position["sale_price"]
+        gross_profit_str = None
+        net_profit_str = None
+        if sale_price_str is not None:
+            with localcontext() as context:
+                context.prec = 80
+                sp_dec = Decimal(sale_price_str)
+                gross_profit_str = format(sp_dec - acq_cost_dec, ".2f")
+                net_profit_str = format(sp_dec - total_cost_dec, ".2f")
+        if sale_obj is not None and display_status == "ADVANCED":
+            provisional_advanced_count += 1
+            with localcontext() as context:
+                context.prec = 80
+                provisional_collected_total += Decimal(position["actual_net_collection"] or "0.00")
+                provisional_pending_total += Decimal(position["buyer_receivable"] or "0.00")
+
         portal_vehicle = {
             "vehicle_id": str(vehicle_obj.pk),
             "registration": vehicle_obj.registration,
@@ -555,9 +986,22 @@ def _investor_portal_snapshot(*, company, binding):
             "image_url": get_vehicle_image_url(vehicle_obj),
             "investor_fund_used": position["investor_fund_cost"],
             "company_running_capital_used": position["running_capital_cost"],
-            # The Investor may see their own Vehicle and confirmed result, but
-            # internal cost, Buyer balances, sale price, and protected agreement
-            # configuration are not part of the private portal projection.
+            "acquisition_cost": position["purchase_cost"],
+            "expenses_total": position["vehicle_expense_cost"],
+            "collected_amount": position["actual_net_collection"] if sale_obj is not None else None,
+            "pending_receivable": position["buyer_receivable"] if sale_obj is not None else None,
+            "gross_profit": gross_profit_str,
+            "net_profit": net_profit_str,
+            "purchased_at": purchase_state["purchased_at"].isoformat() if purchase_state else None,
+            "sold_at": sale_obj.sold_at.isoformat() if sale_obj is not None else None,
+            "sale_payment_status": sale_pay_status,
+            "display_status": display_status,
+            "is_handed_over": handover["is_handed_over"],
+            "handover_at": handover["handover_at"].isoformat() if handover["handover_at"] else None,
+            "days_to_handover": days_to_handover,
+            "fund_entries": fund_entries,
+            "fund_entry_count": len(fund_entries),
+            "net_committed_amount": format(net_committed, ".2f"),
             "sale_status": position["status"],
             "confirmed_result_status": (
                 "CURRENT" if confirmed and confirmed["is_current"]
@@ -574,10 +1018,31 @@ def _investor_portal_snapshot(*, company, binding):
                     total_profit_sum += Decimal(confirmed["result_amount"])
                     investor_profit_sum += Decimal(confirmed["investor_share_amount"])
                     company_profit_sum += Decimal(confirmed["company_share_amount"])
+                    investor_loss_offset_sum += Decimal(confirmed["investor_loss_offset_applied"] or "0.00")
                     confirmed_profit_vehicle_count += 1
+                    company_profit_deals.append({
+                        "vehicle_id": str(vehicle_obj.pk),
+                        "registration": vehicle_obj.registration,
+                        "model": vehicle_obj.model,
+                        "sold_at": position["sale_effective_date"],
+                        "gross_profit": gross_profit_str or confirmed["result_amount"],
+                        "net_profit": confirmed["result_amount"],
+                        "investor_share_amount": confirmed["investor_share_amount"],
+                        "company_share_amount": confirmed["company_share_amount"],
+                    })
+            elif (
+                confirmed["is_current"]
+                and confirmed["result_kind"] == VehicleResultConfirmation.ResultKind.LOSS
+            ):
+                with localcontext() as context:
+                    context.prec = 80
+                    confirmed_loss_investor_sum += Decimal(confirmed["investor_share_amount"])
+                    confirmed_loss_company_sum += Decimal(confirmed["company_share_amount"])
             portal_vehicle["confirmed_result"] = {
                 "result_kind": confirmed["result_kind"],
+                "total_result_amount": confirmed["result_amount"],
                 "investor_share_amount": confirmed["investor_share_amount"],
+                "company_share_amount": confirmed["company_share_amount"],
                 "deal_profit_paid": confirmed["investor_profit_paid"],
                 "loss_offset_applied": confirmed["investor_loss_offset_applied"],
                 "confirmed_at": confirmed["confirmed_at"],
@@ -1099,6 +1564,170 @@ def _investor_portal_snapshot(*, company, binding):
         fund_status = "ACTIVE"
         withdrawal_eligible = False
 
+    # 1. Granular Expense & Acquisition Breakdown across Investor-funded entries
+    breakdown_map = {}
+    for v_entries in vehicle_fund_entries.values():
+        for entry in v_entries:
+            cat_name = entry.get("category_label") or "Vehicle Expense"
+            src_kind = entry.get("source_kind") or "EXPENSE"
+            key = (src_kind, cat_name)
+            bucket = breakdown_map.setdefault(
+                key, {"category": cat_name, "source_kind": src_kind, "amount": Decimal("0.00"), "entry_count": 0}
+            )
+            with localcontext() as context:
+                context.prec = 80
+                bucket["amount"] += -Decimal(entry["amount"])
+            bucket["entry_count"] += 1
+    expense_breakdown = sorted(
+        (
+            {
+                "category": item["category"],
+                "source_kind": item["source_kind"],
+                "amount": format(item["amount"], ".2f"),
+                "entry_count": item["entry_count"],
+            }
+            for item in breakdown_map.values()
+            if item["amount"] > 0
+        ),
+        key=lambda item: Decimal(item["amount"]),
+        reverse=True,
+    )
+
+    # 2. 12-Month Sales & Net Profit Tracker (IST trailing 12 calendar months)
+    current_ym_idx = today.year * 12 + (today.month - 1)
+    months_12 = []
+    month_lookup = {}
+    for offset in range(11, -1, -1):
+        idx = current_ym_idx - offset
+        yr, m_zero = divmod(idx, 12)
+        m_num = m_zero + 1
+        ym_key = f"{yr:04d}-{m_num:02d}"
+        label = today.replace(year=yr, month=m_num, day=1).strftime("%b").upper()
+        bucket = {
+            "key": ym_key,
+            "label": label,
+            "year": yr,
+            "sold_count": 0,
+            "advanced_count": 0,
+            "net_profit": Decimal("0.00"),
+            "company_profit": Decimal("0.00"),
+            "total_net_profit": Decimal("0.00"),
+        }
+        months_12.append(bucket)
+        month_lookup[ym_key] = bucket
+
+    for v_row in vehicles:
+        if v_row["sold_at"]:
+            sold_ym = timezone.localdate(
+                timezone.datetime.fromisoformat(v_row["sold_at"]), INVESTOR_PROFIT_TIME_ZONE
+            ).strftime("%Y-%m")
+            bucket = month_lookup.get(sold_ym)
+            if bucket is not None:
+                if v_row["display_status"] == "SOLD":
+                    bucket["sold_count"] += 1
+                elif v_row["display_status"] == "ADVANCED":
+                    bucket["advanced_count"] += 1
+                conf = v_row.get("confirmed_result")
+                if conf and conf.get("current"):
+                    with localcontext() as context:
+                        context.prec = 80
+                        if conf["result_kind"] == VehicleResultConfirmation.ResultKind.PROFIT:
+                            inv_net = Decimal(conf["investor_share_amount"]) - Decimal(conf.get("loss_offset_applied") or "0.00")
+                            comp_net = Decimal(conf.get("company_share_amount") or "0.00")
+                            bucket["net_profit"] += inv_net
+                            bucket["company_profit"] += comp_net
+                            bucket["total_net_profit"] += inv_net + comp_net
+                        elif conf["result_kind"] == VehicleResultConfirmation.ResultKind.LOSS:
+                            inv_loss = Decimal(conf["investor_share_amount"])
+                            comp_loss = Decimal(conf.get("company_share_amount") or "0.00")
+                            bucket["net_profit"] += inv_loss
+                            bucket["company_profit"] += comp_loss
+                            bucket["total_net_profit"] += inv_loss + comp_loss
+
+    monthly_performance_12m = [
+        {
+            "key": b["key"],
+            "label": b["label"],
+            "year": b["year"],
+            "sold_count": b["sold_count"],
+            "advanced_count": b["advanced_count"],
+            "net_profit": format(b["net_profit"], ".2f"),
+            "company_profit": format(b["company_profit"], ".2f"),
+            "total_net_profit": format(b["total_net_profit"], ".2f"),
+        }
+        for b in months_12
+    ]
+
+    # 3. Gross vs Net Profit Summary (excluding Monthly Interim)
+    with localcontext() as context:
+        context.prec = 80
+        net_investor_profit_sum = investor_profit_sum - investor_loss_offset_sum + confirmed_loss_investor_sum
+        net_company_profit_sum = company_profit_sum + confirmed_loss_company_sum
+        net_total_profit_sum = net_investor_profit_sum + net_company_profit_sum
+
+    # 4. Returns Performance consolidation windows (3M, 6M, 1Y, 2Y, 3Y)
+    returns_performance = []
+    for period_key, period_months in (("3M", 3), ("6M", 6), ("1Y", 12), ("2Y", 24), ("3Y", 36)):
+        cutoff_idx = current_ym_idx - period_months + 1
+        c_yr, c_m_zero = divmod(cutoff_idx, 12)
+        cutoff_date = today.replace(year=c_yr, month=c_m_zero + 1, day=1)
+        window_committed = Decimal("0.00")
+        window_net_profit = Decimal("0.00")
+        window_vehicle_count = 0
+        window_sold_count = 0
+        for v_row in vehicles:
+            p_date = (
+                timezone.localdate(timezone.datetime.fromisoformat(v_row["purchased_at"]), INVESTOR_PROFIT_TIME_ZONE)
+                if v_row["purchased_at"] else None
+            )
+            s_date = (
+                timezone.localdate(timezone.datetime.fromisoformat(v_row["sold_at"]), INVESTOR_PROFIT_TIME_ZONE)
+                if v_row["sold_at"] else None
+            )
+            in_window = bool(
+                v_row["display_status"] != "SOLD"
+                or (s_date is not None and s_date >= cutoff_date)
+                or (p_date is not None and p_date >= cutoff_date)
+            )
+            if not in_window:
+                continue
+            window_vehicle_count += 1
+            with localcontext() as context:
+                context.prec = 80
+                window_committed += Decimal(v_row["investor_fund_used"] or "0.00")
+            if v_row["display_status"] == "SOLD" and s_date is not None and s_date >= cutoff_date:
+                window_sold_count += 1
+            conf = v_row.get("confirmed_result")
+            if conf and conf.get("current") and (s_date is None or s_date >= cutoff_date):
+                with localcontext() as context:
+                    context.prec = 80
+                    if conf["result_kind"] == VehicleResultConfirmation.ResultKind.PROFIT:
+                        window_net_profit += Decimal(conf["investor_share_amount"]) - Decimal(conf.get("loss_offset_applied") or "0.00")
+                    elif conf["result_kind"] == VehicleResultConfirmation.ResultKind.LOSS:
+                        window_net_profit += Decimal(conf["investor_share_amount"])
+        window_interim = Decimal("0.00")
+        for ip in interim_payments:
+            ip_date = timezone.datetime.fromisoformat(ip["effective_payment_date"]).date()
+            if ip_date >= cutoff_date:
+                window_interim += Decimal(ip["amount"])
+        if window_committed > 0:
+            with localcontext() as context:
+                context.prec = 80
+                raw_pct = (window_net_profit / window_committed) * Decimal("100")
+                actual_return_pct = raw_pct.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        else:
+            actual_return_pct = Decimal("0.00")
+        returns_performance.append({
+            "period": period_key,
+            "months": period_months,
+            "committed_capital": format(window_committed, ".2f"),
+            "absolute_net_profit": format(window_net_profit, ".2f"),
+            "actual_return_pct": format(actual_return_pct, ".2f"),
+            "interim_paid_total": format(window_interim, ".2f"),
+            "vehicle_count": window_vehicle_count,
+            "sold_count": window_sold_count,
+        })
+
     return {
         "investor_id": str(investor.pk),
         "name": investor.name,
@@ -1109,10 +1738,14 @@ def _investor_portal_snapshot(*, company, binding):
             "committed_vehicle_total": None if has_manual_review else format(committed_vehicle_total, ".2f"),
             "use_adjustment_total": None if has_manual_review else format(use_adjustment_total, ".2f"),
             "ledger_available_amount": None if has_manual_review else format(available_ledger, ".2f"),
+            "company_capital_overdraft": (
+                "0.00" if (has_manual_review or available_ledger >= 0) else format(abs(available_ledger), ".2f")
+            ),
             "company_running_capital_on_vehicles": format(company_running_capital_on_vehicles, ".2f"),
             "withdrawal_eligible": withdrawal_eligible,
             "status": fund_status,
         },
+        "expense_breakdown": expense_breakdown,
         "vehicles": vehicles,
         "interim": {
             "status": "CONFIGURED" if active_interim else "NOT_CONFIGURED",
@@ -1137,7 +1770,23 @@ def _investor_portal_snapshot(*, company, binding):
             "investor_profit": format(investor_profit_sum, ".2f"),
             "company_profit": format(company_profit_sum, ".2f"),
             "confirmed_profit_vehicle_count": confirmed_profit_vehicle_count,
+            "gross": {
+                "total_profit": format(total_profit_sum, ".2f"),
+                "investor_profit": format(investor_profit_sum, ".2f"),
+                "company_profit": format(company_profit_sum, ".2f"),
+            },
+            "net": {
+                "total_profit": format(net_total_profit_sum, ".2f"),
+                "investor_profit": format(net_investor_profit_sum, ".2f"),
+                "company_profit": format(net_company_profit_sum, ".2f"),
+            },
+            "company_profit_deals": company_profit_deals,
+            "provisional_advanced_count": provisional_advanced_count,
+            "provisional_collected_total": format(provisional_collected_total, ".2f"),
+            "provisional_pending_total": format(provisional_pending_total, ".2f"),
         },
+        "monthly_performance_12m": monthly_performance_12m,
+        "returns_performance": returns_performance,
         "unassigned_result_count": unassigned_result_count,
         "exit_requests": [_exit_request_data(row) for row in exit_list],
         "exit_settlement": exit_settlement_summary,

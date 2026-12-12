@@ -1,6 +1,7 @@
 import { escapeHtml, printHtml } from './garagePrint';
 
 export type FormalPrintOrientation = 'portrait' | 'landscape';
+export type FormalPrintColorMode = 'color' | 'bw';
 
 export interface FormalPrintColumn {
   key: string;
@@ -19,6 +20,7 @@ export interface FormalPrintSection {
 export interface FormalDocumentSpec {
   companyName: string;
   branchName?: string;
+  investorName?: string;
   title: string;
   subtitle?: string;
   documentCode?: string;
@@ -55,9 +57,53 @@ export function formatFormalCell(
   return String(value);
 }
 
+function getColorCellHtml(
+  col: FormalPrintColumn,
+  rawVal: string | number | null | undefined,
+  colorMode: FormalPrintColorMode,
+): { cls: string; html: string } {
+  const formatted = escapeHtml(formatFormalCell(rawVal, col.format));
+  if (colorMode === 'bw') {
+    return { cls: `align-${col.align ?? 'left'}`, html: formatted };
+  }
+  const str = String(rawVal ?? '').trim();
+  const lower = str.toLowerCase();
+  const isProfitCol =
+    col.key.includes('profit') ||
+    col.key === 'available' ||
+    col.key === 'net_balance';
+  if (str.startsWith('-') && (col.format === 'currency' || isProfitCol)) {
+    return { cls: `align-${col.align ?? 'left'} tone-loss`, html: formatted };
+  }
+  if (isProfitCol && str !== '' && str !== '—' && !/^0(?:\.00)?$/.test(str) && !/pending/i.test(str)) {
+    const num = Number(str.replace(/,/g, ''));
+    if (Number.isFinite(num) && num > 0) {
+      return { cls: `align-${col.align ?? 'left'} tone-profit`, html: formatted };
+    }
+  }
+  if (col.key === 'status' || col.key === 'entry_type' || col.key === 'stage') {
+    let badgeCls = 'badge-neutral';
+    if (['sold', 'completed', 'active', 'paid', 'income', 'sale'].some((k) => lower.includes(k))) {
+      badgeCls = 'badge-green';
+    } else if (['in stock', 'open', 'in work', 'purchased', 'purchase'].some((k) => lower.includes(k))) {
+      badgeCls = 'badge-blue';
+    } else if (['unsold', 'pending', 'partial', 'expense'].some((k) => lower.includes(k))) {
+      badgeCls = 'badge-amber';
+    } else if (['inactive', 'unpaid', 'cancelled', 'loss'].some((k) => lower.includes(k))) {
+      badgeCls = 'badge-red';
+    }
+    return {
+      cls: `align-${col.align ?? 'left'}`,
+      html: `<span class="status-badge ${badgeCls}">${formatted}</span>`,
+    };
+  }
+  return { cls: `align-${col.align ?? 'left'}`, html: formatted };
+}
+
 export function buildFormalDocumentHtml(
   spec: FormalDocumentSpec,
   overrideOrientation?: FormalPrintOrientation,
+  colorMode: FormalPrintColorMode = 'color',
 ): string {
   const orientation = overrideOrientation ?? spec.orientation ?? 'portrait';
   const generatedLabel =
@@ -105,12 +151,10 @@ export function buildFormalDocumentHtml(
               .map(
                 (row) =>
                   `<tr>${sec.columns
-                    .map(
-                      (c) =>
-                        `<td class="align-${c.align ?? 'left'}">${escapeHtml(
-                          formatFormalCell(row[c.key], c.format),
-                        )}</td>`,
-                    )
+                    .map((c) => {
+                      const cell = getColorCellHtml(c, row[c.key], colorMode);
+                      return `<td class="${cell.cls}">${cell.html}</td>`;
+                    })
                     .join('')}</tr>`,
               )
               .join('')}</tbody>`;
@@ -261,6 +305,27 @@ export function buildFormalDocumentHtml(
     .doc-section {
       margin-bottom: 12px;
     }
+    td.tone-profit { color: #15803d; background: #f0fdf4; font-weight: 700; }
+    td.tone-loss { color: #b91c1c; background: #fef2f2; font-weight: 700; }
+    .status-badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 9px; font-weight: 700; }
+    .badge-green { background: #dcfce7; color: #15803d; border: 1px solid #86efac; }
+    .badge-blue { background: #dbeafe; color: #1d4ed8; border: 1px solid #93c5fd; }
+    .badge-amber { background: #fef3c7; color: #b45309; border: 1px solid #fcd34d; }
+    .badge-red { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; }
+    .badge-neutral { background: #f4f4f5; color: #3f3f46; border: 1px solid #d4d4d8; }
+    ${
+      colorMode === 'color'
+        ? `
+    .doc-header { border-bottom-color: #0f172a; }
+    .company-name { color: #991b1b; }
+    .branch-sub { color: #1e3a8a; }
+    .kpi-box { border-color: #cbd5e1; background: #f8fafc; border-radius: 6px; }
+    .kpi-label { color: #475569; }
+    .kpi-value { color: #0f172a; }
+    .section-title { color: #0f172a; border-left: 3px solid #2563eb; padding-left: 6px; }
+    `
+        : ''
+    }
     .section-title {
       font-size: 11px;
       font-weight: 800;
@@ -339,6 +404,7 @@ export function buildFormalDocumentHtml(
     <header class="doc-header">
       <div>
         <h1 class="company-name">${escapeHtml(spec.companyName)}</h1>
+        ${spec.investorName ? `<div class="branch-sub">Investor: ${escapeHtml(spec.investorName)}</div>` : ''}
         ${spec.branchName ? `<div class="branch-sub">Branch: ${escapeHtml(spec.branchName)}</div>` : ''}
       </div>
       <div class="doc-title-block">

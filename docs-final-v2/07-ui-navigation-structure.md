@@ -138,3 +138,28 @@ Never fetch another Company's private data into a UI merely to hide it. Investor
 - If the Accountant selects Company Income, require a separate Income category and note before posting, show the Company Profit effect, and link the actual Receipt to that new Income record. Never edit or silently reuse an older Income event.
 - Show a compact, non-blocking warning when a Purchase or Vehicle Expense is only partly paid; keep full cost, paid amount, and remaining payable distinct. Reject an installment above the currently displayed outstanding balance and refresh after a concurrent balance conflict.
 - Show Company-only and Investor-funded source choices only to actors authorized for the corresponding allocation. Do not expose pooled company Fund balances to a Branch Accountant who lacks that scope.
+
+### ADDITION — Investor Portal metrics, Vehicle card financial breakdown, Returns analytics & PDF/Excel export (2026-12-12)
+
+**Status:** APPROVED BUSINESS DECISION
+**Effective documentation state:** Current V2 addition
+
+**Rule**
+- **Overview:** Extend `6-Month Vehicles Sold` to a **1-Year (12-month) Vehicles Sold & Net Profit** tracker. Provide a **Gross Profit / Net Profit** toggle across `Total Profit`, `Investor Profit`, and `Company Profit` (excluding Monthly Interim), where `Company Profit` strictly displays the Company Share earned from that Investor's funded Vehicles (and never shows an unpopulated blank state).
+- **Vehicles Cards:**
+  - **Sold** cards display Acquisition Cost, Expenses Incurred, Gross Profit, Net Profit, Days (`Acquisition → Handover`), **Handed Over / Not Handed Over** badge, and high-contrast **Green (Received)** / **Red (Pending)** collection indicators.
+  - **Advanced** cards (partially paid / unpaid sales) display collection progress clearly without mislabeling them as `Sold`.
+  - **In Stock** cards display Acquisition Cost and Expenses Incurred only (omitting profit figures and stock days).
+- **Fund Position, Analytics & Exports:** Display granular expense/acquisition categories (Advance for acquisition, Full amount for acquisition, Ownership transfer, Maintenance, Transportation, etc.), a **Returns Performance** view with `3M / 6M / 1Y / 2Y / 3Y` consolidation filters comparing **Committed Capital vs. Absolute Net Profit** and **Actual Return (%)** (without any guaranteed `Committed Return %`), and standard **A4 PDF** + **Excel (`.xlsx`)** export buttons across Investor Portal, Owner Portal, and Reports.
+
+**Scope**
+- `InvestorPortalView`, `AllVehiclesView`, `Phase5WorkspaceView`, `OwnerPortalView`, `ReportShell`, and `FormalPrintModal`.
+
+**Preserve unchanged**
+- SGTP reference layout, Light/Dark theme semantics, mobile responsiveness, and Company/Investor isolation boundaries.
+
+**Supersedes**
+- None; expands V2 Investor Portal and Vehicle register presentation rules per 2026-12-12 business direction.
+
+**Implementation impact**
+- Reuse `FormalPrintModal` for standard A4 PDF + CSV + Excel (`.xlsx`) exports across all portals and reports.

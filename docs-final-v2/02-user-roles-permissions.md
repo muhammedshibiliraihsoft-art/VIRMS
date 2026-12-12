@@ -494,3 +494,25 @@ Owner AI is read-only over the Owner's verified authorized Company/Branch scope 
 - Company isolation, active membership, Investor role, Investor status and applicable module gates still apply. A revoked binding immediately removes self-service access; no historical financial record is deleted.
 
 **Supersedes:** The unresolved account-to-Investor binding authority and cardinality for Phase 10 only; it does not grant Investor financial mutation rights.
+
+### ADDITION — Investor self-view scope for funded Stock Vehicles and deal-level Company Share (2026-12-12)
+
+**Status:** APPROVED BUSINESS DECISION
+**Effective documentation state:** Current V2 addition
+
+**Rule**
+- Within the server-verified private Investor Portal (`InvestorAccountBinding`), an Investor may view, **solely for Stock Vehicles funded by that Investor**, the Vehicle's acquisition cost, approved expenses, agreed sale price, received vs. pending Buyer collection amounts, gross/net profit, acquisition-to-handover duration, granular fund-commitment categories, and the **Company Share** generated from those Investor-funded deals.
+- The Investor Portal may also display multi-window (`3M`, `6M`, `1Y`, `2Y`, `3Y`) actual return analytics (`Committed Capital`, `Absolute Net Profit`, `Actual Return %`) and export that Investor's own scoped portfolio statements to standard A4 PDF and Excel (`.xlsx`).
+- **Hard Privacy Boundary Preserved:** An Investor must never see the Company's overall consolidated Profit/P&L, Garage Revenue, Company Expenses, Running Capital outside their funded Vehicles, protected agreement edit controls, or any other Investor's records.
+
+**Scope**
+- Investor self-service portal projections, analytics, and statement exports (`apps/investment/portal.py` and Investor Portal UI).
+
+**Preserve unchanged**
+- Default-deny Company/Branch isolation, `InvestorAccountBinding` enforcement, read-only Investor rights (except Exit requests), and Accountant/Owner/Platform Back Office role boundaries.
+
+**Supersedes**
+- SUPERSEDES earlier wording in `02` / `07` that withheld per-vehicle internal purchase cost, sale price, Buyer collection split, and deal-level Company Share from the funding Investor's own Vehicle cards and profit summary. Overall Company accounting isolation remains strictly enforced.
+
+**Implementation impact**
+- Expose the additional per-vehicle and deal-level Company Share fields only inside the server-bound Investor projection and scoped Investor export endpoints; never query or serialize unrelated Company accounting rows.

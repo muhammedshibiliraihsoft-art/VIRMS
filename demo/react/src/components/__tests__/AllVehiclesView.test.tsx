@@ -340,7 +340,7 @@ describe('AllVehiclesView live Vehicle register', () => {
     expect(metrics).toHaveTextContent('Sold Vehicles1');
 
     const group = screen.getByRole('group', { name: 'Filter by sale status' });
-    expect(group.querySelectorAll('button')).toHaveLength(3);
+    expect(group.querySelectorAll('button')).toHaveLength(4);
     expect(screen.queryByText('Customer Service')).not.toBeInTheDocument();
 
     fireEvent.click(group.querySelectorAll('button')[1]);
@@ -351,6 +351,13 @@ describe('AllVehiclesView live Vehicle register', () => {
     ));
 
     fireEvent.click(group.querySelectorAll('button')[2]);
+    await waitFor(() => expect(vi.mocked(phase5Api.vehicleRegister)).toHaveBeenLastCalledWith(
+      ids.company,
+      { page: 1, search: undefined, context: 'stock', status: 'advanced' },
+      expect.any(AbortSignal),
+    ));
+
+    fireEvent.click(group.querySelectorAll('button')[3]);
     await waitFor(() => expect(vi.mocked(phase5Api.vehicleRegister)).toHaveBeenLastCalledWith(
       ids.company,
       { page: 1, search: undefined, context: 'stock', status: 'sold' },
@@ -530,5 +537,135 @@ describe('AllVehiclesView live Vehicle register', () => {
     expect(officePreview).toContain('INTERNAL DOCUMENT');
     expect(officePreview).toContain('₹1,200.00');
     expect(officePreview).toContain('₹1,800.00');
+  });
+
+  it('displays Sold metrics (Acquisition, Expenses, Gross/Net Profit, Handover Days) while hiding profit & stock days on In Stock cards', async () => {
+    vi.mocked(phase5Api.vehicleRegister).mockResolvedValue({
+      company_id: ids.company,
+      branch_id: null,
+      count: 3,
+      next: null,
+      previous: null,
+      summary: {
+        total: 3, stock_count: 3, customer_count: 0, stock_total_cost: '400000.00',
+        in_work: 0, advanced: 1, sold: 1, purchased: 1,
+        customer_jobs: 0, open_customer_jobs: 0, completed_customer_jobs: 0,
+        stock_in_work: 0, stock_purchased: 1, stock_advanced: 1, stock_sold: 1,
+      },
+      results: [
+        {
+          id: '11111111-1111-4111-8111-111111111101',
+          company_id: ids.company,
+          branch_id: ids.branch,
+          branch_name: 'Central',
+          registration: 'KL 11 SOLD 1',
+          model: 'Swift',
+          is_active: true,
+          is_sold: true,
+          sale_id: '22222222-2222-4222-8222-222222222201',
+          sale_payment_status: 'PAID',
+          sale_receivable: '0.00',
+          contexts: ['STOCK'],
+          type: 'Stock / Investor',
+          person: 'Ayaan',
+          person_label: 'Investor',
+          status: 'SOLD',
+          purchase_cost: '100000.00',
+          total_cost: '110000.00',
+          acquisition_cost: '100000.00',
+          expenses_total: '10000.00',
+          gross_profit: '50000.00',
+          net_profit: '40000.00',
+          collected_amount: '150000.00',
+          pending_receivable: '0.00',
+          is_handed_over: true,
+          days_to_handover: 12,
+          financial_available: true,
+          customer_job_count: 0,
+          customer_contact: null,
+          customer_phone: null,
+          customer_status: null,
+          customer_cost_total: null,
+          customer_charge_total: null,
+          customer_received_total: null,
+          customer_outstanding_total: null,
+        },
+        {
+          id: '11111111-1111-4111-8111-111111111102',
+          company_id: ids.company,
+          branch_id: ids.branch,
+          branch_name: 'Central',
+          registration: 'KL 11 ADV 2',
+          model: 'Polo',
+          is_active: true,
+          is_sold: true,
+          sale_id: '22222222-2222-4222-8222-222222222202',
+          sale_payment_status: 'PARTIAL',
+          sale_receivable: '80000.00',
+          contexts: ['STOCK'],
+          type: 'Stock / Investor',
+          person: 'Ayaan',
+          person_label: 'Investor',
+          status: 'ADVANCED',
+          purchase_cost: '90000.00',
+          total_cost: '95000.00',
+          acquisition_cost: '90000.00',
+          expenses_total: '5000.00',
+          collected_amount: '40000.00',
+          pending_receivable: '80000.00',
+          is_handed_over: false,
+          financial_available: true,
+          customer_job_count: 0,
+          customer_contact: null,
+          customer_phone: null,
+          customer_status: null,
+          customer_cost_total: null,
+          customer_charge_total: null,
+          customer_received_total: null,
+          customer_outstanding_total: null,
+        },
+        {
+          id: '11111111-1111-4111-8111-111111111103',
+          company_id: ids.company,
+          branch_id: ids.branch,
+          branch_name: 'Central',
+          registration: 'KL 11 STK 3',
+          model: 'i20',
+          is_active: true,
+          is_sold: false,
+          sale_id: null,
+          contexts: ['STOCK'],
+          type: 'Stock / Investor',
+          person: 'Ayaan',
+          person_label: 'Investor',
+          status: 'PURCHASED',
+          purchase_cost: '190000.00',
+          total_cost: '195000.00',
+          acquisition_cost: '190000.00',
+          expenses_total: '5000.00',
+          financial_available: true,
+          customer_job_count: 0,
+          customer_contact: null,
+          customer_phone: null,
+          customer_status: null,
+          customer_cost_total: null,
+          customer_charge_total: null,
+          customer_received_total: null,
+          customer_outstanding_total: null,
+        },
+      ],
+    } as never);
+
+    renderView('all');
+    expect(await screen.findByText('KL 11 SOLD 1')).toBeInTheDocument();
+    expect(screen.getByText('₹50,000.00')).toBeInTheDocument();
+    expect(screen.getAllByText('₹40,000.00').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('12d')).toBeInTheDocument();
+    expect(screen.getByText('KL 11 ADV 2')).toBeInTheDocument();
+    expect(screen.getByText('Not Handed Over')).toBeInTheDocument();
+    expect(screen.getByText(/Due ₹80,000\.00/)).toBeInTheDocument();
+    expect(screen.getByText('KL 11 STK 3')).toBeInTheDocument();
+    expect(screen.getByText('₹1,90,000.00')).toBeInTheDocument();
+    expect(screen.queryByText(/Stock Days/i)).not.toBeInTheDocument();
   });
 });

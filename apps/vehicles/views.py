@@ -26,6 +26,7 @@ from .serializers import (
     VehiclePurchaseRefundSerializer,
     VehiclePurchaseCorrectionSerializer,
     VehicleSaleCorrectionSerializer,
+    VehicleSaleHandoverSerializer,
     VehicleSaleReceiptSerializer,
     VehicleSaleRefundSerializer,
     VehicleSaleWriteSerializer,
@@ -475,6 +476,21 @@ class VehicleSaleDetailView(VehicleAPIView):
         if request.query_params:
             raise ValidationError({"query": "No filters are supported."})
         return Response(services.get_sale(actor=request.user, company_id=company_id, sale_id=sale_id))
+
+
+class VehicleSaleHandoverView(VehicleAPIView):
+    def post(self, request, company_id, sale_id):
+        serializer = VehicleSaleHandoverSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.record_sale_handover(
+            actor=request.user,
+            company_id=company_id,
+            sale_id=sale_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
 
 
 class VehicleSaleReceiptView(VehicleAPIView):
