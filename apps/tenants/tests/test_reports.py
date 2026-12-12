@@ -896,7 +896,7 @@ class PopulatedReportsReconciliationTests(TestCase):
         )
         self.assertEqual(exp_res.status_code, 201, exp_res.content)
 
-        # 1. Investor Fund Utilization report
+        # 1. Investor Fund Utilization report (Detailed default + Undetailed summary)
         util_res = self.client.get(
             self._r_url("investor-fund-utilization", f"investor_id={inv['id']}")
         )
@@ -905,6 +905,15 @@ class PopulatedReportsReconciliationTests(TestCase):
         self.assertIn("Fund Invested", activities)
         self.assertIn("Vehicle Purchase", activities)
         self.assertIn("Vehicle Expense", activities)
+
+        util_sum = self.client.get(
+            self._r_url("investor-fund-utilization", f"detail_mode=summary&investor_id={inv['id']}")
+        )
+        self.assertEqual(util_sum.status_code, 200, util_sum.content)
+        self.assertEqual(len(util_sum.data["rows"]), 1)
+        self.assertEqual(util_sum.data["rows"][0]["purchase_cost"], "100000.00")
+        self.assertEqual(util_sum.data["rows"][0]["expense_cost"], "5000.00")
+        self.assertEqual(util_sum.data["rows"][0]["sale_price"], "Unsold")
 
         # 2. Vehicle Cost Summary (Undetailed) vs Detailed
         sum_res = self.client.get(
