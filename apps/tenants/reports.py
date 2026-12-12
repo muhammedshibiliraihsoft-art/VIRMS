@@ -1074,7 +1074,9 @@ def _build_investor_fund_report(
         investors = investors.filter(pk=investor_id)
     credits_all = list(
         with_effective_fund_credit_state(
-            exclude_reversed_fund_credits(InvestorFundCredit.objects.filter(tenant=company))
+            exclude_reversed_fund_credits(
+                InvestorFundCredit.objects.filter(tenant=company).select_related("investor", "branch")
+            )
         )
     )
     credit_owner_map = {row.pk: row.current_investor_id for row in credits_all}
@@ -1155,8 +1157,78 @@ def _build_investor_fund_report(
         credit_owner_map,
     )
 
+    # Vehicle counts & full lifecycle data per Investor
+    inv_vehicles = (
+        Vehicle.objects.filter(
+            tenant=company, **_branch_filter_kwargs(scope, branch, "current_branch_id")
+        )
+        .filter(Q(purchase__investor__isnull=False) | Q(direct_expenses__investor__isnull=False))
+        .select_related("current_branch", "purchase", "purchase__investor", "confirmed_sale")
+        .prefetch_related("purchase__corrections", "confirmed_sale__corrections")
+        .distinct()
+    )
+    if investor_id and investor_id not in ("all", "company"):
+        inv_vehicles = inv_vehicles.filter(
+            Q(purchase__investor_id=investor_id) | Q(direct_expenses__investor_id=investor_id)
+        ).distinct()
+    if starts_at:
+        inv_vehicles = inv_vehicles.filter(created_at__gte=starts_at)
+    if ends_at:
+        inv_vehicles = inv_vehicles.filter(created_at__lte=ends_at)
+    inv_vehicle_list = list(inv_vehicles.order_by("purchase__investor__name", "created_at", "id"))
+
+    returned_exp_qs = StockMovement.objects.filter(
+        vehicle_expense_id=OuterRef("pk"),
+        movement_type=StockMovement.MovementType.RETURN_IN,
+    )
+    latest_exp_amount = (
+        VehicleExpenseCorrection.objects.filter(expense_id=OuterRef("pk"))
+        .order_by("-version", "-id")
+        .values("amount")[:1]
+    )
+    exp_map = dict(
+        VehicleExpense.objects.filter(tenant=company, reversal__isnull=True)
+        .filter(~Exists(returned_exp_qs))
+        .annotate(
+            effective_amount=Coalesce(
+                Subquery(latest_exp_amount, output_field=DEC_FIELD),
+                F("amount"),
+            )
+        )
+        .values("vehicle_id")
+        .annotate(total=Sum("effective_amount"))
+        .values_list("vehicle_id", "total")
+    )
+    returned_ref_exp_qs = StockMovement.objects.filter(
+        vehicle_expense_id=OuterRef("expense_id"),
+        movement_type=StockMovement.MovementType.RETURN_IN,
+    )
+    ref_map = dict(
+        VehicleExpenseRefund.objects.filter(tenant=company)
+        .filter(~Exists(returned_ref_exp_qs))
+        .values("expense__vehicle_id")
+        .annotate(total=Sum("applied_amount"))
+        .values_list("expense__vehicle_id", "total")
+    )
+
+    veh_counts_by_inv = {}
+    vehicles_by_inv = {}
+    for v in inv_vehicle_list:
+        v_inv_id = v.purchase.investor_id if hasattr(v, "purchase") and v.purchase.investor_id else None
+        if v_inv_id is None:
+            continue
+        is_sold = hasattr(v, "confirmed_sale")
+        cnt = veh_counts_by_inv.setdefault(v_inv_id, {"total": 0, "in_stock": 0, "sold": 0})
+        cnt["total"] += 1
+        if is_sold:
+            cnt["sold"] += 1
+        else:
+            cnt["in_stock"] += 1
+        vehicles_by_inv.setdefault(v_inv_id, []).append(v)
+
     rows = []
     tot_cred = tot_ret = tot_dep = tot_avail = Decimal("0.00")
+    tot_veh = tot_in_stock = tot_sold = 0
     for inv in investors:
         c_amt = credit_map.get(inv.pk, Decimal("0.00"))
         r_amt = return_map.get(inv.pk, Decimal("0.00"))
@@ -1168,15 +1240,22 @@ def _build_investor_fund_report(
         raw_deployed = u_amt + adj_amt - rec_amt + debit_amt
         deployed = _q2(max(Decimal("0.00"), raw_deployed))
         available = _q2(c_amt - r_amt - raw_deployed - loss_amt)
+        cnt = veh_counts_by_inv.get(inv.pk, {"total": 0, "in_stock": 0, "sold": 0})
         tot_cred += c_amt
         tot_ret += r_amt
         tot_dep += deployed
         tot_avail += available
+        tot_veh += cnt["total"]
+        tot_in_stock += cnt["in_stock"]
+        tot_sold += cnt["sold"]
         rows.append(
             {
                 "investor": inv.name,
                 "status": "Active" if inv.is_active else "Inactive",
                 "credited": _fmt(c_amt),
+                "vehicles_count": cnt["total"],
+                "in_stock_count": cnt["in_stock"],
+                "sold_count": cnt["sold"],
                 "returned": _fmt(r_amt),
                 "deployed": _fmt(deployed),
                 "available": _fmt(available),
@@ -1185,55 +1264,285 @@ def _build_investor_fund_report(
     summary_columns = [
         {"key": "investor", "label": "Investor", "align": "left", "format": "text"},
         {"key": "status", "label": "Status", "align": "center", "format": "text"},
-        {"key": "credited", "label": "Credited", "align": "right", "format": "currency"},
-        {"key": "returned", "label": "Returned", "align": "right", "format": "currency"},
+        {"key": "credited", "label": "Total Fund Added", "align": "right", "format": "currency"},
+        {"key": "vehicles_count", "label": "Vehicles", "align": "right", "format": "number"},
+        {"key": "in_stock_count", "label": "In Stock", "align": "right", "format": "number"},
+        {"key": "sold_count", "label": "Sold", "align": "right", "format": "number"},
         {"key": "deployed", "label": "Deployed", "align": "right", "format": "currency"},
+        {"key": "returned", "label": "Returned", "align": "right", "format": "currency"},
         {"key": "available", "label": "Available", "align": "right", "format": "currency"},
     ]
     summary_totals = {
         "investor": "Total",
         "status": "",
         "credited": _fmt(tot_cred),
-        "returned": _fmt(tot_ret),
+        "vehicles_count": tot_veh,
+        "in_stock_count": tot_in_stock,
+        "sold_count": tot_sold,
         "deployed": _fmt(tot_dep),
+        "returned": _fmt(tot_ret),
         "available": _fmt(tot_avail),
     }
     summary_kpis = [
-        {"label": "Total Credited", "value": _inr(tot_cred)},
-        {"label": "Principal Returned", "value": _inr(tot_ret)},
+        {"label": "Total Fund Added", "value": _inr(tot_cred)},
+        {"label": "Vehicles (Stock / Sold)", "value": f"{tot_veh} ({tot_in_stock} / {tot_sold})"},
         {"label": "Deployed on Vehicles", "value": _inr(tot_dep)},
         {"label": "Available Fund", "value": _inr(tot_avail)},
     ]
     summary_section = {
         "title": "Investor Fund Summary",
-        "subtitle": f"Total Credited: {_inr(tot_cred)} | Deployed: {_inr(tot_dep)} | Available: {_inr(tot_avail)}",
+        "subtitle": (
+            f"Total Added: {_inr(tot_cred)} | Vehicles: {tot_veh} (In Stock: {tot_in_stock}, Sold: {tot_sold}) | "
+            f"Available: {_inr(tot_avail)}"
+        ),
         "columns": summary_columns,
         "rows": rows,
         "totals": summary_totals,
     }
-    util_meta = _build_investor_fund_utilization(
-        company=company,
-        scope=scope,
-        branch=branch,
-        starts_at=starts_at,
-        ends_at=ends_at,
-        investor_id=investor_id,
-        detail_mode=detail_mode,
-    )
-    combined_sections = [summary_section] + util_meta.get("sections", [])
+
+    # Section 2: Every Fund Credit Added
+    investor_map = {inv.pk: inv for inv in investors}
+    credit_rows = []
+    tot_credit_entries = Decimal("0.00")
+    for cr in sorted(credits_all, key=lambda c: (c.effective_effective_at, str(c.pk))):
+        owner = investor_map.get(cr.current_investor_id)
+        if owner is None:
+            continue
+        if branch is not None and cr.branch_id != branch.pk:
+            continue
+        ts = cr.effective_effective_at
+        if starts_at is not None and ts < starts_at:
+            continue
+        if ends_at is not None and ts > ends_at:
+            continue
+        amt = _q2(cr.effective_amount)
+        tot_credit_entries += amt
+        credit_rows.append(
+            {
+                "date": ts.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"),
+                "investor": owner.name,
+                "branch_name": cr.branch.name if cr.branch else "Company",
+                "reference": cr.effective_reference or cr.reference or "Fund Credit",
+                "amount": _fmt(amt),
+            }
+        )
+    credits_section = {
+        "title": "Fund Credits Added",
+        "subtitle": f"Entries: {len(credit_rows)} | Total Fund Added: {_inr(tot_credit_entries)}",
+        "columns": [
+            {"key": "date", "label": "Added Date", "align": "center", "format": "text"},
+            {"key": "investor", "label": "Investor", "align": "left", "format": "text"},
+            {"key": "branch_name", "label": "Branch", "align": "left", "format": "text"},
+            {"key": "reference", "label": "Reference", "align": "left", "format": "text"},
+            {"key": "amount", "label": "Amount Added", "align": "right", "format": "currency"},
+        ],
+        "rows": credit_rows,
+        "totals": {
+            "date": "Total",
+            "investor": "",
+            "branch_name": "",
+            "reference": "",
+            "amount": _fmt(tot_credit_entries),
+        },
+    }
+
+    combined_sections = [summary_section]
+    if credit_rows:
+        combined_sections.append(credits_section)
+
     if detail_mode == "detailed":
+        # Fetch all individual expenses for matched vehicles
+        vehicle_ids = [v.pk for v in inv_vehicle_list]
+        expenses_by_vehicle = {}
+        if vehicle_ids:
+            exp_qs = (
+                VehicleExpense.objects.filter(
+                    tenant=company, vehicle_id__in=vehicle_ids, reversal__isnull=True
+                )
+                .filter(~Exists(returned_exp_qs))
+                .select_related("branch", "category", "inventory_product")
+                .prefetch_related("corrections", "refunds")
+                .order_by("effective_at", "id")
+            )
+            for exp in exp_qs:
+                corr = max(exp.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
+                gross_amt = _q2(corr.amount if corr else exp.amount)
+                refund_amt = sum((_q2(r.applied_amount) for r in exp.refunds.all()), Decimal("0.00"))
+                net_amt = _q2(gross_amt - refund_amt)
+                desc = (corr.description if corr and getattr(corr, "description", None) else exp.description) or "—"
+                if exp.inventory_product is not None:
+                    qty = exp.inventory_quantity or Decimal("1.00")
+                    desc = f"{exp.inventory_product.name} × {qty}"
+                    if exp.fitting_charge and exp.fitting_charge > Decimal("0.00"):
+                        desc = f"{desc} (+ Fitting {_inr(exp.fitting_charge)})"
+                cat_label = (
+                    corr.category.label
+                    if corr and getattr(corr, "category", None)
+                    else (exp.category.label if exp.category else "Expense")
+                )
+                expenses_by_vehicle.setdefault(exp.vehicle_id, []).append(
+                    {
+                        "date": exp.effective_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d"),
+                        "stage": "Expense",
+                        "category": cat_label,
+                        "description": desc,
+                        "amount": _fmt(net_amt),
+                    }
+                )
+
+        detailed_flat_rows = []
+        for inv in investors:
+            for v in vehicles_by_inv.get(inv.pk, []):
+                p_corr = max(v.purchase.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
+                p_cost = _q2(p_corr.purchase_cost if p_corr else v.purchase.purchase_cost)
+                e_cost = _q2(_q2(exp_map.get(v.pk)) - _q2(ref_map.get(v.pk)))
+                total_v = _q2(p_cost + e_cost)
+                is_sold = hasattr(v, "confirmed_sale")
+                if is_sold:
+                    s_corr = max(v.confirmed_sale.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
+                    sale_price = _q2(s_corr.sale_price if s_corr else v.confirmed_sale.sale_price)
+                    sale_date = v.confirmed_sale.effective_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d")
+                    sale_label = _inr(sale_price)
+                else:
+                    sale_price = None
+                    sale_date = "—"
+                    sale_label = "Unsold"
+
+                v_rows = [
+                    {
+                        "date": v.purchase.effective_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d"),
+                        "stage": "Purchase",
+                        "category": "Vehicle Purchase",
+                        "description": f"Purchased ({v.purchase.seller_name or inv.name})",
+                        "amount": _fmt(p_cost),
+                    }
+                ]
+                v_rows.extend(expenses_by_vehicle.get(v.pk, []))
+                if sale_price is not None:
+                    v_rows.append(
+                        {
+                            "date": sale_date,
+                            "stage": "Sale",
+                            "category": "Vehicle Sale",
+                            "description": f"Sold ({v.confirmed_sale.buyer_name or 'Buyer'})",
+                            "amount": _fmt(sale_price),
+                        }
+                    )
+                for r in v_rows:
+                    detailed_flat_rows.append(
+                        {
+                            "investor": inv.name,
+                            "vehicle": f"{v.registration} — {v.model}",
+                            **r,
+                        }
+                    )
+
+                combined_sections.append(
+                    {
+                        "title": f"{inv.name} · {v.registration} — {v.model}",
+                        "subtitle": (
+                            f"Branch: {v.current_branch.name} | Status: {'Sold' if is_sold else 'In Stock'} | "
+                            f"Purchase: {_inr(p_cost)} | Expenses: {_inr(e_cost)} | Total Cost: {_inr(total_v)} | Sale: {sale_label}"
+                        ),
+                        "columns": [
+                            {"key": "date", "label": "Date", "align": "center", "format": "text"},
+                            {"key": "stage", "label": "Stage", "align": "center", "format": "text"},
+                            {"key": "category", "label": "Category", "align": "left", "format": "text"},
+                            {"key": "description", "label": "Expense / Lifecycle Details", "align": "left", "format": "text"},
+                            {"key": "amount", "label": "Amount", "align": "right", "format": "currency"},
+                        ],
+                        "rows": v_rows,
+                        "totals": {
+                            "date": "Total Cost",
+                            "stage": "Sold" if is_sold else "In Stock",
+                            "category": f"Sale: {sale_label}",
+                            "description": "",
+                            "amount": _fmt(total_v),
+                        },
+                    }
+                )
+
         return {
             "name": "Investor Fund Report (Detailed)",
-            "description": "Investor capital summary combined with detailed per-Investor fund utilization",
+            "description": "Complete Investor fund additions, vehicle counts and full purchase-to-sale lifecycle with expense details",
             "summary": summary_kpis,
-            "columns": util_meta["columns"],
-            "rows": util_meta["rows"],
+            "columns": [
+                {"key": "investor", "label": "Investor", "align": "left", "format": "text"},
+                {"key": "vehicle", "label": "Vehicle", "align": "left", "format": "text"},
+                {"key": "date", "label": "Date", "align": "center", "format": "text"},
+                {"key": "stage", "label": "Stage", "align": "center", "format": "text"},
+                {"key": "category", "label": "Category", "align": "left", "format": "text"},
+                {"key": "description", "label": "Details", "align": "left", "format": "text"},
+                {"key": "amount", "label": "Amount", "align": "right", "format": "currency"},
+            ],
+            "rows": detailed_flat_rows,
             "sections": combined_sections,
-            "totals": util_meta.get("totals"),
+            "totals": None,
         }
+
+    # Undetailed mode: per-Investor vehicle summary with single "Expense" total column
+    for inv in investors:
+        v_list = vehicles_by_inv.get(inv.pk, [])
+        if not v_list:
+            continue
+        inv_rows = []
+        inv_p = inv_e = inv_t = inv_s = Decimal("0.00")
+        for v in v_list:
+            p_corr = max(v.purchase.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
+            p_cost = _q2(p_corr.purchase_cost if p_corr else v.purchase.purchase_cost)
+            e_cost = _q2(_q2(exp_map.get(v.pk)) - _q2(ref_map.get(v.pk)))
+            total_v = _q2(p_cost + e_cost)
+            is_sold = hasattr(v, "confirmed_sale")
+            if is_sold:
+                s_corr = max(v.confirmed_sale.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
+                sale_price = _q2(s_corr.sale_price if s_corr else v.confirmed_sale.sale_price)
+                inv_s += sale_price
+            else:
+                sale_price = None
+            inv_p += p_cost
+            inv_e += e_cost
+            inv_t += total_v
+            inv_rows.append(
+                {
+                    "vehicle": f"{v.registration} — {v.model}",
+                    "status": "Sold" if is_sold else "In Stock",
+                    "branch_name": v.current_branch.name,
+                    "purchase_cost": _fmt(p_cost),
+                    "expense_cost": _fmt(e_cost),
+                    "total_cost": _fmt(total_v),
+                    "sale_price": _fmt(sale_price) if sale_price is not None else "Unsold",
+                }
+            )
+        cnt = veh_counts_by_inv.get(inv.pk, {"total": 0, "in_stock": 0, "sold": 0})
+        combined_sections.append(
+            {
+                "title": f"{inv.name} — Vehicles (In Stock: {cnt['in_stock']} · Sold: {cnt['sold']})",
+                "subtitle": f"Purchase: {_inr(inv_p)} | Expense: {_inr(inv_e)} | Total Cost: {_inr(inv_t)} | Sales: {_inr(inv_s)}",
+                "columns": [
+                    {"key": "vehicle", "label": "Vehicle", "align": "left", "format": "text"},
+                    {"key": "status", "label": "Status", "align": "center", "format": "text"},
+                    {"key": "branch_name", "label": "Branch", "align": "left", "format": "text"},
+                    {"key": "purchase_cost", "label": "Purchase", "align": "right", "format": "currency"},
+                    {"key": "expense_cost", "label": "Expense", "align": "right", "format": "currency"},
+                    {"key": "total_cost", "label": "Total Cost", "align": "right", "format": "currency"},
+                    {"key": "sale_price", "label": "Sale Price", "align": "right", "format": "currency"},
+                ],
+                "rows": inv_rows,
+                "totals": {
+                    "vehicle": "Subtotal",
+                    "status": "",
+                    "branch_name": "",
+                    "purchase_cost": _fmt(inv_p),
+                    "expense_cost": _fmt(inv_e),
+                    "total_cost": _fmt(inv_t),
+                    "sale_price": _fmt(inv_s),
+                },
+            }
+        )
+
     return {
-        "name": "Investor Fund Report",
-        "description": "Capital credits, principal returns, vehicle deployment and per-Investor vehicle summary",
+        "name": "Investor Fund Report (Undetailed)",
+        "description": "Investor capital summary, fund additions and per-vehicle purchase, expense & sale summary",
         "summary": summary_kpis,
         "columns": summary_columns,
         "rows": rows,
