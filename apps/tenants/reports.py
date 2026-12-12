@@ -2056,7 +2056,7 @@ def _build_investor_fund_utilization(
             }
         )
 
-    timeline.sort(key=lambda row: (row["_ts"], row["_id"]))
+    timeline.sort(key=lambda row: (row["investor_name"].lower(), row["_ts"], row["_id"]))
     net_available = _q2(tot_invested + tot_recovered - tot_used - tot_returned)
 
     if detail_mode == "summary":
@@ -2067,11 +2067,13 @@ def _build_investor_fund_utilization(
             .select_related("current_branch", "purchase", "purchase__investor", "confirmed_sale")
             .prefetch_related("purchase__corrections", "confirmed_sale__corrections")
         )
-        if investor_id == "company":
-            vehicles = vehicles.filter(purchase__isnull=True)
-        elif investor_id and investor_id not in ("all", "company"):
+        if investor_id and investor_id not in ("all", "company"):
             vehicles = vehicles.filter(
                 Q(purchase__investor_id=investor_id) | Q(direct_expenses__investor_id=investor_id)
+            ).distinct()
+        else:
+            vehicles = vehicles.filter(
+                Q(purchase__investor__isnull=False) | Q(direct_expenses__investor__isnull=False)
             ).distinct()
         if starts_at:
             vehicles = vehicles.filter(created_at__gte=starts_at)
@@ -2112,16 +2114,16 @@ def _build_investor_fund_utilization(
             .values_list("expense__vehicle_id", "total")
         )
 
-        summary_rows = []
+        grouped_summary = {}
         tot_purchase = tot_exp = tot_sale = Decimal("0.00")
-        for v in vehicles.order_by("created_at", "id"):
+        for v in vehicles.order_by("purchase__investor__name", "created_at", "id"):
             if hasattr(v, "purchase"):
                 p_corr = max(v.purchase.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
                 p_cost = _q2(p_corr.purchase_cost if p_corr else v.purchase.purchase_cost)
-                inv_name = v.purchase.investor.name if v.purchase.investor else "Company"
+                inv_name = v.purchase.investor.name if v.purchase.investor else "Investor Pool"
             else:
                 p_cost = Decimal("0.00")
-                inv_name = "Customer / Company"
+                inv_name = "Investor Pool"
             e_cost = _q2(_q2(exp_map.get(v.pk)) - _q2(ref_map.get(v.pk)))
             if hasattr(v, "confirmed_sale"):
                 s_corr = max(v.confirmed_sale.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
@@ -2132,19 +2134,64 @@ def _build_investor_fund_utilization(
             tot_exp += e_cost
             if sale_price is not None:
                 tot_sale += sale_price
-            summary_rows.append(
+            row_dict = {
+                "vehicle": f"{v.registration} — {v.model}",
+                "investor_name": inv_name,
+                "branch_name": v.current_branch.name,
+                "purchase_cost": _fmt(p_cost),
+                "expense_cost": _fmt(e_cost),
+                "sale_price": _fmt(sale_price) if sale_price is not None else "Unsold",
+            }
+            bucket = grouped_summary.setdefault(
+                inv_name,
                 {
-                    "vehicle": f"{v.registration} — {v.model}",
-                    "investor_name": inv_name,
-                    "branch_name": v.current_branch.name,
-                    "purchase_cost": _fmt(p_cost),
-                    "expense_cost": _fmt(e_cost),
-                    "sale_price": _fmt(sale_price) if sale_price is not None else "Unsold",
+                    "rows": [],
+                    "purchase": Decimal("0.00"),
+                    "expense": Decimal("0.00"),
+                    "sale": Decimal("0.00"),
+                },
+            )
+            bucket["rows"].append(row_dict)
+            bucket["purchase"] += p_cost
+            bucket["expense"] += e_cost
+            if sale_price is not None:
+                bucket["sale"] += sale_price
+
+        summary_rows = []
+        sections = []
+        for inv_name in sorted(grouped_summary.keys(), key=lambda s: s.lower()):
+            bucket = grouped_summary[inv_name]
+            summary_rows.extend(bucket["rows"])
+            sections.append(
+                {
+                    "title": inv_name,
+                    "subtitle": (
+                        f"Vehicles: {len(bucket['rows'])} | Purchase: {_inr(bucket['purchase'])} | "
+                        f"Expense: {_inr(bucket['expense'])} | Sales: {_inr(bucket['sale'])}"
+                    ),
+                    "columns": [
+                        {"key": "vehicle", "label": "Vehicle", "align": "left", "format": "text"},
+                        {"key": "branch_name", "label": "Branch", "align": "left", "format": "text"},
+                        {"key": "purchase_cost", "label": "Purchase", "align": "right", "format": "currency"},
+                        {"key": "expense_cost", "label": "Expense", "align": "right", "format": "currency"},
+                        {"key": "sale_price", "label": "Sale Price", "align": "right", "format": "currency"},
+                    ],
+                    "rows": [
+                        {k: r[k] for k in ("vehicle", "branch_name", "purchase_cost", "expense_cost", "sale_price")}
+                        for r in bucket["rows"]
+                    ],
+                    "totals": {
+                        "vehicle": "Subtotal",
+                        "branch_name": "",
+                        "purchase_cost": _fmt(bucket["purchase"]),
+                        "expense_cost": _fmt(bucket["expense"]),
+                        "sale_price": _fmt(bucket["sale"]),
+                    },
                 }
             )
         return {
             "name": "Investor Fund Utilization (Undetailed)",
-            "description": "Concise per-vehicle purchase, expense and sale price summary",
+            "description": "Per-Investor vehicle purchase, expense and sale price summary",
             "summary": [
                 {"label": "Total Invested", "value": _inr(tot_invested)},
                 {"label": "Total Purchase", "value": _inr(tot_purchase)},
@@ -2153,17 +2200,18 @@ def _build_investor_fund_utilization(
                 {"label": "Net Available", "value": _inr(net_available)},
             ],
             "columns": [
-                {"key": "vehicle", "label": "Vehicle", "align": "left", "format": "text"},
                 {"key": "investor_name", "label": "Investor", "align": "left", "format": "text"},
+                {"key": "vehicle", "label": "Vehicle", "align": "left", "format": "text"},
                 {"key": "branch_name", "label": "Branch", "align": "left", "format": "text"},
                 {"key": "purchase_cost", "label": "Purchase", "align": "right", "format": "currency"},
                 {"key": "expense_cost", "label": "Expense", "align": "right", "format": "currency"},
                 {"key": "sale_price", "label": "Sale Price", "align": "right", "format": "currency"},
             ],
             "rows": summary_rows,
+            "sections": sections,
             "totals": {
-                "vehicle": "Total",
-                "investor_name": "",
+                "investor_name": "Total",
+                "vehicle": "",
                 "branch_name": "",
                 "purchase_cost": _fmt(tot_purchase),
                 "expense_cost": _fmt(tot_exp),
@@ -2171,8 +2219,10 @@ def _build_investor_fund_utilization(
             },
         }
 
-    rows = [
-        {
+    grouped_detailed = {}
+    rows = []
+    for row in timeline:
+        clean_row = {
             k: row[k]
             for k in (
                 "date",
@@ -2185,11 +2235,55 @@ def _build_investor_fund_utilization(
                 "used_amount",
             )
         }
-        for row in timeline
-    ]
+        rows.append(clean_row)
+        inv_bucket = grouped_detailed.setdefault(
+            row["investor_name"],
+            {"rows": [], "in_amt": Decimal("0.00"), "out_amt": Decimal("0.00")},
+        )
+        inv_bucket["rows"].append(clean_row)
+        if row["invested_amount"]:
+            inv_bucket["in_amt"] += _q2(row["invested_amount"])
+        if row["used_amount"]:
+            inv_bucket["out_amt"] += _q2(row["used_amount"])
+
+    detailed_sections = []
+    for inv_name in sorted(grouped_detailed.keys(), key=lambda s: s.lower()):
+        inv_bucket = grouped_detailed[inv_name]
+        detailed_sections.append(
+            {
+                "title": inv_name,
+                "subtitle": (
+                    f"Entries: {len(inv_bucket['rows'])} | In / Recovered: {_inr(inv_bucket['in_amt'])} | "
+                    f"Used / Returned: {_inr(inv_bucket['out_amt'])}"
+                ),
+                "columns": [
+                    {"key": "date", "label": "Date", "align": "center", "format": "text"},
+                    {"key": "branch_name", "label": "Branch", "align": "left", "format": "text"},
+                    {"key": "entry_type", "label": "Activity", "align": "center", "format": "text"},
+                    {"key": "vehicle", "label": "Vehicle", "align": "left", "format": "text"},
+                    {"key": "description", "label": "Details / Purpose", "align": "left", "format": "text"},
+                    {"key": "invested_amount", "label": "In / Recovered", "align": "right", "format": "currency"},
+                    {"key": "used_amount", "label": "Used / Returned", "align": "right", "format": "currency"},
+                ],
+                "rows": [
+                    {k: r[k] for k in ("date", "branch_name", "entry_type", "vehicle", "description", "invested_amount", "used_amount")}
+                    for r in inv_bucket["rows"]
+                ],
+                "totals": {
+                    "date": "Subtotal",
+                    "branch_name": "",
+                    "entry_type": "",
+                    "vehicle": "",
+                    "description": "",
+                    "invested_amount": _fmt(inv_bucket["in_amt"]),
+                    "used_amount": _fmt(inv_bucket["out_amt"]),
+                },
+            }
+        )
+
     return {
         "name": "Investor Fund Utilization (Detailed)",
-        "description": "Detailed breakdown of each Investor fund invested and where it was used",
+        "description": "Per-Investor detailed breakdown of fund invested and where it was used",
         "summary": [
             {"label": "Total Invested", "value": _inr(tot_invested)},
             {"label": "Used on Vehicles", "value": _inr(tot_used)},
@@ -2198,8 +2292,8 @@ def _build_investor_fund_utilization(
             {"label": "Net Available", "value": _inr(net_available)},
         ],
         "columns": [
-            {"key": "date", "label": "Date", "align": "center", "format": "text"},
             {"key": "investor_name", "label": "Investor", "align": "left", "format": "text"},
+            {"key": "date", "label": "Date", "align": "center", "format": "text"},
             {"key": "branch_name", "label": "Branch", "align": "left", "format": "text"},
             {"key": "entry_type", "label": "Activity", "align": "center", "format": "text"},
             {"key": "vehicle", "label": "Vehicle", "align": "left", "format": "text"},
@@ -2208,9 +2302,10 @@ def _build_investor_fund_utilization(
             {"key": "used_amount", "label": "Used / Returned", "align": "right", "format": "currency"},
         ],
         "rows": rows,
+        "sections": detailed_sections,
         "totals": {
-            "date": "Total",
-            "investor_name": "",
+            "investor_name": "Total",
+            "date": "",
             "branch_name": "",
             "entry_type": "",
             "vehicle": "",
