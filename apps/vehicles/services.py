@@ -1074,14 +1074,14 @@ def vehicle_register_projection(
     money = DecimalField(max_digits=38, decimal_places=2)
     zero = Value(Decimal("0.00"), output_field=money)
     latest_sale_price_sq = VehicleSaleCorrection.objects.filter(
-        sale_id=OuterRef("confirmed_sale_id")
+        sale__vehicle_id=OuterRef("pk")
     ).order_by("-version", "-id").values("sale_price")[:1]
     sale_received_sq = VehicleSaleReceipt.objects.filter(
-        sale_id=OuterRef("confirmed_sale_id")
-    ).order_by().values("sale_id").annotate(total=Sum("amount")).values("total")[:1]
+        sale__vehicle_id=OuterRef("pk")
+    ).order_by().values("sale__vehicle_id").annotate(total=Sum("amount")).values("total")[:1]
     sale_refunded_sq = VehicleSaleRefund.objects.filter(
-        sale_id=OuterRef("confirmed_sale_id")
-    ).order_by().values("sale_id").annotate(total=Sum("amount")).values("total")[:1]
+        sale__vehicle_id=OuterRef("pk")
+    ).order_by().values("sale__vehicle_id").annotate(total=Sum("amount")).values("total")[:1]
 
     purchases = VehiclePurchase.objects.filter(tenant=company)
     jobs = GarageJob.objects.filter(tenant=company)
@@ -1223,26 +1223,55 @@ def vehicle_register_projection(
             output_field=BooleanField(),
         ),
     )
-    purchased_q = Q(
-        has_stock_purchase=True,
-        confirmed_sale__isnull=True,
-        has_open_stock_job=False,
-        has_completed_stock_job=False,
-        has_customer_job=False,
+    summary_rows = list(
+        summary_vehicles.values(
+            "id",
+            "confirmed_sale__id",
+            "has_stock_purchase",
+            "has_customer_job",
+            "has_open_stock_job",
+            "has_completed_stock_job",
+            "has_open_customer_job",
+            "is_fully_paid_sold",
+        )
     )
-    summary_counts = summary_vehicles.aggregate(
-        total=Count("id"),
-        stock_count=Count("id", filter=Q(has_stock_purchase=True)),
-        customer_count=Count("id", filter=Q(has_customer_job=True)),
-        in_work=Count("id", filter=Q(has_open_stock_job=True) | Q(has_open_customer_job=True)),
-        sold=Count("id", filter=Q(confirmed_sale__isnull=False, is_fully_paid_sold=True)),
-        advanced=Count("id", filter=Q(confirmed_sale__isnull=False, is_fully_paid_sold=False)),
-        purchased=Count("id", filter=purchased_q),
-        stock_in_work=Count("id", filter=Q(has_stock_purchase=True, has_open_stock_job=True)),
-        stock_purchased=Count("id", filter=purchased_q),
-        stock_sold=Count("id", filter=Q(has_stock_purchase=True, confirmed_sale__isnull=False, is_fully_paid_sold=True)),
-        stock_advanced=Count("id", filter=Q(has_stock_purchase=True, confirmed_sale__isnull=False, is_fully_paid_sold=False)),
-    )
+    summary_counts = {
+        "total": len(summary_rows),
+        "stock_count": sum(1 for r in summary_rows if r["has_stock_purchase"]),
+        "customer_count": sum(1 for r in summary_rows if r["has_customer_job"]),
+        "in_work": sum(1 for r in summary_rows if r["has_open_stock_job"] or r["has_open_customer_job"]),
+        "sold": sum(1 for r in summary_rows if r["confirmed_sale__id"] is not None and r["is_fully_paid_sold"]),
+        "advanced": sum(1 for r in summary_rows if r["confirmed_sale__id"] is not None and not r["is_fully_paid_sold"]),
+        "purchased": sum(
+            1
+            for r in summary_rows
+            if r["has_stock_purchase"]
+            and r["confirmed_sale__id"] is None
+            and not r["has_open_stock_job"]
+            and not r["has_completed_stock_job"]
+            and not r["has_customer_job"]
+        ),
+        "stock_in_work": sum(1 for r in summary_rows if r["has_stock_purchase"] and r["has_open_stock_job"]),
+        "stock_purchased": sum(
+            1
+            for r in summary_rows
+            if r["has_stock_purchase"]
+            and r["confirmed_sale__id"] is None
+            and not r["has_open_stock_job"]
+            and not r["has_completed_stock_job"]
+            and not r["has_customer_job"]
+        ),
+        "stock_sold": sum(
+            1
+            for r in summary_rows
+            if r["has_stock_purchase"] and r["confirmed_sale__id"] is not None and r["is_fully_paid_sold"]
+        ),
+        "stock_advanced": sum(
+            1
+            for r in summary_rows
+            if r["has_stock_purchase"] and r["confirmed_sale__id"] is not None and not r["is_fully_paid_sold"]
+        ),
+    }
 
     from apps.inventory.models import StockMovement
     current_purchase_cost = VehiclePurchaseCorrection.objects.filter(
@@ -1294,7 +1323,10 @@ def vehicle_register_projection(
     stock_total_cost = (
         None
         if inaccessible_stock_cost_vehicles
-        else cost_vehicles.aggregate(total=Sum("current_total_cost"))["total"]
+        else sum(
+            (val or Decimal("0.00") for val in cost_vehicles.values_list("current_total_cost", flat=True)),
+            Decimal("0.00"),
+        )
     )
     customer_job_counts = customer_jobs.aggregate(
         total=Count("id"),
