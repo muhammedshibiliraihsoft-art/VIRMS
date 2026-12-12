@@ -1264,11 +1264,11 @@ def _build_investor_fund_report(
     summary_columns = [
         {"key": "investor", "label": "Investor", "align": "left", "format": "text"},
         {"key": "status", "label": "Status", "align": "center", "format": "text"},
-        {"key": "credited", "label": "Total Fund Added", "align": "right", "format": "currency"},
+        {"key": "credited", "label": "Fund Invested", "align": "right", "format": "currency"},
         {"key": "vehicles_count", "label": "Vehicles", "align": "right", "format": "number"},
         {"key": "in_stock_count", "label": "In Stock", "align": "right", "format": "number"},
         {"key": "sold_count", "label": "Sold", "align": "right", "format": "number"},
-        {"key": "deployed", "label": "Deployed", "align": "right", "format": "currency"},
+        {"key": "deployed", "label": "Currently Spent", "align": "right", "format": "currency"},
         {"key": "returned", "label": "Returned", "align": "right", "format": "currency"},
         {"key": "available", "label": "Available", "align": "right", "format": "currency"},
     ]
@@ -1284,9 +1284,9 @@ def _build_investor_fund_report(
         "available": _fmt(tot_avail),
     }
     summary_kpis = [
-        {"label": "Total Fund Added", "value": _inr(tot_cred)},
+        {"label": "Total Fund Invested", "value": _inr(tot_cred)},
         {"label": "Vehicles (Stock / Sold)", "value": f"{tot_veh} ({tot_in_stock} / {tot_sold})"},
-        {"label": "Deployed on Vehicles", "value": _inr(tot_dep)},
+        {"label": "Currently Spent", "value": _inr(tot_dep)},
         {"label": "Available Fund", "value": _inr(tot_avail)},
     ]
     summary_section = {

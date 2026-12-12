@@ -180,6 +180,9 @@ export const ReportShell: React.FC<ReportShellProps> = ({
             : 'All Dates',
       },
       { label: 'Search Filter', value: payload.filters.search || 'None' },
+      ...(payload.filters.detail_mode
+        ? [{ label: 'Detail Mode', value: payload.filters.detail_mode === 'detailed' ? 'Detailed' : 'Undetailed' }]
+        : []),
       { label: 'Records', value: String(payload.pagination.total_count) },
     ],
     kpis: payload.summary,
@@ -201,9 +204,8 @@ export const ReportShell: React.FC<ReportShellProps> = ({
           ],
   });
 
-  const handleOpenPrint = async (overrideDetailMode?: 'summary' | 'detailed') => {
+  const handleOpenPrint = async () => {
     if (!currentCompany?.id) return;
-    const effectiveDetailMode = overrideDetailMode ?? detailMode;
     setPrintOpen(true);
     setPrintLoading(true);
     setPrintError(null);
@@ -217,7 +219,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
         search: searchInput.trim() || undefined,
         entryType: isIncomeExpenseReport ? entryType : undefined,
         investorId: supportsInvestorFilter ? investorId : undefined,
-        detailMode: supportsDetailMode ? effectiveDetailMode : undefined,
+        detailMode: supportsDetailMode ? detailMode : undefined,
         exportAll: true,
       });
       setPrintSpec(buildReportPrintSpec(full));
@@ -401,41 +403,16 @@ export const ReportShell: React.FC<ReportShellProps> = ({
             <span className="hidden sm:inline">CSV</span>
           </button>
 
-          {supportsDetailMode ? (
-            <>
-              <button
-                type="button"
-                onClick={() => void handleOpenPrint('summary')}
-                title="Download Undetailed A4 PDF"
-                aria-label="Download Undetailed A4 PDF"
-                className="h-8 px-3 rounded-full bg-white dark:bg-zinc-800 border border-[#e2d8ce] dark:border-zinc-700 hover:bg-gray-50 flex items-center gap-1.5 text-xs font-semibold text-gray-800 dark:text-gray-100 transition cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>A4 Summary PDF</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => void handleOpenPrint('detailed')}
-                title="Download Detailed A4 PDF"
-                aria-label="Download Detailed A4 PDF"
-                className="h-8 px-3 rounded-full bg-[#18181b] text-white hover:bg-black flex items-center gap-1.5 text-xs font-semibold transition cursor-pointer"
-              >
-                <Printer className="w-3.5 h-3.5" />
-                <span>A4 Detailed PDF</span>
-              </button>
-            </>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void handleOpenPrint()}
-              title="Print / Save A4 PDF"
-              aria-label="Print report"
-              className="h-8 px-3 rounded-full bg-[#18181b] text-white hover:bg-black flex items-center gap-1.5 text-xs font-semibold transition cursor-pointer"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Print / A4 PDF</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => void handleOpenPrint()}
+            title="Print / Save A4 PDF"
+            aria-label="Print report"
+            className="h-8 px-3 rounded-full bg-[#18181b] text-white hover:bg-black flex items-center gap-1.5 text-xs font-semibold transition cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Print / A4 PDF</span>
+          </button>
         </div>
       </div>
 
