@@ -32,8 +32,7 @@ const ALL_REPORT_CARDS = [
   { id: 'Company Consolidated', title: 'Company Consolidated', category: 'Executive', desc: 'Combined operational results, revenues and expenses' },
   { id: 'Garage-wise', title: 'Garage-wise Performance', category: 'Branch', desc: 'Attributed components and receipts by workshop' },
   { id: 'Vehicle Cost', title: 'Vehicle Cost Ledger', category: 'Vehicles', desc: 'Purchase, expense and parts issue breakdown' },
-  { id: 'Investor Fund Report', title: 'Investor Fund Ledger', category: 'Investment', desc: 'Capital deployment, reserves and available funds' },
-  { id: 'Investor Fund Utilization', title: 'Investor Fund Utilization', category: 'Investment', desc: 'Detailed breakdown of each Investor fund invested and where it was used' },
+  { id: 'Investor Fund Report', title: 'Investor Fund Report', category: 'Investment', desc: 'Capital summary, per-Investor vehicle cost & detailed fund utilization' },
   { id: 'Investor Income & Expense', title: 'Investor Income & Expense', category: 'Investment', desc: 'Chronological Income & Expense register filterable by type and Investor' },
   { id: 'Company Expenses', title: 'Expense Register', category: 'Accounting', desc: 'Vehicle and company operational expenses' },
   { id: 'Garage Jobs', title: 'Garage Jobs & Work Orders', category: 'Operations', desc: 'Work order billings, receipts and balances' },
@@ -90,6 +89,8 @@ export const ReportShell: React.FC<ReportShellProps> = ({
     currentReportKey === 'Investor Income & Expense' ||
     currentReportKey === 'investor-income-expense';
   const isFundUtilizationReport =
+    currentReportKey === 'Investor Fund Report' ||
+    currentReportKey === 'investor-fund-report' ||
     currentReportKey === 'Investor Fund Utilization' ||
     currentReportKey === 'investor-fund-utilization';
   const isVehicleCostReport =
@@ -100,9 +101,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
   const supportsDetailMode = isVehicleCostReport || isFundUtilizationReport;
 
   useEffect(() => {
-    if (isFundUtilizationReport) {
-      setDetailMode('detailed');
-    } else if (isVehicleCostReport) {
+    if (isFundUtilizationReport || isVehicleCostReport) {
       setDetailMode('summary');
     }
   }, [isFundUtilizationReport, isVehicleCostReport]);

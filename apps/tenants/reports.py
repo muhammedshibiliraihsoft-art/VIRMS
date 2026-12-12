@@ -239,7 +239,7 @@ def build_report(
     if key == "investor-income-expense":
         builder_kwargs["entry_type"] = entry_type
         builder_kwargs["investor_id"] = investor_id
-    elif key == "investor-fund-utilization":
+    elif key in ("investor-fund-report", "investor-fund-utilization"):
         builder_kwargs["investor_id"] = investor_id
         builder_kwargs["detail_mode"] = detail_mode
     elif key == "vehicle-cost":
@@ -1066,8 +1066,12 @@ def _sum_credit_movements_by_owner(qs, credit_field: str, amount_field: str, own
     return totals
 
 
-def _build_investor_fund_report(*, company, scope, branch, starts_at, ends_at):
+def _build_investor_fund_report(
+    *, company, scope, branch, starts_at, ends_at, investor_id=None, detail_mode="summary"
+):
     investors = Investor.objects.filter(tenant=company).order_by("name")
+    if investor_id and investor_id not in ("all", "company"):
+        investors = investors.filter(pk=investor_id)
     credits_all = list(
         with_effective_fund_credit_state(
             exclude_reversed_fund_credits(InvestorFundCredit.objects.filter(tenant=company))
@@ -1178,32 +1182,63 @@ def _build_investor_fund_report(*, company, scope, branch, starts_at, ends_at):
                 "available": _fmt(available),
             }
         )
-    return {
-        "name": "Investor Fund Ledger",
-        "description": "Capital credits, principal returns, vehicle deployment and available funds",
-        "summary": [
-            {"label": "Total Credited", "value": _inr(tot_cred)},
-            {"label": "Principal Returned", "value": _inr(tot_ret)},
-            {"label": "Deployed on Vehicles", "value": _inr(tot_dep)},
-            {"label": "Available Fund", "value": _inr(tot_avail)},
-        ],
-        "columns": [
-            {"key": "investor", "label": "Investor", "align": "left", "format": "text"},
-            {"key": "status", "label": "Status", "align": "center", "format": "text"},
-            {"key": "credited", "label": "Credited", "align": "right", "format": "currency"},
-            {"key": "returned", "label": "Returned", "align": "right", "format": "currency"},
-            {"key": "deployed", "label": "Deployed", "align": "right", "format": "currency"},
-            {"key": "available", "label": "Available", "align": "right", "format": "currency"},
-        ],
+    summary_columns = [
+        {"key": "investor", "label": "Investor", "align": "left", "format": "text"},
+        {"key": "status", "label": "Status", "align": "center", "format": "text"},
+        {"key": "credited", "label": "Credited", "align": "right", "format": "currency"},
+        {"key": "returned", "label": "Returned", "align": "right", "format": "currency"},
+        {"key": "deployed", "label": "Deployed", "align": "right", "format": "currency"},
+        {"key": "available", "label": "Available", "align": "right", "format": "currency"},
+    ]
+    summary_totals = {
+        "investor": "Total",
+        "status": "",
+        "credited": _fmt(tot_cred),
+        "returned": _fmt(tot_ret),
+        "deployed": _fmt(tot_dep),
+        "available": _fmt(tot_avail),
+    }
+    summary_kpis = [
+        {"label": "Total Credited", "value": _inr(tot_cred)},
+        {"label": "Principal Returned", "value": _inr(tot_ret)},
+        {"label": "Deployed on Vehicles", "value": _inr(tot_dep)},
+        {"label": "Available Fund", "value": _inr(tot_avail)},
+    ]
+    summary_section = {
+        "title": "Investor Fund Summary",
+        "subtitle": f"Total Credited: {_inr(tot_cred)} | Deployed: {_inr(tot_dep)} | Available: {_inr(tot_avail)}",
+        "columns": summary_columns,
         "rows": rows,
-        "totals": {
-            "investor": "Total",
-            "status": "",
-            "credited": _fmt(tot_cred),
-            "returned": _fmt(tot_ret),
-            "deployed": _fmt(tot_dep),
-            "available": _fmt(tot_avail),
-        },
+        "totals": summary_totals,
+    }
+    util_meta = _build_investor_fund_utilization(
+        company=company,
+        scope=scope,
+        branch=branch,
+        starts_at=starts_at,
+        ends_at=ends_at,
+        investor_id=investor_id,
+        detail_mode=detail_mode,
+    )
+    combined_sections = [summary_section] + util_meta.get("sections", [])
+    if detail_mode == "detailed":
+        return {
+            "name": "Investor Fund Report (Detailed)",
+            "description": "Investor capital summary combined with detailed per-Investor fund utilization",
+            "summary": summary_kpis,
+            "columns": util_meta["columns"],
+            "rows": util_meta["rows"],
+            "sections": combined_sections,
+            "totals": util_meta.get("totals"),
+        }
+    return {
+        "name": "Investor Fund Report",
+        "description": "Capital credits, principal returns, vehicle deployment and per-Investor vehicle summary",
+        "summary": summary_kpis,
+        "columns": summary_columns,
+        "rows": rows,
+        "sections": combined_sections,
+        "totals": summary_totals,
     }
 
 
