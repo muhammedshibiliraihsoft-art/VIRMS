@@ -171,6 +171,11 @@ export const CompanyResultView: React.FC<{ mode?: 'result' | 'owner' }> = ({ mod
         <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] leading-5 text-amber-950 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-100">
           {formatDate(report.period_start)} through {formatDate(report.period_end)} (exclusive), {report.timezone}. This is the Accounting Income − Expense result; it is not the final distributable Company Profit and does not include an unrecognized Vehicle Company Share or Garage Revenue.
         </p>
+        {canReadCompanyPeriods && period === 'monthly' && (
+          <p role="status" className="rounded-xl border border-[#e2d8ce] bg-[#faf8f6] px-3 py-2 text-[11px] font-medium text-gray-700 dark:border-zinc-800 dark:bg-zinc-900 dark:text-gray-300">
+            Period distributable confirmation and Owner distribution payouts apply to <strong>H1</strong>, <strong>H2</strong>, and <strong>Annual</strong> windows. Switch the period above to confirm or pay Owner profit.
+          </p>
+        )}
         {canReadCompanyPeriods && period !== 'monthly' && <section className="rounded-xl border border-gray-200 bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900" aria-label="Company period distributable confirmation">
           <h2 className="text-sm font-bold">{canConfirmPeriod ? 'Confirm Company distributable amount' : 'Owner distribution summary'}</h2>
           <p className="mt-1 text-[11px] text-gray-600 dark:text-gray-300">Accountant reviews liabilities and records the amount available after prior Company Loss. This confirmation creates no payment.</p>

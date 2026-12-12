@@ -397,4 +397,33 @@ describe('CompanyAccountingView backend mutations', () => {
     const branch = screen.getByLabelText('Branch') as HTMLSelectElement;
     expect(branch.selectedOptions[0]?.textContent).toBe('Company-wide');
   });
+
+  it('chains Company Income accrual with immediate Cash/Bank receipt when checked', async () => {
+    const user = userEvent.setup();
+    mocks.accountingMutation
+      .mockResolvedValueOnce({ id: 'inc-new-1' })
+      .mockResolvedValueOnce({ id: 'rcpt-new-1' });
+    renderView('Company Income');
+    await user.click(screen.getByRole('button', { name: 'Record Income' }));
+    await fillIncomeOrExpense(user);
+    await user.click(screen.getByRole('checkbox', { name: /Record Cash \/ Bank Receipt immediately/i }));
+    await user.click(screen.getByRole('button', { name: 'Confirm & Save' }));
+
+    await waitFor(() => expect(mocks.accountingMutation).toHaveBeenNthCalledWith(
+      1,
+      ids.company,
+      ids.user,
+      'incomes/',
+      'POST',
+      expect.objectContaining({ amount: '125.5' }),
+    ));
+    await waitFor(() => expect(mocks.accountingMutation).toHaveBeenNthCalledWith(
+      2,
+      ids.company,
+      ids.user,
+      'receipts/',
+      'POST',
+      expect.objectContaining({ target_event_id: 'inc-new-1', account_id: ids.cash, amount: '125.5' }),
+    ));
+  });
 });

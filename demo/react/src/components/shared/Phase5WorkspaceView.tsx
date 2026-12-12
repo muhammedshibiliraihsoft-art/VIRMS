@@ -480,7 +480,9 @@ export const Phase5WorkspaceView: React.FC<{
   initialVehicleId?: string | null;
   openRegistration?: boolean;
   onRegistrationClose?: () => void;
-}> = ({ routeKey, initialVehicleId = null, openRegistration = false, onRegistrationClose }) => {
+  onSelectRoute?: (routeKey: string) => void;
+  onOpenVehicleWorkspace?: (vehicleId: string) => void;
+}> = ({ routeKey, initialVehicleId = null, openRegistration = false, onRegistrationClose, onSelectRoute, onOpenVehicleWorkspace }) => {
   const { status, user, currentCompany } = useAuth();
   const queryClient = useQueryClient();
   const moduleQuery = useCompanyModuleStates();
@@ -556,10 +558,10 @@ export const Phase5WorkspaceView: React.FC<{
   const purchaseNeedsAccount = (formAction?.kind === 'purchase' || formAction?.kind === 'vehicle') && isPositiveMoney(formValues.initial_payment_amount || '0.00');
   const saleNeedsAccount = formAction?.kind === 'sale' && isPositiveMoney(formValues.initial_receipt_amount || '0.00');
   const needsCashAccount = Boolean(formAction && (
-    ['vehicle', 'purchasePayment', 'purchaseRefund', 'expensePayment', 'expenseRefund', 'saleReceipt', 'saleRefund', 'fundCredit', 'fundCreditEdit', 'principalReturn', 'profitPayment'].includes(formAction.kind) || purchaseNeedsAccount || saleNeedsAccount
+    ['vehicle', 'purchasePayment', 'purchaseRefund', 'expense', 'expensePayment', 'expenseRefund', 'saleReceipt', 'saleRefund', 'fundCredit', 'fundCreditEdit', 'principalReturn', 'profitPayment'].includes(formAction.kind) || purchaseNeedsAccount || saleNeedsAccount
   ));
   const needsPaymentPreference = Boolean(formAction && (
-    ['vehicle', 'purchase', 'purchasePayment', 'purchaseRefund', 'expensePayment', 'expenseRefund', 'sale', 'saleReceipt', 'saleRefund', 'fundCredit', 'principalReturn'].includes(formAction.kind) || purchaseNeedsAccount || saleNeedsAccount
+    ['vehicle', 'purchase', 'purchasePayment', 'purchaseRefund', 'expense', 'expensePayment', 'expenseRefund', 'sale', 'saleReceipt', 'saleRefund', 'fundCredit', 'principalReturn'].includes(formAction.kind) || purchaseNeedsAccount || saleNeedsAccount
   ));
 
   const accountsQuery = useQuery({
@@ -848,6 +850,12 @@ export const Phase5WorkspaceView: React.FC<{
   };
 
   useEffect(() => {
+    if (initialVehicleId) {
+      setSelectedVehicleId(initialVehicleId);
+    }
+  }, [initialVehicleId]);
+
+  useEffect(() => {
     if (!openRegistration) {
       handledOpenRegRef.current = false;
       return;
@@ -872,7 +880,7 @@ export const Phase5WorkspaceView: React.FC<{
 
   useEffect(() => {
     if (!formAction) return;
-    if (!['vehicle', 'purchase', 'purchasePayment', 'purchaseRefund', 'expensePayment', 'expenseRefund', 'saleReceipt', 'saleRefund', 'fundCredit', 'principalReturn'].includes(formAction.kind)) return;
+    if (!['vehicle', 'purchase', 'purchasePayment', 'purchaseRefund', 'expense', 'expensePayment', 'expenseRefund', 'saleReceipt', 'saleRefund', 'fundCredit', 'principalReturn'].includes(formAction.kind)) return;
     const activeAccounts = ((accountsQuery.data ?? []) as AccountingAccount[]).filter((account) => account.is_active);
     const defaultAccountId = preferenceQuery.data?.account_id || (activeAccounts.length === 1 ? activeAccounts[0].id : '');
     if (!defaultAccountId) return;
@@ -1028,10 +1036,44 @@ export const Phase5WorkspaceView: React.FC<{
             effective_at: effectiveAtIso,
           };
         };
+        const payNow = values.pay_now === '1';
+        if (payNow && !values.account_id) {
+          throw new Error('Select a Cash / Bank account to pay this expense immediately.');
+        }
+        const postExpensePayments = async (createdRows: Array<{ id?: string; amount?: string }>) => {
+          if (!payNow || !values.account_id || createdRows.length === 0) return;
+          const paymentRef = (values.pay_reference ?? '').trim() || 'Direct payment';
+          try {
+            for (const row of createdRows) {
+              if (!row.id || !row.amount) continue;
+              await phase5Mutation<unknown>(
+                currentCompany.id,
+                user.id,
+                'vehicle-management',
+                `expenses/${row.id}/installments/`,
+                {
+                  account_id: values.account_id,
+                  amount: row.amount,
+                  reference: paymentRef,
+                  effective_at: effectiveAtIso,
+                },
+                'POST',
+              );
+            }
+          } catch (payErr) {
+            await Promise.all([
+              queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'phase5'] }),
+              queryClient.invalidateQueries({ queryKey: queryKeys.accountingBase(user.id, currentCompany.id) }),
+              queryClient.invalidateQueries({ queryKey: queryKeys.inventory.base(user.id, currentCompany.id) }),
+            ]);
+            const detail = payErr instanceof Error ? payErr.message : 'Immediate payment failed.';
+            throw new Error(`Expense was recorded, but immediate payment failed: ${detail}`, { cause: payErr });
+          }
+        };
         if (expenseDraftRows.length <= 1) {
           const row = expenseDraftRows[0] ?? makeExpenseDraftRow('manual');
           const singleBody = buildExpensePayload(row, 0);
-          return phase5Mutation<unknown>(
+          const created = await phase5Mutation<{ id?: string; amount?: string }>(
             currentCompany.id,
             user.id,
             'vehicle-management',
@@ -1039,9 +1081,11 @@ export const Phase5WorkspaceView: React.FC<{
             singleBody,
             'POST',
           );
+          await postExpensePayments(created?.id ? [created] : []);
+          return created;
         }
         const items = expenseDraftRows.map((row, idx) => buildExpensePayload(row, idx));
-        return phase5Mutation<unknown>(
+        const batchResult = await phase5Mutation<{ results?: Array<{ id?: string; amount?: string }> }>(
           currentCompany.id,
           user.id,
           'vehicle-management',
@@ -1049,6 +1093,8 @@ export const Phase5WorkspaceView: React.FC<{
           { items },
           'POST',
         );
+        await postExpensePayments(Array.isArray(batchResult?.results) ? batchResult.results : []);
+        return batchResult;
       }
       const command = buildCommand(action, values, { selectedVehicle, purchase, expenses, sales, saleDetail: saleDetailQuery.data ?? null, investors, investorFilterId, branches, companyAccountant, investmentOn, expenseInventory });
       let submitBody: unknown = command.body;
@@ -1882,7 +1928,54 @@ export const Phase5WorkspaceView: React.FC<{
             );
           })()}
           {formAction.kind === 'expense' && (
-            <p className="mt-2 text-[11px] text-gray-500 dark:text-gray-400">Company Running Capital is calculated as the full amount minus Investor Fund. Each source must total the recorded cost.</p>
+            <div className="mt-2.5 space-y-2 rounded-xl border border-[#e2d8ce] bg-[#faf8f6] p-3 dark:border-zinc-700 dark:bg-zinc-900">
+              <p className="text-[11px] text-gray-500 dark:text-gray-400">Company Running Capital is calculated as the full amount minus Investor Fund. Each source must total the recorded cost.</p>
+              {moduleOn(ACCOUNTING_MODULE) && (
+                <>
+                  <label className="inline-flex items-center gap-2 text-xs font-bold text-gray-800 dark:text-gray-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={formValues.pay_now === '1'}
+                      disabled={mutation.isPending}
+                      onChange={(event) => setFormValues((previous) => ({ ...previous, pay_now: event.target.checked ? '1' : '' }))}
+                      className="h-4 w-4 rounded border-gray-300 accent-[var(--theme-primary)]"
+                    />
+                    <span>Record cash / bank payment immediately after saving</span>
+                  </label>
+                  {formValues.pay_now === '1' && (
+                    <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
+                      <label className="flex flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                        <span>Cash / Bank account *</span>
+                        <select
+                          required
+                          disabled={mutation.isPending}
+                          value={formValues.account_id ?? ''}
+                          onChange={(event) => setFormValues((previous) => ({ ...previous, account_id: event.target.value }))}
+                          className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                        >
+                          <option value="">Select account</option>
+                          {accounts.filter((acc) => acc.is_active).map((acc) => (
+                            <option key={acc.id} value={acc.id}>{acc.label}</option>
+                          ))}
+                        </select>
+                      </label>
+                      <label className="flex flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                        <span>Payment reference (bank ID / voucher)</span>
+                        <input
+                          type="text"
+                          maxLength={120}
+                          disabled={mutation.isPending}
+                          placeholder="Direct payment"
+                          value={formValues.pay_reference ?? ''}
+                          onChange={(event) => setFormValues((previous) => ({ ...previous, pay_reference: event.target.value }))}
+                          className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                        />
+                      </label>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           )}
           <div className="mt-3 flex items-center justify-end gap-2">
             <button type="button" onClick={closeForm} className="h-9 rounded-lg px-3 text-xs font-bold text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-zinc-800">Cancel</button>
@@ -1959,6 +2052,7 @@ export const Phase5WorkspaceView: React.FC<{
           onReceipt={(sale) => startForm('saleReceipt', sale.id)}
           onRefund={(sale) => startForm('saleRefund', sale.id)}
           onCorrection={(sale) => startForm('saleCorrection', sale.id)}
+          onOpenWorkspace={onOpenVehicleWorkspace ? (sale) => onOpenVehicleWorkspace(sale.vehicle_id) : undefined}
           page={page}
           hasPrevious={Boolean(currentPage?.previous)}
           hasNext={Boolean(currentPage?.next)}
@@ -2041,6 +2135,7 @@ export const Phase5WorkspaceView: React.FC<{
           onSaleRefund={(item) => startForm('saleRefund', item.id)}
           onSaleCorrection={(item) => startForm('saleCorrection', item.id)}
           onMove={(vehicle) => startForm('vehicleMove', vehicle.id)}
+          onOpenGarageJobs={onSelectRoute ? () => onSelectRoute('Garage Jobs') : undefined}
           page={page}
           hasPrevious={Boolean(vehiclesQuery.data?.previous)}
           hasNext={Boolean(vehiclesQuery.data?.next)}
@@ -2584,7 +2679,7 @@ function FundPanel(props: {
   const [viewMode, setViewMode] = useState<EntityViewMode>('cards');
   const [agreementInvestor, setAgreementInvestor] = useState<Phase5Investor | null>(null);
   const [detailInvestor, setDetailInvestor] = useState<Phase5Investor | null>(null);
-  const [interimModal, setInterimModal] = useState<'due' | 'plans' | 'history' | null>(null);
+  const [interimSection, setInterimSection] = useState<'all' | 'due' | 'plans' | 'history'>('all');
   const [cfgOpen, setCfgOpen] = useState(false);
   const [cfgInvestorId, setCfgInvestorId] = useState('');
   const [cfgAmount, setCfgAmount] = useState('');
@@ -2764,7 +2859,7 @@ function FundPanel(props: {
               <strong>{dueCount} Monthly Interim payout{dueCount > 1 ? 's' : ''} due</strong> ({formatMoney(props.interimOverview?.due_total ?? '0.00')} pending confirmation)
             </span>
           </div>
-          <button type="button" onClick={() => { resetInterimModalMutations(); setPayTarget(null); setScheduleTarget(null); setActivePage('interim'); setInterimModal('due'); }} className="h-7 rounded-md bg-[#18181b] px-2.5 text-[11px] font-bold text-white dark:bg-white dark:text-black cursor-pointer">
+          <button type="button" onClick={() => { resetInterimModalMutations(); setPayTarget(null); setScheduleTarget(null); setActivePage('interim'); setInterimSection('due'); }} className="h-7 rounded-md bg-[#18181b] px-2.5 text-[11px] font-bold text-white dark:bg-white dark:text-black cursor-pointer">
             Review &amp; Pay
           </button>
         </div>
@@ -2773,7 +2868,7 @@ function FundPanel(props: {
       {/* Page 1: Investors */}
       {activePage === 'investors' && (
         <div role="tabpanel" aria-label="Investors" className="space-y-2.5">
-          {props.companyAccountant && props.selectedInvestorId && (
+          {props.companyAccountant && props.selectedInvestorId ? (
             <ProfitCalendarSettings
               key={props.selectedInvestorId}
               companyId={props.companyId}
@@ -2782,7 +2877,11 @@ function FundPanel(props: {
               investorName={investorNames.get(props.selectedInvestorId) ?? 'Investor'}
               enabled={props.investmentOn}
             />
-          )}
+          ) : props.companyAccountant && props.investors.length > 0 ? (
+            <div className="rounded-xl border border-dashed border-[#e2d8ce] bg-[#faf8f6] px-3 py-2 text-[11px] text-gray-600 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-gray-300">
+              Filter by an investor above or click <strong className="text-gray-900 dark:text-white">Details</strong> on any investor card to manage Profit Calendar, Share Agreements, Portal Access, and Monthly Interim together.
+            </div>
+          ) : null}
           {props.investors.length ? (
             viewMode === 'cards' ? (
               <div className={ENTITY_CARD_GRID_CLASS}>
@@ -2975,15 +3074,23 @@ function FundPanel(props: {
       {/* Page 4: Monthly Interim */}
       {activePage === 'interim' && (
         <div role="tabpanel" aria-label="Monthly Interim" className="space-y-3">
-          {/* 3 Clickable Summary Cards (Open Dedicated Pop-ups) */}
+          {/* 3 Clickable Section Cards (Inline Filter / Jump — No Pop-up Modals) */}
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
             <button
               type="button"
-              onClick={() => { resetInterimModalMutations(); setPayTarget(null); setScheduleTarget(null); setInterimModal('due'); }}
+              aria-pressed={interimSection === 'due'}
+              onClick={() => {
+                resetInterimModalMutations();
+                setPayTarget(null);
+                setScheduleTarget(null);
+                setInterimSection((prev) => (prev === 'due' ? 'all' : 'due'));
+              }}
               className={`flex items-center justify-between gap-3 rounded-2xl border p-3.5 text-left transition hover:shadow-sm cursor-pointer ${
-                dueCount > 0
-                  ? 'border-amber-300 bg-amber-50/70 hover:bg-amber-50 dark:border-amber-800 dark:bg-amber-950/25'
-                  : 'border-[#e5ddd4] bg-white hover:bg-[#faf8f6] dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800/70'
+                interimSection === 'due'
+                  ? 'border-[var(--theme-primary)] bg-[var(--theme-primary-subtle)]'
+                  : dueCount > 0
+                    ? 'border-amber-300 bg-amber-50/70 hover:bg-amber-50 dark:border-amber-800 dark:bg-amber-950/25'
+                    : 'border-[#e5ddd4] bg-white hover:bg-[#faf8f6] dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800/70'
               }`}
             >
               <div>
@@ -2992,7 +3099,7 @@ function FundPanel(props: {
                   {dueCount > 0 ? formatMoney(props.interimOverview?.due_total ?? '0.00') : 'All caught up'}
                 </div>
                 <div className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
-                  {dueCount > 0 ? `${dueCount} pending · Click to pay` : 'Click to view schedule'}
+                  {dueCount > 0 ? `${dueCount} pending · Pay or Skip below` : 'Schedule & status below'}
                 </div>
               </div>
               <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-extrabold tabular-nums ${dueCount > 0 ? 'bg-amber-600 text-white' : 'bg-gray-100 text-gray-700 dark:bg-zinc-800 dark:text-gray-300'}`}>
@@ -3002,15 +3109,24 @@ function FundPanel(props: {
 
             <button
               type="button"
-              onClick={() => { resetInterimModalMutations(); setCfgOpen(false); setInterimModal('plans'); }}
-              className="flex items-center justify-between gap-3 rounded-2xl border border-[#e5ddd4] bg-white p-3.5 text-left transition hover:bg-[#faf8f6] hover:shadow-sm dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800/70 cursor-pointer"
+              aria-pressed={interimSection === 'plans'}
+              onClick={() => {
+                resetInterimModalMutations();
+                setCfgOpen(false);
+                setInterimSection((prev) => (prev === 'plans' ? 'all' : 'plans'));
+              }}
+              className={`flex items-center justify-between gap-3 rounded-2xl border p-3.5 text-left transition hover:shadow-sm cursor-pointer ${
+                interimSection === 'plans'
+                  ? 'border-[var(--theme-primary)] bg-[var(--theme-primary-subtle)]'
+                  : 'border-[#e5ddd4] bg-white hover:bg-[#faf8f6] dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800/70'
+              }`}
             >
               <div>
                 <div className="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">Investor Monthly Plans</div>
                 <div className="mt-1 text-base font-extrabold tabular-nums text-gray-900 dark:text-white">
                   {props.interimOverview?.configurations.length ?? 0} / {props.investors.filter((inv) => inv.is_active).length} investors
                 </div>
-                <div className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">Click to set or edit monthly amount</div>
+                <div className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">Set or edit monthly amount inline</div>
               </div>
               <span className="shrink-0 rounded-full bg-gray-100 px-2.5 py-1 text-xs font-extrabold text-gray-700 dark:bg-zinc-800 dark:text-gray-300">
                 Plans
@@ -3019,15 +3135,25 @@ function FundPanel(props: {
 
             <button
               type="button"
-              onClick={() => { resetInterimModalMutations(); setReverseTargetId(null); setReverseReason(''); setInterimModal('history'); }}
-              className="flex items-center justify-between gap-3 rounded-2xl border border-[#e5ddd4] bg-white p-3.5 text-left transition hover:bg-[#faf8f6] hover:shadow-sm dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800/70 cursor-pointer"
+              aria-pressed={interimSection === 'history'}
+              onClick={() => {
+                resetInterimModalMutations();
+                setReverseTargetId(null);
+                setReverseReason('');
+                setInterimSection((prev) => (prev === 'history' ? 'all' : 'history'));
+              }}
+              className={`flex items-center justify-between gap-3 rounded-2xl border p-3.5 text-left transition hover:shadow-sm cursor-pointer ${
+                interimSection === 'history'
+                  ? 'border-[var(--theme-primary)] bg-[var(--theme-primary-subtle)]'
+                  : 'border-[#e5ddd4] bg-white hover:bg-[#faf8f6] dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800/70'
+              }`}
             >
               <div>
                 <div className="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">Interim Payment History</div>
                 <div className="mt-1 text-base font-extrabold tabular-nums text-gray-900 dark:text-white">
                   {props.interimOverview?.payments.length ?? 0} payout{(props.interimOverview?.payments.length ?? 0) === 1 ? '' : 's'}
                 </div>
-                <div className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">Click to view paid records</div>
+                <div className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">Confirmed payouts &amp; reversals</div>
               </div>
               <span className="shrink-0 rounded-full bg-gray-100 px-2.5 py-1 text-xs font-extrabold tabular-nums text-gray-700 dark:bg-zinc-800 dark:text-gray-300">
                 {props.interimOverview?.payments.length ?? 0}
@@ -3035,301 +3161,289 @@ function FundPanel(props: {
             </button>
           </div>
 
+          {interimSection !== 'all' && (
+            <div className="flex items-center justify-between rounded-xl border border-[#e5ddd4] bg-[#faf8f6] px-3 py-1.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-900/60">
+              <span className="text-gray-600 dark:text-gray-300">
+                Focused on <strong>{interimSection === 'due' ? 'Due Monthly Payouts' : interimSection === 'plans' ? 'Investor Monthly Plans' : 'Interim Payment History'}</strong>
+              </span>
+              <button type="button" onClick={() => setInterimSection('all')} className="font-bold text-[var(--theme-primary)] hover:underline cursor-pointer">
+                Show all 3 sections
+              </button>
+            </div>
+          )}
+
           {configureInterimMutation.isSuccess && (
             <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] font-medium text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200">
               Monthly Interim plan saved and schedule updated.
             </p>
           )}
 
-          {/* Pop-up Modal for Due / Plans / History */}
-          {interimModal && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]" role="dialog" aria-modal="true" aria-label="Monthly Interim Details">
-              <div className="max-h-[85vh] w-full max-w-3xl overflow-y-auto rounded-2xl border border-[#e5ddd4] bg-white p-4 shadow-2xl dark:border-zinc-800 dark:bg-zinc-950 sm:p-5">
-                <div className="flex items-center justify-between border-b border-[#f2ebe5] pb-3 dark:border-zinc-800">
-                  <div>
-                    <h3 className="text-sm font-extrabold text-gray-900 dark:text-white">
-                      {interimModal === 'due'
-                        ? `Due Monthly Payouts (${dueCount})`
-                        : interimModal === 'plans'
-                          ? 'Investor Monthly Plans'
-                          : 'Interim Payment History'}
-                    </h3>
-                    <p className="text-[11px] text-gray-500 dark:text-gray-400">
-                      {interimModal === 'due'
-                        ? 'Confirm and pay monthly interim advances that have reached their due month.'
-                        : interimModal === 'plans'
-                          ? 'Configure fixed monthly INR advances for each active investor.'
-                          : 'Immutable history of confirmed monthly interim payouts.'}
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {interimModal === 'plans' && props.companyAccountant && props.canProfileWrite && (
-                      <button
-                        type="button"
-                        onClick={() => { configureInterimMutation.reset(); setCfgOpen((open) => !open); }}
-                        className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white dark:bg-white dark:text-black cursor-pointer"
-                      >
-                        <Plus className="h-3.5 w-3.5" /> {cfgOpen ? 'Close Form' : 'Set Monthly Amount'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      aria-label="Close modal"
-                      onClick={() => {
-                        resetInterimModalMutations();
-                        setInterimModal(null);
-                        setPayTarget(null);
-                        setScheduleTarget(null);
-                        setCfgOpen(false);
-                        setReverseTargetId(null);
-                        setReverseReason('');
-                      }}
-                      className="flex h-8 w-8 items-center justify-center rounded-full border border-[#e2d8ce] text-gray-600 hover:bg-gray-100 dark:border-zinc-700 dark:text-gray-300 dark:hover:bg-zinc-800 cursor-pointer"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
-                </div>
-
-                <div className="mt-3 space-y-3">
-                  {interimModal === 'due' && (
-                    <>
-                      {payTarget && (
-                        <form
-                          className="grid grid-cols-1 gap-2 rounded-xl border border-amber-300 bg-amber-50/70 p-3 dark:border-amber-800 dark:bg-amber-950/20 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_120px_170px_auto] sm:items-end"
-                          onSubmit={(event) => { event.preventDefault(); if (!payInterimMutation.isPending) payInterimMutation.mutate(); }}
-                        >
-                          <div className="sm:col-span-5 flex items-center justify-between text-xs font-bold text-gray-900 dark:text-white">
-                            <span>Pay Monthly Interim · {payTarget.investor_name} · {payTarget.period_label} (Due: {formatMoney(payTarget.remaining_amount)})</span>
-                            <button type="button" onClick={() => { payInterimMutation.reset(); setPayTarget(null); }} className="text-[11px] text-gray-500 hover:text-gray-800 cursor-pointer">Cancel</button>
-                          </div>
-                          <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Branch
-                            <select value={payBranchId} onChange={(event) => setPayBranchId(event.target.value)} required className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900">
-                              {props.branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
-                            </select>
-                          </label>
-                          <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Cash / Bank Account
-                            <select value={payAccountId} onChange={(event) => setPayAccountId(event.target.value)} required className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900">
-                              {props.accounts.map((acc) => <option key={acc.id} value={acc.id}>{acc.label}</option>)}
-                            </select>
-                          </label>
-                          <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Amount (₹)
-                            <input type="number" min="0.01" max={payTarget.remaining_amount} step="0.01" inputMode="decimal" required value={payAmount} onChange={(event) => setPayAmount(event.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900" />
-                          </label>
-                          <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Effective Date &amp; Time
-                            <input type="datetime-local" required value={payEffectiveAt} onChange={(event) => setPayEffectiveAt(event.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900" />
-                          </label>
-                          <button type="submit" disabled={payInterimMutation.isPending || !payBranchId || !payAccountId || !payAmount || !payEffectiveAt} className="h-9 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">
-                            {payInterimMutation.isPending ? 'Paying…' : 'Confirm & Pay'}
-                          </button>
-                          {payInterimMutation.isError && <p role="alert" className="sm:col-span-5 text-[11px] text-red-600">{payInterimMutation.error instanceof Error ? payInterimMutation.error.message : 'Payment failed.'}</p>}
-                        </form>
-                      )}
-                      {scheduleTarget && (
-                        <form
-                          className="grid grid-cols-1 gap-2 rounded-xl border border-[#e2d8ce] bg-[#faf8f6] p-3 dark:border-zinc-700 dark:bg-zinc-900 sm:grid-cols-[120px_minmax(0,1fr)_140px_auto] sm:items-end"
-                          onSubmit={(event) => { event.preventDefault(); if (!scheduleActionMutation.isPending) scheduleActionMutation.mutate(); }}
-                        >
-                          <div className="sm:col-span-4 flex items-center justify-between text-xs font-bold text-gray-900 dark:text-white">
-                            <span>Schedule Action · {scheduleTarget.investor_name} · {scheduleTarget.period_label}</span>
-                            <button type="button" onClick={() => { scheduleActionMutation.reset(); setScheduleTarget(null); }} className="text-[11px] text-gray-500 hover:text-gray-800 cursor-pointer">Cancel</button>
-                          </div>
-                          <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Action
-                            <select value={scheduleActionType} onChange={(e) => setScheduleActionType(e.target.value as 'SKIP' | 'DELAY' | 'NOTE')} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950">
-                              <option value="SKIP">Skip month</option>
-                              <option value="DELAY">Delay</option>
-                              <option value="NOTE">Note</option>
-                            </select>
-                          </label>
-                          <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Note / Reason
-                            <input required minLength={3} maxLength={500} value={scheduleNote} onChange={(e) => setScheduleNote(e.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950" />
-                          </label>
-                          <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Deferred Date
-                            <input type="date" required={scheduleActionType === 'DELAY'} disabled={scheduleActionType !== 'DELAY'} value={scheduleDeferredDate} onChange={(e) => setScheduleDeferredDate(e.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950" />
-                          </label>
-                          <button type="submit" disabled={scheduleActionMutation.isPending || scheduleNote.trim().length < 3} className="h-9 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">
-                            {scheduleActionMutation.isPending ? 'Saving…' : 'Save'}
-                          </button>
-                          {scheduleActionMutation.isError && <p role="alert" className="sm:col-span-4 text-[11px] text-red-600">{scheduleActionMutation.error instanceof Error ? scheduleActionMutation.error.message : 'Action failed.'}</p>}
-                        </form>
-                      )}
-                      {props.interimLoading ? (
-                        <p role="status" className="text-xs text-gray-500">Loading monthly interim schedule…</p>
-                      ) : props.interimOverview?.due_items.length ? (
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                          {props.interimOverview.due_items.map((item) => (
-                            <div key={`${item.investor_id}-${item.period_month}`} className="flex flex-col justify-between gap-2 rounded-xl border border-amber-200 bg-white p-3 dark:border-amber-900/60 dark:bg-zinc-900">
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0">
-                                  <div className="truncate text-xs font-extrabold text-gray-900 dark:text-white">{item.investor_name}</div>
-                                  <div className="mt-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
-                                    {item.period_label}{item.due_date ? ` · Due ${item.due_date}` : ''}
-                                  </div>
-                                  {item.schedule_note && (
-                                    <div className="mt-0.5 text-[10px] text-gray-500">{item.schedule_status}: {item.schedule_note}</div>
-                                  )}
-                                </div>
-                                <span className="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
-                                  Due {formatMoney(item.remaining_amount)}
-                                </span>
-                              </div>
-                              <div className="flex items-center justify-between gap-2 border-t border-[#f0eae4] pt-2 text-[10px] text-gray-500 dark:border-zinc-800">
-                                <span>Plan: {formatMoney(item.configured_amount)} · Paid: {formatMoney(item.paid_amount)}</span>
-                                <div className="flex items-center gap-1.5">
-                                  {props.companyAccountant && props.canProfileWrite && (
-                                    <button
-                                      type="button"
-                                      onClick={() => { scheduleActionMutation.reset(); setScheduleTarget(item); setScheduleActionType('SKIP'); setScheduleNote(''); setScheduleDeferredDate(''); }}
-                                      className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold text-gray-700 dark:border-zinc-700 dark:text-gray-300 cursor-pointer"
-                                    >
-                                      Skip / Note
-                                    </button>
-                                  )}
-                                  <button
-                                    type="button"
-                                    disabled={!props.canFundWrite || !props.accounts.length}
-                                    onClick={() => openPayForm(item)}
-                                    className="h-7 rounded-md bg-[#18181b] px-2.5 text-[10px] font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
-                                  >
-                                    Pay Interim
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <Empty>No Monthly Interim payments are due right now.</Empty>
-                      )}
-                    </>
-                  )}
-
-                  {interimModal === 'plans' && (
-                    <>
-                      {cfgOpen && props.companyAccountant && props.canProfileWrite && (
-                        <form
-                          className="grid grid-cols-1 gap-2 rounded-xl border border-[#e2d8ce] bg-[#faf8f6] p-3 dark:border-zinc-700 dark:bg-zinc-900 sm:grid-cols-[minmax(0,1fr)_130px_140px_90px_auto] sm:items-end"
-                          onSubmit={(event) => { event.preventDefault(); if (!configureInterimMutation.isPending) configureInterimMutation.mutate(); }}
-                        >
-                          <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Investor
-                            <select value={cfgInvestorId} onChange={(event) => setCfgInvestorId(event.target.value)} required className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950">
-                              {props.investors.filter((inv) => inv.is_active).map((inv) => <option key={inv.id} value={inv.id}>{inv.name}</option>)}
-                            </select>
-                          </label>
-                          <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Monthly Amount (₹)
-                            <input type="number" min="0.01" step="0.01" inputMode="decimal" required placeholder="1000.00" value={cfgAmount} onChange={(event) => setCfgAmount(event.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950" />
-                          </label>
-                          <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Starting Month
-                            <input type="month" required value={cfgMonth} onChange={(event) => setCfgMonth(event.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950" />
-                          </label>
-                          <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Cycle Day
-                            <input type="number" min="1" max="31" step="1" placeholder="1-31" value={cfgCycleDay} onChange={(event) => setCfgCycleDay(event.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950" />
-                          </label>
-                          <button type="submit" disabled={configureInterimMutation.isPending || !cfgInvestorId || !cfgAmount || !cfgMonth} className="h-9 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">
-                            {configureInterimMutation.isPending ? 'Saving…' : 'Save Plan'}
-                          </button>
-                          {configureInterimMutation.isError && <p role="alert" className="sm:col-span-5 text-[11px] text-red-600">{configureInterimMutation.error instanceof Error ? configureInterimMutation.error.message : 'Failed to save Monthly Interim configuration.'}</p>}
-                        </form>
-                      )}
-                      {props.investors.filter((inv) => inv.is_active).length ? (
-                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                          {props.investors.filter((inv) => inv.is_active).map((inv) => {
-                            const cfg = props.interimOverview?.configurations.find((c) => c.investor_id === inv.id);
-                            return (
-                              <div key={inv.id} className="flex items-center justify-between gap-2 rounded-xl border border-[#e5ddd4] bg-white px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
-                                <div className="min-w-0">
-                                  <div className="truncate text-xs font-extrabold text-gray-900 dark:text-white">{inv.name}</div>
-                                  <div className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
-                                    {cfg ? `${formatMoney(cfg.amount)} / month (from ${cfg.effective_date}${cfg.cycle_day ? ` · Day ${cfg.cycle_day}` : ''})` : 'Not configured'}
-                                  </div>
-                                </div>
-                                {props.companyAccountant && props.canProfileWrite && (
-                                  <button
-                                    type="button"
-                                    onClick={() => { configureInterimMutation.reset(); setCfgInvestorId(inv.id); setCfgAmount(cfg?.amount ?? ''); setCfgMonth(cfg ? nextCycleMonth() : currentIsoMonth()); setCfgCycleDay(cfg?.cycle_day ? String(cfg.cycle_day) : ''); setCfgOpen(true); }}
-                                    className="shrink-0 rounded-lg border border-[#e2d8ce] px-2.5 py-1 text-[10px] font-bold text-gray-700 hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-300 dark:hover:bg-zinc-800 cursor-pointer"
-                                  >
-                                    {cfg ? 'Edit' : 'Set Amount'}
-                                  </button>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      ) : <Empty>No active investors found.</Empty>}
-                    </>
-                  )}
-
-                  {interimModal === 'history' && (
-                    props.interimOverview?.payments.length ? (
-                      <div className="space-y-2">
-                        <LockedTableShell>
-                          <table className="w-full border-collapse text-left text-xs">
-                            <thead className={LOCKED_TABLE_THEAD_CLASS}>
-                              <tr>
-                                <th className="px-3.5 py-2">Investor</th>
-                                <th className="px-3.5 py-2">Month</th>
-                                <th className="px-3.5 py-2">Branch / Account</th>
-                                <th className="px-3.5 py-2 text-right">Amount</th>
-                                <th className="px-3.5 py-2 text-right">Date</th>
-                                <th className="px-3.5 py-2 text-right">Action</th>
-                              </tr>
-                            </thead>
-                            <tbody className={LOCKED_TABLE_TBODY_CLASS}>
-                              {props.interimOverview.payments.map((item) => {
-                                const paymentId = item.id ?? item.payment_id ?? '';
-                                return (
-                                  <tr key={paymentId} className="hover:bg-[var(--theme-primary-subtle)]">
-                                    <td className="px-3.5 py-2.5 font-bold text-gray-950 dark:text-white">{item.investor_name}</td>
-                                    <td className="whitespace-nowrap px-3.5 py-2.5 text-[11px] text-gray-600 dark:text-gray-300">{item.period_month.slice(0, 7)}</td>
-                                    <td className="whitespace-nowrap px-3.5 py-2.5 text-[11px] text-gray-600 dark:text-gray-300">{item.branch_name} · {item.account_name}</td>
-                                    <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-extrabold tabular-nums text-gray-950 dark:text-white">{formatMoney(item.amount)}</td>
-                                    <td className="whitespace-nowrap px-3.5 py-2.5 text-right text-[11px] text-gray-500">{displayDate(item.effective_at)}</td>
-                                    <td className="whitespace-nowrap px-3.5 py-2.5 text-right text-[11px]">
-                                      {item.is_reversed ? (
-                                        <span className="rounded bg-red-50 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:bg-red-950/30 dark:text-red-300">Reversed</span>
-                                      ) : props.canFundWrite && paymentId ? (
-                                        <button
-                                          type="button"
-                                          onClick={() => { reverseInterimMutation.reset(); setReverseTargetId(paymentId); setReverseReason(''); }}
-                                          className="rounded border border-red-200 px-2 py-0.5 text-[10px] font-bold text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 cursor-pointer"
-                                        >
-                                          Reverse
-                                        </button>
-                                      ) : '—'}
-                                    </td>
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </LockedTableShell>
-                        {reverseTargetId && (() => {
-                          const target = props.interimOverview?.payments.find((p) => (p.id ?? p.payment_id) === reverseTargetId);
-                          if (!target) return null;
-                          return (
-                            <form
-                              className="flex flex-wrap items-end gap-2 rounded-xl border border-red-200 bg-red-50/50 p-3 dark:border-red-900 dark:bg-red-950/20"
-                              onSubmit={(e) => { e.preventDefault(); if (!reverseInterimMutation.isPending) reverseInterimMutation.mutate(target); }}
-                            >
-                              <label className="min-w-48 flex-1 text-[10px] font-bold text-gray-700 dark:text-gray-200">
-                                Reversal reason ({target.investor_name} · {target.period_month.slice(0, 7)})
-                                <input required minLength={3} maxLength={500} value={reverseReason} onChange={(e) => setReverseReason(e.target.value)} className="mt-1 h-8 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900" />
-                              </label>
-                              <button type="submit" disabled={reverseInterimMutation.isPending || reverseReason.trim().length < 3} className="h-8 rounded-lg bg-red-700 px-3 text-xs font-bold text-white disabled:opacity-50 cursor-pointer">
-                                {reverseInterimMutation.isPending ? 'Reversing…' : 'Confirm Reversal'}
-                              </button>
-                              <button type="button" onClick={() => { reverseInterimMutation.reset(); setReverseTargetId(null); }} className="h-8 rounded-lg border border-gray-300 px-2.5 text-xs font-bold cursor-pointer">Cancel</button>
-                              {reverseInterimMutation.isError && <p role="alert" className="w-full text-[11px] text-red-600">{reverseInterimMutation.error instanceof Error ? reverseInterimMutation.error.message : 'Reversal failed.'}</p>}
-                            </form>
-                          );
-                        })()}
-                      </div>
-                    ) : <Empty>No Monthly Interim payments recorded yet.</Empty>
-                  )}
+          {/* Section 1: Due Monthly Payouts Inline */}
+          {(interimSection === 'all' || interimSection === 'due') && (
+            <section aria-label="Due Monthly Payouts" className="space-y-2.5 rounded-2xl border border-[#e5ddd4] bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f2ebe5] pb-2 dark:border-zinc-800">
+                <div>
+                  <h3 className="text-xs font-extrabold text-gray-900 dark:text-white">Due Monthly Payouts ({dueCount})</h3>
+                  <p className="text-[10px] text-gray-500 dark:text-gray-400">Confirm and pay monthly interim advances that have reached their due month.</p>
                 </div>
               </div>
-            </div>
+              {payTarget && (
+                <form
+                  className="grid grid-cols-1 gap-2 rounded-xl border border-amber-300 bg-amber-50/70 p-3 dark:border-amber-800 dark:bg-amber-950/20 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_120px_170px_auto] sm:items-end"
+                  onSubmit={(event) => { event.preventDefault(); if (!payInterimMutation.isPending) payInterimMutation.mutate(); }}
+                >
+                  <div className="sm:col-span-5 flex items-center justify-between text-xs font-bold text-gray-900 dark:text-white">
+                    <span>Pay Monthly Interim · {payTarget.investor_name} · {payTarget.period_label} (Due: {formatMoney(payTarget.remaining_amount)})</span>
+                    <button type="button" onClick={() => { payInterimMutation.reset(); setPayTarget(null); }} className="text-[11px] text-gray-500 hover:text-gray-800 cursor-pointer">Cancel</button>
+                  </div>
+                  <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Branch
+                    <select value={payBranchId} onChange={(event) => setPayBranchId(event.target.value)} required className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900">
+                      {props.branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
+                    </select>
+                  </label>
+                  <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Cash / Bank Account
+                    <select value={payAccountId} onChange={(event) => setPayAccountId(event.target.value)} required className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900">
+                      {props.accounts.map((acc) => <option key={acc.id} value={acc.id}>{acc.label}</option>)}
+                    </select>
+                  </label>
+                  <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Amount (₹)
+                    <input type="number" min="0.01" max={payTarget.remaining_amount} step="0.01" inputMode="decimal" required value={payAmount} onChange={(event) => setPayAmount(event.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900" />
+                  </label>
+                  <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Effective Date &amp; Time
+                    <input type="datetime-local" required value={payEffectiveAt} onChange={(event) => setPayEffectiveAt(event.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900" />
+                  </label>
+                  <button type="submit" disabled={payInterimMutation.isPending || !payBranchId || !payAccountId || !payAmount || !payEffectiveAt} className="h-9 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">
+                    {payInterimMutation.isPending ? 'Paying…' : 'Confirm & Pay'}
+                  </button>
+                  {payInterimMutation.isError && <p role="alert" className="sm:col-span-5 text-[11px] text-red-600">{payInterimMutation.error instanceof Error ? payInterimMutation.error.message : 'Payment failed.'}</p>}
+                </form>
+              )}
+              {scheduleTarget && (
+                <form
+                  className="grid grid-cols-1 gap-2 rounded-xl border border-[#e2d8ce] bg-[#faf8f6] p-3 dark:border-zinc-700 dark:bg-zinc-900 sm:grid-cols-[120px_minmax(0,1fr)_140px_auto] sm:items-end"
+                  onSubmit={(event) => { event.preventDefault(); if (!scheduleActionMutation.isPending) scheduleActionMutation.mutate(); }}
+                >
+                  <div className="sm:col-span-4 flex items-center justify-between text-xs font-bold text-gray-900 dark:text-white">
+                    <span>Schedule Action · {scheduleTarget.investor_name} · {scheduleTarget.period_label}</span>
+                    <button type="button" onClick={() => { scheduleActionMutation.reset(); setScheduleTarget(null); }} className="text-[11px] text-gray-500 hover:text-gray-800 cursor-pointer">Cancel</button>
+                  </div>
+                  <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Action
+                    <select value={scheduleActionType} onChange={(e) => setScheduleActionType(e.target.value as 'SKIP' | 'DELAY' | 'NOTE')} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950">
+                      <option value="SKIP">Skip month</option>
+                      <option value="DELAY">Delay</option>
+                      <option value="NOTE">Note</option>
+                    </select>
+                  </label>
+                  <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Note / Reason
+                    <input required minLength={3} maxLength={500} value={scheduleNote} onChange={(e) => setScheduleNote(e.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950" />
+                  </label>
+                  <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Deferred Date
+                    <input type="date" required={scheduleActionType === 'DELAY'} disabled={scheduleActionType !== 'DELAY'} value={scheduleDeferredDate} onChange={(e) => setScheduleDeferredDate(e.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950" />
+                  </label>
+                  <button type="submit" disabled={scheduleActionMutation.isPending || scheduleNote.trim().length < 3} className="h-9 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">
+                    {scheduleActionMutation.isPending ? 'Saving…' : 'Save'}
+                  </button>
+                  {scheduleActionMutation.isError && <p role="alert" className="sm:col-span-4 text-[11px] text-red-600">{scheduleActionMutation.error instanceof Error ? scheduleActionMutation.error.message : 'Action failed.'}</p>}
+                </form>
+              )}
+              {props.interimLoading ? (
+                <p role="status" className="text-xs text-gray-500">Loading monthly interim schedule…</p>
+              ) : props.interimOverview?.due_items.length ? (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {props.interimOverview.due_items.map((item) => (
+                    <div key={`${item.investor_id}-${item.period_month}`} className="flex flex-col justify-between gap-2 rounded-xl border border-amber-200 bg-white p-3 dark:border-amber-900/60 dark:bg-zinc-900">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-extrabold text-gray-900 dark:text-white">{item.investor_name}</div>
+                          <div className="mt-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                            {item.period_label}{item.due_date ? ` · Due ${item.due_date}` : ''}
+                          </div>
+                          {item.schedule_note && (
+                            <div className="mt-0.5 text-[10px] text-gray-500">{item.schedule_status}: {item.schedule_note}</div>
+                          )}
+                        </div>
+                        <span className="shrink-0 rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+                          Due {formatMoney(item.remaining_amount)}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 border-t border-[#f0eae4] pt-2 text-[10px] text-gray-500 dark:border-zinc-800">
+                        <span>Plan: {formatMoney(item.configured_amount)} · Paid: {formatMoney(item.paid_amount)}</span>
+                        <div className="flex items-center gap-1.5">
+                          {props.companyAccountant && props.canProfileWrite && (
+                            <button
+                              type="button"
+                              onClick={() => { scheduleActionMutation.reset(); setScheduleTarget(item); setScheduleActionType('SKIP'); setScheduleNote(''); setScheduleDeferredDate(''); }}
+                              className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold text-gray-700 dark:border-zinc-700 dark:text-gray-300 cursor-pointer"
+                            >
+                              Skip / Note
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={!props.canFundWrite || !props.accounts.length}
+                            onClick={() => openPayForm(item)}
+                            className="h-7 rounded-md bg-[#18181b] px-2.5 text-[10px] font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
+                          >
+                            Pay Interim
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <Empty>No Monthly Interim payments are due right now.</Empty>
+              )}
+            </section>
+          )}
+
+          {/* Section 2: Investor Monthly Plans Inline */}
+          {(interimSection === 'all' || interimSection === 'plans') && (
+            <section aria-label="Investor Monthly Plans" className="space-y-2.5 rounded-2xl border border-[#e5ddd4] bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f2ebe5] pb-2 dark:border-zinc-800">
+                <div>
+                  <h3 className="text-xs font-extrabold text-gray-900 dark:text-white">Investor Monthly Plans</h3>
+                  <p className="text-[10px] text-gray-500 dark:text-gray-400">Configure fixed monthly INR advances for each active investor.</p>
+                </div>
+                {props.companyAccountant && props.canProfileWrite && (
+                  <button
+                    type="button"
+                    onClick={() => { configureInterimMutation.reset(); setCfgOpen((open) => !open); }}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white dark:bg-white dark:text-black cursor-pointer"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> {cfgOpen ? 'Close Form' : 'Set Monthly Amount'}
+                  </button>
+                )}
+              </div>
+              {cfgOpen && props.companyAccountant && props.canProfileWrite && (
+                <form
+                  className="grid grid-cols-1 gap-2 rounded-xl border border-[#e2d8ce] bg-[#faf8f6] p-3 dark:border-zinc-700 dark:bg-zinc-900 sm:grid-cols-[minmax(0,1fr)_130px_140px_90px_auto] sm:items-end"
+                  onSubmit={(event) => { event.preventDefault(); if (!configureInterimMutation.isPending) configureInterimMutation.mutate(); }}
+                >
+                  <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Investor
+                    <select value={cfgInvestorId} onChange={(event) => setCfgInvestorId(event.target.value)} required className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950">
+                      {props.investors.filter((inv) => inv.is_active).map((inv) => <option key={inv.id} value={inv.id}>{inv.name}</option>)}
+                    </select>
+                  </label>
+                  <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Monthly Amount (₹)
+                    <input type="number" min="0.01" step="0.01" inputMode="decimal" required placeholder="1000.00" value={cfgAmount} onChange={(event) => setCfgAmount(event.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950" />
+                  </label>
+                  <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Starting Month
+                    <input type="month" required value={cfgMonth} onChange={(event) => setCfgMonth(event.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950" />
+                  </label>
+                  <label className="text-[10px] font-bold text-gray-600 dark:text-gray-300">Cycle Day
+                    <input type="number" min="1" max="31" step="1" placeholder="1-31" value={cfgCycleDay} onChange={(event) => setCfgCycleDay(event.target.value)} className="mt-1 h-9 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950" />
+                  </label>
+                  <button type="submit" disabled={configureInterimMutation.isPending || !cfgInvestorId || !cfgAmount || !cfgMonth} className="h-9 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">
+                    {configureInterimMutation.isPending ? 'Saving…' : 'Save Plan'}
+                  </button>
+                  {configureInterimMutation.isError && <p role="alert" className="sm:col-span-5 text-[11px] text-red-600">{configureInterimMutation.error instanceof Error ? configureInterimMutation.error.message : 'Failed to save Monthly Interim configuration.'}</p>}
+                </form>
+              )}
+              {props.investors.filter((inv) => inv.is_active).length ? (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {props.investors.filter((inv) => inv.is_active).map((inv) => {
+                    const cfg = props.interimOverview?.configurations.find((c) => c.investor_id === inv.id);
+                    return (
+                      <div key={inv.id} className="flex items-center justify-between gap-2 rounded-xl border border-[#e5ddd4] bg-white px-3 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
+                        <div className="min-w-0">
+                          <div className="truncate text-xs font-extrabold text-gray-900 dark:text-white">{inv.name}</div>
+                          <div className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
+                            {cfg ? `${formatMoney(cfg.amount)} / month (from ${cfg.effective_date}${cfg.cycle_day ? ` · Day ${cfg.cycle_day}` : ''})` : 'Not configured'}
+                          </div>
+                        </div>
+                        {props.companyAccountant && props.canProfileWrite && (
+                          <button
+                            type="button"
+                            onClick={() => { configureInterimMutation.reset(); setCfgInvestorId(inv.id); setCfgAmount(cfg?.amount ?? ''); setCfgMonth(cfg ? nextCycleMonth() : currentIsoMonth()); setCfgCycleDay(cfg?.cycle_day ? String(cfg.cycle_day) : ''); setCfgOpen(true); }}
+                            className="shrink-0 rounded-lg border border-[#e2d8ce] px-2.5 py-1 text-[10px] font-bold text-gray-700 hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-300 dark:hover:bg-zinc-800 cursor-pointer"
+                          >
+                            {cfg ? 'Edit' : 'Set Amount'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : <Empty>No active investors found.</Empty>}
+            </section>
+          )}
+
+          {/* Section 3: Interim Payment History Inline */}
+          {(interimSection === 'all' || interimSection === 'history') && (
+            <section aria-label="Interim Payment History" className="space-y-2.5 rounded-2xl border border-[#e5ddd4] bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f2ebe5] pb-2 dark:border-zinc-800">
+                <div>
+                  <h3 className="text-xs font-extrabold text-gray-900 dark:text-white">Interim Payment History</h3>
+                  <p className="text-[10px] text-gray-500 dark:text-gray-400">Immutable history of confirmed monthly interim payouts.</p>
+                </div>
+              </div>
+              {props.interimOverview?.payments.length ? (
+                <div className="space-y-2">
+                  <LockedTableShell>
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead className={LOCKED_TABLE_THEAD_CLASS}>
+                        <tr>
+                          <th className="px-3.5 py-2">Investor</th>
+                          <th className="px-3.5 py-2">Month</th>
+                          <th className="px-3.5 py-2">Branch / Account</th>
+                          <th className="px-3.5 py-2 text-right">Amount</th>
+                          <th className="px-3.5 py-2 text-right">Date</th>
+                          <th className="px-3.5 py-2 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className={LOCKED_TABLE_TBODY_CLASS}>
+                        {props.interimOverview.payments.map((item) => {
+                          const paymentId = item.id ?? item.payment_id ?? '';
+                          return (
+                            <tr key={paymentId} className="hover:bg-[var(--theme-primary-subtle)]">
+                              <td className="px-3.5 py-2.5 font-bold text-gray-950 dark:text-white">{item.investor_name}</td>
+                              <td className="whitespace-nowrap px-3.5 py-2.5 text-[11px] text-gray-600 dark:text-gray-300">{item.period_month.slice(0, 7)}</td>
+                              <td className="whitespace-nowrap px-3.5 py-2.5 text-[11px] text-gray-600 dark:text-gray-300">{item.branch_name} · {item.account_name}</td>
+                              <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-extrabold tabular-nums text-gray-950 dark:text-white">{formatMoney(item.amount)}</td>
+                              <td className="whitespace-nowrap px-3.5 py-2.5 text-right text-[11px] text-gray-500">{displayDate(item.effective_at)}</td>
+                              <td className="whitespace-nowrap px-3.5 py-2.5 text-right text-[11px]">
+                                {item.is_reversed ? (
+                                  <span className="rounded bg-red-50 px-1.5 py-0.5 text-[10px] font-bold text-red-700 dark:bg-red-950/30 dark:text-red-300">Reversed</span>
+                                ) : props.canFundWrite && paymentId ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => { reverseInterimMutation.reset(); setReverseTargetId(paymentId); setReverseReason(''); }}
+                                    className="rounded border border-red-200 px-2 py-0.5 text-[10px] font-bold text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-300 cursor-pointer"
+                                  >
+                                    Reverse
+                                  </button>
+                                ) : '—'}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </LockedTableShell>
+                  {reverseTargetId && (() => {
+                    const target = props.interimOverview?.payments.find((p) => (p.id ?? p.payment_id) === reverseTargetId);
+                    if (!target) return null;
+                    return (
+                      <form
+                        className="flex flex-wrap items-end gap-2 rounded-xl border border-red-200 bg-red-50/50 p-3 dark:border-red-900 dark:bg-red-950/20"
+                        onSubmit={(e) => { e.preventDefault(); if (!reverseInterimMutation.isPending) reverseInterimMutation.mutate(target); }}
+                      >
+                        <label className="min-w-48 flex-1 text-[10px] font-bold text-gray-700 dark:text-gray-200">
+                          Reversal reason ({target.investor_name} · {target.period_month.slice(0, 7)})
+                          <input required minLength={3} maxLength={500} value={reverseReason} onChange={(e) => setReverseReason(e.target.value)} className="mt-1 h-8 w-full rounded-lg border border-gray-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900" />
+                        </label>
+                        <button type="submit" disabled={reverseInterimMutation.isPending || reverseReason.trim().length < 3} className="h-8 rounded-lg bg-red-700 px-3 text-xs font-bold text-white disabled:opacity-50 cursor-pointer">
+                          {reverseInterimMutation.isPending ? 'Reversing…' : 'Confirm Reversal'}
+                        </button>
+                        <button type="button" onClick={() => { reverseInterimMutation.reset(); setReverseTargetId(null); }} className="h-8 rounded-lg border border-gray-300 px-2.5 text-xs font-bold cursor-pointer">Cancel</button>
+                        {reverseInterimMutation.isError && <p role="alert" className="w-full text-[11px] text-red-600">{reverseInterimMutation.error instanceof Error ? reverseInterimMutation.error.message : 'Reversal failed.'}</p>}
+                      </form>
+                    );
+                  })()}
+                </div>
+              ) : <Empty>No Monthly Interim payments recorded yet.</Empty>}
+            </section>
           )}
         </div>
       )}
@@ -3355,6 +3469,14 @@ function FundPanel(props: {
           onEditInvestor={props.onEditInvestor}
           onShareAgreement={(inv) => setAgreementInvestor(inv)}
           onReturnPrincipal={props.onReturn}
+          onOpenInterim={(investorId) => {
+            props.onInvestorFilter(investorId);
+            resetInterimModalMutations();
+            setPayTarget(null);
+            setScheduleTarget(null);
+            setActivePage('interim');
+            setInterimSection('all');
+          }}
         />
       )}
       {!props.companyAccountant && <Notice>Branch view shows only Fund records and available amounts within your authorized Branch scope.</Notice>}
@@ -3367,6 +3489,7 @@ function FundPanel(props: {
 function VehiclePanel(props: {
   onCapitalRecovery: () => void;
   onPrincipalRefundReview: () => void;
+  onOpenGarageJobs?: () => void;
   routeKey: 'Stock / Investor' | 'Sold Vehicles' | 'Running Capital'; vehicles: Phase5Vehicle[]; selectedVehicle: Phase5Vehicle | null; purchase: Phase5Purchase | null; expenses: Phase5Expense[]; sale: Phase5Sale | null; financialPosition: VehicleFinancialPosition | null;
   canConfirmResult: boolean; confirmingResult: boolean; resultConfirmationError: string | null; onConfirmResult: (reason: string, loss?: ConfirmedLossAllocation) => void;
   canEndResponsibility?: boolean; endingResponsibility?: boolean; endResponsibilityError?: string | null; onEndResponsibility?: (reason: string) => Promise<unknown>;
@@ -3686,9 +3809,20 @@ function VehiclePanel(props: {
                                     </span>
                                   )}
                                   {expense.garage_job_id && (
-                                    <span className="rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-orange-700 dark:border-orange-900 dark:bg-orange-950/40 dark:text-orange-300">
-                                      Garage Job{jobCompleted ? ' · Completed' : ''}
-                                    </span>
+                                    props.onOpenGarageJobs ? (
+                                      <button
+                                        type="button"
+                                        onClick={props.onOpenGarageJobs}
+                                        title="Open Garage Jobs workspace"
+                                        className="rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-orange-700 hover:bg-orange-100 dark:border-orange-900 dark:bg-orange-950/40 dark:text-orange-300 cursor-pointer"
+                                      >
+                                        Garage Job{jobCompleted ? ' · Completed' : ''}
+                                      </button>
+                                    ) : (
+                                      <span className="rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-orange-700 dark:border-orange-900 dark:bg-orange-950/40 dark:text-orange-300">
+                                        Garage Job{jobCompleted ? ' · Completed' : ''}
+                                      </span>
+                                    )
                                   )}
                                   {stockReturned && (
                                     <span className="rounded-full border border-gray-200 bg-gray-100 px-2 py-0.5 text-[9px] font-extrabold uppercase text-gray-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-300">
@@ -3790,7 +3924,8 @@ function VehiclePanel(props: {
 function SalesPanel(props: {
   routeKey: RouteKey; sales: Phase5Sale[]; branches: Array<BranchSummary | BranchListItem>; branchId: string; onBranch: (value: string) => void;
   investors: Phase5Investor[]; investorId: string; onInvestor: (value: string) => void; search: string; onSearch: (value: string) => void;
-  onReceipt: (sale: Phase5Sale) => void; onRefund: (sale: Phase5Sale) => void; onCorrection: (sale: Phase5Sale) => void; page: number; hasPrevious: boolean; hasNext: boolean; onPage: (page: number) => void; canRead: boolean; canVehicleWrite: boolean; canAccountingWrite: boolean; canInvestmentWrite: boolean;
+  onReceipt: (sale: Phase5Sale) => void; onRefund: (sale: Phase5Sale) => void; onCorrection: (sale: Phase5Sale) => void; onOpenWorkspace?: (sale: Phase5Sale) => void;
+  page: number; hasPrevious: boolean; hasNext: boolean; onPage: (page: number) => void; canRead: boolean; canVehicleWrite: boolean; canAccountingWrite: boolean; canInvestmentWrite: boolean;
 }) {
   const [viewMode, setViewMode] = useState<EntityViewMode>('rows');
   return (
@@ -3818,9 +3953,7 @@ function SalesPanel(props: {
                     <th className="px-3.5 py-2 text-right">Received</th>
                     <th className="px-3.5 py-2 text-right">Due</th>
                     <th className="px-3.5 py-2 text-right">Refund Payable</th>
-                    {(props.routeKey === 'Collections' || props.routeKey === 'Sale Corrections & Refunds') && (
-                      <th className="px-3.5 py-2 text-right">Actions</th>
-                    )}
+                    <th className="px-3.5 py-2 text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className={LOCKED_TABLE_TBODY_CLASS}>
@@ -3847,14 +3980,16 @@ function SalesPanel(props: {
                       <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-bold tabular-nums">{formatMoney(sale.net_received)}</td>
                       <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-extrabold tabular-nums text-[var(--theme-primary)]">{formatMoney(sale.receivable)}</td>
                       <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-bold tabular-nums">{formatMoney(sale.refund_payable)}</td>
-                      {(props.routeKey === 'Collections' || props.routeKey === 'Sale Corrections & Refunds') && (
-                        <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
-                          <div className="inline-flex flex-wrap justify-end gap-1.5">
-                            {props.routeKey === 'Collections' && <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (Boolean(sale.investor_funded) && !props.canInvestmentWrite) || moneyCents(sale.receivable) <= 0n} onClick={() => props.onReceipt(sale)} className="h-7 rounded-md bg-[#18181b] px-2.5 text-[10px] font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">Add Receipt</button>}
-                            {props.routeKey === 'Sale Corrections & Refunds' && <><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(sale.refund_payable) <= 0n} onClick={() => props.onRefund(sale)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Buyer Refund</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onCorrection(sale)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct Price</button></>}
-                          </div>
-                        </td>
-                      )}
+                      <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
+                        <div className="inline-flex flex-wrap justify-end gap-1.5">
+                          <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (Boolean(sale.investor_funded) && !props.canInvestmentWrite) || moneyCents(sale.receivable) <= 0n} onClick={() => props.onReceipt(sale)} className="h-7 rounded-md bg-[#18181b] px-2.5 text-[10px] font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">Add Receipt</button>
+                          <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(sale.refund_payable) <= 0n} onClick={() => props.onRefund(sale)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Buyer Refund</button>
+                          <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onCorrection(sale)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct Price</button>
+                          {props.onOpenWorkspace && (
+                            <button type="button" onClick={() => props.onOpenWorkspace?.(sale)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer">Workspace</button>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -3894,12 +4029,14 @@ function SalesPanel(props: {
                       </div>
                     </div>
                   </div>
-                  {(props.routeKey === 'Collections' || props.routeKey === 'Sale Corrections & Refunds') && (
-                    <div className="mt-1.5 flex flex-wrap gap-1.5 border-t border-[#f0eae4] pt-1.5 dark:border-zinc-800">
-                      {props.routeKey === 'Collections' && <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (Boolean(sale.investor_funded) && !props.canInvestmentWrite) || moneyCents(sale.receivable) <= 0n} onClick={() => props.onReceipt(sale)} className="h-7 flex-1 rounded-lg bg-[#18181b] px-2 text-[10px] font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">Add Receipt</button>}
-                      {props.routeKey === 'Sale Corrections & Refunds' && <><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(sale.refund_payable) <= 0n} onClick={() => props.onRefund(sale)} className="h-7 flex-1 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Buyer Refund</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onCorrection(sale)} className="h-7 flex-1 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct Price</button></>}
-                    </div>
-                  )}
+                  <div className="mt-1.5 flex flex-wrap gap-1.5 border-t border-[#f0eae4] pt-1.5 dark:border-zinc-800">
+                    <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (Boolean(sale.investor_funded) && !props.canInvestmentWrite) || moneyCents(sale.receivable) <= 0n} onClick={() => props.onReceipt(sale)} className="h-7 flex-1 rounded-lg bg-[#18181b] px-2 text-[10px] font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">Add Receipt</button>
+                    <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(sale.refund_payable) <= 0n} onClick={() => props.onRefund(sale)} className="h-7 flex-1 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Buyer Refund</button>
+                    <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onCorrection(sale)} className="h-7 flex-1 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct Price</button>
+                    {props.onOpenWorkspace && (
+                      <button type="button" onClick={() => props.onOpenWorkspace?.(sale)} className="h-7 flex-1 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer">Workspace</button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>

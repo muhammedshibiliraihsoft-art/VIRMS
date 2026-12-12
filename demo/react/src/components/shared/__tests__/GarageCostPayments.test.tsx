@@ -4,10 +4,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GarageCostPayments } from '../GarageCostPayments';
 import { garageApi } from '../../../api/garageApi';
-import { accountingAccounts, accountingCategories } from '../../../api/accountingApi';
+import { accountingAccounts, accountingCategories, accountingMutation } from '../../../api/accountingApi';
 
 vi.mock('../../../api/garageApi', () => ({ garageApi: { customerCostPayments: vi.fn(), customerCostRefunds: vi.fn(), payCustomerCost: vi.fn(), refundCustomerCost: vi.fn(), customerCostRefundPreview: vi.fn() } }));
-vi.mock('../../../api/accountingApi', () => ({ accountingAccounts: vi.fn(), accountingCategories: vi.fn() }));
+vi.mock('../../../api/accountingApi', () => ({ accountingAccounts: vi.fn(), accountingCategories: vi.fn(), accountingMutation: vi.fn() }));
 const cost = { id: 'cost', actor_id: 'actor', description: 'Parts', version: 0, amount: '100.00', paid: '20.00', refunded: '0.00', payable: '80.00', reference: 'VCH-1', created_at: '2026-11-17T00:00:00Z' };
 beforeEach(() => {
   vi.resetAllMocks();
@@ -148,5 +148,31 @@ describe('Garage cost payments', () => {
     );
     expect(screen.getByRole('button', { name: 'Record cost payment' })).toBeEnabled();
     expect(screen.queryByRole('button', { name: 'Record actual refund' })).not.toBeInTheDocument();
+  });
+
+  it('creates an Income category inline when recording an excess refund', async () => {
+    vi.mocked(garageApi.customerCostRefundPreview).mockResolvedValue({
+      paid: '20.00', previous_refunds: '0.00', applied_amount: '20.00', excess_amount: '10.00',
+    });
+    vi.mocked(accountingMutation).mockResolvedValue({
+      id: 'new-inc-cat', kind: 'INCOME', label: 'Scrap Recovery', is_active: true,
+    });
+    renderPanel();
+    fireEvent.click(screen.getByRole('button', { name: 'Record actual refund' }));
+    fireEvent.change(screen.getByLabelText('Actual refund amount'), { target: { value: '30' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Calculate refund split' }));
+    await screen.findByText(/Remaining for another record ₹10.00/);
+
+    fireEvent.click(screen.getByRole('button', { name: /\+ Add Income category/i }));
+    fireEvent.change(screen.getByLabelText('New Income category name'), { target: { value: 'Scrap Recovery' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create Category' }));
+
+    await waitFor(() => expect(accountingMutation).toHaveBeenCalledWith(
+      'company',
+      'user',
+      'categories/',
+      'POST',
+      { kind: 'INCOME', label: 'Scrap Recovery' },
+    ));
   });
 });

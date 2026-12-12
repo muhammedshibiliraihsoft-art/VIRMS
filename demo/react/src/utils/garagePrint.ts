@@ -106,10 +106,32 @@ function totalsRow(label: string, value: string, strong = false): string {
   return `<div class="gp-total-row${strong ? ' gp-total-strong' : ''}"><span>${escapeHtml(label)}</span><span>${escapeHtml(value)}</span></div>`;
 }
 
+function retailPartsSection(data: GaragePrintData): string {
+  const inventoryCosts = data.costs.filter(
+    cost => !cost.is_cancelled && Boolean(cost.inventory_product_id || cost.inventory_product_name),
+  );
+  if (inventoryCosts.length === 0) return '';
+  return [
+    '<section class="gp-items">',
+    '<p class="gp-section-title">Parts &amp; Fitting (Retail)</p>',
+    `<table class="gp-table"><thead><tr><th>Item</th><th class="gp-num">Qty</th><th class="gp-num">Retail</th><th class="gp-num">Fitting</th><th class="gp-num">Total</th></tr></thead><tbody>${inventoryCosts.map((cost) => {
+      const retailUnit = resolveRetailUnitPrice(cost);
+      const qtyNum = Number(cost.inventory_quantity ?? '1');
+      const fittingCents = cents(cost.fitting_charge ?? '0.00');
+      const lineTotal = retailUnit !== null && Number.isFinite(qtyNum)
+        ? fromCents(Math.round(Number(retailUnit) * qtyNum * 100) + fittingCents)
+        : null;
+      return `<tr><td>${escapeHtml(cost.inventory_product_name || cost.description || 'Part')}</td><td class="gp-num">${escapeHtml(cost.inventory_quantity ?? '1')}</td><td class="gp-num">${escapeHtml(retailUnit !== null ? formatMoney(retailUnit) : '—')}</td><td class="gp-num">${escapeHtml(formatMoney(cost.fitting_charge ?? '0.00'))}</td><td class="gp-num">${escapeHtml(lineTotal !== null ? formatMoney(lineTotal) : '—')}</td></tr>`;
+    }).join('')}</tbody></table>`,
+    '</section>',
+  ].join('');
+}
+
 function chargeBody(data: GaragePrintData): string {
   const charge = activeCharge(data);
   const status = billStatus(data.customer_charge, data.outstanding);
   const receipts = liveReceipts(data);
+  const partsSection = retailPartsSection(data);
   const lines = charge
     ? `<div class="gp-line"><span class="gp-line-text">${escapeHtml(charge.reference || 'No voucher')}${charge.reason ? ` · ${escapeHtml(charge.reason)}` : ''}</span><span class="gp-line-amount">${escapeHtml(formatMoney(charge.amount))}</span></div>`
     : '<p class="gp-empty">No customer charge has been recorded.</p>';
@@ -118,6 +140,7 @@ function chargeBody(data: GaragePrintData): string {
     : `<ul class="gp-payments">${receipts.map(row => `<li><span>${escapeHtml(formatDateTime(row.effective_at))} · ${escapeHtml(row.reference)}${row.account_label ? ` · ${escapeHtml(row.account_label)}` : ''}</span><span>${escapeHtml(formatMoney(row.amount))}</span></li>`).join('')}</ul>`;
   return [
     jobMeta(data),
+    partsSection,
     '<section class="gp-items">',
     '<p class="gp-section-title">Charge</p>',
     lines,
@@ -262,25 +285,7 @@ function customerCopyBody(data: GaragePrintData): string {
   const charge = activeCharge(data);
   const status = billStatus(data.customer_charge, data.outstanding);
   const receipts = liveReceipts(data);
-  const inventoryCosts = data.costs.filter(
-    cost => !cost.is_cancelled && Boolean(cost.inventory_product_id || cost.inventory_product_name),
-  );
-  const partsSection = inventoryCosts.length === 0
-    ? ''
-    : [
-        '<section class="gp-items">',
-        '<p class="gp-section-title">Parts &amp; Fitting (Retail)</p>',
-        `<table class="gp-table"><thead><tr><th>Item</th><th class="gp-num">Qty</th><th class="gp-num">Retail</th><th class="gp-num">Fitting</th><th class="gp-num">Total</th></tr></thead><tbody>${inventoryCosts.map((cost) => {
-          const retailUnit = resolveRetailUnitPrice(cost);
-          const qtyNum = Number(cost.inventory_quantity ?? '1');
-          const fittingCents = cents(cost.fitting_charge ?? '0.00');
-          const lineTotal = retailUnit !== null && Number.isFinite(qtyNum)
-            ? fromCents(Math.round(Number(retailUnit) * qtyNum * 100) + fittingCents)
-            : null;
-          return `<tr><td>${escapeHtml(cost.inventory_product_name || cost.description || 'Part')}</td><td class="gp-num">${escapeHtml(cost.inventory_quantity ?? '1')}</td><td class="gp-num">${escapeHtml(retailUnit !== null ? formatMoney(retailUnit) : '—')}</td><td class="gp-num">${escapeHtml(formatMoney(cost.fitting_charge ?? '0.00'))}</td><td class="gp-num">${escapeHtml(lineTotal !== null ? formatMoney(lineTotal) : '—')}</td></tr>`;
-        }).join('')}</tbody></table>`,
-        '</section>',
-      ].join('');
+  const partsSection = retailPartsSection(data);
   const lines = charge
     ? `<div class="gp-line"><span class="gp-line-text">${escapeHtml(charge.reference || 'Service Charge')}${charge.reason ? ` · ${escapeHtml(charge.reason)}` : ''}</span><span class="gp-line-amount">${escapeHtml(formatMoney(charge.amount))}</span></div>`
     : '<p class="gp-empty">No customer charge has been recorded.</p>';

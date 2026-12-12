@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Printer, Download, X } from 'lucide-react';
 import {
   buildFormalDocumentHtml,
@@ -48,6 +48,11 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
     activeSpec?.orientation ?? 'portrait',
   );
   const [colorMode, setColorMode] = useState<FormalPrintColorMode>('color');
+  const specOrientation = activeSpec?.orientation ?? 'portrait';
+
+  useEffect(() => {
+    setOrientation(specOrientation);
+  }, [specOrientation, selectedCopyId]);
 
   const html = useMemo(
     () => (activeSpec ? buildFormalDocumentHtml(activeSpec, orientation, colorMode) : ''),

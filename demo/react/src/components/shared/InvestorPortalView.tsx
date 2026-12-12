@@ -24,6 +24,8 @@ import { InvestorFundActivity, InvestorPortalSnapshot, phase5Api } from '../../a
 import { queryKeys } from '../../api/queryKeys';
 import { useAuth } from '../../auth/AuthContext';
 import { useLanguage } from '../../i18n/LanguageContext';
+import type { FormalDocumentSpec } from '../../utils/formalPrint';
+import { FormalPrintModal } from './FormalPrintModal';
 import { VehicleImageSlot } from './VehicleImageSlot';
 
 type Props = {
@@ -87,7 +89,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [cancellationReason, setCancellationReason] = useState('');
   const [selectedVehicle, setSelectedVehicle] = useState<InvestorPortalSnapshot['vehicles'][number] | null>(null);
-  const [selectedFundVehicle, setSelectedFundVehicle] = useState<InvestorPortalSnapshot['vehicles'][number] | null>(null);
+  const [vehicleModalTab, setVehicleModalTab] = useState<'overview' | 'expenses'>('overview');
   const [recentModalOpen, setRecentModalOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
   const [fundHistoryExpanded, setFundHistoryExpanded] = useState(false);
@@ -110,14 +112,14 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
   }, [routeKey]);
 
   useEffect(() => {
-    if (!selectedVehicle && !selectedFundVehicle && !recentModalOpen) return;
+    if (!selectedVehicle && !recentModalOpen && !printOpen) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setSelectedVehicle(null);
-        setSelectedFundVehicle(null);
         setRecentModalOpen(false);
+        setPrintOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -125,7 +127,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
     };
-  }, [selectedVehicle, selectedFundVehicle, recentModalOpen]);
+  }, [selectedVehicle, recentModalOpen, printOpen]);
 
   const queryKey = currentCompany && user
     ? queryKeys.phase5.investorPortal(user.id, currentCompany.id)
@@ -360,7 +362,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
 
   const handleTouchStart = (e: React.TouchEvent<HTMLElement>) => {
     if (!onNavigateRoute || e.touches.length !== 1) return;
-    if (selectedVehicle || selectedFundVehicle || recentModalOpen) return;
+    if (selectedVehicle || recentModalOpen || printOpen) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('input, textarea, select, [data-no-swipe="true"]')) return;
     const scroller = target?.closest('.overflow-x-auto') as HTMLElement | null;
@@ -472,6 +474,16 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
             >
               {amountsHidden ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
               <span className="hidden sm:inline">{amountsHidden ? t('inv.showBalance') : t('inv.hideBalance')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setPrintOpen(true)}
+              aria-label="Print / PDF"
+              title="Print / PDF"
+              className="virms-glass-pill inline-flex h-9 w-9 sm:w-auto sm:px-3 items-center justify-center gap-1.5 rounded-full text-[11px] font-bold text-gray-700 transition hover:bg-white active:scale-95 dark:text-gray-200 cursor-pointer"
+            >
+              <Printer className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Print</span>
             </button>
             <button
               type="button"
@@ -934,7 +946,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                       soldLabel={t('inv.soldStatus')}
                       notSoldLabel={t('inv.notSoldStatus')}
                       compact
-                      onClick={() => setSelectedVehicle(vehicle)}
+                      onClick={() => { setVehicleModalTab('overview'); setSelectedVehicle(vehicle); }}
                     />
                   ))}
                 </div>
@@ -1084,7 +1096,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                     vehicle={vehicle}
                     soldLabel={t('inv.soldStatus')}
                     notSoldLabel={t('inv.notSoldStatus')}
-                    onClick={() => setSelectedVehicle(vehicle)}
+                    onClick={() => { setVehicleModalTab('overview'); setSelectedVehicle(vehicle); }}
                   />
                 ))}
               </div>
@@ -1190,7 +1202,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                     <button
                       key={vehicle.vehicle_id}
                       type="button"
-                      onClick={() => setSelectedFundVehicle(vehicle)}
+                      onClick={() => { setVehicleModalTab('expenses'); setSelectedVehicle(vehicle); }}
                       className="virms-glass-card group flex items-center gap-3 rounded-xl p-3 text-left transition duration-200 hover:-translate-y-0.5 hover:shadow-lg active:scale-[0.99] cursor-pointer"
                     >
                       <div className="h-12 w-14 shrink-0 overflow-hidden rounded-xl bg-zinc-100 dark:bg-zinc-800/80 ring-1 ring-black/6 dark:ring-white/10 flex items-center justify-center">
@@ -1562,189 +1574,209 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
 
       </div>
 
-      {/* VEHICLE FUND & EXPENSES POPUP MODAL (PORTALED TO VIEWPORT) */}
-      {selectedFundVehicle && typeof document !== 'undefined' && createPortal((() => {
+      {/* UNIFIED VEHICLE DETAIL & FUND EXPENSES MODAL (TABBED OVERVIEW + FUND ENTRIES) */}
+      {selectedVehicle && typeof document !== 'undefined' && createPortal((() => {
         const entries =
-          selectedFundVehicle.fund_entries ??
-          fundHistory.filter((e) => e.vehicle_registration === selectedFundVehicle.registration);
-        const totalCommitted = selectedFundVehicle.net_committed_amount ?? selectedFundVehicle.investor_fund_used;
+          selectedVehicle.fund_entries ??
+          fundHistory.filter((e) => e.vehicle_registration === selectedVehicle.registration);
+        const totalCommitted = selectedVehicle.net_committed_amount ?? selectedVehicle.investor_fund_used;
         return (
           <div
-            className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/65 p-2.5 sm:p-6 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-sm"
+            className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-3 sm:p-6 backdrop-blur-sm"
             role="presentation"
             onMouseDown={(event) => {
-              if (event.target === event.currentTarget) setSelectedFundVehicle(null);
+              if (event.target === event.currentTarget) setSelectedVehicle(null);
             }}
           >
             <div
               role="dialog"
               aria-modal="true"
-              aria-label={`${selectedFundVehicle.registration} Expenses`}
-              className="virms-glass-card relative flex max-h-[85dvh] sm:max-h-[82vh] w-full max-w-md sm:max-w-lg md:max-w-xl flex-col overflow-hidden rounded-2xl p-3.5 sm:p-5 shadow-2xl"
+              aria-label={vehicleModalTab === 'expenses' ? `${selectedVehicle.registration} Expenses` : `${selectedVehicle.registration} · ${selectedVehicle.model}`}
+              className="relative flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/20 bg-zinc-950 text-white shadow-2xl ring-1 ring-white/10"
             >
-              <div className="flex items-center justify-between gap-2.5 sm:gap-3 border-b border-black/6 pb-3 dark:border-white/10">
-                <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-                  <div className="h-10 w-12 sm:h-11 sm:w-13 shrink-0 overflow-hidden rounded-xl bg-zinc-100 dark:bg-zinc-800 ring-1 ring-black/6 dark:ring-white/10 flex items-center justify-center">
-                    {selectedFundVehicle.image_url ? (
-                      <img src={selectedFundVehicle.image_url} alt={selectedFundVehicle.registration} className="h-full w-full object-cover" />
-                    ) : (
-                      <CarFront className="h-5 w-5 text-[var(--theme-primary)]" />
-                    )}
-                  </div>
-                  <div className="min-w-0">
-                    <h2 className="truncate text-sm sm:text-base font-extrabold text-gray-950 dark:text-white">{selectedFundVehicle.registration}</h2>
-                    <p className="truncate text-[11px] text-gray-500 dark:text-gray-400">{selectedFundVehicle.model} · {selectedFundVehicle.branch_name}</p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <div className="hidden xs:flex sm:flex flex-col items-end">
-                    <span className="text-[10px] font-semibold uppercase tracking-wide text-gray-400 dark:text-gray-500">
-                      {entries.length} {entries.length === 1 ? 'Entry' : 'Entries'}
-                    </span>
-                    <span className="text-xs font-extrabold tabular-nums text-gray-950 dark:text-white">
-                      {fmtMoney(totalCommitted)}
-                    </span>
-                  </div>
+              <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-zinc-900/90 px-4 py-2.5">
+                <div role="tablist" aria-label="Vehicle detail sections" className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    aria-label={t('common.close')}
-                    onClick={() => setSelectedFundVehicle(null)}
-                    className="virms-glass-pill flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-gray-700 dark:text-gray-200 cursor-pointer"
+                    role="tab"
+                    aria-selected={vehicleModalTab === 'overview'}
+                    onClick={() => setVehicleModalTab('overview')}
+                    className={`h-7 rounded-full px-3 text-[11px] font-bold transition cursor-pointer ${
+                      vehicleModalTab === 'overview'
+                        ? 'bg-white text-black'
+                        : 'bg-white/10 text-zinc-200 hover:bg-white/20'
+                    }`}
                   >
-                    <X className="h-4 w-4" />
+                    Overview &amp; Capital
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={vehicleModalTab === 'expenses'}
+                    onClick={() => setVehicleModalTab('expenses')}
+                    className={`h-7 rounded-full px-3 text-[11px] font-bold transition cursor-pointer ${
+                      vehicleModalTab === 'expenses'
+                        ? 'bg-white text-black'
+                        : 'bg-white/10 text-zinc-200 hover:bg-white/20'
+                    }`}
+                  >
+                    Fund Entries ({entries.length})
                   </button>
                 </div>
+                <button
+                  type="button"
+                  aria-label={t('common.close')}
+                  onClick={() => setSelectedVehicle(null)}
+                  className="flex h-8 w-8 items-center justify-center rounded-full border border-white/20 bg-black/50 text-white hover:bg-black/80 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
               </div>
 
-              <div className="mt-2.5 sm:hidden flex items-center justify-between rounded-xl bg-black/[0.03] px-3 py-1.5 text-[11px] dark:bg-white/[0.05]">
-                <span className="font-semibold text-gray-500 dark:text-gray-400">
-                  {entries.length} {entries.length === 1 ? 'Entry' : 'Entries'}
-                </span>
-                <strong className="font-extrabold tabular-nums text-gray-950 dark:text-white">
-                  {fmtMoney(totalCommitted)}
-                </strong>
-              </div>
+              {vehicleModalTab === 'overview' ? (
+                <div className="relative aspect-[4/3] min-h-[260px] w-full bg-zinc-900 overflow-y-auto">
+                  {selectedVehicle.image_url ? (
+                    <img
+                      src={selectedVehicle.image_url}
+                      alt={`${selectedVehicle.registration} · ${selectedVehicle.model}`}
+                      className="h-full w-full object-cover"
+                    />
+                  ) : (
+                    <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 pb-16 text-zinc-500">
+                      <CarFront className="h-10 w-10 text-[var(--theme-primary)]" />
+                      <span className="text-[11px] font-bold">{t('veh.noPhoto')}</span>
+                    </div>
+                  )}
 
-              <div className="mt-2.5 sm:mt-3 overflow-y-auto overscroll-contain space-y-2 pr-0.5">
-                {entries.length === 0 ? (
-                  <p className="py-6 text-center text-xs text-gray-500 dark:text-gray-400">No fund expenses or commitments recorded for this vehicle yet.</p>
-                ) : (
-                  entries.map((entry) => {
-                    const isNeg = entry.amount.startsWith('-');
-                    return (
-                      <div key={`${entry.activity_type}:${entry.id}`} className="virms-glass-subcard flex items-center justify-between gap-2.5 rounded-2xl px-3 sm:px-3.5 py-2.5">
-                        <div className="min-w-0 flex-1">
-                          <p className="truncate text-xs sm:text-[13px] font-bold text-gray-950 dark:text-white">
-                            {fundActivityTitle({
-                              activity_type: entry.activity_type,
-                              category_label: entry.category_label,
-                              vehicle_registration: selectedFundVehicle.registration,
-                            })}
-                          </p>
-                          <p className="truncate text-[10px] sm:text-[11px] text-gray-500 dark:text-gray-400">{formatDate(entry.effective_at)} · {entry.branch_name}</p>
-                        </div>
-                        <strong className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-extrabold tabular-nums ${isNeg ? 'bg-rose-500/10 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300' : 'bg-emerald-500/10 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'}`}>
-                          {fmtMoney(entry.amount)}
-                        </strong>
+                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 pb-3.5 pt-8 text-white">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <h2 className="truncate text-sm font-extrabold tracking-tight sm:text-base">
+                          {selectedVehicle.registration} · {selectedVehicle.model}
+                        </h2>
+                        <p className="truncate text-[10px] sm:text-[11px] text-zinc-300">
+                          Branch: {selectedVehicle.branch_name} · Sale/collection status: {selectedVehicle.sale_status.replaceAll('_', ' ').toLowerCase()}
+                        </p>
                       </div>
-                    );
-                  })
-                )}
-              </div>
+                      <span className="shrink-0 rounded-full border border-white/20 bg-white/15 px-2.5 py-0.5 text-[9px] font-bold uppercase backdrop-blur-md">
+                        {selectedVehicle.confirmed_result_status.replaceAll('_', ' ').toLowerCase()}
+                      </span>
+                    </div>
+
+                    {moneyPaise(selectedVehicle.company_running_capital_used) > 0n && (
+                      <div className="mt-2.5 grid grid-cols-2 gap-2 rounded-xl border border-amber-400/30 bg-amber-500/15 px-3 py-2 text-[11px] backdrop-blur-md">
+                        <div>
+                          <div className="text-[9px] text-zinc-200">Investor Fund Used</div>
+                          <div className="font-extrabold tabular-nums">{fmtMoney(selectedVehicle.investor_fund_used)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[9px] text-amber-200">Company Pool (Running Capital) Used</div>
+                          <div className="font-extrabold tabular-nums text-amber-300">{fmtMoney(selectedVehicle.company_running_capital_used)}</div>
+                        </div>
+                      </div>
+                    )}
+
+                    {selectedVehicle.confirmed_result && (
+                      <div className="mt-2.5 grid grid-cols-3 gap-2 rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-[11px] backdrop-blur-md">
+                        <div>
+                          <div className="text-[9px] text-zinc-300">{t('inv.investorShare')}</div>
+                          <div className="font-extrabold tabular-nums">{fmtMoney(selectedVehicle.confirmed_result.investor_share_amount)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[9px] text-zinc-300">{t('inv.dealProfitPaid')}</div>
+                          <div className="font-extrabold tabular-nums">{fmtMoney(selectedVehicle.confirmed_result.deal_profit_paid)}</div>
+                        </div>
+                        <div>
+                          <div className="text-[9px] text-zinc-300">{t('inv.lossOffset')}</div>
+                          <div className="font-extrabold tabular-nums">{fmtMoney(selectedVehicle.confirmed_result.loss_offset_applied)}</div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="overflow-y-auto overscroll-contain p-4 space-y-2.5">
+                  <div className="flex items-center justify-between rounded-xl bg-white/5 px-3 py-2 text-xs">
+                    <div>
+                      <span className="font-extrabold text-white">{selectedVehicle.registration}</span>
+                      <span className="ml-2 text-zinc-400">{selectedVehicle.model} · {selectedVehicle.branch_name}</span>
+                    </div>
+                    <strong className="font-extrabold tabular-nums text-white">{fmtMoney(totalCommitted)}</strong>
+                  </div>
+                  {entries.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-zinc-400">No fund expenses or commitments recorded for this vehicle yet.</p>
+                  ) : (
+                    entries.map((entry) => {
+                      const isNeg = entry.amount.startsWith('-');
+                      return (
+                        <div key={`${entry.activity_type}:${entry.id}`} className="flex items-center justify-between gap-2.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2.5">
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-xs font-bold text-white">
+                              {fundActivityTitle({
+                                activity_type: entry.activity_type,
+                                category_label: entry.category_label,
+                                vehicle_registration: selectedVehicle.registration,
+                              })}
+                            </p>
+                            <p className="truncate text-[10px] text-zinc-400">{formatDate(entry.effective_at)} · {entry.branch_name}</p>
+                          </div>
+                          <strong className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-extrabold tabular-nums ${isNeg ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'}`}>
+                            {fmtMoney(entry.amount)}
+                          </strong>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
             </div>
           </div>
         );
       })(), document.body)}
 
-      {/* VEHICLE GALLERY POPUP MODAL (HIGH-CLARITY IMAGE + SMOOTH BOTTOM GRADIENT DETAILS) */}
-      {selectedVehicle && typeof document !== 'undefined' && createPortal(
-        <div
-          className="fixed inset-0 z-[60] flex items-center justify-center bg-black/75 p-3 sm:p-6 backdrop-blur-sm"
-          role="presentation"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setSelectedVehicle(null);
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label={`${selectedVehicle.registration} · ${selectedVehicle.model}`}
-            className="relative w-full max-w-2xl overflow-hidden rounded-2xl border border-white/20 bg-zinc-950 shadow-2xl ring-1 ring-white/10"
-          >
-            <button
-              type="button"
-              aria-label={t('common.close')}
-              onClick={() => setSelectedVehicle(null)}
-              className="absolute right-3 top-3 z-20 flex h-9 w-9 items-center justify-center rounded-full border border-white/20 bg-black/60 text-white backdrop-blur-md hover:bg-black/80 cursor-pointer"
-            >
-              <X className="h-4 w-4" />
-            </button>
-
-            <div className="relative aspect-[4/3] min-h-[260px] w-full bg-zinc-900">
-              {selectedVehicle.image_url ? (
-                <img
-                  src={selectedVehicle.image_url}
-                  alt={`${selectedVehicle.registration} · ${selectedVehicle.model}`}
-                  className="h-full w-full object-cover"
-                />
-              ) : (
-                <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 pb-16 text-zinc-500">
-                  <CarFront className="h-10 w-10 text-[var(--theme-primary)]" />
-                  <span className="text-[11px] font-bold">{t('veh.noPhoto')}</span>
-                </div>
-              )}
-
-              {/* Compact Smooth Bottom Gradient Overlay */}
-              <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/75 to-transparent px-4 pb-3.5 pt-8 text-white">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <h2 className="truncate text-sm font-extrabold tracking-tight sm:text-base">
-                      {selectedVehicle.registration} · {selectedVehicle.model}
-                    </h2>
-                    <p className="truncate text-[10px] sm:text-[11px] text-zinc-300">
-                      Branch: {selectedVehicle.branch_name} · Sale/collection status: {selectedVehicle.sale_status.replaceAll('_', ' ').toLowerCase()}
-                    </p>
-                  </div>
-                  <span className="shrink-0 rounded-full border border-white/20 bg-white/15 px-2.5 py-0.5 text-[9px] font-bold uppercase backdrop-blur-md">
-                    {selectedVehicle.confirmed_result_status.replaceAll('_', ' ').toLowerCase()}
-                  </span>
-                </div>
-
-                {moneyPaise(selectedVehicle.company_running_capital_used) > 0n && (
-                  <div className="mt-2.5 grid grid-cols-2 gap-2 rounded-xl border border-amber-400/30 bg-amber-500/15 px-3 py-2 text-[11px] backdrop-blur-md">
-                    <div>
-                      <div className="text-[9px] text-zinc-200">Investor Fund Used</div>
-                      <div className="font-extrabold tabular-nums">{fmtMoney(selectedVehicle.investor_fund_used)}</div>
-                    </div>
-                    <div>
-                      <div className="text-[9px] text-amber-200">Company Pool (Running Capital) Used</div>
-                      <div className="font-extrabold tabular-nums text-amber-300">{fmtMoney(selectedVehicle.company_running_capital_used)}</div>
-                    </div>
-                  </div>
-                )}
-
-                {selectedVehicle.confirmed_result && (
-                  <div className="mt-2.5 grid grid-cols-3 gap-2 rounded-xl border border-white/15 bg-white/10 px-3 py-2 text-[11px] backdrop-blur-md">
-                    <div>
-                      <div className="text-[9px] text-zinc-300">{t('inv.investorShare')}</div>
-                      <div className="font-extrabold tabular-nums">{fmtMoney(selectedVehicle.confirmed_result.investor_share_amount)}</div>
-                    </div>
-                    <div>
-                      <div className="text-[9px] text-zinc-300">{t('inv.dealProfitPaid')}</div>
-                      <div className="font-extrabold tabular-nums">{fmtMoney(selectedVehicle.confirmed_result.deal_profit_paid)}</div>
-                    </div>
-                    <div>
-                      <div className="text-[9px] text-zinc-300">{t('inv.lossOffset')}</div>
-                      <div className="font-extrabold tabular-nums">{fmtMoney(selectedVehicle.confirmed_result.loss_offset_applied)}</div>
-                    </div>
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
+      {/* PRINT / PDF FORMAL STATEMENT MODAL */}
+      {printOpen && (() => {
+        const spec: FormalDocumentSpec = {
+          companyName: currentCompany?.name ?? 'VIRMS',
+          title: `Investor Portfolio Statement — ${profile.name}`,
+          subtitle: `Summary & Fund Position`,
+          documentCode: `INV-${profile.investor_id.slice(0, 8).toUpperCase()}`,
+          orientation: 'portrait',
+          metadata: [
+            { label: 'Investor', value: profile.name },
+            { label: 'Total Fund Credit', value: fmtMoney(fund.credit_total) },
+            { label: 'Deployed in Stock', value: fmtMoney(fund.committed_vehicle_total) },
+            { label: 'Available Balance', value: fmtMoney(fund.ledger_available_amount) },
+          ],
+          sections: [
+            {
+              title: 'Vehicle Commitments & Outcomes',
+              columns: [
+                { key: 'reg', label: 'Registration', align: 'left', format: 'text' },
+                { key: 'model', label: 'Model', align: 'left', format: 'text' },
+                { key: 'branch', label: 'Branch', align: 'left', format: 'text' },
+                { key: 'used', label: 'Investor Fund Used', align: 'right', format: 'currency' },
+                { key: 'status', label: 'Status', align: 'left', format: 'text' },
+              ],
+              rows: profile.vehicles.map((v) => ({
+                reg: v.registration,
+                model: v.model,
+                branch: v.branch_name,
+                used: amountsHidden ? '0.00' : v.investor_fund_used,
+                status: v.confirmed_result_status.replaceAll('_', ' '),
+              })),
+            },
+          ],
+          signatures: ['Investor', 'Authorized Signatory'],
+        };
+        return (
+          <FormalPrintModal
+            spec={spec}
+            csvFilename={`investor-statement-${profile.name.toLowerCase().replace(/\s+/g, '-')}`}
+            onClose={() => setPrintOpen(false)}
+          />
+        );
+      })()}
 
       {/* RECENT ACTIVITY 40-RECORD MODAL */}
       {recentModalOpen && typeof document !== 'undefined' && createPortal(
@@ -1768,16 +1800,34 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
               </button>
             </div>
             <div className="overflow-y-auto overscroll-contain space-y-2 pr-1">
-              {fundHistory.slice(0, 40).map((entry) => (
-                <div key={`${entry.activity_type}:${entry.id}`} className="virms-glass-subcard flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-xs">
-                  <div className="min-w-0">
-                    <p className="font-bold truncate text-gray-950 dark:text-white">{fundActivityTitle(entry)}</p>
-                    <p className="text-[10px] text-gray-500 dark:text-gray-400">{formatDate(entry.effective_at)} · {entry.branch_name}</p>
+              {[
+                ...fundHistory.map((entry) => ({
+                  key: `fund:${entry.activity_type}:${entry.id}`,
+                  title: fundActivityTitle(entry),
+                  subtitle: `${formatDate(entry.effective_at)} · ${entry.branch_name}`,
+                  amount: entry.amount,
+                  effective_at: entry.effective_at,
+                })),
+                ...interimHistory.map((payment) => ({
+                  key: `interim:${payment.id}`,
+                  title: `Interim payment · ${formatDate(payment.period_month)}${payment.is_reversed ? ' (Reversed)' : ''}`,
+                  subtitle: `Paid ${formatDate(payment.effective_at)}`,
+                  amount: payment.amount,
+                  effective_at: payment.effective_at,
+                })),
+              ]
+                .sort((a, b) => new Date(b.effective_at).getTime() - new Date(a.effective_at).getTime())
+                .slice(0, 40)
+                .map((row) => (
+                  <div key={row.key} className="virms-glass-subcard flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-bold truncate text-gray-950 dark:text-white">{row.title}</p>
+                      <p className="text-[10px] text-gray-500 dark:text-gray-400">{row.subtitle}</p>
+                    </div>
+                    <strong className="tabular-nums shrink-0 text-gray-950 dark:text-white">{fmtMoney(row.amount)}</strong>
                   </div>
-                  <strong className="tabular-nums shrink-0 text-gray-950 dark:text-white">{fmtMoney(entry.amount)}</strong>
-                </div>
-              ))}
-              {fundHistory.length === 0 && <Empty>No Fund credits, returns, or Vehicle commitments are recorded.</Empty>}
+                ))}
+              {fundHistory.length === 0 && interimHistory.length === 0 && <Empty>No Fund credits, returns, Interim payouts, or Vehicle commitments are recorded.</Empty>}
             </div>
           </div>
         </div>,

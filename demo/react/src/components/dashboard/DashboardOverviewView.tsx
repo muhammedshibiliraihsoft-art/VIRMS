@@ -20,6 +20,7 @@ interface DashboardOverviewViewProps {
   onRecordReceipt: () => void;
   onNewSale: () => void;
   onOpenAccounts?: () => void;
+  onSelectRoute?: (routeKey: string) => void;
   onSelectActivity: (item: ActivityItem) => void;
 }
 
@@ -27,6 +28,7 @@ export const DashboardOverviewView: React.FC<DashboardOverviewViewProps> = ({
   onRecordReceipt,
   onNewSale,
   onOpenAccounts,
+  onSelectRoute,
   onSelectActivity,
 }) => {
   const { status, user, currentCompany } = useAuth();
@@ -155,7 +157,7 @@ export const DashboardOverviewView: React.FC<DashboardOverviewViewProps> = ({
       </div>
 
       {/* Two-Pool Split: Strictly separated Investor Pool vs Company & Garage Pool */}
-      {hasCompanyWideAccountingRole && <TwoPoolSplitSection />}
+      {hasCompanyWideAccountingRole && <TwoPoolSplitSection onSelectRoute={onSelectRoute} />}
 
       {/* Preserve the reference Dashboard lower row: fund position beside activity. */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
@@ -295,7 +297,7 @@ function sumPoolAmounts(a: string | null | undefined, b: string | null | undefin
   return (numA + numB).toFixed(2);
 }
 
-export const TwoPoolSplitSection: React.FC = () => {
+export const TwoPoolSplitSection: React.FC<{ onSelectRoute?: (routeKey: string) => void }> = ({ onSelectRoute }) => {
   const { status, user, currentCompany } = useAuth();
   const moduleStates = useCompanyModuleStates();
   const investmentEnabled = moduleStates.isSuccess && moduleStates.data.modules.some((row) => row.code === 'investment' && row.state === 'enabled');
@@ -347,11 +349,22 @@ export const TwoPoolSplitSection: React.FC = () => {
               </p>
             </div>
           </div>
-          {inv && (
-            <span className="shrink-0 rounded-full bg-blue-500/10 px-2.5 py-0.5 text-[10px] font-bold text-blue-700 dark:text-blue-300">
-              {inv.active_investor_count} Investors
-            </span>
-          )}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {inv && (
+              <span className="rounded-full bg-blue-500/10 px-2.5 py-0.5 text-[10px] font-bold text-blue-700 dark:text-blue-300">
+                {inv.active_investor_count} Investors
+              </span>
+            )}
+            {onSelectRoute && (
+              <button
+                type="button"
+                onClick={() => onSelectRoute('Investor Fund')}
+                className="inline-flex items-center gap-0.5 rounded-full border border-[#e2d8ce] bg-white px-2 py-0.5 text-[10px] font-bold text-gray-700 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-200 cursor-pointer"
+              >
+                Open <ArrowUpRight className="h-3 w-3" />
+              </button>
+            )}
+          </div>
         </div>
 
         {moduleStates.isLoading || investorPoolQuery.isLoading ? (
@@ -421,11 +434,22 @@ export const TwoPoolSplitSection: React.FC = () => {
               </p>
             </div>
           </div>
-          {comp && (
-            <span className="shrink-0 rounded-full bg-amber-500/10 px-2.5 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300 tabular-nums">
-              Cash: {formatPoolInr(comp.cash_bank_balance)}
-            </span>
-          )}
+          <div className="flex items-center gap-1.5 shrink-0">
+            {comp && (
+              <span className="rounded-full bg-amber-500/10 px-2.5 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300 tabular-nums">
+                Cash: {formatPoolInr(comp.cash_bank_balance)}
+              </span>
+            )}
+            {onSelectRoute && (
+              <button
+                type="button"
+                onClick={() => onSelectRoute('Garage Jobs')}
+                className="inline-flex items-center gap-0.5 rounded-full border border-[#e2d8ce] bg-white px-2 py-0.5 text-[10px] font-bold text-gray-700 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-200 cursor-pointer"
+              >
+                Jobs <ArrowUpRight className="h-3 w-3" />
+              </button>
+            )}
+          </div>
         </div>
 
         {moduleStates.isLoading || companyPoolQuery.isLoading ? (
