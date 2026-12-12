@@ -20,6 +20,7 @@ export interface FormalPrintSection {
 export interface FormalDocumentSpec {
   companyName: string;
   branchName?: string;
+  investorName?: string;
   title: string;
   subtitle?: string;
   documentCode?: string;
@@ -304,8 +305,8 @@ export function buildFormalDocumentHtml(
     .doc-section {
       margin-bottom: 12px;
     }
-    .tone-profit { color: #15803d; background: #f0fdf4; font-weight: 700; }
-    .tone-loss { color: #b91c1c; background: #fef2f2; font-weight: 700; }
+    td.tone-profit { color: #15803d; background: #f0fdf4; font-weight: 700; }
+    td.tone-loss { color: #b91c1c; background: #fef2f2; font-weight: 700; }
     .status-badge { display: inline-block; padding: 1px 6px; border-radius: 999px; font-size: 9px; font-weight: 700; }
     .badge-green { background: #dcfce7; color: #15803d; border: 1px solid #86efac; }
     .badge-blue { background: #dbeafe; color: #1d4ed8; border: 1px solid #93c5fd; }
@@ -403,6 +404,7 @@ export function buildFormalDocumentHtml(
     <header class="doc-header">
       <div>
         <h1 class="company-name">${escapeHtml(spec.companyName)}</h1>
+        ${spec.investorName ? `<div class="branch-sub">Investor: ${escapeHtml(spec.investorName)}</div>` : ''}
         ${spec.branchName ? `<div class="branch-sub">Branch: ${escapeHtml(spec.branchName)}</div>` : ''}
       </div>
       <div class="doc-title-block">
