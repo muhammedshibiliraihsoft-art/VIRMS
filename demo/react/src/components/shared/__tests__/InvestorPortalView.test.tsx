@@ -156,7 +156,6 @@ describe('Investor portal', () => {
   });
 
   it('does not display internal vehicle costs, protected agreement values, or buyer balances', async () => {
-    const user = userEvent.setup();
     const privateFields = {
       ...snapshot(),
       vehicles: [{
@@ -167,9 +166,10 @@ describe('Investor portal', () => {
     };
     mocks.investorPortalSelf.mockResolvedValue(privateFields);
     renderView('Stock / Investor');
-    const cardBtn = await screen.findByRole('button', { name: 'KL 11 P 5050 · Hatchback' });
-    await user.click(cardBtn);
-    expect(await screen.findByText(/Sale\/collection status: not sold/i)).toBeInTheDocument();
+    const tile = await screen.findByRole('group', { name: 'KL 11 P 5050 · Hatchback' });
+    expect(within(tile).getByText('Not Sold')).toBeInTheDocument();
+    expect(screen.queryByText(/Sale\/collection status/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/40,000\.00/)).not.toBeInTheDocument();
     expect(screen.queryByText('₹30,000.00')).not.toBeInTheDocument();
     expect(screen.queryByText('₹31,000.00')).not.toBeInTheDocument();
     expect(screen.queryByText('33.0000%')).not.toBeInTheDocument();
@@ -418,7 +418,7 @@ describe('Investor portal', () => {
     expect(within(profitCard).getByText('2 Profit Deals')).toBeInTheDocument();
   });
 
-  it('shows only vehicle number and Sold/Not Sold status on the vehicle gallery tile without extra cost cards', async () => {
+  it('shows only registration, model, price and a small sold label on the vehicle tile', async () => {
     mocks.investorPortalSelf.mockResolvedValue({
       ...snapshot(),
       vehicles: [
@@ -429,6 +429,8 @@ describe('Investor portal', () => {
           branch_name: 'Central',
           sale_status: 'NOT_SOLD',
           confirmed_result_status: 'NOT_CONFIRMED',
+          acquisition_cost: '200000.00',
+          expenses_total: '1000.00',
           company_running_capital_used: '7500.00',
         },
         {
@@ -438,20 +440,57 @@ describe('Investor portal', () => {
           branch_name: 'West',
           sale_status: 'FULLY_RECEIVED',
           confirmed_result_status: 'CURRENT',
+          acquisition_cost: '300000.00',
+          sale_price: '330000.00',
+          gross_profit: '30000.00',
+          net_profit: '29000.00',
         },
       ],
     });
     renderView('Stock / Investor');
-    const firstTile = await screen.findByRole('button', { name: 'KL 11 P 5050 · Hatchback' });
-    const secondTile = screen.getByRole('button', { name: 'KL 11 S 9090 · Sedan' });
+    const firstTile = await screen.findByRole('group', { name: 'KL 11 P 5050 · Hatchback' });
+    const secondTile = screen.getByRole('group', { name: 'KL 11 S 9090 · Sedan' });
     expect(within(firstTile).getByText('KL 11 P 5050')).toBeInTheDocument();
+    expect(within(firstTile).getByText('Hatchback')).toBeInTheDocument();
+    expect(within(firstTile).getByText(/Bought/)).toBeInTheDocument();
     expect(within(firstTile).getByText('Not Sold')).toBeInTheDocument();
-    expect(within(firstTile).queryByText(/Hatchback/)).not.toBeInTheDocument();
+    expect(within(firstTile).queryByText(/Sold ₹/)).not.toBeInTheDocument();
     expect(within(firstTile).queryByText(/Central/)).not.toBeInTheDocument();
+    expect(within(firstTile).queryByText(/Expenses/i)).not.toBeInTheDocument();
     expect(within(firstTile).queryByText(/Running Capital/i)).not.toBeInTheDocument();
-    expect(within(firstTile).queryByText('₹7,500.00')).not.toBeInTheDocument();
-    expect(within(secondTile).getByText('KL 11 S 9090')).toBeInTheDocument();
+    expect(within(secondTile).getByText(/Bought/)).toBeInTheDocument();
+    expect(within(secondTile).getByText(/^Sold ₹/)).toBeInTheDocument();
     expect(within(secondTile).getByText('Sold')).toBeInTheDocument();
+    expect(within(secondTile).queryByText(/Profit/i)).not.toBeInTheDocument();
+    expect(within(secondTile).queryByText(/Handover/i)).not.toBeInTheDocument();
+    // No photo => nothing to tap, and no detail popup on the Vehicles page.
+    expect(within(firstTile).queryByRole('button')).not.toBeInTheDocument();
+    expect(screen.queryByText('Overview & Capital')).not.toBeInTheDocument();
+  });
+
+  it('opens a large photo popup only when the vehicle has a photo', async () => {
+    const user = userEvent.setup();
+    mocks.investorPortalSelf.mockResolvedValue({
+      ...snapshot(),
+      vehicles: [
+        {
+          vehicle_id: ids.vehicle,
+          registration: 'KL 11 P 5050',
+          model: 'Hatchback',
+          branch_name: 'Central',
+          sale_status: 'NOT_SOLD',
+          confirmed_result_status: 'NOT_CONFIRMED',
+          image_url: 'https://example.test/car.jpg',
+        },
+      ],
+    });
+    renderView('Stock / Investor');
+    await user.click(await screen.findByRole('button', { name: 'View photo of KL 11 P 5050' }));
+    const dialog = await screen.findByRole('dialog', { name: 'KL 11 P 5050 photo' });
+    expect(within(dialog).getByRole('img')).toHaveAttribute('src', 'https://example.test/car.jpg');
+    expect(screen.queryByText('Overview & Capital')).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Close photo' }));
+    expect(screen.queryByRole('dialog', { name: 'KL 11 P 5050 photo' })).not.toBeInTheDocument();
   });
 
   it('toggles amount privacy masking on Dashboard and filters Vehicle gallery by status and registration', async () => {
@@ -497,13 +536,13 @@ describe('Investor portal', () => {
     renderView('Stock / Investor');
     const filterGroup = await screen.findByRole('group', { name: 'Filter vehicles by sale status' });
     await user.click(within(filterGroup).getByRole('button', { name: /^Sold 1$/i }));
-    expect(screen.getByRole('button', { name: 'KL 11 S 9090 · Sedan' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'KL 11 P 5050 · Hatchback' })).not.toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'KL 11 S 9090 · Sedan' })).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'KL 11 P 5050 · Hatchback' })).not.toBeInTheDocument();
 
     await user.click(within(filterGroup).getByRole('button', { name: /^All 2$/i }));
     await user.type(screen.getByPlaceholderText('Search vehicle number…'), '5050');
-    expect(screen.getByRole('button', { name: 'KL 11 P 5050 · Hatchback' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'KL 11 S 9090 · Sedan' })).not.toBeInTheDocument();
+    expect(screen.getByRole('group', { name: 'KL 11 P 5050 · Hatchback' })).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'KL 11 S 9090 · Sedan' })).not.toBeInTheDocument();
   });
 
   it('shows exact category_label and vehicle registration in Recent Activity, Fund History, and non-paginated Vehicle Popup Modal', async () => {

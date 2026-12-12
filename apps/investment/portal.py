@@ -987,6 +987,7 @@ def _investor_portal_snapshot(*, company, binding):
             "investor_fund_used": position["investor_fund_cost"],
             "company_running_capital_used": position["running_capital_cost"],
             "acquisition_cost": position["purchase_cost"],
+            "sale_price": sale_price_str,
             "expenses_total": position["vehicle_expense_cost"],
             "collected_amount": position["actual_net_collection"] if sale_obj is not None else None,
             "pending_receivable": position["buyer_receivable"] if sale_obj is not None else None,
