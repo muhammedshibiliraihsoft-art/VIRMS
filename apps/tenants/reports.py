@@ -34,6 +34,7 @@ from apps.investment.models import (
     VehicleCapitalRecovery,
     VehicleCapitalRecoveryCreditAllocation,
     VehiclePrincipalRefundDebit,
+    VehicleResultConfirmation,
 )
 from apps.investment.selectors import (
     exclude_reversed_fund_credits,
@@ -294,6 +295,7 @@ def build_report(
             "search": search or "",
             "entry_type": entry_type or "all",
             "investor_id": investor_id or None,
+            "investor_label": meta.get("investor_label") or "All Investors",
             "detail_mode": detail_mode or "summary",
         },
         "summary": summary,
@@ -1300,55 +1302,17 @@ def _build_investor_fund_report(
         "totals": summary_totals,
     }
 
-    # Section 2: Every Fund Credit Added
-    investor_map = {inv.pk: inv for inv in investors}
-    credit_rows = []
-    tot_credit_entries = Decimal("0.00")
-    for cr in sorted(credits_all, key=lambda c: (c.effective_effective_at, str(c.pk))):
-        owner = investor_map.get(cr.current_investor_id)
-        if owner is None:
-            continue
-        if branch is not None and cr.branch_id != branch.pk:
-            continue
-        ts = cr.effective_effective_at
-        if starts_at is not None and ts < starts_at:
-            continue
-        if ends_at is not None and ts > ends_at:
-            continue
-        amt = _q2(cr.effective_amount)
-        tot_credit_entries += amt
-        credit_rows.append(
-            {
-                "date": ts.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"),
-                "investor": owner.name,
-                "branch_name": cr.branch.name if cr.branch else "Company",
-                "reference": cr.effective_reference or cr.reference or "Fund Credit",
-                "amount": _fmt(amt),
-            }
-        )
-    credits_section = {
-        "title": "Fund Credits Added",
-        "subtitle": f"Entries: {len(credit_rows)} | Total Fund Added: {_inr(tot_credit_entries)}",
-        "columns": [
-            {"key": "date", "label": "Added Date", "align": "center", "format": "text"},
-            {"key": "investor", "label": "Investor", "align": "left", "format": "text"},
-            {"key": "branch_name", "label": "Branch", "align": "left", "format": "text"},
-            {"key": "reference", "label": "Reference", "align": "left", "format": "text"},
-            {"key": "amount", "label": "Amount Added", "align": "right", "format": "currency"},
-        ],
-        "rows": credit_rows,
-        "totals": {
-            "date": "Total",
-            "investor": "",
-            "branch_name": "",
-            "reference": "",
-            "amount": _fmt(tot_credit_entries),
-        },
-    }
+    # Latest confirmed VehicleResultConfirmation per vehicle for Company & Investor Profit columns
+    conf_map = {}
+    if inv_vehicle_list:
+        v_ids = [v.pk for v in inv_vehicle_list]
+        for conf in (
+            VehicleResultConfirmation.objects.filter(tenant=company, vehicle_id__in=v_ids)
+            .order_by("vehicle_id", "-version", "-id")
+        ):
+            conf_map.setdefault(conf.vehicle_id, conf)
 
     combined_sections = [summary_section]
-    if credit_rows:
-        combined_sections.append(credits_section)
 
     if detail_mode == "detailed":
         # Fetch all individual expenses for matched vehicles
@@ -1398,15 +1362,28 @@ def _build_investor_fund_report(
                 e_cost = _q2(_q2(exp_map.get(v.pk)) - _q2(ref_map.get(v.pk)))
                 total_v = _q2(p_cost + e_cost)
                 is_sold = hasattr(v, "confirmed_sale")
+                conf = conf_map.get(v.pk)
                 if is_sold:
                     s_corr = max(v.confirmed_sale.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
                     sale_price = _q2(s_corr.sale_price if s_corr else v.confirmed_sale.sale_price)
                     sale_date = v.confirmed_sale.effective_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d")
                     sale_label = _inr(sale_price)
+                    full_profit = _q2(sale_price - total_v)
+                    comp_profit = _q2(conf.company_share_amount) if conf else None
+                    inv_profit = _q2(conf.investor_share_amount) if conf else None
                 else:
                     sale_price = None
                     sale_date = "—"
                     sale_label = "Unsold"
+                    full_profit = comp_profit = inv_profit = None
+
+                profit_subtitle = (
+                    f"Full Profit: {_inr(full_profit)} | "
+                    f"Company: {_inr(comp_profit) if comp_profit is not None else 'Pending'} | "
+                    f"Investor: {_inr(inv_profit) if inv_profit is not None else 'Pending'}"
+                    if is_sold
+                    else "Unsold"
+                )
 
                 v_rows = [
                     {
@@ -1442,7 +1419,8 @@ def _build_investor_fund_report(
                         "title": f"{inv.name} · {v.registration} — {v.model}",
                         "subtitle": (
                             f"Branch: {v.current_branch.name} | Status: {'Sold' if is_sold else 'In Stock'} | "
-                            f"Purchase: {_inr(p_cost)} | Expenses: {_inr(e_cost)} | Total Cost: {_inr(total_v)} | Sale: {sale_label}"
+                            f"Purchase: {_inr(p_cost)} | Expenses: {_inr(e_cost)} | Total Cost: {_inr(total_v)} | "
+                            f"Sale: {sale_label} | {profit_subtitle}"
                         ),
                         "columns": [
                             {"key": "date", "label": "Date", "align": "center", "format": "text"},
@@ -1462,9 +1440,11 @@ def _build_investor_fund_report(
                     }
                 )
 
+        investor_label = investors[0].name if (investor_id and investor_id not in ("all", "company") and investors) else "All Investors"
         return {
             "name": "Investor Fund Report (Detailed)",
-            "description": "Complete Investor fund additions, vehicle counts and full purchase-to-sale lifecycle with expense details",
+            "description": "Investor capital summary and full purchase-to-sale lifecycle with expense & profit details",
+            "investor_label": investor_label,
             "summary": summary_kpis,
             "columns": [
                 {"key": "investor", "label": "Investor", "align": "left", "format": "text"},
@@ -1486,19 +1466,29 @@ def _build_investor_fund_report(
         if not v_list:
             continue
         inv_rows = []
-        inv_p = inv_e = inv_t = inv_s = Decimal("0.00")
+        inv_p = inv_e = inv_t = inv_s = inv_fp = inv_cp = inv_ip = Decimal("0.00")
         for v in v_list:
             p_corr = max(v.purchase.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
             p_cost = _q2(p_corr.purchase_cost if p_corr else v.purchase.purchase_cost)
             e_cost = _q2(_q2(exp_map.get(v.pk)) - _q2(ref_map.get(v.pk)))
             total_v = _q2(p_cost + e_cost)
             is_sold = hasattr(v, "confirmed_sale")
+            conf = conf_map.get(v.pk)
             if is_sold:
                 s_corr = max(v.confirmed_sale.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
                 sale_price = _q2(s_corr.sale_price if s_corr else v.confirmed_sale.sale_price)
                 inv_s += sale_price
+                full_profit = _q2(sale_price - total_v)
+                inv_fp += full_profit
+                comp_profit = _q2(conf.company_share_amount) if conf else None
+                inv_profit = _q2(conf.investor_share_amount) if conf else None
+                if comp_profit is not None:
+                    inv_cp += comp_profit
+                if inv_profit is not None:
+                    inv_ip += inv_profit
             else:
                 sale_price = None
+                full_profit = comp_profit = inv_profit = None
             inv_p += p_cost
             inv_e += e_cost
             inv_t += total_v
@@ -1511,13 +1501,19 @@ def _build_investor_fund_report(
                     "expense_cost": _fmt(e_cost),
                     "total_cost": _fmt(total_v),
                     "sale_price": _fmt(sale_price) if sale_price is not None else "Unsold",
+                    "full_profit": _fmt(full_profit) if full_profit is not None else "—",
+                    "company_profit": _fmt(comp_profit) if comp_profit is not None else ("Pending" if is_sold else "—"),
+                    "investor_profit": _fmt(inv_profit) if inv_profit is not None else ("Pending" if is_sold else "—"),
                 }
             )
         cnt = veh_counts_by_inv.get(inv.pk, {"total": 0, "in_stock": 0, "sold": 0})
         combined_sections.append(
             {
                 "title": f"{inv.name} — Vehicles (In Stock: {cnt['in_stock']} · Sold: {cnt['sold']})",
-                "subtitle": f"Purchase: {_inr(inv_p)} | Expense: {_inr(inv_e)} | Total Cost: {_inr(inv_t)} | Sales: {_inr(inv_s)}",
+                "subtitle": (
+                    f"Purchase: {_inr(inv_p)} | Expense: {_inr(inv_e)} | Total Cost: {_inr(inv_t)} | "
+                    f"Sales: {_inr(inv_s)} | Full Profit: {_inr(inv_fp)}"
+                ),
                 "columns": [
                     {"key": "vehicle", "label": "Vehicle", "align": "left", "format": "text"},
                     {"key": "status", "label": "Status", "align": "center", "format": "text"},
@@ -1526,6 +1522,9 @@ def _build_investor_fund_report(
                     {"key": "expense_cost", "label": "Expense", "align": "right", "format": "currency"},
                     {"key": "total_cost", "label": "Total Cost", "align": "right", "format": "currency"},
                     {"key": "sale_price", "label": "Sale Price", "align": "right", "format": "currency"},
+                    {"key": "full_profit", "label": "Full Profit", "align": "right", "format": "currency"},
+                    {"key": "company_profit", "label": "Company Profit", "align": "right", "format": "currency"},
+                    {"key": "investor_profit", "label": "Investor Profit", "align": "right", "format": "currency"},
                 ],
                 "rows": inv_rows,
                 "totals": {
@@ -1536,13 +1535,18 @@ def _build_investor_fund_report(
                     "expense_cost": _fmt(inv_e),
                     "total_cost": _fmt(inv_t),
                     "sale_price": _fmt(inv_s),
+                    "full_profit": _fmt(inv_fp),
+                    "company_profit": _fmt(inv_cp),
+                    "investor_profit": _fmt(inv_ip),
                 },
             }
         )
 
+    investor_label = investors[0].name if (investor_id and investor_id not in ("all", "company") and investors) else "All Investors"
     return {
         "name": "Investor Fund Report (Undetailed)",
-        "description": "Investor capital summary, fund additions and per-vehicle purchase, expense & sale summary",
+        "description": "Investor capital summary and per-vehicle purchase, expense, sale & profit summary",
+        "investor_label": investor_label,
         "summary": summary_kpis,
         "columns": summary_columns,
         "rows": rows,

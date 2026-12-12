@@ -34,6 +34,7 @@ export interface LiveReportResponse {
     search: string;
     entry_type?: string;
     investor_id?: string | null;
+    investor_label?: string;
     detail_mode?: string;
   };
   summary: ReportSummaryCard[];
