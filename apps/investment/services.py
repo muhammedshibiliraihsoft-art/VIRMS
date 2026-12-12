@@ -3876,6 +3876,8 @@ def interim_overview(*, actor, company_id, investor_id=None, branch_id=None):
     configurations = []
     due_items = []
     skipped_items = []
+    upcoming_items = []
+    today_local = timezone.localdate(timezone.now(), INVESTOR_PROFIT_TIME_ZONE)
     due_total = Decimal("0.00")
 
     for inv in investors:
@@ -3938,6 +3940,9 @@ def interim_overview(*, actor, company_id, investor_id=None, branch_id=None):
                 }
                 if latest_action and latest_action.action_type == InvestorInterimScheduleAction.ActionType.SKIP:
                     skipped_items.append(entry)
+                elif due_date is not None and today_local < due_date:
+                    # Cycle day not reached yet: upcoming, not pending-due.
+                    upcoming_items.append(entry)
                 else:
                     due_total += remaining
                     due_items.append(entry)
@@ -3975,6 +3980,7 @@ def interim_overview(*, actor, company_id, investor_id=None, branch_id=None):
         "due_count": len(due_items),
         "due_total": format(due_total, ".2f"),
         "due_items": due_items,
+        "upcoming_items": upcoming_items,
         "skipped_items": skipped_items,
         "schedule_actions": schedule_actions,
         "configurations": configurations,

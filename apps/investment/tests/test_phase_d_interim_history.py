@@ -54,11 +54,11 @@ class PhaseDInterimAndHistoryTests(TestCase):
             {
                 "amount": "15000.00",
                 "effective_date": prev_month.isoformat(),
-                "cycle_day": 31,
+                "cycle_day": 1,
             },
         )
         self.assertEqual(cfg_res.status_code, 201, cfg_res.content)
-        self.assertEqual(cfg_res.json()["cycle_day"], 31)
+        self.assertEqual(cfg_res.json()["cycle_day"], 1)
 
         # Record a SKIP action for prev_month
         skip_res = self.post(
@@ -90,10 +90,35 @@ class PhaseDInterimAndHistoryTests(TestCase):
         overview = overview_res.json()
         self.assertEqual(overview["due_count"], 1)
         self.assertEqual(overview["due_items"][0]["period_month"], month_start.isoformat())
-        self.assertEqual(overview["due_items"][0]["cycle_day"], 31)
+        self.assertEqual(overview["due_items"][0]["cycle_day"], 1)
         self.assertEqual(overview["due_items"][0]["schedule_status"], "DELAY")
         self.assertEqual(len(overview["skipped_items"]), 1)
         self.assertEqual(overview["skipped_items"][0]["period_month"], prev_month.isoformat())
+
+    def test_current_month_not_due_before_cycle_day(self):
+        today = timezone.localdate(timezone.now())
+        if today.day >= 28:
+            self.skipTest("Needs a cycle day later than today within the month.")
+        month_start = today.replace(day=1)
+        investor_id = self.create_investor("Future Cycle Investor")
+        cfg_res = self.post(
+            self.inv_path(f"investors/{investor_id}/interim-configurations/"),
+            {
+                "amount": "10000.00",
+                "effective_date": month_start.isoformat(),
+                "cycle_day": today.day + 1,
+            },
+        )
+        self.assertEqual(cfg_res.status_code, 201, cfg_res.content)
+        overview = self.get(
+            self.inv_path(f"interim/overview/?investor_id={investor_id}")
+        ).json()
+        self.assertEqual(overview["due_count"], 0)
+        self.assertEqual(overview["due_total"], "0.00")
+        self.assertEqual(len(overview["upcoming_items"]), 1)
+        self.assertEqual(
+            overview["upcoming_items"][0]["period_month"], month_start.isoformat()
+        )
 
     def test_interim_payment_reversal_and_history_endpoints(self):
         investor_id = self.create_investor("Reversal Investor")
