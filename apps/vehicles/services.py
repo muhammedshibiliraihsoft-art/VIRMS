@@ -1074,13 +1074,13 @@ def vehicle_register_projection(
     money = DecimalField(max_digits=38, decimal_places=2)
     zero = Value(Decimal("0.00"), output_field=money)
     latest_sale_price_sq = VehicleSaleCorrection.objects.filter(
-        sale_id=OuterRef("confirmed_sale_id")
+        sale__vehicle_id=OuterRef("pk")
     ).order_by("-version", "-id").values("sale_price")[:1]
     sale_received_sq = VehicleSaleReceipt.objects.filter(
-        sale_id=OuterRef("confirmed_sale_id")
+        sale__vehicle_id=OuterRef("pk")
     ).order_by().values("sale_id").annotate(total=Sum("amount")).values("total")[:1]
     sale_refunded_sq = VehicleSaleRefund.objects.filter(
-        sale_id=OuterRef("confirmed_sale_id")
+        sale__vehicle_id=OuterRef("pk")
     ).order_by().values("sale_id").annotate(total=Sum("amount")).values("total")[:1]
 
     purchases = VehiclePurchase.objects.filter(tenant=company)
@@ -3687,7 +3687,12 @@ def create_vehicle_expense(
     )
     body = {"vehicle_id": str(vehicle_id), **item["body"]}
     modules = [CompanyModuleCode.VEHICLE_MANAGEMENT]
-    if investor_id or (item["requested_fund"] is not None and item["requested_fund"] > 0):
+    has_recovery_or_result = _vehicle_preview_requires_reconciliation_modules(
+        company_id=company_id, vehicle_id=vehicle_id,
+    )
+    if has_recovery_or_result:
+        modules.extend([CompanyModuleCode.ACCOUNTING, CompanyModuleCode.INVESTMENT])
+    elif investor_id or (item["requested_fund"] is not None and item["requested_fund"] > 0):
         modules.append(CompanyModuleCode.INVESTMENT)
 
     def operation(company, _branch, revisions, locked_actor):
@@ -3701,6 +3706,15 @@ def create_vehicle_expense(
             locked_actor, "vehicle.expense.create", company=company,
             branch=branch, resource=vehicle,
         )
+        reason = f"Added expense: {item['description'] or 'Vehicle Expense'}"[:400]
+        reconciliation = _prepare_post_recovery_expense_mutation(
+            company=company,
+            vehicle=vehicle,
+            revisions=revisions,
+            locked_actor=locked_actor,
+            reason=reason,
+            involved_investor_ids=(item["investor_id"],),
+        )
         data = _record_single_vehicle_expense(
             company=company,
             branch=branch,
@@ -3709,7 +3723,19 @@ def create_vehicle_expense(
             locked_actor=locked_actor,
             item=item,
         )
-        return DomainMutationResult(201, data)
+        reconciled = _reconcile_post_recovery_vehicle_state(
+            company=company,
+            vehicle=vehicle,
+            reconciliation=reconciliation,
+            revisions=revisions,
+            locked_actor=locked_actor,
+            reason=reason,
+        )
+        return DomainMutationResult(201, {
+            **data,
+            "reversed_recovery_ids": reconciliation["reversed_recovery_ids"],
+            **reconciled,
+        })
 
     return execute_domain_mutation(
         actor=actor,
@@ -3742,7 +3768,12 @@ def create_vehicle_expenses_batch(*, actor, company_id, vehicle_id, key, path, i
         "items": [row["body"] for row in normalized_items],
     }
     modules = [CompanyModuleCode.VEHICLE_MANAGEMENT]
-    if any(
+    has_recovery_or_result = _vehicle_preview_requires_reconciliation_modules(
+        company_id=company_id, vehicle_id=vehicle_id,
+    )
+    if has_recovery_or_result:
+        modules.extend([CompanyModuleCode.ACCOUNTING, CompanyModuleCode.INVESTMENT])
+    elif any(
         row["investor_id"] or (row["requested_fund"] is not None and row["requested_fund"] > 0)
         for row in normalized_items
     ):
@@ -3759,6 +3790,15 @@ def create_vehicle_expenses_batch(*, actor, company_id, vehicle_id, key, path, i
             locked_actor, "vehicle.expense.create", company=company,
             branch=branch, resource=vehicle,
         )
+        reason = f"Added {len(normalized_items)} vehicle expense(s)"
+        reconciliation = _prepare_post_recovery_expense_mutation(
+            company=company,
+            vehicle=vehicle,
+            revisions=revisions,
+            locked_actor=locked_actor,
+            reason=reason,
+            involved_investor_ids=[row["investor_id"] for row in normalized_items],
+        )
         created = [
             _record_single_vehicle_expense(
                 company=company,
@@ -3770,12 +3810,22 @@ def create_vehicle_expenses_batch(*, actor, company_id, vehicle_id, key, path, i
             )
             for row in normalized_items
         ]
+        reconciled = _reconcile_post_recovery_vehicle_state(
+            company=company,
+            vehicle=vehicle,
+            reconciliation=reconciliation,
+            revisions=revisions,
+            locked_actor=locked_actor,
+            reason=reason,
+        )
         return DomainMutationResult(
             201,
             {
                 "vehicle_id": str(vehicle.pk),
                 "count": len(created),
                 "results": created,
+                "reversed_recovery_ids": reconciliation["reversed_recovery_ids"],
+                **reconciled,
             },
         )
 
@@ -4779,19 +4829,25 @@ def correct_purchase(
     )
 
 
-def _expense_preview_requires_investment_module(*, company_id, expense, extra_investor_id=None):
+def _vehicle_preview_requires_reconciliation_modules(*, company_id, vehicle_id):
     from apps.investment.models import VehicleCapitalRecovery, VehicleResultConfirmation
 
+    return (
+        VehicleCapitalRecovery.objects.filter(
+            tenant_id=company_id, sale__vehicle_id=vehicle_id, reversal__isnull=True,
+        ).exists()
+        or VehicleResultConfirmation.objects.filter(
+            tenant_id=company_id, vehicle_id=vehicle_id,
+        ).exists()
+    )
+
+
+def _expense_preview_requires_investment_module(*, company_id, expense, extra_investor_id=None):
     state = _expense_effective_state(expense)
     if state["investor_id"] is not None or state["investor_fund_amount"] > 0 or extra_investor_id is not None:
         return True
-    return (
-        VehicleCapitalRecovery.objects.filter(
-            tenant_id=company_id, sale__vehicle_id=expense.vehicle_id, reversal__isnull=True,
-        ).exists()
-        or VehicleResultConfirmation.objects.filter(
-            tenant_id=company_id, vehicle_id=expense.vehicle_id,
-        ).exists()
+    return _vehicle_preview_requires_reconciliation_modules(
+        company_id=company_id, vehicle_id=expense.vehicle_id,
     )
 
 

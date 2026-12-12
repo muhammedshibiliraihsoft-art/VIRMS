@@ -1550,6 +1550,11 @@ export const Phase5WorkspaceView: React.FC<{
           {formAction.kind === 'expenseRefund' && refundHasExcess && !categoriesQuery.isLoading && !categoriesQuery.error && incomeCategories.length === 0 && (
             <Notice tone="error">Create an active Company Income category before recording the excess as Income.</Notice>
           )}
+          {formAction.kind === 'expense' && selectedVehicle?.is_sold && (
+            <Notice tone="warning">
+              Warning: This vehicle is already sold. Saving this expense will automatically recalculate vehicle costs, capital recovery, and profit/loss totals.
+            </Notice>
+          )}
           {formAction.kind === 'expense' && selectedVehicle ? (
             <div className="space-y-3">
               {/* Shared Investor, Funding Mode & Date defaults */}
