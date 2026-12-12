@@ -1865,19 +1865,24 @@ def _build_investor_fund_utilization(*, company, scope, branch, starts_at, ends_
             return True
         return str(inv_uuid) == investor_id
 
+    investor_map = {inv.pk: inv for inv in Investor.objects.filter(tenant=company)}
+
     credits_all = list(
         with_effective_fund_credit_state(
             exclude_reversed_fund_credits(
                 InvestorFundCredit.objects.filter(tenant=company).select_related(
-                    "current_investor", "investor", "branch"
+                    "investor", "branch"
                 )
             )
         )
     )
-    credit_owner_map = {row.pk: row.current_investor for row in credits_all}
+    credit_owner_map = {
+        row.pk: (investor_map.get(row.current_investor_id) or row.investor)
+        for row in credits_all
+    }
 
     for cr in credits_all:
-        owner = cr.current_investor or cr.investor
+        owner = credit_owner_map.get(cr.pk)
         if owner is None or not _matches_investor(owner.pk):
             continue
         if branch is not None and cr.branch_id != branch.pk:
@@ -1910,7 +1915,6 @@ def _build_investor_fund_utilization(*, company, scope, branch, starts_at, ends_
         "fund_use__purchase__vehicle",
         "fund_use__expense__vehicle",
         "fund_use__expense__category",
-        "credit__current_investor",
     )
     if branch is not None:
         use_qs = use_qs.filter(fund_use__branch_id=branch.pk)
