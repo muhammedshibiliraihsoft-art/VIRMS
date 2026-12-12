@@ -842,3 +842,89 @@ class PopulatedReportsReconciliationTests(TestCase):
         # Invalid entry_type -> 400
         bad_type = self.client.get(self._r_url("investor-income-expense", "entry_type=other"))
         self.assertEqual(bad_type.status_code, 400)
+
+    def test_investor_fund_utilization_and_vehicle_cost_detail_modes(self):
+        self.client.force_authenticate(user=self.accountant)
+
+        inv_res = self.client.post(
+            self._i_url("investors/"),
+            {"name": "Fund Tracker Investor"},
+            format="json",
+        )
+        self.assertEqual(inv_res.status_code, 201, inv_res.content)
+        inv = inv_res.data
+
+        credit_res = self.client.post(
+            self._i_url("fund/credits/"),
+            {
+                "investor_id": inv["id"],
+                "branch_id": str(self.branch_a.pk),
+                "amount": "200000.00",
+                "account_id": str(self.bank_a.pk),
+                "reference": "CAP-TRACK-1",
+                "effective_at": "2026-04-01T10:00:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(credit_res.status_code, 201, credit_res.content)
+
+        veh_res = self.client.post(
+            self._v_url("stock-vehicles/"),
+            {
+                "branch_id": str(self.branch_a.pk),
+                "registration": "KL07TR9900",
+                "model": "Swift VXI",
+                "investor_id": inv["id"],
+                "seller_name": "Seller Track",
+                "purchase_cost": "100000.00",
+                "effective_at": "2026-04-02T10:00:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(veh_res.status_code, 201, veh_res.content)
+        vehicle_id = veh_res.data["vehicle"]["id"]
+
+        exp_res = self.client.post(
+            self._v_url(f"vehicles/{vehicle_id}/expenses/"),
+            {
+                "investor_id": inv["id"],
+                "amount": "5000.00",
+                "description": "Tyre replacement",
+                "effective_at": "2026-04-03T10:00:00Z",
+            },
+            format="json",
+        )
+        self.assertEqual(exp_res.status_code, 201, exp_res.content)
+
+        # 1. Investor Fund Utilization report
+        util_res = self.client.get(
+            self._r_url("investor-fund-utilization", f"investor_id={inv['id']}")
+        )
+        self.assertEqual(util_res.status_code, 200, util_res.content)
+        activities = [r["entry_type"] for r in util_res.data["rows"]]
+        self.assertIn("Fund Invested", activities)
+        self.assertIn("Vehicle Purchase", activities)
+        self.assertIn("Vehicle Expense", activities)
+
+        # 2. Vehicle Cost Summary (Undetailed) vs Detailed
+        sum_res = self.client.get(
+            self._r_url("vehicle-cost", f"detail_mode=summary&investor_id={inv['id']}")
+        )
+        self.assertEqual(sum_res.status_code, 200, sum_res.content)
+        self.assertEqual(len(sum_res.data["rows"]), 1)
+        self.assertEqual(sum_res.data["rows"][0]["net_expenses"], "5000.00")
+        self.assertNotIn("sections", sum_res.data)
+
+        det_res = self.client.get(
+            self._r_url("vehicle-cost", f"detail_mode=detailed&investor_id={inv['id']}")
+        )
+        self.assertEqual(det_res.status_code, 200, det_res.content)
+        self.assertGreaterEqual(len(det_res.data["rows"]), 2)
+        self.assertEqual(len(det_res.data["sections"]), 1)
+        self.assertTrue(
+            any("Tyre replacement" in r["description"] for r in det_res.data["sections"][0]["rows"])
+        )
+
+        # Invalid detail_mode -> 400
+        bad_mode = self.client.get(self._r_url("vehicle-cost", "detail_mode=invalid"))
+        self.assertEqual(bad_mode.status_code, 400)

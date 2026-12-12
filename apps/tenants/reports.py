@@ -73,6 +73,9 @@ REPORT_KEY_ALIASES = {
     "buyer-receivables": "buyer-receivables",
     "investor fund report": "investor-fund-report",
     "investor-fund-report": "investor-fund-report",
+    "investor fund utilization": "investor-fund-utilization",
+    "investor-fund-utilization": "investor-fund-utilization",
+    "fund utilization": "investor-fund-utilization",
     "investor income & expense": "investor-income-expense",
     "investor income and expense": "investor-income-expense",
     "investor-income-expense": "investor-income-expense",
@@ -93,7 +96,9 @@ REPORT_KEY_ALIASES = {
     "product-margin": "product-margin",
 }
 
-COMPANY_WIDE_ONLY_REPORTS = frozenset({"owner-distribution", "investor-fund-report"})
+COMPANY_WIDE_ONLY_REPORTS = frozenset(
+    {"owner-distribution", "investor-fund-report", "investor-fund-utilization"}
+)
 
 
 def normalize_report_key(raw_key: str) -> str:
@@ -213,6 +218,7 @@ def build_report(
     search: str = "",
     entry_type: str = "all",
     investor_id: str | None = None,
+    detail_mode: str = "summary",
     page: int = 1,
     page_size: int = 50,
     export: bool = False,
@@ -233,12 +239,17 @@ def build_report(
     if key == "investor-income-expense":
         builder_kwargs["entry_type"] = entry_type
         builder_kwargs["investor_id"] = investor_id
+    elif key == "investor-fund-utilization":
+        builder_kwargs["investor_id"] = investor_id
+    elif key == "vehicle-cost":
+        builder_kwargs["investor_id"] = investor_id
+        builder_kwargs["detail_mode"] = detail_mode
     meta = builder(**builder_kwargs)
     filtered_rows = _filter_search(meta["rows"], search)
     paged_rows, pagination = _paginate_rows(
         filtered_rows, page=page, page_size=page_size, export=export
     )
-    return {
+    response_payload = {
         "report_key": key,
         "name": meta["name"],
         "description": meta["description"],
@@ -251,6 +262,7 @@ def build_report(
             "search": search or "",
             "entry_type": entry_type or "all",
             "investor_id": investor_id or None,
+            "detail_mode": detail_mode or "summary",
         },
         "summary": meta["summary"],
         "columns": meta["columns"],
@@ -258,6 +270,9 @@ def build_report(
         "totals": meta.get("totals"),
         "pagination": pagination,
     }
+    if meta.get("sections") is not None:
+        response_payload["sections"] = meta["sections"]
+    return response_payload
 
 
 def _apply_date_range(qs, field: str, starts_at, ends_at):
@@ -655,14 +670,22 @@ def _build_company_expenses(*, company, scope, branch, starts_at, ends_at):
     }
 
 
-def _build_vehicle_cost(*, company, scope, branch, starts_at, ends_at):
+def _build_vehicle_cost(
+    *, company, scope, branch, starts_at, ends_at, investor_id=None, detail_mode="summary"
+):
     vehicles = (
         Vehicle.objects.filter(
             tenant=company, **_branch_filter_kwargs(scope, branch, "current_branch_id")
         )
-        .select_related("current_branch", "purchase", "confirmed_sale")
+        .select_related("current_branch", "purchase", "purchase__investor", "confirmed_sale")
         .prefetch_related("purchase__corrections", "confirmed_sale__corrections")
     )
+    if investor_id == "company":
+        vehicles = vehicles.filter(purchase__isnull=True)
+    elif investor_id and investor_id not in ("all", "company"):
+        vehicles = vehicles.filter(
+            Q(purchase__investor_id=investor_id) | Q(direct_expenses__investor_id=investor_id)
+        ).distinct()
     if starts_at:
         vehicles = vehicles.filter(created_at__gte=starts_at)
     if ends_at:
@@ -702,14 +725,61 @@ def _build_vehicle_cost(*, company, scope, branch, starts_at, ends_at):
         .values_list("expense__vehicle_id", "total")
     )
 
+    vehicle_list = list(vehicles.order_by("-created_at"))
+    expenses_by_vehicle = {}
+    if detail_mode == "detailed" and vehicle_list:
+        vehicle_ids = [v.pk for v in vehicle_list]
+        exp_qs = (
+            VehicleExpense.objects.filter(
+                tenant=company, vehicle_id__in=vehicle_ids, reversal__isnull=True
+            )
+            .filter(~Exists(returned_exp_qs))
+            .select_related("branch", "category", "inventory_product", "investor")
+            .prefetch_related("corrections", "refunds")
+            .order_by("effective_at", "id")
+        )
+        for exp in exp_qs:
+            corr = max(
+                exp.corrections.all(),
+                key=lambda row: (row.version, str(row.pk)),
+                default=None,
+            )
+            gross_amt = _q2(corr.amount if corr else exp.amount)
+            refund_amt = sum((_q2(r.applied_amount) for r in exp.refunds.all()), Decimal("0.00"))
+            net_amt = _q2(gross_amt - refund_amt)
+            desc = (corr.description if corr and getattr(corr, "description", None) else exp.description) or "—"
+            if exp.inventory_product is not None:
+                qty = exp.inventory_quantity or Decimal("1.00")
+                desc = f"{exp.inventory_product.name} × {qty}"
+                if exp.fitting_charge and exp.fitting_charge > Decimal("0.00"):
+                    desc = f"{desc} (+ Fitting {_inr(exp.fitting_charge)})"
+            cat_label = (
+                corr.category.label
+                if corr and getattr(corr, "category", None)
+                else (exp.category.label if exp.category else "Vehicle Expense")
+            )
+            expenses_by_vehicle.setdefault(exp.vehicle_id, []).append(
+                {
+                    "date": exp.effective_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d"),
+                    "category": cat_label,
+                    "description": desc,
+                    "investor_name": exp.investor.name if exp.investor else "Company / Pool",
+                    "amount": _fmt(net_amt),
+                    "_net": net_amt,
+                }
+            )
+
     rows = []
+    sections = []
     tot_purchase = tot_exp = tot_cost = tot_sale = Decimal("0.00")
-    for v in vehicles.order_by("-created_at"):
+    for v in vehicle_list:
         if hasattr(v, "purchase"):
             p_corr = max(v.purchase.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
             p_cost = _q2(p_corr.purchase_cost if p_corr else v.purchase.purchase_cost)
+            inv_name = v.purchase.investor.name if v.purchase.investor else "Company"
         else:
             p_cost = Decimal("0.00")
+            inv_name = "Customer / Company"
         e_cost = _q2(_q2(exp_map.get(v.pk)) - _q2(ref_map.get(v.pk)))
         total_v = _q2(p_cost + e_cost)
         if hasattr(v, "confirmed_sale"):
@@ -722,28 +792,125 @@ def _build_vehicle_cost(*, company, scope, branch, starts_at, ends_at):
         tot_cost += total_v
         if sale_price is not None:
             tot_sale += sale_price
-        rows.append(
-            {
-                "vehicle": f"{v.registration} — {v.model}",
-                "branch_name": v.current_branch.name,
-                "purchase_cost": _fmt(p_cost),
-                "net_expenses": _fmt(e_cost),
-                "total_cost": _fmt(total_v),
-                "sale_price": _fmt(sale_price) if sale_price is not None else "Unsold",
-            }
-        )
+
+        if detail_mode == "detailed":
+            v_label = f"{v.registration} — {v.model}"
+            sale_label = _inr(sale_price) if sale_price is not None else "Unsold"
+            v_items = []
+            if p_cost > Decimal("0.00"):
+                v_items.append(
+                    {
+                        "vehicle": v_label,
+                        "date": v.purchase.effective_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d")
+                        if hasattr(v, "purchase")
+                        else "—",
+                        "item_type": "Purchase Cost",
+                        "description": f"Vehicle Purchase ({inv_name})",
+                        "amount": _fmt(p_cost),
+                    }
+                )
+            for item in expenses_by_vehicle.get(v.pk, []):
+                v_items.append(
+                    {
+                        "vehicle": v_label,
+                        "date": item["date"],
+                        "item_type": item["category"],
+                        "description": item["description"],
+                        "amount": item["amount"],
+                    }
+                )
+            if not v_items:
+                v_items.append(
+                    {
+                        "vehicle": v_label,
+                        "date": "—",
+                        "item_type": "No Expenses",
+                        "description": "No purchase or expense recorded",
+                        "amount": "0.00",
+                    }
+                )
+            rows.extend(v_items)
+            sections.append(
+                {
+                    "title": f"{v_label} · {v.current_branch.name}",
+                    "subtitle": (
+                        f"Investor: {inv_name} | Purchase: {_inr(p_cost)} | "
+                        f"Expenses: {_inr(e_cost)} | Total Cost: {_inr(total_v)} | Sale: {sale_label}"
+                    ),
+                    "columns": [
+                        {"key": "date", "label": "Date", "align": "center", "format": "text"},
+                        {"key": "item_type", "label": "Category", "align": "left", "format": "text"},
+                        {"key": "description", "label": "Expense Details", "align": "left", "format": "text"},
+                        {"key": "amount", "label": "Amount", "align": "right", "format": "currency"},
+                    ],
+                    "rows": [
+                        {k: r[k] for k in ("date", "item_type", "description", "amount")}
+                        for r in v_items
+                    ],
+                    "totals": {
+                        "date": "Total Cost",
+                        "item_type": f"Sale: {sale_label}",
+                        "description": "",
+                        "amount": _fmt(total_v),
+                    },
+                }
+            )
+        else:
+            rows.append(
+                {
+                    "vehicle": f"{v.registration} — {v.model}",
+                    "branch_name": v.current_branch.name,
+                    "investor_name": inv_name,
+                    "purchase_cost": _fmt(p_cost),
+                    "net_expenses": _fmt(e_cost),
+                    "total_cost": _fmt(total_v),
+                    "sale_price": _fmt(sale_price) if sale_price is not None else "Unsold",
+                }
+            )
+
+    if detail_mode == "detailed":
+        return {
+            "name": "Vehicle Cost Ledger (Detailed)",
+            "description": "Per-vehicle purchase cost, individual expense breakdown and sale price",
+            "summary": [
+                {"label": "Vehicles", "value": str(len(vehicle_list))},
+                {"label": "Total Purchase Cost", "value": _inr(tot_purchase)},
+                {"label": "Total Net Expenses", "value": _inr(tot_exp)},
+                {"label": "Combined Cost", "value": _inr(tot_cost)},
+                {"label": "Total Sales", "value": _inr(tot_sale)},
+            ],
+            "columns": [
+                {"key": "vehicle", "label": "Vehicle", "align": "left", "format": "text"},
+                {"key": "date", "label": "Date", "align": "center", "format": "text"},
+                {"key": "item_type", "label": "Category", "align": "left", "format": "text"},
+                {"key": "description", "label": "Expense Details", "align": "left", "format": "text"},
+                {"key": "amount", "label": "Amount", "align": "right", "format": "currency"},
+            ],
+            "rows": rows,
+            "sections": sections,
+            "totals": {
+                "vehicle": "Grand Total",
+                "date": "",
+                "item_type": "",
+                "description": f"Sales: {_inr(tot_sale)}",
+                "amount": _fmt(tot_cost),
+            },
+        }
+
     return {
-        "name": "Vehicle Cost Ledger",
-        "description": "Purchase, net expense and sale breakdown per vehicle",
+        "name": "Vehicle Cost Ledger (Summary)",
+        "description": "Undetailed per-vehicle summary of purchase cost, net expenses, total cost and sale price",
         "summary": [
             {"label": "Vehicles", "value": str(len(rows))},
             {"label": "Total Purchase Cost", "value": _inr(tot_purchase)},
             {"label": "Total Net Expenses", "value": _inr(tot_exp)},
             {"label": "Combined Cost", "value": _inr(tot_cost)},
+            {"label": "Total Sales", "value": _inr(tot_sale)},
         ],
         "columns": [
             {"key": "vehicle", "label": "Vehicle", "align": "left", "format": "text"},
             {"key": "branch_name", "label": "Branch", "align": "left", "format": "text"},
+            {"key": "investor_name", "label": "Investor", "align": "left", "format": "text"},
             {"key": "purchase_cost", "label": "Purchase Cost", "align": "right", "format": "currency"},
             {"key": "net_expenses", "label": "Net Expenses", "align": "right", "format": "currency"},
             {"key": "total_cost", "label": "Total Cost", "align": "right", "format": "currency"},
@@ -753,6 +920,7 @@ def _build_vehicle_cost(*, company, scope, branch, starts_at, ends_at):
         "totals": {
             "vehicle": "Total",
             "branch_name": "",
+            "investor_name": "",
             "purchase_cost": _fmt(tot_purchase),
             "net_expenses": _fmt(tot_exp),
             "total_cost": _fmt(tot_cost),
@@ -1685,6 +1853,254 @@ def _build_investor_income_expense(
     }
 
 
+def _build_investor_fund_utilization(*, company, scope, branch, starts_at, ends_at, investor_id=None):
+    timeline = []
+    tot_invested = Decimal("0.00")
+    tot_used = Decimal("0.00")
+    tot_recovered = Decimal("0.00")
+    tot_returned = Decimal("0.00")
+
+    def _matches_investor(inv_uuid) -> bool:
+        if not investor_id or investor_id in ("all", "company"):
+            return True
+        return str(inv_uuid) == investor_id
+
+    credits_all = list(
+        with_effective_fund_credit_state(
+            exclude_reversed_fund_credits(
+                InvestorFundCredit.objects.filter(tenant=company).select_related(
+                    "current_investor", "investor", "branch"
+                )
+            )
+        )
+    )
+    credit_owner_map = {row.pk: row.current_investor for row in credits_all}
+
+    for cr in credits_all:
+        owner = cr.current_investor or cr.investor
+        if owner is None or not _matches_investor(owner.pk):
+            continue
+        if branch is not None and cr.branch_id != branch.pk:
+            continue
+        ts = cr.effective_effective_at
+        if starts_at is not None and ts < starts_at:
+            continue
+        if ends_at is not None and ts > ends_at:
+            continue
+        amt = _q2(cr.effective_amount)
+        tot_invested += amt
+        timeline.append(
+            {
+                "_ts": ts,
+                "_id": f"0:{cr.pk}",
+                "date": ts.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"),
+                "investor_name": owner.name,
+                "branch_name": cr.branch.name if cr.branch else "Company",
+                "entry_type": "Fund Invested",
+                "vehicle": "—",
+                "description": cr.reference or "Fund Credit",
+                "invested_amount": _fmt(amt),
+                "used_amount": "",
+            }
+        )
+
+    use_qs = InvestorFundUseAllocation.objects.filter(tenant=company).select_related(
+        "fund_use",
+        "fund_use__branch",
+        "fund_use__purchase__vehicle",
+        "fund_use__expense__vehicle",
+        "fund_use__expense__category",
+        "credit__current_investor",
+    )
+    if branch is not None:
+        use_qs = use_qs.filter(fund_use__branch_id=branch.pk)
+    use_qs = _apply_date_range(use_qs, "fund_use__effective_at", starts_at, ends_at)
+
+    for alloc in use_qs:
+        owner = credit_owner_map.get(alloc.credit_id)
+        if owner is None or not _matches_investor(owner.pk):
+            continue
+        fu = alloc.fund_use
+        amt = _q2(alloc.amount)
+        tot_used += amt
+        if fu.purchase_id is not None and fu.purchase is not None:
+            veh = fu.purchase.vehicle
+            veh_label = f"{veh.registration} — {veh.model}"
+            etype = "Vehicle Purchase"
+            desc = f"Purchase commitment ({veh.registration})"
+        elif fu.expense_id is not None and fu.expense is not None:
+            veh = fu.expense.vehicle
+            veh_label = f"{veh.registration} — {veh.model}"
+            etype = "Vehicle Expense"
+            cat = fu.expense.category.label if fu.expense.category else "Expense"
+            desc = f"{cat}: {fu.expense.description or veh.registration}"
+        else:
+            veh_label = "—"
+            etype = "Fund Use"
+            desc = "Allocated fund use"
+        timeline.append(
+            {
+                "_ts": fu.effective_at,
+                "_id": f"1:{alloc.pk}",
+                "date": fu.effective_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"),
+                "investor_name": owner.name,
+                "branch_name": fu.branch.name if fu.branch else "Company",
+                "entry_type": etype,
+                "vehicle": veh_label,
+                "description": desc,
+                "invested_amount": "",
+                "used_amount": _fmt(amt),
+            }
+        )
+
+    adj_qs = InvestorFundUseAdjustment.objects.filter(tenant=company).select_related(
+        "purchase_correction__purchase__vehicle",
+        "purchase_correction__purchase__branch",
+        "expense_correction__expense__vehicle",
+        "expense_correction__expense__branch",
+    )
+    adj_qs = _apply_date_range(adj_qs, "effective_at", starts_at, ends_at)
+    for adj in adj_qs:
+        owner = credit_owner_map.get(adj.credit_id)
+        if owner is None or not _matches_investor(owner.pk):
+            continue
+        veh_label = "—"
+        branch_obj = None
+        if adj.purchase_correction_id and adj.purchase_correction:
+            veh = adj.purchase_correction.purchase.vehicle
+            veh_label = f"{veh.registration} — {veh.model}"
+            branch_obj = adj.purchase_correction.purchase.branch
+        elif adj.expense_correction_id and adj.expense_correction:
+            veh = adj.expense_correction.expense.vehicle
+            veh_label = f"{veh.registration} — {veh.model}"
+            branch_obj = adj.expense_correction.expense.branch
+        if branch is not None and (branch_obj is None or branch_obj.pk != branch.pk):
+            continue
+        delta = _q2(adj.amount_delta)
+        tot_used += delta
+        timeline.append(
+            {
+                "_ts": adj.effective_at,
+                "_id": f"2:{adj.pk}",
+                "date": adj.effective_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"),
+                "investor_name": owner.name,
+                "branch_name": branch_obj.name if branch_obj else "Company",
+                "entry_type": "Fund Adjustment",
+                "vehicle": veh_label,
+                "description": "Cost correction adjustment",
+                "invested_amount": "",
+                "used_amount": _fmt(delta),
+            }
+        )
+
+    rec_qs = VehicleCapitalRecoveryCreditAllocation.objects.filter(
+        tenant=company, recovery__reversal__isnull=True
+    ).select_related("recovery__sale__vehicle", "recovery__sale__vehicle__current_branch")
+    rec_qs = _apply_date_range(rec_qs, "recovery__created_at", starts_at, ends_at)
+    for rec_alloc in rec_qs:
+        owner = credit_owner_map.get(rec_alloc.credit_id)
+        if owner is None or not _matches_investor(owner.pk):
+            continue
+        veh = rec_alloc.recovery.sale.vehicle
+        if branch is not None and veh.current_branch_id != branch.pk:
+            continue
+        amt = _q2(rec_alloc.amount)
+        tot_recovered += amt
+        timeline.append(
+            {
+                "_ts": rec_alloc.recovery.created_at,
+                "_id": f"3:{rec_alloc.pk}",
+                "date": rec_alloc.recovery.created_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"),
+                "investor_name": owner.name,
+                "branch_name": veh.current_branch.name,
+                "entry_type": "Capital Recovered",
+                "vehicle": f"{veh.registration} — {veh.model}",
+                "description": "Capital recovered from vehicle sale",
+                "invested_amount": _fmt(amt),
+                "used_amount": "",
+            }
+        )
+
+    ret_qs = InvestorPrincipalReturnAllocation.objects.filter(tenant=company).select_related(
+        "principal_return__branch"
+    )
+    if branch is not None:
+        ret_qs = ret_qs.filter(principal_return__branch_id=branch.pk)
+    ret_qs = _apply_date_range(ret_qs, "principal_return__effective_at", starts_at, ends_at)
+    for ret_alloc in ret_qs:
+        owner = credit_owner_map.get(ret_alloc.credit_id)
+        if owner is None or not _matches_investor(owner.pk):
+            continue
+        pr = ret_alloc.principal_return
+        amt = _q2(ret_alloc.amount)
+        tot_returned += amt
+        timeline.append(
+            {
+                "_ts": pr.effective_at,
+                "_id": f"4:{ret_alloc.pk}",
+                "date": pr.effective_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"),
+                "investor_name": owner.name,
+                "branch_name": pr.branch.name if pr.branch else "Company",
+                "entry_type": "Principal Returned",
+                "vehicle": "—",
+                "description": pr.reference or "Principal return to Investor",
+                "invested_amount": "",
+                "used_amount": _fmt(amt),
+            }
+        )
+
+    timeline.sort(key=lambda row: (row["_ts"], row["_id"]))
+    rows = [
+        {
+            k: row[k]
+            for k in (
+                "date",
+                "investor_name",
+                "branch_name",
+                "entry_type",
+                "vehicle",
+                "description",
+                "invested_amount",
+                "used_amount",
+            )
+        }
+        for row in timeline
+    ]
+    net_available = _q2(tot_invested + tot_recovered - tot_used - tot_returned)
+    return {
+        "name": "Investor Fund Utilization",
+        "description": "Detailed breakdown of each Investor fund invested and where it was used",
+        "summary": [
+            {"label": "Total Invested", "value": _inr(tot_invested)},
+            {"label": "Used on Vehicles", "value": _inr(tot_used)},
+            {"label": "Capital Recovered", "value": _inr(tot_recovered)},
+            {"label": "Principal Returned", "value": _inr(tot_returned)},
+            {"label": "Net Available", "value": _inr(net_available)},
+        ],
+        "columns": [
+            {"key": "date", "label": "Date", "align": "center", "format": "text"},
+            {"key": "investor_name", "label": "Investor", "align": "left", "format": "text"},
+            {"key": "branch_name", "label": "Branch", "align": "left", "format": "text"},
+            {"key": "entry_type", "label": "Activity", "align": "center", "format": "text"},
+            {"key": "vehicle", "label": "Vehicle", "align": "left", "format": "text"},
+            {"key": "description", "label": "Details / Purpose", "align": "left", "format": "text"},
+            {"key": "invested_amount", "label": "In / Recovered", "align": "right", "format": "currency"},
+            {"key": "used_amount", "label": "Used / Returned", "align": "right", "format": "currency"},
+        ],
+        "rows": rows,
+        "totals": {
+            "date": "Total",
+            "investor_name": "",
+            "branch_name": "",
+            "entry_type": "",
+            "vehicle": "",
+            "description": f"Net Available: {_inr(net_available)}",
+            "invested_amount": _fmt(_q2(tot_invested + tot_recovered)),
+            "used_amount": _fmt(_q2(tot_used + tot_returned)),
+        },
+    }
+
+
 REPORT_BUILDERS = {
     "company-consolidated": _build_company_consolidated,
     "company-result": _build_company_result,
@@ -1695,6 +2111,7 @@ REPORT_BUILDERS = {
     "sales": lambda **kw: _build_sales_and_receivables(**kw, only_receivables=False),
     "buyer-receivables": lambda **kw: _build_sales_and_receivables(**kw, only_receivables=True),
     "investor-fund-report": _build_investor_fund_report,
+    "investor-fund-utilization": _build_investor_fund_utilization,
     "investor-income-expense": _build_investor_income_expense,
     "garage-wise": _build_garage_wise,
     "garage-jobs": lambda **kw: _build_garage_jobs_and_receivables(**kw, only_receivables=False),

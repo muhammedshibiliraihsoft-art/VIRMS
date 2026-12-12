@@ -301,6 +301,13 @@ export const navigationRegistry: NavGroup[] = [
         description: 'Capital deployment & available reserve',
       },
       {
+        id: 'rep-investor-fund-utilization',
+        label: 'Investor Fund Utilization',
+        routeKey: 'Investor Fund Utilization',
+        status: 'implemented',
+        description: 'Detailed fund invested & where each rupee was used',
+      },
+      {
         id: 'rep-investor-income-expense',
         label: 'Investor Income & Expense',
         routeKey: 'Investor Income & Expense',

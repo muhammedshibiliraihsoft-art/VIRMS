@@ -75,6 +75,10 @@ class TenantReportView(APIView):
                     raise NotFound("Investor not found in this company.")
                 investor_id = str(investor_uuid)
 
+        detail_mode = (request.query_params.get("detail_mode") or "summary").strip().lower()
+        if detail_mode not in {"summary", "detailed"}:
+            raise ValidationError({"detail_mode": "Must be one of: summary, detailed."})
+
         payload = build_report(
             company=company,
             scope=scope,
@@ -85,6 +89,7 @@ class TenantReportView(APIView):
             search=request.query_params.get("search") or "",
             entry_type=entry_type,
             investor_id=investor_id,
+            detail_mode=detail_mode,
             page=page,
             page_size=page_size,
             export=export,
