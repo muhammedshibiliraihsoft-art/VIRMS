@@ -1,4 +1,4 @@
-﻿import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -103,6 +103,16 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [cancellationReason, setCancellationReason] = useState('');
   const [selectedVehicle, setSelectedVehicle] = useState<InvestorPortalSnapshot['vehicles'][number] | null>(null);
+  const [photoVehicle, setPhotoVehicle] = useState<InvestorPortalSnapshot['vehicles'][number] | null>(null);
+  useEffect(() => {
+    if (!photoVehicle) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPhotoVehicle(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [photoVehicle]);
+
   const [vehicleModalTab, setVehicleModalTab] = useState<'overview' | 'expenses'>('overview');
   const [recentModalOpen, setRecentModalOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
@@ -1021,7 +1031,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                       soldLabel={t('inv.soldStatus')}
                       notSoldLabel={t('inv.notSoldStatus')}
                       compact
-                      onClick={() => { setVehicleModalTab('overview'); setSelectedVehicle(vehicle); }}
+                      onOpenPhoto={setPhotoVehicle}
                     />
                   ))}
                 </div>
@@ -1176,7 +1186,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                     notSoldLabel={t('inv.notSoldStatus')}
                     fmtMoney={fmtMoney}
                     t={t}
-                    onClick={() => { setVehicleModalTab('overview'); setSelectedVehicle(vehicle); }}
+                    onOpenPhoto={setPhotoVehicle}
                   />
                 ))}
               </div>
@@ -1799,6 +1809,32 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
       </div>
 
       {/* UNIFIED VEHICLE DETAIL & FUND EXPENSES MODAL (TABBED OVERVIEW + FUND ENTRIES) */}
+      {photoVehicle && photoVehicle.image_url && typeof document !== 'undefined' && createPortal(
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`${photoVehicle.registration} photo`}
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 p-4"
+          onClick={() => setPhotoVehicle(null)}
+        >
+          <img
+            src={photoVehicle.image_url}
+            alt={`${photoVehicle.registration}${photoVehicle.model ? ` · ${photoVehicle.model}` : ''}`}
+            className="max-h-[90vh] max-w-full rounded-xl object-contain shadow-2xl"
+            onClick={(event) => event.stopPropagation()}
+          />
+          <button
+            type="button"
+            onClick={() => setPhotoVehicle(null)}
+            aria-label="Close photo"
+            className="absolute right-4 top-4 flex h-9 w-9 items-center justify-center rounded-full bg-white/90 text-lg font-bold text-black"
+          >
+            ×
+          </button>
+        </div>,
+        document.body,
+      )}
+
       {selectedVehicle && typeof document !== 'undefined' && createPortal((() => {
         const entries =
           selectedVehicle.fund_entries ??
@@ -2303,8 +2339,7 @@ function VehicleGalleryTile({
   notSoldLabel,
   compact: _compact = false,
   fmtMoney,
-  t,
-  onClick,
+  onOpenPhoto,
 }: {
   vehicle: InvestorPortalSnapshot['vehicles'][number];
   soldLabel: string;
@@ -2313,99 +2348,52 @@ function VehicleGalleryTile({
   compact?: boolean;
   fmtMoney?: (value: string | null | undefined) => string;
   t?: (key: any) => string;
-  onClick: () => void;
+  onClick?: () => void;
+  onOpenPhoto: (vehicle: InvestorPortalSnapshot['vehicles'][number]) => void;
 }) {
   const status = resolveVehicleDisplayStatus(vehicle);
   const moneyFmt = fmtMoney ?? ((v: string | null | undefined) => money(v));
-  const hasBreakdown = vehicle.acquisition_cost !== undefined || vehicle.expenses_total !== undefined;
+  const model = vehicle.model?.trim();
+  const statusLabel = status === 'SOLD' ? soldLabel : status === 'ADVANCED' ? advancedLabel : notSoldLabel;
+  const statusTone =
+    status === 'SOLD'
+      ? 'text-emerald-700 dark:text-emerald-400'
+      : status === 'ADVANCED'
+        ? 'text-amber-700 dark:text-amber-400'
+        : 'text-gray-500 dark:text-gray-400';
+  const hasPhoto = Boolean(vehicle.image_url);
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={`${vehicle.registration} · ${vehicle.model}`}
-      className="group flex flex-col overflow-hidden rounded-2xl border border-black/8 bg-white/85 text-left transition duration-200 hover:-translate-y-0.5 hover:shadow-xl dark:border-white/12 dark:bg-zinc-900/90 cursor-pointer"
+    <div
+      data-testid="vehicle-tile"
+      role="group"
+      aria-label={`${vehicle.registration}${model ? ' · ' + model : ''}`}
+      className="flex flex-col overflow-hidden rounded-2xl border border-black/8 bg-white/85 text-left dark:border-white/12 dark:bg-zinc-900/90"
     >
-      <div className="relative w-full">
-        <VehicleImageSlot
-          imageUrl={vehicle.image_url}
-          alt={`${vehicle.registration} · ${vehicle.model}`}
-          size="card"
-          className="!rounded-none !border-0"
-        />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-1.5 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-2.5 pb-2 pt-7">
-          <span className="truncate text-[11px] sm:text-xs font-extrabold tracking-tight text-white drop-shadow-xs">
-            {vehicle.registration}
-          </span>
-          <div className="flex shrink-0 items-center gap-1">
-            {vehicle.sale_status !== 'NOT_SOLD' && vehicle.is_handed_over === false && (
-              <span className="rounded-full bg-amber-500/90 px-1.5 py-0.5 text-[8px] font-bold text-white">
-                {t ? t('inv.notHandedOver') : 'Not Handed Over'}
-              </span>
-            )}
-            <span
-              className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-bold tracking-wide ${
-                status === 'SOLD'
-                  ? 'bg-emerald-500/90 text-white'
-                  : status === 'ADVANCED'
-                    ? 'bg-amber-500/90 text-white'
-                    : 'bg-white/25 text-white backdrop-blur-xs'
-              }`}
-            >
-              {status === 'SOLD' ? soldLabel : status === 'ADVANCED' ? advancedLabel : notSoldLabel}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {hasBreakdown && (
-        <div className="w-full space-y-1.5 px-2.5 py-2 text-[10px]">
-          <div className="truncate font-semibold text-gray-700 dark:text-gray-300">
-            {vehicle.model} · <span className="text-gray-500 dark:text-gray-400">{vehicle.branch_name}</span>
-          </div>
-          <div className="grid grid-cols-2 gap-x-2 gap-y-1 rounded-xl bg-black/[0.03] px-2 py-1.5 dark:bg-white/[0.04]">
-            <div>
-              <div className="text-[8px] font-bold uppercase text-gray-400">{t ? t('inv.acquisitionCost') : 'Acquisition Cost'}</div>
-              <div className="font-extrabold tabular-nums text-gray-900 dark:text-white">{moneyFmt(vehicle.acquisition_cost)}</div>
-            </div>
-            <div>
-              <div className="text-[8px] font-bold uppercase text-gray-400">{t ? t('inv.expensesIncurred') : 'Expenses Incurred'}</div>
-              <div className="font-extrabold tabular-nums text-gray-900 dark:text-white">{moneyFmt(vehicle.expenses_total)}</div>
-            </div>
-            {status === 'SOLD' && (
-              <>
-                <div>
-                  <div className="text-[8px] font-bold uppercase text-gray-400">{t ? t('inv.grossProfitShort') : 'Gross Profit'}</div>
-                  <div className={`font-extrabold tabular-nums ${signedMoneyClass(vehicle.gross_profit)}`}>{moneyFmt(vehicle.gross_profit)}</div>
-                </div>
-                <div>
-                  <div className="text-[8px] font-bold uppercase text-gray-400">{t ? t('inv.netProfitShort') : 'Net Profit'}</div>
-                  <div className={`font-extrabold tabular-nums ${signedMoneyClass(vehicle.net_profit)}`}>{moneyFmt(vehicle.net_profit)}</div>
-                </div>
-                <div>
-                  <div className="text-[8px] font-bold uppercase text-gray-400">{t ? t('inv.daysToHandover') : 'Acq to Handover'}</div>
-                  <div className="font-extrabold tabular-nums text-gray-900 dark:text-white">
-                    {vehicle.days_to_handover !== null && vehicle.days_to_handover !== undefined
-                      ? `${vehicle.days_to_handover}d`
-                      : (vehicle.is_handed_over === false ? (t ? t('inv.notHandedOver') : 'Not Handed Over') : '—')}
-                  </div>
-                </div>
-              </>
-            )}
-            {(status === 'SOLD' || status === 'ADVANCED') && (
-              <div>
-                <div className="text-[8px] font-bold uppercase text-gray-400">Collection</div>
-                <div className="flex flex-wrap items-center gap-1 text-[9px] font-extrabold tabular-nums">
-                  <span className="text-emerald-700 dark:text-emerald-400">{moneyFmt(vehicle.collected_amount)}</span>
-                  {moneyPaise(vehicle.pending_receivable) > 0n && (
-                    <span className="text-red-600 dark:text-red-400">· Due {moneyFmt(vehicle.pending_receivable)}</span>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
+      {hasPhoto && (
+        <button
+          type="button"
+          onClick={() => onOpenPhoto(vehicle)}
+          aria-label={`View photo of ${vehicle.registration}`}
+          className="block w-full cursor-zoom-in"
+        >
+          <VehicleImageSlot
+            imageUrl={vehicle.image_url}
+            alt={`${vehicle.registration}${model ? ` · ${model}` : ''}`}
+            size="card"
+            className="!rounded-none !border-0"
+          />
+        </button>
       )}
-    </button>
+      <div className="space-y-0.5 px-2.5 py-2">
+        <div className="truncate text-xs font-extrabold tracking-tight text-gray-950 dark:text-white">{vehicle.registration}</div>
+        {model ? <div className="truncate text-[11px] font-medium text-gray-600 dark:text-gray-300">{model}</div> : null}
+        <div className="flex flex-wrap items-center gap-x-2 text-[10px] tabular-nums text-gray-500 dark:text-gray-400">
+          {vehicle.acquisition_cost != null && <span>Bought {moneyFmt(vehicle.acquisition_cost)}</span>}
+          {status === 'SOLD' && vehicle.sale_price != null && <span>Sold {moneyFmt(vehicle.sale_price)}</span>}
+        </div>
+        <div className={`text-[10px] font-bold uppercase tracking-wide ${statusTone}`}>{statusLabel}</div>
+      </div>
+    </div>
   );
 }
 

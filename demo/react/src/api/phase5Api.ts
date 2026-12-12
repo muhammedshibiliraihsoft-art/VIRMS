@@ -422,6 +422,7 @@ export interface InvestorPortalSnapshot {
     investor_fund_used?: string | null;
     company_running_capital_used?: string | null;
     acquisition_cost?: string | null;
+    sale_price?: string | null;
     expenses_total?: string | null;
     collected_amount?: string | null;
     pending_receivable?: string | null;
@@ -1752,7 +1753,7 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
     if (vehicle.company_running_capital_used !== undefined && vehicle.company_running_capital_used !== null) {
       requireMoney(vehicle.company_running_capital_used, 'Investor vehicle company running capital used');
     }
-    for (const moneyField of ['acquisition_cost', 'expenses_total', 'collected_amount', 'pending_receivable', 'gross_profit', 'net_profit']) {
+    for (const moneyField of ['acquisition_cost', 'sale_price', 'expenses_total', 'collected_amount', 'pending_receivable', 'gross_profit', 'net_profit']) {
       if (vehicle[moneyField] !== undefined && vehicle[moneyField] !== null) {
         requireMoney(vehicle[moneyField], `Investor vehicle ${moneyField}`);
       }
@@ -1802,6 +1803,7 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
       ...(vehicle.investor_fund_used !== undefined ? { investor_fund_used: vehicle.investor_fund_used as string | null } : {}),
       ...(vehicle.company_running_capital_used !== undefined ? { company_running_capital_used: vehicle.company_running_capital_used as string | null } : {}),
       ...(vehicle.acquisition_cost !== undefined ? { acquisition_cost: vehicle.acquisition_cost as string | null } : {}),
+      ...(vehicle.sale_price !== undefined ? { sale_price: vehicle.sale_price as string | null } : {}),
       ...(vehicle.expenses_total !== undefined ? { expenses_total: vehicle.expenses_total as string | null } : {}),
       ...(vehicle.collected_amount !== undefined ? { collected_amount: vehicle.collected_amount as string | null } : {}),
       ...(vehicle.pending_receivable !== undefined ? { pending_receivable: vehicle.pending_receivable as string | null } : {}),

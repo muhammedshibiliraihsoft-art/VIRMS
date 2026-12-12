@@ -214,6 +214,7 @@ describe('Phase 5 API contracts', () => {
     expect(result.vehicles[0]).toEqual({
       vehicle_id: ids.vehicle, registration: 'KL 11 P 5050', model: 'Hatchback',
       branch_name: 'Central', image_url: null, sale_status: 'NOT_SOLD', confirmed_result_status: 'NOT_CONFIRMED',
+      sale_price: '40000.00',
     });
     expect(result.vehicle_results[0].loss_offset_applied).toBe('100.00');
     expect(result.profit_periods[0]?.confirmed_snapshot?.net_position).toBe('400.00');
