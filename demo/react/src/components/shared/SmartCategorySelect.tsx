@@ -12,6 +12,9 @@ export const DEFAULT_CATEGORY_PRESETS: Record<AccountingCategoryKind, readonly s
   INCOME: ['Service Income', 'Vehicle Sale', 'Scrap Sale', 'Commission', 'Other Income'],
   EXPENSE: ['Rent', 'Salary', 'Electricity', 'Workshop Supplies', 'Maintenance', 'Other Expense'],
   VEHICLE_EXPENSE: [
+    'Ownership transfer charges',
+    'Maintenance costs',
+    'Transportation costs',
     'Repair',
     'Denting',
     'Painting',

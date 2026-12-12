@@ -4,6 +4,7 @@ import {
   Search,
   Printer,
   Download,
+  FileSpreadsheet,
   Building2,
   Calendar,
   ChevronLeft,
@@ -15,7 +16,7 @@ import { Data, Garage } from '../../types';
 import { useAuth } from '../../auth/AuthContext';
 import { useAccountingBranches } from '../../api/accountingQueries';
 import { phase5Api } from '../../api/phase5Api';
-import { fetchTenantReport, useReportQuery, type LiveReportResponse } from '../../api/reportsApi';
+import { downloadTenantReportXlsx, fetchTenantReport, useReportQuery, type LiveReportResponse } from '../../api/reportsApi';
 import { downloadFormalCsv, type FormalDocumentSpec } from '../../utils/formalPrint';
 import { FormalPrintModal } from './FormalPrintModal';
 
@@ -217,24 +218,26 @@ export const ReportShell: React.FC<ReportShellProps> = ({
     };
   };
 
+  const buildReportParams = () => ({
+    companyId: currentCompany!.id,
+    reportKey: currentReportKey,
+    branchId: effectiveBranchId,
+    fromDate: fromDate || undefined,
+    toDate: toDate || undefined,
+    search: searchInput.trim() || undefined,
+    entryType: isIncomeExpenseReport ? entryType : undefined,
+    investorId: supportsInvestorFilter ? investorId : undefined,
+    detailMode: supportsDetailMode ? detailMode : undefined,
+    exportAll: true,
+  });
+
   const handleOpenPrint = async () => {
     if (!currentCompany?.id) return;
     setPrintOpen(true);
     setPrintLoading(true);
     setPrintError(null);
     try {
-      const full = await fetchTenantReport({
-        companyId: currentCompany.id,
-        reportKey: currentReportKey,
-        branchId: effectiveBranchId,
-        fromDate: fromDate || undefined,
-        toDate: toDate || undefined,
-        search: searchInput.trim() || undefined,
-        entryType: isIncomeExpenseReport ? entryType : undefined,
-        investorId: supportsInvestorFilter ? investorId : undefined,
-        detailMode: supportsDetailMode ? detailMode : undefined,
-        exportAll: true,
-      });
+      const full = await fetchTenantReport(buildReportParams());
       setPrintSpec(buildReportPrintSpec(full));
     } catch (err) {
       setPrintError(err instanceof Error ? err.message : 'Could not load report for printing.');
@@ -246,18 +249,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
   const handleDownloadCsv = async () => {
     if (!currentCompany?.id) return;
     try {
-      const full = await fetchTenantReport({
-        companyId: currentCompany.id,
-        reportKey: currentReportKey,
-        branchId: effectiveBranchId,
-        fromDate: fromDate || undefined,
-        toDate: toDate || undefined,
-        search: searchInput.trim() || undefined,
-        entryType: isIncomeExpenseReport ? entryType : undefined,
-        investorId: supportsInvestorFilter ? investorId : undefined,
-        detailMode: supportsDetailMode ? detailMode : undefined,
-        exportAll: true,
-      });
+      const full = await fetchTenantReport(buildReportParams());
       downloadFormalCsv(
         `${full.report_key}-${new Date().toISOString().slice(0, 10)}`,
         [{ columns: full.columns, rows: full.rows, totals: full.totals ?? null }],
@@ -265,6 +257,16 @@ export const ReportShell: React.FC<ReportShellProps> = ({
     } catch (err) {
       setPrintOpen(true);
       setPrintError(err instanceof Error ? err.message : 'Could not export CSV.');
+    }
+  };
+
+  const handleDownloadExcel = async () => {
+    if (!currentCompany?.id) return;
+    try {
+      await downloadTenantReportXlsx(buildReportParams());
+    } catch (err) {
+      setPrintOpen(true);
+      setPrintError(err instanceof Error ? err.message : 'Could not export Excel workbook.');
     }
   };
 
@@ -404,6 +406,17 @@ export const ReportShell: React.FC<ReportShellProps> = ({
               className="bg-transparent border-none focus:outline-none text-xs font-semibold"
             />
           </div>
+
+          <button
+            type="button"
+            onClick={handleDownloadExcel}
+            title="Export Excel (.xlsx)"
+            aria-label="Export Excel"
+            className="h-8 px-3 rounded-full bg-emerald-600 text-white hover:bg-emerald-700 flex items-center gap-1.5 text-xs font-semibold transition cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Excel</span>
+          </button>
 
           <button
             type="button"
@@ -635,6 +648,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
         <FormalPrintModal
           spec={printSpec}
           csvFilename={printSpec ? `${currentReportKey.toLowerCase().replace(/\s+/g, '-')}-${new Date().toISOString().slice(0, 10)}` : undefined}
+          onDownloadExcel={currentCompany?.id ? handleDownloadExcel : undefined}
           isLoading={printLoading}
           error={printError}
           onClose={() => setPrintOpen(false)}

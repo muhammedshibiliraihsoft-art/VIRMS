@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { requestApi } from './client';
+import { downloadBinaryApi, requestApi } from './client';
 
 export interface ReportColumn {
   key: string;
@@ -67,10 +67,7 @@ export interface ReportQueryParams {
   enabled?: boolean;
 }
 
-export async function fetchTenantReport(
-  params: ReportQueryParams,
-  signal?: AbortSignal,
-): Promise<LiveReportResponse> {
+export function buildReportQueryString(params: ReportQueryParams, extra: Record<string, string> = {}): string {
   const query = new URLSearchParams();
   if (params.branchId && params.branchId !== 'all') {
     query.set('branch_id', params.branchId);
@@ -84,12 +81,29 @@ export async function fetchTenantReport(
   if (params.page) query.set('page', String(params.page));
   if (params.pageSize) query.set('page_size', String(params.pageSize));
   if (params.exportAll) query.set('export', 'true');
-  const qs = query.toString();
+  for (const [k, v] of Object.entries(extra)) {
+    query.set(k, v);
+  }
+  return query.toString();
+}
+
+export async function fetchTenantReport(
+  params: ReportQueryParams,
+  signal?: AbortSignal,
+): Promise<LiveReportResponse> {
+  const qs = buildReportQueryString(params);
   const slug = encodeURIComponent(params.reportKey);
   return requestApi<LiveReportResponse>(
     `tenants/${params.companyId}/reports/${slug}/${qs ? `?${qs}` : ''}`,
     { signal },
   );
+}
+
+export async function downloadTenantReportXlsx(params: ReportQueryParams): Promise<void> {
+  const qs = buildReportQueryString({ ...params, exportAll: true }, { export_format: 'xlsx' });
+  const slug = encodeURIComponent(params.reportKey);
+  const safeName = params.reportKey.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'report';
+  return downloadBinaryApi(`tenants/${params.companyId}/reports/${slug}/?${qs}`, `${safeName}.xlsx`);
 }
 
 export function useReportQuery(params: ReportQueryParams) {

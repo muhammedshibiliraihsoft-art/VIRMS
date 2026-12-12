@@ -904,13 +904,27 @@ class InvestorPortalBindingTests(TestCase):
         self.client.force_authenticate(user=self.investor_user)
         portal = self.client.get(self.path("portal/self/"))
         self.assertEqual(portal.status_code, 200, portal.content)
-        self.assertEqual(
-            portal.data["profit_summary"],
-            {
-                "total_profit": "5000.00",
-                "investor_profit": "2000.00",
-                "company_profit": "3000.00",
-                "confirmed_profit_vehicle_count": 1,
-            },
-        )
+        summary = portal.data["profit_summary"]
+        self.assertEqual(summary["total_profit"], "5000.00")
+        self.assertEqual(summary["investor_profit"], "2000.00")
+        self.assertEqual(summary["company_profit"], "3000.00")
+        self.assertEqual(summary["confirmed_profit_vehicle_count"], 1)
+        self.assertEqual(summary["gross"], {
+            "total_profit": "5000.00", "investor_profit": "2000.00", "company_profit": "3000.00",
+        })
+        self.assertEqual(summary["net"], {
+            "total_profit": "5000.00", "investor_profit": "2000.00", "company_profit": "3000.00",
+        })
+        self.assertEqual(len(summary["company_profit_deals"]), 1)
+        self.assertEqual(summary["company_profit_deals"][0]["company_share_amount"], "3000.00")
+        self.assertEqual(len(portal.data["monthly_performance_12m"]), 12)
+        self.assertEqual([r["period"] for r in portal.data["returns_performance"]], ["3M", "6M", "1Y", "2Y", "3Y"])
         self.assertNotIn("investor_share_percentage_snapshot", portal.data["vehicles"][0])
+        self.assertNotIn("total_vehicle_cost", portal.data["vehicles"][0])
+        self.assertNotIn("sale_price", portal.data["vehicles"][0])
+
+        export_resp = self.client.get(self.path("portal/self/export/?export_format=xlsx"))
+        self.assertEqual(export_resp.status_code, 200)
+        self.assertIn("spreadsheetml.sheet", export_resp["Content-Type"])
+        self.assertTrue(export_resp.content.startswith(b"PK"))
+

@@ -937,3 +937,10 @@ class PopulatedReportsReconciliationTests(TestCase):
         # Invalid detail_mode -> 400
         bad_mode = self.client.get(self._r_url("vehicle-cost", "detail_mode=invalid"))
         self.assertEqual(bad_mode.status_code, 400)
+
+        # Standard Excel export (.xlsx)
+        xlsx_res = self.client.get(self._r_url("company-consolidated", "export_format=xlsx"))
+        self.assertEqual(xlsx_res.status_code, 200)
+        self.assertIn("spreadsheetml.sheet", xlsx_res["Content-Type"])
+        self.assertTrue(xlsx_res.content.startswith(b"PK"))
+

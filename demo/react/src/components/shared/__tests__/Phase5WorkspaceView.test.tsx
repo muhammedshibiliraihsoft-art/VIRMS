@@ -1838,4 +1838,42 @@ describe('Phase 5 Vehicle API workspace', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Workspace' }));
     expect(onOpenWorkspace).toHaveBeenCalledWith(ids.vehicle);
   });
+
+  it('shows Advanced vs Sold and allows marking a Not Handed Over sale as handed over', async () => {
+    mocks.phase5Api.sales.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{
+        id: ids.sale,
+        vehicle_id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        vehicle_registration: 'KL01HV2222',
+        vehicle_model: 'SUV',
+        branch_name: 'Central',
+        buyer_name: 'Buyer Two',
+        buyer_phone: '9999999999',
+        sale_price: '250000.00',
+        net_received: '50000.00',
+        receivable: '200000.00',
+        refund_payable: '0.00',
+        sold_at: '2026-11-10T00:00:00Z',
+        is_handed_over: false,
+        handover_at: null,
+        investor_funded: false,
+        corrections: [],
+      }],
+    });
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <Phase5WorkspaceView routeKey="Vehicle Sales" />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText('Advanced')).toBeInTheDocument();
+    expect(screen.getByText('Not Handed Over')).toBeInTheDocument();
+    const handoverBtn = screen.getByRole('button', { name: 'Mark Handed Over' });
+    await userEvent.click(handoverBtn);
+    expect(await screen.findByText('Mark vehicle handed over')).toBeInTheDocument();
+  });
 });

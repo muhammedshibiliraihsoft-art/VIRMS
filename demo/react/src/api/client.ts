@@ -146,3 +146,38 @@ export async function requestApi<T>(path: string, options: ApiRequestOptions = {
   }
   return payload as T;
 }
+
+export async function downloadBinaryApi(path: string, fallbackFilename: string): Promise<void> {
+  const cleanPath = path.replace(/^\/+/, '');
+  if (!cleanPath || cleanPath.startsWith('http:') || cleanPath.startsWith('https:')) {
+    throw new ApiError({ message: 'Invalid API path.', status: 0, code: 'invalid_api_path' });
+  }
+  const requestId = newRequestId();
+  const response = await fetch(`/api/v1/${cleanPath}`, {
+    method: 'GET',
+    credentials: 'include',
+    cache: 'no-store',
+    headers: { 'X-Request-ID': requestId },
+  });
+  if (!response.ok) {
+    const errorPayload = await readJson(response);
+    throw normalizeApiError(
+      response.status,
+      (errorPayload && typeof errorPayload === 'object' && !Array.isArray(errorPayload) ? errorPayload : {}) as ApiErrorPayload,
+      response.headers,
+      requestId,
+    );
+  }
+  const blob = await response.blob();
+  const disposition = response.headers.get('Content-Disposition') || '';
+  const match = /filename="?([^"]+)"?/i.exec(disposition);
+  const filename = match?.[1] || fallbackFilename;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  window.setTimeout(() => URL.revokeObjectURL(url), 500);
+}

@@ -1,4 +1,4 @@
-import { ApiMethod, requestApi } from './client';
+import { ApiMethod, downloadBinaryApi, requestApi } from './client';
 
 export interface ApiPage<T> {
   count: number;
@@ -407,10 +407,13 @@ export interface InvestorPortalSnapshot {
     branch_name: string;
     image_url?: string | null;
     sale_status: string;
+    display_status?: 'IN_STOCK' | 'ADVANCED' | 'SOLD' | string;
+    sale_payment_status?: SalePaymentStatus | null;
     confirmed_result_status: 'CURRENT' | 'STALE_REVIEW_REQUIRED' | 'NOT_CONFIRMED';
     confirmed_result?: {
       result_kind: 'PROFIT' | 'LOSS' | 'BREAK_EVEN';
       investor_share_amount: string;
+      company_share_amount?: string;
       deal_profit_paid: string;
       loss_offset_applied: string;
       confirmed_at: string;
@@ -418,9 +421,26 @@ export interface InvestorPortalSnapshot {
     };
     investor_fund_used?: string | null;
     company_running_capital_used?: string | null;
+    acquisition_cost?: string | null;
+    expenses_total?: string | null;
+    collected_amount?: string | null;
+    pending_receivable?: string | null;
+    gross_profit?: string | null;
+    net_profit?: string | null;
+    purchased_at?: string | null;
+    sold_at?: string | null;
+    is_handed_over?: boolean;
+    handover_at?: string | null;
+    days_to_handover?: number | null;
     fund_entries?: InvestorPortalVehicleFundEntry[];
     fund_entry_count?: number;
     net_committed_amount?: string | null;
+  }>;
+  expense_breakdown?: Array<{
+    category: string;
+    source_kind: string;
+    amount: string;
+    entry_count: number;
   }>;
   summary?: {
     company_running_capital_on_vehicles?: string | null;
@@ -446,7 +466,50 @@ export interface InvestorPortalSnapshot {
     investor_profit: string;
     company_profit: string;
     confirmed_profit_vehicle_count: number;
+    gross?: {
+      total_profit: string;
+      investor_profit: string;
+      company_profit: string;
+    };
+    net?: {
+      total_profit: string;
+      investor_profit: string;
+      company_profit: string;
+    };
+    company_profit_deals?: Array<{
+      vehicle_id: string;
+      registration: string;
+      model: string;
+      sold_at: string | null;
+      gross_profit: string;
+      net_profit: string;
+      investor_share_amount: string;
+      company_share_amount: string;
+    }>;
+    provisional_advanced_count?: number;
+    provisional_collected_total?: string;
+    provisional_pending_total?: string;
   } | null;
+  monthly_performance_12m?: Array<{
+    key: string;
+    label: string;
+    year: number;
+    sold_count: number;
+    advanced_count: number;
+    net_profit: string;
+    company_profit: string;
+    total_net_profit: string;
+  }>;
+  returns_performance?: Array<{
+    period: '3M' | '6M' | '1Y' | '2Y' | '3Y';
+    months: number;
+    committed_capital: string;
+    absolute_net_profit: string;
+    actual_return_pct: string;
+    interim_paid_total: string;
+    vehicle_count: number;
+    sold_count: number;
+  }>;
   unassigned_result_count: number;
   profit_periods: Array<{
     period_start: string;
@@ -558,7 +621,7 @@ export interface InvestorInterimPaymentActivity {
   is_reversed?: boolean;
 }
 
-export type SalePaymentStatus = 'PAID' | 'PARTIAL' | 'UNPAID';
+export type SalePaymentStatus = 'PAID' | 'PARTIAL' | 'UNPAID' | 'REFUND_PENDING';
 
 export interface Phase5Vehicle {
   id: string;
@@ -573,6 +636,8 @@ export interface Phase5Vehicle {
   sale_id: string | null;
   sale_payment_status?: SalePaymentStatus | null;
   sale_receivable?: string | null;
+  is_handed_over?: boolean;
+  handover_at?: string | null;
   created_at?: string;
   updated_at?: string;
 }
@@ -603,6 +668,7 @@ export interface Phase5Payment {
   account_id: string;
   reference: string;
   effective_at: string;
+  payment_kind?: 'ADVANCE' | 'FULL' | 'BALANCE';
 }
 
 export type Phase5Refund = Omit<Phase5Payment, 'reference'>;
@@ -685,6 +751,8 @@ export interface Phase5Sale {
   buyer_name: string;
   buyer_phone: string;
   sold_at: string;
+  is_handed_over?: boolean;
+  handover_at?: string | null;
   received_total: string;
   refunded_total: string;
   net_received: string;
@@ -956,6 +1024,7 @@ export interface VehicleRegisterSummary {
   customer_count: number;
   stock_total_cost: string | null;
   in_work: number;
+  advanced?: number;
   sold: number;
   purchased: number;
   customer_jobs: number;
@@ -963,6 +1032,7 @@ export interface VehicleRegisterSummary {
   completed_customer_jobs: number;
   stock_in_work: number;
   stock_purchased: number;
+  stock_advanced?: number;
   stock_sold: number;
 }
 
@@ -971,9 +1041,21 @@ export interface VehicleRegisterRow extends Phase5Vehicle {
   type: 'Stock / Investor' | 'Customer' | 'Vehicle';
   person: string;
   person_label: 'Investor' | 'Seller' | 'Customer' | 'Source';
-  status: 'IN_WORK' | 'SOLD' | 'IN_SERVICE' | 'COMPLETED' | 'PURCHASED' | 'REGISTERED';
+  status: 'IN_WORK' | 'ADVANCED' | 'SOLD' | 'IN_SERVICE' | 'COMPLETED' | 'PURCHASED' | 'REGISTERED';
   purchase_cost: string | null;
   total_cost: string | null;
+  acquisition_cost?: string | null;
+  expenses_total?: string | null;
+  sale_price?: string | null;
+  collected_amount?: string | null;
+  pending_receivable?: string | null;
+  gross_profit?: string | null;
+  net_profit?: string | null;
+  purchased_at?: string | null;
+  sold_at?: string | null;
+  is_handed_over?: boolean;
+  handover_at?: string | null;
+  days_to_handover?: number | null;
   financial_available: boolean;
   customer_job_count: number;
   customer_contact: string | null;
@@ -1210,8 +1292,10 @@ function parseVehicle(value: unknown): Phase5Vehicle {
     typeof row.branch_name !== 'string' || typeof row.registration !== 'string' || typeof row.model !== 'string' ||
     typeof row.is_active !== 'boolean' || typeof row.is_sold !== 'boolean' ||
     !(row.sale_id === null || (typeof row.sale_id === 'string' && uuid.test(row.sale_id))) ||
-    !(row.sale_payment_status === undefined || row.sale_payment_status === null || ['PAID', 'PARTIAL', 'UNPAID'].includes(String(row.sale_payment_status))) ||
-    !(row.sale_receivable === undefined || row.sale_receivable === null || (typeof row.sale_receivable === 'string' && money.test(row.sale_receivable)))
+    !(row.sale_payment_status === undefined || row.sale_payment_status === null || ['PAID', 'PARTIAL', 'UNPAID', 'REFUND_PENDING'].includes(String(row.sale_payment_status))) ||
+    !(row.sale_receivable === undefined || row.sale_receivable === null || (typeof row.sale_receivable === 'string' && money.test(row.sale_receivable))) ||
+    (row.is_handed_over !== undefined && typeof row.is_handed_over !== 'boolean') ||
+    (row.handover_at !== undefined && row.handover_at !== null && typeof row.handover_at !== 'string')
   ) throw new Error('Invalid Vehicle response.');
   return row as unknown as Phase5Vehicle;
 }
@@ -1223,7 +1307,7 @@ function parseVehicleRegisterRow(value: unknown): VehicleRegisterRow {
       !['Stock / Investor', 'Customer', 'Vehicle'].includes(String(row.type)) ||
       !['Investor', 'Seller', 'Customer', 'Source'].includes(String(row.person_label)) ||
       typeof row.person !== 'string' ||
-      !['IN_WORK', 'SOLD', 'IN_SERVICE', 'COMPLETED', 'PURCHASED', 'REGISTERED'].includes(String(row.status)) ||
+      !['IN_WORK', 'ADVANCED', 'SOLD', 'IN_SERVICE', 'COMPLETED', 'PURCHASED', 'REGISTERED'].includes(String(row.status)) ||
       typeof row.financial_available !== 'boolean' ||
       !Number.isSafeInteger(row.customer_job_count) || Number(row.customer_job_count) < 0 ||
       !(row.customer_contact === null || typeof row.customer_contact === 'string') ||
@@ -1236,6 +1320,11 @@ function parseVehicleRegisterRow(value: unknown): VehicleRegisterRow {
       throw new Error('Invalid Vehicle register amount.');
     }
   }
+  for (const field of ['acquisition_cost', 'expenses_total', 'sale_price', 'collected_amount', 'pending_receivable', 'gross_profit', 'net_profit']) {
+    if (row[field] !== undefined && row[field] !== null && !(typeof row[field] === 'string' && money.test(row[field] as string))) {
+      throw new Error('Invalid Vehicle register financial metric.');
+    }
+  }
   if (!row.financial_available && row.total_cost !== null) {
     throw new Error('An unavailable Vehicle cost cannot contain an amount.');
   }
@@ -1246,6 +1335,11 @@ function parseVehicleRegisterSummary(value: unknown): VehicleRegisterSummary {
   const row = requireRecord(value, 'Vehicle register summary');
   for (const field of ['total', 'stock_count', 'customer_count', 'in_work', 'sold', 'purchased', 'customer_jobs', 'open_customer_jobs', 'completed_customer_jobs', 'stock_in_work', 'stock_purchased', 'stock_sold']) {
     if (!Number.isSafeInteger(row[field]) || Number(row[field]) < 0) throw new Error('Invalid Vehicle register summary count.');
+  }
+  for (const field of ['advanced', 'stock_advanced']) {
+    if (row[field] !== undefined && (!Number.isSafeInteger(row[field]) || Number(row[field]) < 0)) {
+      throw new Error('Invalid Vehicle register summary count.');
+    }
   }
   if (!(row.stock_total_cost === null || (typeof row.stock_total_cost === 'string' && money.test(row.stock_total_cost)))) {
     throw new Error('Invalid Vehicle register summary cost.');
@@ -1639,9 +1733,13 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
       requireMoney(result.investor_share_amount, 'Investor confirmed result share');
       requireMoney(result.deal_profit_paid, 'Investor confirmed result profit paid');
       requireMoney(result.loss_offset_applied, 'Investor confirmed result loss offset');
+      if (result.company_share_amount !== undefined && result.company_share_amount !== null) {
+        requireMoney(result.company_share_amount, 'Investor confirmed result company share');
+      }
       confirmedResult = {
         result_kind: result.result_kind as 'PROFIT' | 'LOSS' | 'BREAK_EVEN',
         investor_share_amount: result.investor_share_amount as string,
+        ...(result.company_share_amount !== undefined ? { company_share_amount: result.company_share_amount as string } : {}),
         deal_profit_paid: result.deal_profit_paid as string,
         loss_offset_applied: result.loss_offset_applied as string,
         confirmed_at: result.confirmed_at as string,
@@ -1653,6 +1751,11 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
     }
     if (vehicle.company_running_capital_used !== undefined && vehicle.company_running_capital_used !== null) {
       requireMoney(vehicle.company_running_capital_used, 'Investor vehicle company running capital used');
+    }
+    for (const moneyField of ['acquisition_cost', 'expenses_total', 'collected_amount', 'pending_receivable', 'gross_profit', 'net_profit']) {
+      if (vehicle[moneyField] !== undefined && vehicle[moneyField] !== null) {
+        requireMoney(vehicle[moneyField], `Investor vehicle ${moneyField}`);
+      }
     }
     let fundEntries: InvestorPortalVehicleFundEntry[] | undefined;
     if (vehicle.fund_entries !== undefined) {
@@ -1692,10 +1795,23 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
       branch_name: vehicle.branch_name as string,
       image_url: typeof vehicle.image_url === 'string' && vehicle.image_url ? vehicle.image_url : null,
       sale_status: vehicle.sale_status as string,
+      ...(vehicle.display_status !== undefined ? { display_status: String(vehicle.display_status) } : {}),
+      ...(vehicle.sale_payment_status !== undefined ? { sale_payment_status: vehicle.sale_payment_status as SalePaymentStatus | null } : {}),
       confirmed_result_status: vehicle.confirmed_result_status as InvestorPortalSnapshot['vehicles'][number]['confirmed_result_status'],
       ...(confirmedResult ? { confirmed_result: confirmedResult } : {}),
       ...(vehicle.investor_fund_used !== undefined ? { investor_fund_used: vehicle.investor_fund_used as string | null } : {}),
       ...(vehicle.company_running_capital_used !== undefined ? { company_running_capital_used: vehicle.company_running_capital_used as string | null } : {}),
+      ...(vehicle.acquisition_cost !== undefined ? { acquisition_cost: vehicle.acquisition_cost as string | null } : {}),
+      ...(vehicle.expenses_total !== undefined ? { expenses_total: vehicle.expenses_total as string | null } : {}),
+      ...(vehicle.collected_amount !== undefined ? { collected_amount: vehicle.collected_amount as string | null } : {}),
+      ...(vehicle.pending_receivable !== undefined ? { pending_receivable: vehicle.pending_receivable as string | null } : {}),
+      ...(vehicle.gross_profit !== undefined ? { gross_profit: vehicle.gross_profit as string | null } : {}),
+      ...(vehicle.net_profit !== undefined ? { net_profit: vehicle.net_profit as string | null } : {}),
+      ...(vehicle.purchased_at !== undefined ? { purchased_at: vehicle.purchased_at as string | null } : {}),
+      ...(vehicle.sold_at !== undefined ? { sold_at: vehicle.sold_at as string | null } : {}),
+      ...(vehicle.is_handed_over !== undefined ? { is_handed_over: Boolean(vehicle.is_handed_over) } : {}),
+      ...(vehicle.handover_at !== undefined ? { handover_at: vehicle.handover_at as string | null } : {}),
+      ...(vehicle.days_to_handover !== undefined ? { days_to_handover: vehicle.days_to_handover as number | null } : {}),
       ...(fundEntries !== undefined ? { fund_entries: fundEntries } : {}),
       ...(vehicle.fund_entry_count !== undefined ? { fund_entry_count: vehicle.fund_entry_count as number } : {}),
       ...(vehicle.net_committed_amount !== undefined ? { net_committed_amount: vehicle.net_committed_amount as string | null } : {}),
@@ -1797,6 +1913,15 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
     profit_period_status: row.profit_period_status as InvestorPortalSnapshot['profit_period_status'],
     unassigned_result_count: row.unassigned_result_count as number,
     profit_periods: profitPeriods,
+    ...(row.expense_breakdown !== undefined ? {
+      expense_breakdown: Array.isArray(row.expense_breakdown) ? (row.expense_breakdown as InvestorPortalSnapshot['expense_breakdown']) : [],
+    } : {}),
+    ...(row.monthly_performance_12m !== undefined ? {
+      monthly_performance_12m: Array.isArray(row.monthly_performance_12m) ? (row.monthly_performance_12m as InvestorPortalSnapshot['monthly_performance_12m']) : [],
+    } : {}),
+    ...(row.returns_performance !== undefined ? {
+      returns_performance: Array.isArray(row.returns_performance) ? (row.returns_performance as InvestorPortalSnapshot['returns_performance']) : [],
+    } : {}),
     ...(row.profit_summary !== undefined ? (() => {
       if (row.profit_summary === null) return { profit_summary: null };
       const profitSummary = requireRecord(row.profit_summary, 'Investor portal profit summary');
@@ -1812,6 +1937,12 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
           investor_profit: profitSummary.investor_profit as string,
           company_profit: profitSummary.company_profit as string,
           confirmed_profit_vehicle_count: profitSummary.confirmed_profit_vehicle_count as number,
+          ...(profitSummary.gross !== undefined ? { gross: profitSummary.gross as NonNullable<InvestorPortalSnapshot['profit_summary']>['gross'] } : {}),
+          ...(profitSummary.net !== undefined ? { net: profitSummary.net as NonNullable<InvestorPortalSnapshot['profit_summary']>['net'] } : {}),
+          ...(profitSummary.company_profit_deals !== undefined ? { company_profit_deals: profitSummary.company_profit_deals as NonNullable<InvestorPortalSnapshot['profit_summary']>['company_profit_deals'] } : {}),
+          ...(profitSummary.provisional_advanced_count !== undefined ? { provisional_advanced_count: Number(profitSummary.provisional_advanced_count) } : {}),
+          ...(profitSummary.provisional_collected_total !== undefined ? { provisional_collected_total: String(profitSummary.provisional_collected_total) } : {}),
+          ...(profitSummary.provisional_pending_total !== undefined ? { provisional_pending_total: String(profitSummary.provisional_pending_total) } : {}),
         },
       };
     })() : {}),
@@ -2025,7 +2156,7 @@ export const phase5Api = {
   vehicleRegister(companyId: string, options: {
     page?: number; branchId?: string; investorId?: string; search?: string;
     context?: 'all' | 'stock' | 'customer';
-    status?: 'all' | 'unsold' | 'in_work' | 'sold' | 'purchased' | 'customer_vehicles';
+    status?: 'all' | 'unsold' | 'in_work' | 'advanced' | 'sold' | 'purchased' | 'customer_vehicles';
   } = {}, signal?: AbortSignal): Promise<VehicleRegisterPage> {
     const path = queryPath(apiBase(companyId, 'vehicle-management'), 'register-summary/', {
       page: options.page, branch_id: options.branchId, investor_id: options.investorId, search: options.search,
@@ -2064,6 +2195,32 @@ export const phase5Api = {
   },
   investorPortalSelf(companyId: string, signal?: AbortSignal) {
     return requestApi<unknown>(`${apiBase(companyId, 'investment')}portal/self/`, { signal }).then(parseInvestorPortalSnapshot);
+  },
+  downloadInvestorPortalXlsx(companyId: string) {
+    return downloadBinaryApi(
+      `${apiBase(companyId, 'investment')}portal/self/export/?export_format=xlsx`,
+      'investor-statement.xlsx',
+    );
+  },
+  recordSaleHandover(
+    companyId: string,
+    userId: string,
+    saleId: string,
+    input: { handover_at?: string | null; note?: string },
+  ) {
+    requireUuid(saleId, 'Sale id');
+    return phase5Mutation<Phase5Sale>(
+      companyId,
+      userId,
+      'vehicle-management',
+      `sales/${saleId}/handover/`,
+      {
+        ...(input.handover_at ? { handover_at: input.handover_at } : {}),
+        ...(input.note ? { note: input.note } : {}),
+      },
+      'POST',
+      parseSale,
+    );
   },
   investorPortalFundHistory(companyId: string, page: number, signal?: AbortSignal) {
     if (!Number.isInteger(page) || page < 1) throw new Error('Investor Fund history page must be a positive integer.');

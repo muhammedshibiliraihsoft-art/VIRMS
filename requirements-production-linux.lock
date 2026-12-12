@@ -13,12 +13,14 @@ cryptography==51.0.1
 Django==5.2.18
 django-unfold==0.110.1
 djangorestframework==3.18.3
+et_xmlfile==2.0.0
 frozenlist==1.8.0
 gunicorn==23.0.0
 http_ece==1.2.1
 idna==3.21
 jmespath==1.1.0
 multidict==7.2.1
+openpyxl==3.1.5
 packaging==26.4
 propcache==0.5.4
 psycopg==3.2.3

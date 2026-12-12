@@ -611,4 +611,77 @@ describe('Investor portal', () => {
     const overdraftBanner = screen.getByLabelText('Company Capital Overdraft Notice');
     expect(within(overdraftBanner).getByText('₹38,300.00')).toBeInTheDocument();
   });
+
+  it('toggles Gross vs Net Profit, displays 1Y tracker, Returns Performance windows, Company Profit deals, and Granular Expense Breakdown', async () => {
+    const user = userEvent.setup();
+    const base = snapshot();
+    mocks.investorPortalSelf.mockResolvedValue({
+      ...base,
+      expense_breakdown: [
+        { category: 'Advance paid for acquisition', source_kind: 'PURCHASE', amount: '20000.00', entry_count: 1 },
+        { category: 'Ownership transfer charges', source_kind: 'EXPENSE', amount: '1500.00', entry_count: 1 },
+      ],
+      profit_summary: {
+        total_profit: '12000.00',
+        investor_profit: '4800.00',
+        company_profit: '7200.00',
+        confirmed_profit_vehicle_count: 1,
+        gross: { total_profit: '15000.00', investor_profit: '6000.00', company_profit: '9000.00' },
+        net: { total_profit: '12000.00', investor_profit: '4800.00', company_profit: '7200.00' },
+        company_profit_deals: [
+          {
+            vehicle_id: ids.vehicle,
+            registration: 'KL 11 P 5050',
+            model: 'Hatchback',
+            sold_at: '2026-11-10',
+            gross_profit: '15000.00',
+            net_profit: '12000.00',
+            investor_share_amount: '4800.00',
+            company_share_amount: '7200.00',
+          },
+        ],
+        provisional_advanced_count: 1,
+        provisional_collected_total: '35000.00',
+        provisional_pending_total: '5000.00',
+      },
+      monthly_performance_12m: [
+        { key: '2026-11', label: 'NOV', year: 2026, sold_count: 1, advanced_count: 0, net_profit: '4800.00', company_profit: '7200.00', total_net_profit: '12000.00' },
+      ],
+      returns_performance: [
+        { period: '3M', months: 3, committed_capital: '30000.00', absolute_net_profit: '4800.00', actual_return_pct: '16.00', interim_paid_total: '1000.00', vehicle_count: 1, sold_count: 1 },
+        { period: '1Y', months: 12, committed_capital: '60000.00', absolute_net_profit: '12000.00', actual_return_pct: '20.00', interim_paid_total: '3000.00', vehicle_count: 2, sold_count: 2 },
+      ],
+    });
+
+    renderView('Dashboard');
+    const profitCard = await screen.findByRole('region', { name: 'Current Profit' });
+    expect(within(profitCard).getByText('₹12,000.00')).toBeInTheDocument();
+    expect(within(profitCard).getByText('₹4,800.00')).toBeInTheDocument();
+    expect(within(profitCard).getByText('₹7,200.00')).toBeInTheDocument();
+    expect(within(profitCard).getByText(/Received: ₹35,000\.00/)).toBeInTheDocument();
+    expect(within(profitCard).getByText(/Pending: ₹5,000\.00/)).toBeInTheDocument();
+
+    await user.click(within(profitCard).getByRole('button', { name: 'Gross Profit' }));
+    expect(within(profitCard).getByText('₹15,000.00')).toBeInTheDocument();
+    expect(within(profitCard).getByText('₹6,000.00')).toBeInTheDocument();
+    expect(within(profitCard).getByText('₹9,000.00')).toBeInTheDocument();
+
+    expect(screen.getByText('1-Year Vehicles Sold & Net Profit')).toBeInTheDocument();
+
+    cleanup();
+    renderView('Investor Fund');
+    expect(await screen.findByText('Advance paid for acquisition')).toBeInTheDocument();
+    expect(screen.getByText('Ownership transfer charges')).toBeInTheDocument();
+
+    cleanup();
+    renderView('Investor Profit & Interim');
+    const returnsCard = await screen.findByRole('region', { name: 'Returns Performance Analytics' });
+    expect(within(returnsCard).getByText('20.00%')).toBeInTheDocument();
+    await user.click(within(returnsCard).getByRole('button', { name: '3M' }));
+    expect(within(returnsCard).getByText('16.00%')).toBeInTheDocument();
+
+    const compSection = screen.getByRole('region', { name: 'Company Share From Your Investments' });
+    expect(within(compSection).getByText(/KL 11 P 5050/)).toBeInTheDocument();
+    expect(within(compSection).getAllByText('₹7,200.00').length).toBeGreaterThanOrEqual(2);
+  });
 });
