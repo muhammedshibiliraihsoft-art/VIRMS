@@ -250,6 +250,37 @@ def build_report(
     paged_rows, pagination = _paginate_rows(
         filtered_rows, page=page, page_size=page_size, export=export
     )
+
+    summary = meta["summary"]
+    totals = meta.get("totals")
+    term = (search or "").strip().lower()
+    if term:
+        # Recompute totals from filtered_rows for currency columns
+        if isinstance(totals, dict):
+            new_totals = dict(totals)
+            for col in meta["columns"]:
+                if col.get("format") == "currency":
+                    col_key = col["key"]
+                    col_sum = Decimal("0.00")
+                    for r in filtered_rows:
+                        raw_v = r.get(col_key)
+                        if raw_v not in (None, "", "—", "Unsold"):
+                            try:
+                                col_sum += _q2(raw_v)
+                            except Exception:
+                                pass
+                    new_totals[col_key] = _fmt(col_sum)
+            totals = new_totals
+        # Update matching currency/count KPI cards when search filters rows
+        new_summary = []
+        for card in summary:
+            lbl = (card.get("label") or "").lower()
+            if "entries" in lbl or "vehicles" in lbl or "records" in lbl:
+                new_summary.append({"label": card["label"], "value": str(len(filtered_rows))})
+            else:
+                new_summary.append(card)
+        summary = new_summary
+
     response_payload = {
         "report_key": key,
         "name": meta["name"],
@@ -265,14 +296,23 @@ def build_report(
             "investor_id": investor_id or None,
             "detail_mode": detail_mode or "summary",
         },
-        "summary": meta["summary"],
+        "summary": summary,
         "columns": meta["columns"],
         "rows": paged_rows,
-        "totals": meta.get("totals"),
+        "totals": totals,
         "pagination": pagination,
     }
     if meta.get("sections") is not None:
-        response_payload["sections"] = meta["sections"]
+        if term:
+            filtered_sections = []
+            for sec in meta["sections"]:
+                title_match = term in (sec.get("title") or "").lower() or term in (sec.get("subtitle") or "").lower()
+                sec_rows = sec["rows"] if title_match else _filter_search(sec["rows"], search)
+                if sec_rows:
+                    filtered_sections.append({**sec, "rows": sec_rows})
+            response_payload["sections"] = filtered_sections
+        else:
+            response_payload["sections"] = meta["sections"]
     return response_payload
 
 
