@@ -169,9 +169,8 @@ export const ReportShell: React.FC<ReportShellProps> = ({
       payload.report_key === 'investor-fund-utilization';
     return {
       companyName: currentCompany?.name ?? 'VIRMS',
-      branchName: isInvFund
-        ? payload.filters.investor_label || 'All Investors'
-        : payload.filters.branch_name,
+      investorName: isInvFund ? payload.filters.investor_label || 'All Investors' : undefined,
+      branchName: payload.filters.branch_name,
       title: payload.name,
       subtitle: payload.description,
       documentCode: payload.report_key.toUpperCase(),
