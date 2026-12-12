@@ -97,6 +97,15 @@ export const ReportShell: React.FC<ReportShellProps> = ({
     currentReportKey === 'vehicle-cost';
   const supportsInvestorFilter =
     isIncomeExpenseReport || isFundUtilizationReport || isVehicleCostReport;
+  const supportsDetailMode = isVehicleCostReport || isFundUtilizationReport;
+
+  useEffect(() => {
+    if (isFundUtilizationReport) {
+      setDetailMode('detailed');
+    } else if (isVehicleCostReport) {
+      setDetailMode('summary');
+    }
+  }, [isFundUtilizationReport, isVehicleCostReport]);
 
   const investorsQuery = useQuery({
     queryKey: ['reports', 'investors', currentCompany?.id ?? ''],
@@ -135,7 +144,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
     search: searchQuery || undefined,
     entryType: isIncomeExpenseReport ? entryType : undefined,
     investorId: supportsInvestorFilter ? investorId : undefined,
-    detailMode: isVehicleCostReport ? detailMode : undefined,
+    detailMode: supportsDetailMode ? detailMode : undefined,
     page,
     pageSize: 50,
     enabled: Boolean(currentCompany?.id),
@@ -209,7 +218,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
         search: searchQuery || undefined,
         entryType: isIncomeExpenseReport ? entryType : undefined,
         investorId: supportsInvestorFilter ? investorId : undefined,
-        detailMode: isVehicleCostReport ? effectiveDetailMode : undefined,
+        detailMode: supportsDetailMode ? effectiveDetailMode : undefined,
         exportAll: true,
       });
       setPrintSpec(buildReportPrintSpec(full));
@@ -232,7 +241,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
         search: searchQuery || undefined,
         entryType: isIncomeExpenseReport ? entryType : undefined,
         investorId: supportsInvestorFilter ? investorId : undefined,
-        detailMode: isVehicleCostReport ? detailMode : undefined,
+        detailMode: supportsDetailMode ? detailMode : undefined,
         exportAll: true,
       });
       downloadFormalCsv(
@@ -297,11 +306,11 @@ export const ReportShell: React.FC<ReportShellProps> = ({
             </div>
           )}
 
-          {/* Summary (Undetailed) vs Detailed Toggle for Vehicle Cost */}
-          {isVehicleCostReport && (
+          {/* Summary (Undetailed) vs Detailed Toggle */}
+          {supportsDetailMode && (
             <div
               role="group"
-              aria-label="Vehicle cost detail mode"
+              aria-label="Report detail mode"
               className="flex items-center p-0.5 rounded-full bg-white dark:bg-zinc-800 border border-[#e2d8ce] dark:border-zinc-700 text-xs font-semibold"
             >
               {(['summary', 'detailed'] as const).map((modeOpt) => (
@@ -393,7 +402,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
             <span className="hidden sm:inline">CSV</span>
           </button>
 
-          {isVehicleCostReport ? (
+          {supportsDetailMode ? (
             <>
               <button
                 type="button"
