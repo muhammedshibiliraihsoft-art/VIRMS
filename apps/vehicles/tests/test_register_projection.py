@@ -517,4 +517,112 @@ class VehicleRegisterProjectionApiTests(TestCase):
         self.assertEqual(sold_reg["net_profit"], "3000.00")
         self.assertEqual(sold_reg["days_to_handover"], 3)
 
+    def test_add_expense_on_sold_vehicle_reconciles_recovery_and_profit(self):
+        from decimal import Decimal
+        from apps.accounting.models import AccountingAccount
+        from apps.investment.services import (
+            confirm_vehicle_result,
+            create_fund_credit,
+            create_investor,
+            create_profit_share_agreement,
+            create_vehicle_capital_recovery,
+            fund_summary,
+        )
+        from apps.vehicles.services import create_stock_vehicle_with_purchase, get_vehicle_financial_position
+
+        cash = AccountingAccount.objects.create(
+            tenant=self.company, label="Cash Box", account_type=AccountingAccount.AccountType.CASH,
+            created_by=self.company_accountant, is_active=True,
+        )
+        inv_res = create_investor(
+            actor=self.company_accountant, company_id=self.company.pk,
+            key="sold-exp-inv", path="/inv/", name="SoldExpInv",
+        )
+        investor_id = inv_res.body["id"]
+        create_profit_share_agreement(
+            actor=self.company_accountant, company_id=self.company.pk, investor_id=investor_id,
+            share_percentage=Decimal("50.0000"),
+            effective_at=timezone.now() - timezone.timedelta(days=10),
+            key="sold-exp-agr", path="/agr/",
+        )
+        create_fund_credit(
+            actor=self.company_accountant, company_id=self.company.pk,
+            key="sold-exp-cred", path="/cred/", investor_id=investor_id,
+            branch_id=self.branch_a.pk, account_id=cash.pk,
+            amount=Decimal("10000.00"), reference="CRED-SOLD",
+            effective_at=timezone.now() - timezone.timedelta(days=9),
+        )
+        veh_res = create_stock_vehicle_with_purchase(
+            actor=self.company_accountant, company_id=self.company.pk,
+            key="sold-exp-sv", path="/sv/", branch_id=self.branch_a.pk,
+            registration="KL01SE1001", model="Swift",
+            purchase_cost="10000.00", seller_name="Seller SE", seller_phone="+919900000000",
+            investor_id=investor_id, investor_fund_amount="10000.00", running_capital_amount="0.00",
+            purchased_at=timezone.now() - timezone.timedelta(days=5),
+            initial_payment_amount="10000.00", initial_payment_account_id=cash.pk,
+        )
+        vehicle_id = veh_res.body["vehicle"]["id"]
+        sale = self.post("sales/", {
+            "vehicle_id": vehicle_id, "branch_id": str(self.branch_a.pk),
+            "sale_price": "15000.00", "buyer_name": "Buyer SE", "buyer_phone": "+919900000001",
+            "initial_receipt_amount": "15000.00", "initial_receipt_account_id": str(cash.pk),
+            "initial_receipt_reference": "REC-SOLD-1",
+        }, "sold-exp-sale")
+        self.assertEqual(sale.status_code, 201, sale.content)
+
+        pos1 = get_vehicle_financial_position(
+            actor=self.company_accountant, company_id=self.company.pk, vehicle_id=vehicle_id,
+        )
+        create_vehicle_capital_recovery(
+            actor=self.company_accountant, company_id=self.company.pk,
+            sale_id=sale.data["id"], expected_source_version=pos1["source_version"],
+            reason="Initial recovery", key="sold-exp-rec", path="/rec/",
+        )
+        pos2 = get_vehicle_financial_position(
+            actor=self.company_accountant, company_id=self.company.pk, vehicle_id=vehicle_id,
+        )
+        confirm_vehicle_result(
+            actor=self.company_accountant, company_id=self.company.pk,
+            vehicle_id=vehicle_id, expected_source_version=pos2["source_version"],
+            reason="Initial confirm", key="sold-exp-conf", path="/conf/",
+        )
+
+        # Register summary endpoint works across status filters (verifying OuterRef fix)
+        for st in ("all", "sold", "advanced", "unsold"):
+            reg = self.client.get(self.path(f"register-summary/?status={st}"))
+            self.assertEqual(reg.status_code, 200, reg.content)
+
+        # Adding a single investor-funded expense after sale, recovery & confirmation succeeds and recalculates
+        exp1 = self.post(f"vehicles/{vehicle_id}/expenses/", {
+            "amount": "1000.00", "description": "Post-sale polish",
+            "investor_id": investor_id,
+        }, "sold-exp-add-1")
+        self.assertEqual(exp1.status_code, 201, exp1.content)
+
+        pos3 = get_vehicle_financial_position(
+            actor=self.company_accountant, company_id=self.company.pk, vehicle_id=vehicle_id,
+        )
+        self.assertEqual(pos3["capital_recovery"]["investor_principal"], "11000.00")
+        self.assertEqual(pos3["confirmed_result"]["result_amount"], "4000.00")
+        self.assertEqual(pos3["confirmed_result"]["investor_share_amount"], "2000.00")
+
+        # Batch add on the same sold vehicle also reconciles cleanly
+        batch = self.post(f"vehicles/{vehicle_id}/expenses/batch/", {
+            "items": [
+                {"amount": "500.00", "description": "Late toll", "company_only": True},
+                {"amount": "500.00", "description": "Late wash", "investor_id": investor_id},
+            ],
+        }, "sold-exp-batch")
+        self.assertEqual(batch.status_code, 201, batch.content)
+
+        pos4 = get_vehicle_financial_position(
+            actor=self.company_accountant, company_id=self.company.pk, vehicle_id=vehicle_id,
+        )
+        self.assertEqual(pos4["capital_recovery"]["investor_principal"], "11500.00")
+        self.assertEqual(pos4["capital_recovery"]["running_capital"], "500.00")
+        self.assertEqual(pos4["confirmed_result"]["result_amount"], "3000.00")
+        self.assertEqual(pos4["confirmed_result"]["investor_share_amount"], "1500.00")
+        summary = fund_summary(actor=self.company_accountant, company_id=self.company.pk, investor_id=investor_id)
+        self.assertEqual(summary["available_amount"], "10000.00")
+
 
