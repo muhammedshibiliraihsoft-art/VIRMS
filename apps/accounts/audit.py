@@ -110,6 +110,7 @@ ACTIONS = {
     "vehicle.expense.correct",
     "vehicle.expense.reverse",
     "vehicle.sale.create",
+    "vehicle.sale.handover",
     "vehicle.sale.receipt",
     "vehicle.sale.refund",
     "vehicle.sale.correct",
@@ -259,6 +260,9 @@ METADATA_KEYS = {
     "reversed_running_capital_amount",
     "payment_reversal_event_count",
     "reconciled_from_expense_mutation",
+    "is_handed_over",
+    "handover_at",
+    "handover_id",
 }
 
 
