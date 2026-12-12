@@ -163,46 +163,60 @@ export const ReportShell: React.FC<ReportShellProps> = ({
   const [printError, setPrintError] = useState<string | null>(null);
   const [printSpec, setPrintSpec] = useState<FormalDocumentSpec | null>(null);
 
-  const buildReportPrintSpec = (payload: LiveReportResponse): FormalDocumentSpec => ({
-    companyName: currentCompany?.name ?? 'VIRMS',
-    branchName: payload.filters.branch_name,
-    title: payload.name,
-    subtitle: payload.description,
-    documentCode: payload.report_key.toUpperCase(),
-    orientation: payload.columns.length >= 6 ? 'landscape' : 'portrait',
-    metadata: [
-      { label: 'Branch Scope', value: payload.filters.branch_name },
-      {
-        label: 'Date Range',
-        value:
-          payload.filters.from_date || payload.filters.to_date
-            ? `${payload.filters.from_date ?? 'Start'} to ${payload.filters.to_date ?? 'Today'}`
-            : 'All Dates',
-      },
-      { label: 'Search Filter', value: payload.filters.search || 'None' },
-      ...(payload.filters.detail_mode
-        ? [{ label: 'Detail Mode', value: payload.filters.detail_mode === 'detailed' ? 'Detailed' : 'Undetailed' }]
-        : []),
-      { label: 'Records', value: String(payload.pagination.total_count) },
-    ],
-    kpis: payload.summary,
-    sections:
-      payload.sections && payload.sections.length > 0
-        ? payload.sections.map((sec) => ({
-            title: sec.title,
-            subtitle: sec.subtitle,
-            columns: sec.columns,
-            rows: sec.rows,
-            totals: sec.totals ?? null,
-          }))
+  const buildReportPrintSpec = (payload: LiveReportResponse): FormalDocumentSpec => {
+    const isInvFund =
+      payload.report_key === 'investor-fund-report' ||
+      payload.report_key === 'investor-fund-utilization';
+    return {
+      companyName: currentCompany?.name ?? 'VIRMS',
+      branchName: isInvFund
+        ? payload.filters.investor_label || 'All Investors'
+        : payload.filters.branch_name,
+      title: payload.name,
+      subtitle: payload.description,
+      documentCode: payload.report_key.toUpperCase(),
+      orientation: payload.columns.length >= 6 || isInvFund ? 'landscape' : 'portrait',
+      metadata: isInvFund
+        ? []
         : [
+            { label: 'Branch Scope', value: payload.filters.branch_name },
             {
-              columns: payload.columns,
-              rows: payload.rows,
-              totals: payload.totals ?? null,
+              label: 'Date Range',
+              value:
+                payload.filters.from_date || payload.filters.to_date
+                  ? `${payload.filters.from_date ?? 'Start'} to ${payload.filters.to_date ?? 'Today'}`
+                  : 'All Dates',
             },
+            { label: 'Search Filter', value: payload.filters.search || 'None' },
+            ...(payload.filters.detail_mode
+              ? [
+                  {
+                    label: 'Detail Mode',
+                    value: payload.filters.detail_mode === 'detailed' ? 'Detailed' : 'Undetailed',
+                  },
+                ]
+              : []),
+            { label: 'Records', value: String(payload.pagination.total_count) },
           ],
-  });
+      kpis: payload.summary,
+      sections:
+        payload.sections && payload.sections.length > 0
+          ? payload.sections.map((sec) => ({
+              title: sec.title,
+              subtitle: sec.subtitle,
+              columns: sec.columns,
+              rows: sec.rows,
+              totals: sec.totals ?? null,
+            }))
+          : [
+              {
+                columns: payload.columns,
+                rows: payload.rows,
+                totals: payload.totals ?? null,
+              },
+            ],
+    };
+  };
 
   const handleOpenPrint = async () => {
     if (!currentCompany?.id) return;

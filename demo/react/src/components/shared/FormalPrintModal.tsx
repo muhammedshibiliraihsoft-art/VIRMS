@@ -4,6 +4,7 @@ import {
   buildFormalDocumentHtml,
   downloadFormalCsv,
   type FormalDocumentSpec,
+  type FormalPrintColorMode,
   type FormalPrintOrientation,
 } from '../../utils/formalPrint';
 import { printHtml } from '../../utils/garagePrint';
@@ -46,10 +47,11 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
   const [orientation, setOrientation] = useState<FormalPrintOrientation>(
     activeSpec?.orientation ?? 'portrait',
   );
+  const [colorMode, setColorMode] = useState<FormalPrintColorMode>('color');
 
   const html = useMemo(
-    () => (activeSpec ? buildFormalDocumentHtml(activeSpec, orientation) : ''),
-    [activeSpec, orientation],
+    () => (activeSpec ? buildFormalDocumentHtml(activeSpec, orientation, colorMode) : ''),
+    [activeSpec, orientation, colorMode],
   );
 
   return (
@@ -72,7 +74,7 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
               {activeSpec?.title ?? 'Print / PDF Preview'}
             </h2>
             <p className="text-xs text-gray-500 dark:text-gray-400">
-              Formal A4 white/black layout (Outfit + Noto Sans Malayalam). Choose orientation, then Print / Save as PDF.
+              Formal A4 layout (Outfit + Noto Sans Malayalam). Choose Color or Black &amp; White and orientation, then Print / Save as PDF.
             </p>
           </div>
           <button
@@ -118,6 +120,26 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
                   }`}
                 >
                   A4 {mode}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1.5" role="group" aria-label="Color mode">
+              {([
+                { id: 'color', label: 'Color' },
+                { id: 'bw', label: 'Black & White' },
+              ] as const).map((cm) => (
+                <button
+                  key={cm.id}
+                  type="button"
+                  aria-pressed={colorMode === cm.id}
+                  onClick={() => setColorMode(cm.id)}
+                  className={`rounded-lg border px-3 py-1.5 font-semibold cursor-pointer ${
+                    colorMode === cm.id
+                      ? 'border-blue-600 bg-blue-600 text-white'
+                      : 'border-gray-300 bg-white text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200'
+                  }`}
+                >
+                  {cm.label}
                 </button>
               ))}
             </div>
