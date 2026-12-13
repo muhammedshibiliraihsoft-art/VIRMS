@@ -160,8 +160,11 @@ def investor_fund_position(*, company, investor, exclude_sale_ids=()):
     adjustments = _totals(InvestorFundUseAdjustment.objects.filter(tenant=company, credit_id__in=credit_ids), "credit_id", "amount_delta")
     returned = _totals(InvestorPrincipalReturnAllocation.objects.filter(tenant=company, credit_id__in=credit_ids), "credit_id", "amount")
     recovered = _totals(allocations.filter(credit_id__in=credit_ids), "credit_id", "amount")
-    from apps.investment.models import InvestorExitLossAllocation
+    from apps.investment.models import InvestorExitLossAllocation, InvestorProfitOverdraftRefill
     exit_loss_debits = _totals(InvestorExitLossAllocation.objects.filter(
+        tenant=company, credit_id__in=credit_ids,
+    ), "credit_id", "amount")
+    refills = _totals(InvestorProfitOverdraftRefill.objects.filter(
         tenant=company, credit_id__in=credit_ids,
     ), "credit_id", "amount")
     debited = _totals(VehiclePrincipalRefundDebit.objects.filter(
@@ -200,7 +203,7 @@ def investor_fund_position(*, company, investor, exclude_sale_ids=()):
         movement_type=StockMovement.MovementType.RETURN_IN,
     )
     expenses = list(VehicleExpense.objects.filter(
-        tenant=company, vehicle_id__in=vehicle_ids, reversal__isnull=True,
+        tenant=company, vehicle_id__in=vehicle_ids, reversal__isnull=True, is_post_settlement=False,
     ).filter(~Exists(returned_expense_qs)).prefetch_related("corrections"))
     expenses_by_vehicle = {}
     for expense in expenses:
@@ -219,6 +222,7 @@ def investor_fund_position(*, company, investor, exclude_sale_ids=()):
         for credit in credits:
             balance = (credit.effective_amount - (used.get(credit.pk) or 0) - (adjustments.get(credit.pk) or 0)
                        - (returned.get(credit.pk) or 0) + (recovered.get(credit.pk) or 0)
+                       + (refills.get(credit.pk) or 0)
                        - (debited.get(credit.pk) or 0) - (exit_loss_debits.get(credit.pk) or 0))
             balances[credit.pk] = balance
         gross = sum(balances.values(), Decimal("0.00"))
@@ -236,8 +240,11 @@ def investor_fund_position(*, company, investor, exclude_sale_ids=()):
             first_recovery = group["rows"][0].created_at
             purchase_corrections = list(purchase.corrections.all())
             vehicle_expenses = expenses_by_vehicle.get(sale.vehicle_id, [])
-            if any(row.created_at > first_recovery and not row.is_deferred_funding for row in purchase_corrections) or any(
-                expense.created_at > first_recovery
+            if any(
+                row.created_at > first_recovery and not row.is_deferred_funding and not row.is_post_recovery_reconciled
+                for row in purchase_corrections
+            ) or any(
+                (expense.created_at > first_recovery and not expense.is_post_recovery_reconciled)
                 or any(
                     row.created_at > first_recovery and not row.is_post_recovery_reconciled
                     for row in expense.corrections.all()

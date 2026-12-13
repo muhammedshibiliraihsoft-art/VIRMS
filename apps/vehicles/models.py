@@ -375,6 +375,8 @@ class VehicleExpense(TimestampedUUIDModel):
         on_delete=models.PROTECT,
         related_name="funded_vehicle_expenses",
     )
+    is_post_recovery_reconciled = models.BooleanField(default=False)
+    is_post_settlement = models.BooleanField(default=False)
 
     class Meta:
         constraints = [
@@ -395,6 +397,17 @@ class VehicleExpense(TimestampedUUIDModel):
             models.CheckConstraint(
                 condition=Q(fitting_charge__gte=0),
                 name="vehicle_expense_fitting_charge_ck",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(is_post_settlement=False)
+                    | Q(
+                        is_post_settlement=True,
+                        investor__isnull=True,
+                        investor_fund_amount=Decimal("0.00"),
+                    )
+                ),
+                name="vehicle_expense_post_settlement_ck",
             ),
             models.CheckConstraint(
                 condition=(
@@ -806,6 +819,7 @@ class VehiclePurchaseCorrection(TimestampedUUIDModel):
     seller_phone = models.CharField(max_length=40, null=True, blank=True)
     purchased_at = models.DateTimeField(null=True, blank=True)
     is_deferred_funding = models.BooleanField(default=False)
+    is_post_recovery_reconciled = models.BooleanField(default=False)
     reason = models.CharField(max_length=500)
     effective_at = models.DateTimeField()
     actor = models.ForeignKey(

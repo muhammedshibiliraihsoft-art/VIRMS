@@ -92,6 +92,7 @@ class TenantReportView(APIView):
         export_format = (request.query_params.get("export_format") or "json").strip().lower()
         if export_format not in {"json", "xlsx"}:
             raise ValidationError({"export_format": "Must be one of: json, xlsx."})
+        include_reversed = (request.query_params.get("include_reversed") or "").lower() in ("true", "1", "yes")
 
         payload = build_report(
             company=company,
@@ -104,6 +105,7 @@ class TenantReportView(APIView):
             entry_type=entry_type,
             investor_id=investor_id,
             detail_mode=detail_mode,
+            include_reversed=include_reversed,
             page=page,
             page_size=page_size,
             export=export or export_format == "xlsx",

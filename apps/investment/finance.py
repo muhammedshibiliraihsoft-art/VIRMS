@@ -169,7 +169,7 @@ def investor_profit_period_for_date(sale_date, calendar_versions):
 
 def summarize_investor_profit_periods(
     vehicle_results, calendar_versions, *, deal_profit_payments=(), interim_payments=(),
-    loss_offsets=(),
+    loss_offsets=(), overdraft_refills=(),
 ):
     # Financial source columns support 38 digits; the default Decimal context
     # (28 digits) cannot safely quantize or aggregate those values.
@@ -178,6 +178,7 @@ def summarize_investor_profit_periods(
         return _summarize_investor_profit_periods(
             vehicle_results, calendar_versions, deal_profit_payments=deal_profit_payments,
             interim_payments=interim_payments, loss_offsets=loss_offsets,
+            overdraft_refills=overdraft_refills,
         )
 
 
@@ -203,7 +204,7 @@ def exact_money_sum(*values):
 
 def _summarize_investor_profit_periods(
     vehicle_results, calendar_versions, *, deal_profit_payments=(), interim_payments=(),
-    loss_offsets=(),
+    loss_offsets=(), overdraft_refills=(),
 ):
     """Group only current, human-confirmed Vehicle results by Sale date.
 
@@ -232,6 +233,7 @@ def _summarize_investor_profit_periods(
                 "deal_profit_paid": Decimal("0.00"),
                 "interim_paid": Decimal("0.00"),
                 "loss_offset_applied": Decimal("0.00"),
+                "overdraft_refill_applied": Decimal("0.00"),
                 "result_count": 0,
                 "sources": [],
                 "status": "CALCULATED_NOT_RECONCILED",
@@ -366,13 +368,43 @@ def _summarize_investor_profit_periods(
         })
         group["loss_offset_applied"] += amount
 
+    seen_refill_ids = set()
+    for refill in overdraft_refills:
+        refill_id = str(refill.get("id") or "")
+        if refill_id and refill_id in seen_refill_ids:
+            continue
+        if refill_id:
+            seen_refill_ids.add(refill_id)
+        result_id = str(refill.get("result_confirmation_id") or "")
+        sale_date = refill.get("effective_sale_date") or result_dates.get(result_id)
+        if not sale_date:
+            unassigned_count += 1
+            continue
+        period = investor_profit_period_for_date(sale_date, calendar_versions)
+        if period is None:
+            unassigned_count += 1
+            continue
+        amount = Decimal(refill["amount"]).quantize(PAISE, rounding=ROUND_HALF_UP)
+        if amount <= 0:
+            raise ValueError("A confirmed Investor Profit overdraft refill must be positive.")
+        group = period_group(period)
+        group["sources"].append({
+            "kind": "OVERDRAFT_REFILL",
+            "id": refill_id,
+            "result_id": result_id,
+            "credit_id": str(refill.get("credit_id") or ""),
+            "amount": format(amount, ".2f"),
+            "effective_at": str(refill.get("effective_at") or ""),
+        })
+        group["overdraft_refill_applied"] += amount
+
     result = []
     for group in sorted(periods.values(), key=lambda row: row["period_start"]):
         gross = group["gross_investor_profit"]
         actual_paid = group["deal_profit_paid"]
         interim_paid = group["interim_paid"]
         total_paid = actual_paid + interim_paid
-        settled = total_paid + group["loss_offset_applied"]
+        settled = total_paid + group["loss_offset_applied"] + group["overdraft_refill_applied"]
         source_payload = {
             "period_start": group["period_start"],
             "period_end": group["period_end"],
@@ -404,6 +436,7 @@ def _summarize_investor_profit_periods(
                 "interim_paid": format(group["interim_paid"], ".2f"),
                 "total_paid": format(total_paid, ".2f"),
                 "loss_offset_applied": format(group["loss_offset_applied"], ".2f"),
+                "overdraft_refill_applied": format(group["overdraft_refill_applied"], ".2f"),
                 "calculated_unpaid_profit": format(group["calculated_unpaid_profit"], ".2f"),
                 "historical_overpayment": format(group["historical_overpayment"], ".2f"),
                 "source_version": group["source_version"],
