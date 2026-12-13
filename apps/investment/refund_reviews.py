@@ -25,7 +25,9 @@ def confirm_principal_refund_review(*, actor, company_id, sale_id, principal_amo
             "expected_source_version": expected_source_version, "reason": reason}
 
     def operation(company, _branch, revisions, locked_actor):
-        sale = VehicleSale.objects.select_for_update(of=("self",)).filter(tenant=company, pk=sale_id).first()
+        sale = VehicleSale.objects.select_for_update(of=("self",)).filter(
+            tenant=company, pk=sale_id, reversal__isnull=True,
+        ).first()
         if sale is None:
             raise NotFound("Vehicle Sale not found.")
         position = get_vehicle_financial_position(
