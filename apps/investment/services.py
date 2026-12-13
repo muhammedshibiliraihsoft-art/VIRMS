@@ -327,7 +327,7 @@ def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_sour
 
     def operation(company, _branch, revisions, locked_actor):
         sale = VehicleSale.objects.select_for_update(of=("self",)).filter(
-            tenant=company, pk=sale_id,
+            tenant=company, pk=sale_id, reversal__isnull=True,
         ).select_related("branch").first()
         if sale is None:
             raise NotFound("Vehicle Sale not found.")

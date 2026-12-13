@@ -45,6 +45,13 @@ class Vehicle(TimestampedUUIDModel):
         blank=True,
     )
     is_active = models.BooleanField(default=True)
+    confirmed_sale = models.OneToOneField(
+        "vehicles.VehicleSale",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="active_for_vehicle",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -896,7 +903,7 @@ class VehiclePurchaseCorrection(TimestampedUUIDModel):
 
 class VehicleSale(TimestampedUUIDModel):
     tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="vehicle_sales")
-    vehicle = models.OneToOneField(Vehicle, on_delete=models.PROTECT, related_name="confirmed_sale")
+    vehicle = models.ForeignKey(Vehicle, on_delete=models.PROTECT, related_name="sales")
     branch = models.ForeignKey("tenants.Branch", on_delete=models.PROTECT, related_name="vehicle_sales")
     sale_price = models.DecimalField(max_digits=38, decimal_places=2)
     buyer_name = models.CharField(max_length=160)
@@ -931,6 +938,57 @@ class VehicleSale(TimestampedUUIDModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Confirmed Vehicle Sales are retained.")
+
+
+class VehicleSaleReversal(TimestampedUUIDModel):
+    """Append-only cancellation/reversal returning a sold/advanced Vehicle to Unsold."""
+
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="vehicle_sale_reversals")
+    sale = models.OneToOneField(VehicleSale, on_delete=models.PROTECT, related_name="reversal")
+    branch = models.ForeignKey("tenants.Branch", on_delete=models.PROTECT, related_name="vehicle_sale_reversals")
+    reversed_sale_price = models.DecimalField(max_digits=38, decimal_places=2)
+    reversed_received_amount = models.DecimalField(max_digits=38, decimal_places=2)
+    reason = models.CharField(max_length=500)
+    effective_at = models.DateTimeField()
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="vehicle_sale_reversals_recorded"
+    )
+    vehicle_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="vehicle_sale_reversals"
+    )
+    accounting_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="vehicle_sale_reversal_accounting_revisions",
+    )
+    investment_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="vehicle_sale_reversal_investment_revisions",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(reversed_sale_price__gt=0) & Q(reversed_received_amount__gte=0),
+                name="vehicle_sale_reversal_amounts_ck",
+            ),
+            models.CheckConstraint(condition=Q(reason__gt=""), name="vehicle_sale_reversal_reason_ck"),
+        ]
+        indexes = [models.Index(fields=("tenant", "sale", "effective_at", "id"), name="vehicle_sale_reversal_idx")]
+
+    def save(self, *args, **kwargs):
+        self.reason = (self.reason or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Vehicle Sale reversals are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Vehicle Sale reversals are retained.")
 
 
 class VehicleSaleHandover(TimestampedUUIDModel):
@@ -1043,6 +1101,13 @@ class VehicleSaleReceipt(TimestampedUUIDModel):
 class VehicleSaleRefund(TimestampedUUIDModel):
     tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="vehicle_sale_refunds")
     sale = models.ForeignKey(VehicleSale, on_delete=models.PROTECT, related_name="refunds")
+    sale_reversal = models.OneToOneField(
+        VehicleSaleReversal,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="refund_record",
+    )
     branch = models.ForeignKey("tenants.Branch", on_delete=models.PROTECT, related_name="vehicle_sale_refunds")
     amount = models.DecimalField(max_digits=38, decimal_places=2)
     account = models.ForeignKey("accounting.AccountingAccount", on_delete=models.PROTECT, related_name="vehicle_sale_refunds")

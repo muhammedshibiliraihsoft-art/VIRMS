@@ -825,7 +825,7 @@ def _build_vehicle_cost(
             inv_name = "Customer / Company"
         e_cost = _q2(_q2(exp_map.get(v.pk)) - _q2(ref_map.get(v.pk)))
         total_v = _q2(p_cost + e_cost)
-        if hasattr(v, "confirmed_sale"):
+        if getattr(v, "confirmed_sale", None) is not None:
             s_corr = max(v.confirmed_sale.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
             sale_price = _q2(s_corr.sale_price if s_corr else v.confirmed_sale.sale_price)
         else:
@@ -975,7 +975,7 @@ def _build_vehicle_cost(
 def _build_sales_and_receivables(*, company, scope, branch, starts_at, ends_at, only_receivables: bool):
     sales = (
         VehicleSale.objects.filter(
-            tenant=company, **_branch_filter_kwargs(scope, branch, "branch_id")
+            tenant=company, reversal__isnull=True, **_branch_filter_kwargs(scope, branch, "branch_id")
         )
         .select_related("vehicle", "branch")
         .prefetch_related("corrections")
@@ -1219,7 +1219,7 @@ def _build_investor_fund_report(
         v_inv_id = v.purchase.investor_id if hasattr(v, "purchase") and v.purchase.investor_id else None
         if v_inv_id is None:
             continue
-        is_sold = hasattr(v, "confirmed_sale")
+        is_sold = getattr(v, "confirmed_sale", None) is not None
         cnt = veh_counts_by_inv.setdefault(v_inv_id, {"total": 0, "in_stock": 0, "sold": 0})
         cnt["total"] += 1
         if is_sold:
@@ -1361,7 +1361,7 @@ def _build_investor_fund_report(
                 p_cost = _q2(p_corr.purchase_cost if p_corr else v.purchase.purchase_cost)
                 e_cost = _q2(_q2(exp_map.get(v.pk)) - _q2(ref_map.get(v.pk)))
                 total_v = _q2(p_cost + e_cost)
-                is_sold = hasattr(v, "confirmed_sale")
+                is_sold = getattr(v, "confirmed_sale", None) is not None
                 conf = conf_map.get(v.pk)
                 if is_sold:
                     s_corr = max(v.confirmed_sale.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
@@ -1472,7 +1472,7 @@ def _build_investor_fund_report(
             p_cost = _q2(p_corr.purchase_cost if p_corr else v.purchase.purchase_cost)
             e_cost = _q2(_q2(exp_map.get(v.pk)) - _q2(ref_map.get(v.pk)))
             total_v = _q2(p_cost + e_cost)
-            is_sold = hasattr(v, "confirmed_sale")
+            is_sold = getattr(v, "confirmed_sale", None) is not None
             conf = conf_map.get(v.pk)
             if is_sold:
                 s_corr = max(v.confirmed_sale.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
@@ -2513,7 +2513,7 @@ def _build_investor_fund_utilization(
                 p_cost = Decimal("0.00")
                 inv_name = "Investor Pool"
             e_cost = _q2(_q2(exp_map.get(v.pk)) - _q2(ref_map.get(v.pk)))
-            if hasattr(v, "confirmed_sale"):
+            if getattr(v, "confirmed_sale", None) is not None:
                 s_corr = max(v.confirmed_sale.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
                 sale_price = _q2(s_corr.sale_price if s_corr else v.confirmed_sale.sale_price)
             else:

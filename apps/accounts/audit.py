@@ -114,6 +114,7 @@ ACTIONS = {
     "vehicle.sale.receipt",
     "vehicle.sale.refund",
     "vehicle.sale.correct",
+    "vehicle.sale.reverse",
     "vehicle.investor_responsibility.end",
 }
 METADATA_KEYS = {
@@ -263,6 +264,9 @@ METADATA_KEYS = {
     "is_handed_over",
     "handover_at",
     "handover_id",
+    "sale_reversal_id",
+    "reversed_sale_price",
+    "reversed_received_amount",
 }
 
 

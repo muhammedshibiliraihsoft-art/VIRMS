@@ -28,6 +28,7 @@ from apps.vehicles.views import (
     VehicleSaleReceiptView,
     VehicleSaleRefundView,
     VehicleSaleCorrectionView,
+    VehicleSaleReversalView,
     VehiclePaymentAccountPreferenceView,
 )
 
@@ -60,6 +61,7 @@ urlpatterns = [
     path("sales/<uuid:sale_id>/receipts/", VehicleSaleReceiptView.as_view(), name="sale-receipt"),
     path("sales/<uuid:sale_id>/refunds/", VehicleSaleRefundView.as_view(), name="sale-refund"),
     path("sales/<uuid:sale_id>/corrections/", VehicleSaleCorrectionView.as_view(), name="sale-correction"),
+    path("sales/<uuid:sale_id>/reverse/", VehicleSaleReversalView.as_view(), name="sale-reverse"),
     path("payment-account-preference/", VehiclePaymentAccountPreferenceView.as_view(), name="payment-account-preference"),
     path(
         "purchases/<uuid:purchase_id>/installments/",
