@@ -453,6 +453,18 @@ class VehicleSaleCorrectionSerializer(serializers.Serializer):
         return value.strip()
 
 
+class VehicleSaleReversalSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=500, trim_whitespace=True)
+    account_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    effective_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
+
+    def validate_reason(self, value):
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise serializers.ValidationError("A reversal reason of at least 3 characters is required.")
+        return cleaned
+
+
 class VehicleExpenseCorrectionSerializer(serializers.Serializer):
     amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False)
     category_id = serializers.UUIDField(required=False, allow_null=True)

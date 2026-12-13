@@ -29,6 +29,7 @@ from .serializers import (
     VehicleSaleHandoverSerializer,
     VehicleSaleReceiptSerializer,
     VehicleSaleRefundSerializer,
+    VehicleSaleReversalSerializer,
     VehicleSaleWriteSerializer,
     VehicleRegisterQuerySerializer,
     StockVehiclePurchaseWriteSerializer,
@@ -522,6 +523,18 @@ class VehicleSaleCorrectionView(VehicleAPIView):
         serializer = VehicleSaleCorrectionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         result = services.correct_sale(
+            actor=request.user, company_id=company_id, sale_id=sale_id,
+            key=request.headers.get("Idempotency-Key"), path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class VehicleSaleReversalView(VehicleAPIView):
+    def post(self, request, company_id, sale_id):
+        serializer = VehicleSaleReversalSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.reverse_vehicle_sale(
             actor=request.user, company_id=company_id, sale_id=sale_id,
             key=request.headers.get("Idempotency-Key"), path=request.path,
             **serializer.validated_data,
