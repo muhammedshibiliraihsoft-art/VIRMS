@@ -41,6 +41,15 @@ def profit_event_expressions():
         * F("effect_sign"),
         output_field=amount_field,
     )
+    vehicle_refund_applied_net = ExpressionWrapper(
+        Coalesce(
+            F("source_link__vehicle_expense_refund__applied_amount"),
+            zero,
+            output_field=amount_field,
+        )
+        * F("effect_sign"),
+        output_field=amount_field,
+    )
     income_expr = Sum(
         Case(
             When(
@@ -67,8 +76,23 @@ def profit_event_expressions():
                 then=net_amount,
             ),
             When(
+                event_type=AccountingEvent.EventType.VEHICLE_PAYMENT,
+                source_link__vehicle_expense_payment__expense__is_post_settlement=True,
+                then=net_amount,
+            ),
+            When(
+                event_type=AccountingEvent.EventType.VEHICLE_PAYMENT_REVERSAL,
+                source_link__reversed_vehicle_expense_payment__expense__is_post_settlement=True,
+                then=ExpressionWrapper(-net_amount, output_field=amount_field),
+            ),
+            When(
                 event_type=AccountingEvent.EventType.GARAGE_COST_REFUND,
                 then=ExpressionWrapper(-refund_applied_net, output_field=amount_field),
+            ),
+            When(
+                event_type=AccountingEvent.EventType.VEHICLE_REFUND_IN,
+                source_link__vehicle_expense_refund__expense__is_post_settlement=True,
+                then=ExpressionWrapper(-vehicle_refund_applied_net, output_field=amount_field),
             ),
             default=zero,
             output_field=amount_field,

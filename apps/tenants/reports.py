@@ -31,6 +31,7 @@ from apps.investment.models import (
     InvestorFundUseAdjustment,
     InvestorFundUseAllocation,
     InvestorPrincipalReturnAllocation,
+    InvestorProfitOverdraftRefill,
     VehicleCapitalRecovery,
     VehicleCapitalRecoveryCreditAllocation,
     VehiclePrincipalRefundDebit,
@@ -222,6 +223,7 @@ def build_report(
     entry_type: str = "all",
     investor_id: str | None = None,
     detail_mode: str = "summary",
+    include_reversed: bool = False,
     page: int = 1,
     page_size: int = 50,
     export: bool = False,
@@ -248,6 +250,8 @@ def build_report(
     elif key == "vehicle-cost":
         builder_kwargs["investor_id"] = investor_id
         builder_kwargs["detail_mode"] = detail_mode
+    elif key == "sales":
+        builder_kwargs["include_reversed"] = include_reversed
     meta = builder(**builder_kwargs)
     filtered_rows = _filter_search(meta["rows"], search)
     paged_rows, pagination = _paginate_rows(
@@ -454,8 +458,11 @@ def _build_company_result(*, company, scope, branch, starts_at, ends_at):
     pnl_types = (
         AccountingEvent.EventType.INCOME,
         AccountingEvent.EventType.VEHICLE_COMPANY_SHARE,
+        AccountingEvent.EventType.VEHICLE_REFUND_IN,
         AccountingEvent.EventType.GARAGE_RECEIPT,
         AccountingEvent.EventType.EXPENSE,
+        AccountingEvent.EventType.VEHICLE_PAYMENT,
+        AccountingEvent.EventType.VEHICLE_PAYMENT_REVERSAL,
         AccountingEvent.EventType.GARAGE_COST_PAYMENT,
         AccountingEvent.EventType.LABOUR_PAYMENT,
         AccountingEvent.EventType.VEHICLE_COMPANY_LOSS,
@@ -481,6 +488,7 @@ def _build_company_result(*, company, scope, branch, starts_at, ends_at):
             "net_amount": _fmt(row["net"]),
         }
         for row in by_type
+        if _q2(row["net"]) != Decimal("0.00")
     ]
     return {
         "name": "Operational Cash Result",
@@ -529,7 +537,7 @@ def _build_running_capital(*, company, scope, branch, starts_at, ends_at):
         .values("running_capital_amount")[:1]
     )
     exp_by_vehicle = dict(
-        VehicleExpense.objects.filter(tenant=company, reversal__isnull=True)
+        VehicleExpense.objects.filter(tenant=company, reversal__isnull=True, is_post_settlement=False)
         .filter(~Exists(returned_exp_qs))
         .annotate(
             effective_rc=Coalesce(
@@ -832,6 +840,8 @@ def _build_vehicle_cost(
                     desc = f"{exp.inventory_product.name} × {qty}"
                     if exp.fitting_charge and exp.fitting_charge > Decimal("0.00"):
                         desc = f"{desc} (+ Fitting {_inr(exp.fitting_charge)})"
+                if exp.is_post_settlement:
+                    desc = f"{desc} [Post-Settlement]"
                 cat_label = (
                     corr.category.label
                     if corr and getattr(corr, "category", None)
@@ -1011,12 +1021,14 @@ def _build_vehicle_cost(
     }
 
 
-def _build_sales_and_receivables(*, company, scope, branch, starts_at, ends_at, only_receivables: bool):
+def _build_sales_and_receivables(*, company, scope, branch, starts_at, ends_at, only_receivables: bool, include_reversed: bool = False):
+    sales = VehicleSale.objects.filter(
+        tenant=company, **_branch_filter_kwargs(scope, branch, "branch_id")
+    )
+    if not include_reversed or only_receivables:
+        sales = sales.filter(reversal__isnull=True)
     sales = (
-        VehicleSale.objects.filter(
-            tenant=company, reversal__isnull=True, **_branch_filter_kwargs(scope, branch, "branch_id")
-        )
-        .select_related("vehicle", "branch")
+        sales.select_related("vehicle", "branch", "reversal")
         .prefetch_related("corrections")
     )
     sales = _apply_date_range(sales, "sold_at", starts_at, ends_at).order_by("-sold_at")
@@ -1038,28 +1050,55 @@ def _build_sales_and_receivables(*, company, scope, branch, starts_at, ends_at, 
     rows = []
     tot_sale = tot_rec = tot_bal = Decimal("0.00")
     for s in sales:
+        is_rev = getattr(s, "reversal", None) is not None
         s_corr = max(s.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
         effective_sale_price = _q2(s_corr.sale_price if s_corr else s.sale_price)
         net_rec = _q2(_q2(rec_map.get(s.pk)) - _q2(ref_map.get(s.pk)))
-        bal = _q2(max(Decimal("0.00"), effective_sale_price - net_rec))
+        bal = Decimal("0.00") if is_rev else _q2(max(Decimal("0.00"), effective_sale_price - net_rec))
         if only_receivables and bal <= 0:
             continue
-        tot_sale += effective_sale_price
-        tot_rec += net_rec
-        tot_bal += bal
+        if not is_rev:
+            tot_sale += effective_sale_price
+            tot_rec += net_rec
+            tot_bal += bal
         sold_date = s.sold_at.astimezone(LOCAL_TZ).date()
-        rows.append(
-            {
-                "sold_at": sold_date.isoformat(),
-                "vehicle": f"{s.vehicle.registration} — {s.vehicle.model}",
-                "branch_name": s.branch.name,
-                "buyer": f"{s.buyer_name} ({s.buyer_phone})",
-                "sale_price": _fmt(effective_sale_price),
-                "received": _fmt(net_rec),
-                "balance_due": _fmt(bal),
-                "aging_days": (today - sold_date).days,
-            }
-        )
+        row = {
+            "sold_at": sold_date.isoformat(),
+            "vehicle": f"{s.vehicle.registration} — {s.vehicle.model}",
+            "branch_name": s.branch.name,
+            "buyer": f"{s.buyer_name} ({s.buyer_phone})",
+            "sale_price": _fmt(effective_sale_price),
+            "received": _fmt(net_rec),
+            "balance_due": _fmt(bal),
+            "aging_days": (today - sold_date).days,
+        }
+        if include_reversed and not only_receivables:
+            row["status"] = "Reversed" if is_rev else "Active"
+            row["is_reversed"] = is_rev
+        rows.append(row)
+    columns = [
+        {"key": "sold_at", "label": "Sold Date", "align": "center", "format": "text"},
+        {"key": "vehicle", "label": "Vehicle", "align": "left", "format": "text"},
+        {"key": "branch_name", "label": "Branch", "align": "left", "format": "text"},
+        {"key": "buyer", "label": "Buyer", "align": "left", "format": "text"},
+        {"key": "sale_price", "label": "Sale Price", "align": "right", "format": "currency"},
+        {"key": "received", "label": "Received", "align": "right", "format": "currency"},
+        {"key": "balance_due", "label": "Balance Due", "align": "right", "format": "currency"},
+        {"key": "aging_days", "label": "Aging (Days)", "align": "right", "format": "number"},
+    ]
+    totals = {
+        "sold_at": "Total",
+        "vehicle": "",
+        "branch_name": "",
+        "buyer": "",
+        "sale_price": _fmt(tot_sale),
+        "received": _fmt(tot_rec),
+        "balance_due": _fmt(tot_bal),
+        "aging_days": "",
+    }
+    if include_reversed and not only_receivables:
+        columns.append({"key": "status", "label": "Status", "align": "center", "format": "text"})
+        totals["status"] = ""
     return {
         "name": "Buyer Receivables Aging" if only_receivables else "Vehicle Sales Register",
         "description": (
@@ -1072,27 +1111,9 @@ def _build_sales_and_receivables(*, company, scope, branch, starts_at, ends_at, 
             {"label": "Net Received", "value": _inr(tot_rec)},
             {"label": "Balance Receivable", "value": _inr(tot_bal)},
         ],
-        "columns": [
-            {"key": "sold_at", "label": "Sold Date", "align": "center", "format": "text"},
-            {"key": "vehicle", "label": "Vehicle", "align": "left", "format": "text"},
-            {"key": "branch_name", "label": "Branch", "align": "left", "format": "text"},
-            {"key": "buyer", "label": "Buyer", "align": "left", "format": "text"},
-            {"key": "sale_price", "label": "Sale Price", "align": "right", "format": "currency"},
-            {"key": "received", "label": "Received", "align": "right", "format": "currency"},
-            {"key": "balance_due", "label": "Balance Due", "align": "right", "format": "currency"},
-            {"key": "aging_days", "label": "Aging (Days)", "align": "right", "format": "number"},
-        ],
+        "columns": columns,
         "rows": rows,
-        "totals": {
-            "sold_at": "Total",
-            "vehicle": "",
-            "branch_name": "",
-            "buyer": "",
-            "sale_price": _fmt(tot_sale),
-            "received": _fmt(tot_rec),
-            "balance_due": _fmt(tot_bal),
-            "aging_days": "",
-        },
+        "totals": totals,
     }
 
 
@@ -1197,6 +1218,17 @@ def _build_investor_fund_report(
         "amount",
         credit_owner_map,
     )
+    refill_map = _sum_credit_movements_by_owner(
+        _apply_date_range(
+            InvestorProfitOverdraftRefill.objects.filter(tenant=company),
+            "effective_at",
+            starts_at,
+            ends_at,
+        ),
+        "credit_id",
+        "amount",
+        credit_owner_map,
+    )
 
     # Vehicle counts & full lifecycle data per Investor (using has_investor_override)
     inv_vehicles = Vehicle.objects.filter(
@@ -1245,7 +1277,8 @@ def _build_investor_fund_report(
         rec_amt = rec_map.get(inv.pk, Decimal("0.00"))
         debit_amt = debit_map.get(inv.pk, Decimal("0.00"))
         loss_amt = exit_loss_map.get(inv.pk, Decimal("0.00"))
-        raw_deployed = u_amt + adj_amt - rec_amt + debit_amt
+        refill_amt = refill_map.get(inv.pk, Decimal("0.00"))
+        raw_deployed = u_amt + adj_amt - rec_amt + debit_amt - refill_amt
         deployed = _q2(max(Decimal("0.00"), raw_deployed))
         available = _q2(c_amt - r_amt - raw_deployed - loss_amt)
         cnt = veh_counts_by_inv.get(inv.pk, {"total": 0, "in_stock": 0, "sold": 0})
@@ -1333,6 +1366,8 @@ def _build_investor_fund_report(
                     desc = f"{exp.inventory_product.name} × {qty}"
                     if exp.fitting_charge and exp.fitting_charge > Decimal("0.00"):
                         desc = f"{desc} (+ Fitting {_inr(exp.fitting_charge)})"
+                if exp.is_post_settlement:
+                    desc = f"{desc} [Post-Settlement]"
                 cat_label = (
                     corr.category.label
                     if corr and getattr(corr, "category", None)
@@ -2571,8 +2606,37 @@ def _build_investor_fund_utilization(
             }
         )
 
+    tot_refill = Decimal("0.00")
+    refill_qs = InvestorProfitOverdraftRefill.objects.filter(tenant=company).select_related(
+        "sale__branch", "sale__vehicle"
+    )
+    if branch is not None:
+        refill_qs = refill_qs.filter(sale__branch_id=branch.pk)
+    refill_qs = _apply_date_range(refill_qs, "effective_at", starts_at, ends_at)
+    for refill in refill_qs:
+        owner = credit_owner_map.get(refill.credit_id)
+        if owner is None or not _matches_investor(owner.pk):
+            continue
+        veh = refill.sale.vehicle
+        amt = _q2(refill.amount)
+        tot_refill += amt
+        timeline.append(
+            {
+                "_ts": refill.effective_at,
+                "_id": f"7:{refill.pk}",
+                "date": refill.effective_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"),
+                "investor_name": owner.name,
+                "branch_name": refill.sale.branch.name if refill.sale.branch else "Company",
+                "entry_type": "Profit Overdraft Refill",
+                "vehicle": f"{veh.registration} — {veh.model}",
+                "description": refill.reason or "Earned Investor Profit applied to refill overdraft",
+                "invested_amount": _fmt(amt),
+                "used_amount": "",
+            }
+        )
+
     timeline.sort(key=lambda row: (row["investor_name"].lower(), row["_ts"], row["_id"]))
-    net_available = _q2(tot_invested + tot_recovered - tot_used - tot_returned - tot_refund_debit - tot_exit_loss)
+    net_available = _q2(tot_invested + tot_recovered + tot_refill - tot_used - tot_returned - tot_refund_debit - tot_exit_loss)
 
     if detail_mode == "summary":
         vehicles = Vehicle.objects.filter(
@@ -2785,7 +2849,7 @@ def _build_investor_fund_utilization(
             "entry_type": "",
             "vehicle": "",
             "description": f"Net Available: {_inr(net_available)}",
-            "invested_amount": _fmt(_q2(tot_invested + tot_recovered)),
+            "invested_amount": _fmt(_q2(tot_invested + tot_recovered + tot_refill)),
             "used_amount": _fmt(_q2(tot_used + tot_returned + tot_refund_debit + tot_exit_loss)),
         },
     }

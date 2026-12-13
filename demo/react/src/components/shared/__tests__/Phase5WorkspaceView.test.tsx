@@ -40,6 +40,7 @@ const mocks = vi.hoisted(() => ({
     recordInvestorVehicleProfitPayment: vi.fn(),
     investorProfitLossOffsetOptions: vi.fn(),
     recordInvestorProfitLossOffset: vi.fn(),
+    recordInvestorProfitOverdraftRefill: vi.fn(),
     interimOverview: vi.fn(),
     configureInterim: vi.fn(),
     profitShareAgreements: vi.fn(),
@@ -95,6 +96,7 @@ function renderView(routeKey: 'Stock / Investor' | 'Investor Fund' | 'Running Ca
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.phase5Mutation.mockReset();
   mocks.useAuth.mockReturnValue({
     status: 'authenticated',
     user: { id: ids.user, companies: [{ id: ids.company, roles: ['accountant'] }], company_context_truncated: false },
@@ -308,7 +310,10 @@ describe('Phase 5 Vehicle API workspace', () => {
     const user = userEvent.setup();
     const current = await mocks.phase5Api.vehicleFinancialPosition();
     mocks.phase5Api.vehicleFinancialPosition.mockResolvedValue({
-      ...current, buyer_refund_payable: '5000.00', status: 'REFUND_PENDING',
+      ...current,
+      buyer_refund_payable: '5000.00',
+      status: 'REFUND_PENDING',
+      capital_recovery: { investor_principal: '70000.00', running_capital: '35000.00', is_current: true, is_complete: true },
     });
     mocks.phase5Mutation.mockResolvedValueOnce({ id: ids.result });
     renderView('Stock / Investor');
@@ -1979,5 +1984,284 @@ describe('Phase 5 Vehicle API workspace', () => {
     const handoverBtn = screen.getByRole('button', { name: 'Mark Handed Over' });
     await userEvent.click(handoverBtn);
     expect(await screen.findByText('Mark vehicle handed over')).toBeInTheDocument();
+  });
+
+  it('shows Sold warning modal on Add expense, defaults Post-Settlement Company Only for settled deals, and shows Post-Settlement badge', async () => {
+    mocks.phase5Api.vehicles.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{
+        id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        branch_name: 'Central',
+        registration: 'KL 11 S 9001',
+        model: 'Sedan',
+        is_active: true,
+        is_sold: true,
+        sale_id: ids.sale,
+      }],
+    });
+    mocks.phase5Api.expenses.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{
+        id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        vehicle_id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        amount: '1500.00',
+        description: 'Late RTO fee',
+        investor_id: null,
+        investor_fund_amount: '0.00',
+        running_capital_amount: '1500.00',
+        paid_total: '1500.00',
+        applied_refund_total: '0.00',
+        net_paid: '1500.00',
+        payable: '0.00',
+        is_post_settlement: true,
+        effective_at: '2026-11-15T00:00:00Z',
+        payments: [],
+        refunds: [],
+      }],
+      running_capital_total: '0.00',
+    });
+    mocks.phase5Api.vehicleFinancialPosition.mockResolvedValue({
+      vehicle_id: ids.vehicle,
+      company_id: ids.company,
+      branch_id: ids.branch,
+      purchase_id: ids.sale,
+      sale_id: ids.sale,
+      investor_id: ids.investor,
+      investor_share_agreement_id: null,
+      investor_share_percentage_snapshot: '50.0000',
+      profit_share_status: 'AVAILABLE',
+      purchase_cost: '10000.00',
+      vehicle_expense_cost: '0.00',
+      total_vehicle_cost: '10000.00',
+      investor_fund_cost: '10000.00',
+      running_capital_cost: '0.00',
+      post_settlement_company_cost: '1500.00',
+      sale_price: '15000.00',
+      actual_net_collection: '15000.00',
+      buyer_receivable: '0.00',
+      buyer_refund_payable: '0.00',
+      calculated_result: '5000.00',
+      status: 'READY_FOR_REVIEW',
+      settlement_eligible: true,
+      suggested_loss_split: null,
+      source_version: 'b'.repeat(64),
+      capital_recovery: { investor_principal: '10000.00', running_capital: '0.00', is_current: true, is_complete: true },
+      investor_responsibility: { status: 'ENDED', investor_id: ids.investor, investor_name: 'Investor A', started_at: '2026-11-01T00:00:00Z', ended_at: '2026-11-12T00:00:00Z', ended_by_id: ids.user, end_reason: 'Settled' },
+      confirmed_result: {
+        id: ids.result,
+        version: 1,
+        source_version: 'b'.repeat(64),
+        is_current: true,
+        result_kind: 'PROFIT',
+        result_amount: '5000.00',
+        investor_share_amount: '2500.00',
+        investor_profit_paid: '2500.00',
+        investor_profit_remaining: '0.00',
+        investor_profit_overpaid: '0.00',
+        company_share_amount: '2500.00',
+        confirmed_at: '2026-11-11T00:00:00Z',
+        reason: 'Settled',
+      },
+      purchase_correction_version: 0,
+      expense_correction_versions: [],
+      sale_correction_version: 0,
+    });
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+      render(
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })}>
+          <Phase5WorkspaceView routeKey="Sold Vehicles" />
+        </QueryClientProvider>,
+      );
+      await user.click(await screen.findByRole('button', { name: /KL 11 S 9001/ }));
+      expect(await screen.findByText('Post-Settlement')).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: /Add expense/i }));
+      expect(await screen.findByText('Adding Expense on a Sold Vehicle')).toBeInTheDocument();
+      vi.advanceTimersByTime(5500);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Confirm Edit' })).toBeEnabled());
+      await user.click(screen.getByRole('button', { name: 'Confirm Edit' }));
+      expect(await screen.findByLabelText(/Funding source/i)).toHaveValue('POST_SETTLEMENT');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('shows Apply Profit to Overdraft button when investor has negative available fund and submits refill', async () => {
+    const user = userEvent.setup();
+    mocks.phase5Api.vehicles.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{
+        id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        branch_name: 'Central',
+        registration: 'KL 11 O 4444',
+        model: 'Hatchback',
+        is_active: true,
+        is_sold: true,
+        sale_id: ids.sale,
+      }],
+    });
+    mocks.phase5Api.fundSummary.mockResolvedValue({
+      company_id: ids.company,
+      investor_id: ids.investor,
+      branch_id: null,
+      credit_total: '10000.00',
+      principal_return_total: '0.00',
+      used_total: '12000.00',
+      reserved_amount: '0.00',
+      available_amount: '-2000.00',
+    });
+    mocks.phase5Api.vehicleFinancialPosition.mockResolvedValue({
+      vehicle_id: ids.vehicle,
+      company_id: ids.company,
+      branch_id: ids.branch,
+      purchase_id: ids.sale,
+      sale_id: ids.sale,
+      investor_id: ids.investor,
+      investor_share_agreement_id: null,
+      investor_share_percentage_snapshot: '50.0000',
+      profit_share_status: 'AVAILABLE',
+      purchase_cost: '10000.00',
+      vehicle_expense_cost: '0.00',
+      total_vehicle_cost: '10000.00',
+      investor_fund_cost: '10000.00',
+      running_capital_cost: '0.00',
+      sale_price: '20000.00',
+      actual_net_collection: '20000.00',
+      buyer_receivable: '0.00',
+      buyer_refund_payable: '0.00',
+      calculated_result: '10000.00',
+      status: 'READY_FOR_REVIEW',
+      settlement_eligible: true,
+      suggested_loss_split: null,
+      source_version: 'c'.repeat(64),
+      capital_recovery: { investor_principal: '10000.00', running_capital: '0.00', is_current: true, is_complete: true },
+      confirmed_result: {
+        id: ids.result,
+        version: 1,
+        source_version: 'c'.repeat(64),
+        is_current: true,
+        result_kind: 'PROFIT',
+        result_amount: '10000.00',
+        investor_share_amount: '5000.00',
+        investor_profit_paid: '0.00',
+        investor_profit_remaining: '5000.00',
+        investor_profit_overpaid: '0.00',
+        company_share_amount: '5000.00',
+        confirmed_at: '2026-11-11T00:00:00Z',
+        reason: 'Confirmed',
+      },
+      purchase_correction_version: 0,
+      expense_correction_versions: [],
+      sale_correction_version: 0,
+    });
+    mocks.phase5Api.recordInvestorProfitOverdraftRefill.mockResolvedValue({ applied_amount: '2000.00' });
+
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } })}>
+        <Phase5WorkspaceView routeKey="Sold Vehicles" />
+      </QueryClientProvider>,
+    );
+    await user.click(await screen.findByRole('button', { name: /KL 11 O 4444/ }));
+    const refillBtn = await screen.findByRole('button', { name: /Apply Profit to Overdraft/i });
+    await user.click(refillBtn);
+    expect(await screen.findByText('Apply Profit to Company Capital Overdraft')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mocks.phase5Api.recordInvestorProfitOverdraftRefill).toHaveBeenCalledWith(
+      ids.company,
+      ids.user,
+      ids.result,
+      expect.objectContaining({
+        amount: '2000.00',
+        reason: 'Apply earned Profit to refill Company Capital overdraft',
+      }),
+    ));
+  });
+
+  it('toggles Show Reversed Sales and disables Return to Unsold when has_confirmed_result is true', async () => {
+    const user = userEvent.setup();
+    mocks.phase5Api.sales.mockImplementation(async (_companyId, opts) => {
+      if (opts?.includeReversed) {
+        return {
+          count: 1,
+          next: null,
+          previous: null,
+          results: [{
+            id: ids.sale,
+            vehicle_id: ids.vehicle,
+            company_id: ids.company,
+            branch_id: ids.branch,
+            vehicle_registration: 'KL01REV99',
+            vehicle_model: 'SUV',
+            branch_name: 'Central',
+            buyer_name: 'Cancelled Buyer',
+            buyer_phone: '9999999999',
+            sale_price: '250000.00',
+            net_received: '0.00',
+            receivable: '0.00',
+            refund_payable: '0.00',
+            sold_at: '2026-11-10T00:00:00Z',
+            investor_funded: false,
+            has_confirmed_result: false,
+            is_reversed: true,
+            reversal: {
+              id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+              reversed_received_amount: '0.00',
+              reason: 'Loan rejected',
+              effective_at: '2026-11-11T00:00:00Z',
+              recorded_at: '2026-11-11T00:00:00Z',
+            },
+            corrections: [],
+          }],
+        };
+      }
+      return {
+        count: 1,
+        next: null,
+        previous: null,
+        results: [{
+          id: ids.sale,
+          vehicle_id: ids.vehicle,
+          company_id: ids.company,
+          branch_id: ids.branch,
+          vehicle_registration: 'KL01CNF88',
+          vehicle_model: 'SUV',
+          branch_name: 'Central',
+          buyer_name: 'Confirmed Buyer',
+          buyer_phone: '9999999999',
+          sale_price: '250000.00',
+          net_received: '250000.00',
+          receivable: '0.00',
+          refund_payable: '0.00',
+          sold_at: '2026-11-10T00:00:00Z',
+          investor_funded: false,
+          has_confirmed_result: true,
+          is_reversed: false,
+          corrections: [],
+        }],
+      };
+    });
+
+    renderView('Vehicle Sales');
+    const reverseBtn = await screen.findByRole('button', { name: 'Return to Unsold' });
+    expect(reverseBtn).toBeDisabled();
+
+    await user.click(screen.getByLabelText(/Show Reversed Sales/i));
+    expect(await screen.findByText('Reversed')).toBeInTheDocument();
+    expect(screen.getByText(/Loan rejected/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Correct Price' })).toBeDisabled();
   });
 });

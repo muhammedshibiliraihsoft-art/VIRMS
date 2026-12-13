@@ -38,6 +38,7 @@ from .serializers import (
     InvestorPortalBindingSerializer,
     InvestorPortalBindingRevokeSerializer,
     InvestorProfitCalendarConfigurationSerializer,
+    InvestorProfitOverdraftRefillSerializer,
     InvestorProfitPeriodReconciliationSerializer,
     InvestorVehicleProfitPaymentSerializer,
     InvestorProfitLossOffsetSerializer,
@@ -755,6 +756,21 @@ class InvestorVehicleProfitPaymentView(InvestmentAPIView):
         serializer = InvestorVehicleProfitPaymentSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         result = services.create_vehicle_profit_payment(
+            actor=request.user,
+            company_id=company_id,
+            result_confirmation_id=result_confirmation_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class InvestorProfitOverdraftRefillView(InvestmentAPIView):
+    def post(self, request, company_id, result_confirmation_id):
+        serializer = InvestorProfitOverdraftRefillSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.create_investor_profit_overdraft_refill(
             actor=request.user,
             company_id=company_id,
             result_confirmation_id=result_confirmation_id,

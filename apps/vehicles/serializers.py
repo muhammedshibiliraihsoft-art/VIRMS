@@ -138,6 +138,7 @@ class VehiclePurchaseWriteSerializer(serializers.Serializer):
     seller_phone = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
     investor_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     company_only = serializers.BooleanField(required=False, default=False)
+    post_settlement = serializers.BooleanField(required=False, default=False)
     investor_fund_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00")
     )
@@ -181,6 +182,7 @@ class StockVehiclePurchaseWriteSerializer(serializers.Serializer):
     seller_phone = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
     investor_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     company_only = serializers.BooleanField(required=False, default=False)
+    post_settlement = serializers.BooleanField(required=False, default=False)
     investor_fund_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00")
     )
@@ -270,6 +272,7 @@ class VehicleExpenseWriteSerializer(serializers.Serializer):
     )
     investor_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     company_only = serializers.BooleanField(required=False, default=False)
+    post_settlement = serializers.BooleanField(required=False, default=False)
     investor_fund_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False
     )
@@ -279,6 +282,16 @@ class VehicleExpenseWriteSerializer(serializers.Serializer):
     effective_at = serializers.DateTimeField(required=False)
 
     def validate(self, attrs):
+        if attrs.get("post_settlement"):
+            if attrs.get("investor_id") is not None:
+                raise serializers.ValidationError(
+                    {"investor_id": "Do not select an Investor for a Post-Settlement Company-only expense."}
+                )
+            if attrs.get("investor_fund_amount") not in (None, Decimal("0.00")):
+                raise serializers.ValidationError(
+                    {"investor_fund_amount": "Investor Fund allocation must be 0.00 for a Post-Settlement expense."}
+                )
+            attrs["company_only"] = True
         if attrs.get("company_only"):
             if attrs.get("investor_id") is not None:
                 raise serializers.ValidationError(

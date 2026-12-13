@@ -221,6 +221,15 @@ class InvestorVehicleProfitPaymentSerializer(serializers.Serializer):
     )
 
 
+class InvestorProfitOverdraftRefillSerializer(serializers.Serializer):
+    amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True,
+    )
+    credit_id = serializers.UUIDField(required=False, allow_null=True)
+    effective_at = serializers.DateTimeField(required=False)
+    reason = serializers.CharField(min_length=3, max_length=500, trim_whitespace=True)
+
+
 class InvestorProfitLossOffsetSerializer(serializers.Serializer):
     profit_result_id = serializers.UUIDField()
     amount = serializers.DecimalField(

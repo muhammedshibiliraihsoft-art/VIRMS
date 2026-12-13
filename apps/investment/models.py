@@ -2133,3 +2133,74 @@ class InvestorProfitPeriodReconciliation(TimestampedUUIDModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Investor Profit period reconciliations are retained.")
+
+
+class InvestorProfitOverdraftRefill(TimestampedUUIDModel):
+    """Non-cash application of earned Investor Profit to refill negative Fund lot overdraft."""
+
+    tenant = models.ForeignKey(
+        "tenants.Tenant", on_delete=models.PROTECT,
+        related_name="investor_profit_overdraft_refills",
+    )
+    investor = models.ForeignKey(
+        Investor, on_delete=models.PROTECT,
+        related_name="profit_overdraft_refills",
+    )
+    result_confirmation = models.ForeignKey(
+        VehicleResultConfirmation, on_delete=models.PROTECT,
+        related_name="overdraft_refills",
+    )
+    sale = models.ForeignKey(
+        "vehicles.VehicleSale", on_delete=models.PROTECT,
+        related_name="profit_overdraft_refills",
+    )
+    credit = models.ForeignKey(
+        InvestorFundCredit, on_delete=models.PROTECT,
+        related_name="profit_overdraft_refills",
+    )
+    amount = models.DecimalField(max_digits=38, decimal_places=2)
+    reason = models.CharField(max_length=500)
+    effective_at = models.DateTimeField(default=timezone.now)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        related_name="investor_profit_overdraft_refills_recorded",
+    )
+    investment_revision = models.ForeignKey(
+        "tenants.CompanyModuleState", on_delete=models.PROTECT,
+        related_name="investor_profit_overdraft_refills",
+    )
+    vehicle_revision = models.ForeignKey(
+        "tenants.CompanyModuleState", on_delete=models.PROTECT,
+        related_name="investor_profit_overdraft_refill_vehicle_revisions",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=Decimal("0.00")),
+                name="invest_overdraft_refill_amount_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(reason__gt=""),
+                name="invest_overdraft_refill_reason_ck",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("tenant", "investor", "credit", "effective_at"),
+                name="inv_od_refill_inv_idx",
+            ),
+            models.Index(
+                fields=("tenant", "sale", "effective_at"),
+                name="inv_od_refill_sale_idx",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.reason = (self.reason or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Investor Profit overdraft refills are immutable.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Investor Profit overdraft refills are retained.")

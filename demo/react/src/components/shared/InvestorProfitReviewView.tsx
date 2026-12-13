@@ -46,6 +46,11 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
   const [positionReasons, setPositionReasons] = useState<Record<string, string>>({});
   const [repayment, setRepayment] = useState<{ companyId: string; investorId: string; position: InvestorProfitPosition } | null>(null);
   const [futureAdjustment, setFutureAdjustment] = useState<{ companyId: string; investorId: string; position: InvestorProfitPosition; periodEnd: string } | null>(null);
+  const localDateTimeValue = () => {
+    const d = new Date();
+    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
+    return d.toISOString().slice(0, 16);
+  };
   const [noticeDeadline, setNoticeDeadline] = useState('');
   const [noticeReason, setNoticeReason] = useState('');
   const [cancellationReviewReason, setCancellationReviewReason] = useState('');
@@ -110,7 +115,10 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
         : Promise.reject(new Error('Select an Investor.')),
     onSuccess: async () => {
       setPositionReasons({});
-      await queryClient.invalidateQueries({ queryKey: projectionKey });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: projectionKey }),
+        queryClient.invalidateQueries({ queryKey: exitKey }),
+      ]);
     },
   });
   const reconciliationMutation = useMutation({
@@ -137,7 +145,10 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
         ...current,
         [investorId + ':' + input.period_start]: '',
       }));
-      await queryClient.invalidateQueries({ queryKey: projectionKey });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: projectionKey }),
+        queryClient.invalidateQueries({ queryKey: exitKey }),
+      ]);
     },
   });
 
@@ -263,8 +274,11 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
     onSuccess: async (_data, vars) => {
       setActionError(null);
       setOverpaymentDispositionReason((prev) => ({ ...prev, [vars.positionId]: '' }));
-      await settlementQuery.refetch();
-      await settlementHistoryQuery.refetch();
+      await Promise.all([
+        settlementQuery.refetch(),
+        settlementHistoryQuery.refetch(),
+        queryClient.invalidateQueries({ queryKey: projectionKey }),
+      ]);
     },
     onError: (err) => setActionError(err instanceof Error ? err.message : 'Overpayment disposition failed.'),
   });
@@ -286,11 +300,12 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
         delete next[vars.dispositionId];
         return next;
       });
-      await settlementHistoryQuery.refetch();
-      if (activeExit) await settlementQuery.refetch();
-      if (user && currentCompany) {
-        await queryClient.invalidateQueries({ queryKey: queryKeys.accountingBase(user.id, currentCompany.id) });
-      }
+      await Promise.all([
+        settlementHistoryQuery.refetch(),
+        ...(activeExit ? [settlementQuery.refetch()] : []),
+        queryClient.invalidateQueries({ queryKey: projectionKey }),
+        ...(user && currentCompany ? [queryClient.invalidateQueries({ queryKey: queryKeys.accountingBase(user.id, currentCompany.id) })] : []),
+      ]);
     },
     onError: (err) => setActionError(err instanceof Error ? err.message : 'Repayment failed.'),
   });
@@ -310,8 +325,11 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
         delete next[vars.repaymentId];
         return next;
       });
-      await settlementHistoryQuery.refetch();
-      if (activeExit) await settlementQuery.refetch();
+      await Promise.all([
+        settlementHistoryQuery.refetch(),
+        ...(activeExit ? [settlementQuery.refetch()] : []),
+        queryClient.invalidateQueries({ queryKey: projectionKey }),
+      ]);
     },
     onError: (err) => setActionError(err instanceof Error ? err.message : 'Repayment edit failed.'),
   });
@@ -325,8 +343,11 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
         : Promise.reject(new Error('Investor context is required.')),
     onSuccess: async () => {
       setActionError(null);
-      await settlementHistoryQuery.refetch();
-      if (activeExit) await settlementQuery.refetch();
+      await Promise.all([
+        settlementHistoryQuery.refetch(),
+        ...(activeExit ? [settlementQuery.refetch()] : []),
+        queryClient.invalidateQueries({ queryKey: projectionKey }),
+      ]);
     },
     onError: (err) => setActionError(err instanceof Error ? err.message : 'Excess choice failed.'),
   });
@@ -348,11 +369,12 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
         delete next[vars.dispositionId];
         return next;
       });
-      await settlementHistoryQuery.refetch();
-      if (activeExit) await settlementQuery.refetch();
-      if (user && currentCompany) {
-        await queryClient.invalidateQueries({ queryKey: queryKeys.accountingBase(user.id, currentCompany.id) });
-      }
+      await Promise.all([
+        settlementHistoryQuery.refetch(),
+        ...(activeExit ? [settlementQuery.refetch()] : []),
+        queryClient.invalidateQueries({ queryKey: projectionKey }),
+        ...(user && currentCompany ? [queryClient.invalidateQueries({ queryKey: queryKeys.accountingBase(user.id, currentCompany.id) })] : []),
+      ]);
     },
     onError: (err) => setActionError(err instanceof Error ? err.message : 'Excess refund failed.'),
   });
@@ -404,10 +426,11 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
   const submitReconciliation = (
     event: FormEvent<HTMLFormElement>,
     periodStart: string,
+    periodEnd: string,
     sourceVersion: string | null,
   ) => {
     event.preventDefault();
-    const reason = reconciliationReasons[investorId + ':' + periodStart]?.trim() ?? '';
+    const reason = reconciliationReasons[investorId + ':' + periodStart + ':' + periodEnd]?.trim() ?? '';
     if (sourceVersion && reason.length >= 3 && !reconciliationMutation.isPending) {
       reconciliationMutation.mutate({
         period_start: periodStart,
@@ -814,7 +837,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
                             branchId: repay.branchId || defaultBranch,
                             accountId: repay.accountId || defaultAccount,
                             amount: repay.amount,
-                            effectiveAt: repay.effectiveAt || new Date().toISOString().slice(0, 16),
+                            effectiveAt: repay.effectiveAt || localDateTimeValue(),
                             note: repay.note,
                           });
                         }}>
@@ -861,7 +884,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
                                 branchId: refForm.branchId || defaultBranch,
                                 accountId: refForm.accountId || defaultAccount,
                                 amount: refForm.amount,
-                                effectiveAt: refForm.effectiveAt || new Date().toISOString().slice(0, 16),
+                                effectiveAt: refForm.effectiveAt || localDateTimeValue(),
                                 reason: refForm.reason,
                               });
                             }}>
@@ -947,13 +970,20 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
                     <table className="w-full min-w-[850px] border-collapse text-left text-xs">
                       <thead><tr className="border-b border-gray-200 text-[10px] uppercase tracking-wide text-gray-500 dark:border-zinc-700"><th className="py-2 pr-3">Period</th><th className="py-2 pr-3">Gross Investor Profit</th><th className="py-2 pr-3">Deal Profit paid</th><th className="py-2 pr-3">Interim paid</th><th className="py-2 pr-3">Investor Loss share</th><th className="py-2 pr-3">Loss offset applied</th><th className="py-2 pr-3">Results</th><th className="py-2">Status</th></tr></thead>
                       <tbody>{projectionQuery.data.periods.map((period) => {
-                        const reasonKey = investorId + ':' + period.period_start;
+                        const reasonKey = investorId + ':' + period.period_start + ':' + period.period_end;
                         const canConfirm = Boolean(
                           period.source_version &&
                           projectionQuery.data.unassigned_result_count === 0 &&
                           ['NOT_RECONCILED', 'RESTATEMENT_REQUIRED'].includes(period.reconciliation_status),
                         );
-                        return <tr key={period.period_start} className="border-b border-gray-100 align-top dark:border-zinc-800">
+                        const hasEligibleFutureTarget = projectionQuery.data.periods.some(
+                          (other) =>
+                            other.period_start > period.period_end &&
+                            other.confirmed_position?.is_current &&
+                            other.confirmed_position.kind === 'PAYABLE' &&
+                            (other.future_profit_targets?.length ?? 0) > 0,
+                        );
+                        return <tr key={`${period.period_start}:${period.period_end}`} className="border-b border-gray-100 align-top dark:border-zinc-800">
                           <td className="py-2 pr-3 font-semibold">{date(period.period_start)} – {date(period.period_end)}</td>
                           <td className="py-2 pr-3 tabular-nums">{money(period.gross_investor_profit)}</td>
                           <td className="py-2 pr-3 tabular-nums">{money(period.deal_profit_paid)}</td>
@@ -976,9 +1006,11 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
                                       Record Investor repayment
                                     </button>}
                                     {canWrite && period.confirmed_position.kind === 'RECOVERABLE' && <button type="button"
+                                      disabled={!hasEligibleFutureTarget}
+                                      title={hasEligibleFutureTarget ? undefined : 'No reconciled future PAYABLE period with unpaid Profit target is available'}
                                       onClick={() => setFutureAdjustment({ companyId: currentCompany!.id, investorId,
                                         position: period.confirmed_position!, periodEnd: period.period_end })}
-                                      className="ml-1 mt-1 h-8 rounded-lg border border-gray-200 px-2.5 text-[10px] dark:border-zinc-700">
+                                      className="ml-1 mt-1 h-8 rounded-lg border border-gray-200 px-2.5 text-[10px] disabled:opacity-50 dark:border-zinc-700">
                                       Adjust against future Profit
                                     </button>}
                                   </div>
@@ -1008,7 +1040,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
                             ) : period.reconciliation_status === 'SOURCE_REVIEW_REQUIRED' ? (
                               <span className="font-bold text-amber-700 dark:text-amber-300">SOURCE REVIEW REQUIRED</span>
                             ) : canWrite ? (
-                              <form onSubmit={(event) => submitReconciliation(event, period.period_start, period.source_version)}>
+                              <form onSubmit={(event) => submitReconciliation(event, period.period_start, period.period_end, period.source_version)}>
                                 {period.reconciliation_status === 'RESTATEMENT_REQUIRED' && (
                                   <p className="mb-1 font-bold text-amber-700 dark:text-amber-300">
                                     RESTATEMENT REQUIRED · previous position {money(period.last_reconciled_net_position ?? '')} · change {money(period.pending_restatement_adjustment ?? '')}
