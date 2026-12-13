@@ -1152,6 +1152,13 @@ class InvestorFundUseAdjustment(TimestampedUUIDModel):
         on_delete=models.PROTECT,
         related_name="fund_use_adjustments",
     )
+    expense_refund = models.ForeignKey(
+        "vehicles.VehicleExpenseRefund",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="fund_use_adjustments",
+    )
     amount_delta = models.DecimalField(max_digits=38, decimal_places=2)
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -1170,9 +1177,30 @@ class InvestorFundUseAdjustment(TimestampedUUIDModel):
         constraints = [
             models.CheckConstraint(
                 condition=(
-                    Q(purchase_correction__isnull=False, expense_correction__isnull=True, expense_reversal__isnull=True)
-                    | Q(purchase_correction__isnull=True, expense_correction__isnull=False, expense_reversal__isnull=True)
-                    | Q(purchase_correction__isnull=True, expense_correction__isnull=True, expense_reversal__isnull=False)
+                    Q(
+                        purchase_correction__isnull=False,
+                        expense_correction__isnull=True,
+                        expense_reversal__isnull=True,
+                        expense_refund__isnull=True,
+                    )
+                    | Q(
+                        purchase_correction__isnull=True,
+                        expense_correction__isnull=False,
+                        expense_reversal__isnull=True,
+                        expense_refund__isnull=True,
+                    )
+                    | Q(
+                        purchase_correction__isnull=True,
+                        expense_correction__isnull=True,
+                        expense_reversal__isnull=False,
+                        expense_refund__isnull=True,
+                    )
+                    | Q(
+                        purchase_correction__isnull=True,
+                        expense_correction__isnull=True,
+                        expense_reversal__isnull=True,
+                        expense_refund__isnull=False,
+                    )
                 ),
                 name="invest_use_adj_source_ck",
             ),
@@ -1195,6 +1223,11 @@ class InvestorFundUseAdjustment(TimestampedUUIDModel):
                 fields=("expense_reversal", "credit"),
                 condition=Q(expense_reversal__isnull=False),
                 name="invest_use_adj_exp_rev_credit_uq",
+            ),
+            models.UniqueConstraint(
+                fields=("expense_refund", "credit"),
+                condition=Q(expense_refund__isnull=False),
+                name="invest_use_adj_exp_ref_credit_uq",
             ),
         ]
         indexes = [
@@ -1352,9 +1385,6 @@ class VehicleResultConfirmation(TimestampedUUIDModel):
             ),
             models.UniqueConstraint(
                 fields=("vehicle", "version"), name="invest_result_vehicle_version_uq"
-            ),
-            models.UniqueConstraint(
-                fields=("vehicle", "source_version"), name="invest_result_source_version_uq"
             ),
         ]
         indexes = [

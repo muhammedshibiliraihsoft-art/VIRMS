@@ -188,6 +188,7 @@ class AccountingEvent(TimestampedUUIDModel):
         VEHICLE_SALE_RECEIPT = "VEHICLE_SALE_RECEIPT", "Vehicle Sale Receipt"
         VEHICLE_SALE_REFUND = "VEHICLE_SALE_REFUND", "Vehicle Sale Refund"
         VEHICLE_COMPANY_SHARE = "VEHICLE_COMPANY_SHARE", "Vehicle Company Share"
+        VEHICLE_COMPANY_LOSS = "VEHICLE_COMPANY_LOSS", "Vehicle Company Loss"
         INVESTOR_PROFIT_PAYMENT = "INVESTOR_PROFIT_PAYMENT", "Investor Vehicle Profit Payment"
         INVESTOR_INTERIM_PAYMENT = "INVESTOR_INTERIM_PAYMENT", "Investor Monthly Interim Payment"
         INVESTOR_PROFIT_RECOVERY = "INVESTOR_PROFIT_RECOVERY", "Investor Profit Recovery Receipt"
@@ -276,6 +277,7 @@ class AccountingEvent(TimestampedUUIDModel):
                         "VEHICLE_SALE_RECEIPT",
                         "VEHICLE_SALE_REFUND",
                         "VEHICLE_COMPANY_SHARE",
+                        "VEHICLE_COMPANY_LOSS",
                         "INVESTOR_PROFIT_PAYMENT",
                         "INVESTOR_INTERIM_PAYMENT",
                         "INVESTOR_PROFIT_RECOVERY",
@@ -330,6 +332,7 @@ class AccountingEvent(TimestampedUUIDModel):
                             "VEHICLE_SALE_RECEIPT",
                             "VEHICLE_SALE_REFUND",
                             "VEHICLE_COMPANY_SHARE",
+                            "VEHICLE_COMPANY_LOSS",
                             "INVESTOR_PROFIT_PAYMENT",
                             "INVESTOR_INTERIM_PAYMENT",
                             "INVESTOR_PROFIT_RECOVERY",

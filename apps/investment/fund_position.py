@@ -72,8 +72,8 @@ def prepare_principal_refund(*, company, sale, actor, refund_amount, principal_a
         if Decimal(due) - Decimal(principal_amount) > Decimal(received) - Decimal(refunded) - Decimal(price) - Decimal(refund_amount):
             raise DomainConflict("Remaining refund cannot cover its principal component.",
                                  code="REFUND_PRINCIPAL_REMAINDER_INVALID")
-    sources = list(VehicleCapitalRecoveryCreditAllocation.objects.select_for_update().filter(
-        tenant=company, recovery__sale=sale, recovery__investor=investor,
+    sources = list(VehicleCapitalRecoveryCreditAllocation.objects.select_for_update(of=("self",)).filter(
+        tenant=company, recovery__sale=sale, recovery__investor=investor, recovery__reversal__isnull=True,
     ).order_by("recovery__created_at", "id"))
     spent = _totals(VehiclePrincipalRefundDebit.objects.filter(
         tenant=company, recovery_allocation__in=sources,
@@ -131,7 +131,7 @@ def _totals(queryset, key, amount):
     return {row[key]: row["total"] for row in queryset.values(key).annotate(total=Sum(amount))}
 
 
-def investor_fund_position(*, company, investor):
+def investor_fund_position(*, company, investor, exclude_sale_ids=()):
     """Compute current credit-lot balances and Investor-only refund reserve.
 
     Unsupported corrections, mixed-funded refund cases and actual Buyer
@@ -168,9 +168,12 @@ def investor_fund_position(*, company, investor):
         tenant=company, fund_credit_id__in=credit_ids,
     ), "fund_credit_id", "amount")
 
-    recoveries = list(VehicleCapitalRecovery.objects.filter(
+    recoveries_qs = VehicleCapitalRecovery.objects.filter(
         tenant=company, investor=investor, reversal__isnull=True,
-    ).select_related("sale").prefetch_related("sale__corrections").order_by("created_at", "id"))
+    )
+    if exclude_sale_ids:
+        recoveries_qs = recoveries_qs.exclude(sale_id__in=exclude_sale_ids)
+    recoveries = list(recoveries_qs.select_related("sale").prefetch_related("sale__corrections").order_by("created_at", "id"))
     sale_ids = {row.sale_id for row in recoveries}
     principal_reviews = {
         row.sale_correction_id: row for row in VehiclePrincipalRefundReview.objects.filter(
@@ -217,10 +220,9 @@ def investor_fund_position(*, company, investor):
             balance = (credit.effective_amount - (used.get(credit.pk) or 0) - (adjustments.get(credit.pk) or 0)
                        - (returned.get(credit.pk) or 0) + (recovered.get(credit.pk) or 0)
                        - (debited.get(credit.pk) or 0) - (exit_loss_debits.get(credit.pk) or 0))
-            if balance < 0:
-                raise FundPositionReviewRequired("A Fund credit lot has a negative balance.")
             balances[credit.pk] = balance
         gross = sum(balances.values(), Decimal("0.00"))
+        positive_gross = sum((b for b in balances.values() if b > 0), Decimal("0.00"))
         principal_due = Decimal("0.00")
         sale_principal_due = {}
         for sale_id, group in grouped.items():
@@ -279,11 +281,11 @@ def investor_fund_position(*, company, investor):
                 )
                 principal_due += result.principal_refund_due
                 sale_principal_due[sale_id] = result.principal_refund_due
-        reserved = min(principal_due, gross)
+        reserved = min(principal_due, positive_gross)
         remaining_reserve = reserved
         reserved_by_credit = {}
         for credit in credits:
-            held = min(balances[credit.pk], remaining_reserve)
+            held = min(max(Decimal("0.00"), balances[credit.pk]), remaining_reserve)
             reserved_by_credit[credit.pk] = held
             balances[credit.pk] -= held
             remaining_reserve -= held

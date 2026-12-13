@@ -308,6 +308,184 @@ REVERSE_TRIGGERS_SQL = r"""
 DROP TRIGGER IF EXISTS vehicle_sale_reversal_immutable ON vehicles_vehiclesalereversal;
 DROP TRIGGER IF EXISTS vehicle_sale_reversal_insert_guard ON vehicles_vehiclesalereversal;
 DROP FUNCTION IF EXISTS vehicle_sale_reversal_insert_guard();
+
+CREATE OR REPLACE FUNCTION vehicle_sale_handover_insert_guard()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+    s_company uuid;
+    s_branch uuid;
+    s_handed_over boolean;
+BEGIN
+    SELECT tenant_id, branch_id, is_handed_over
+      INTO s_company, s_branch, s_handed_over
+      FROM vehicles_vehiclesale WHERE id = NEW.sale_id FOR UPDATE;
+    IF NOT FOUND OR s_company IS DISTINCT FROM NEW.tenant_id OR s_branch IS DISTINCT FROM NEW.branch_id THEN
+        RAISE EXCEPTION 'Vehicle Sale handover scope or source is invalid'
+            USING ERRCODE = '23514';
+    END IF;
+    IF s_handed_over THEN
+        RAISE EXCEPTION 'Vehicle Sale is already marked handed over'
+            USING ERRCODE = '23514';
+    END IF;
+    IF NEW.handover_at > clock_timestamp()
+       OR NOT vehicles_phase5_revision_enabled(NEW.vehicle_module_revision_id, NEW.tenant_id, 'vehicle_management') THEN
+        RAISE EXCEPTION 'Vehicle Sale handover date or module revision is invalid'
+            USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+
+DO $$
+DECLARE
+    v_definition text;
+    v_old text;
+    v_new text;
+BEGIN
+    SELECT pg_get_functiondef('vehicles_phase5_record_insert_guard()'::regprocedure)
+      INTO v_definition;
+
+    v_old := '    ELSIF TG_TABLE_NAME = ''vehicles_vehiclesale'' THEN
+        SELECT tenant_id, current_branch_id INTO v_company, v_branch
+          FROM vehicles_vehicle WHERE id = NEW.vehicle_id FOR UPDATE;
+        IF EXISTS (
+            SELECT 1 FROM vehicles_vehiclesale s
+             WHERE s.vehicle_id = NEW.vehicle_id
+               AND NOT EXISTS (SELECT 1 FROM vehicles_vehiclesalereversal r WHERE r.sale_id = s.id)
+        ) THEN
+            RAISE EXCEPTION ''Vehicle already has an active unreversed Sale''
+                USING ERRCODE = ''23514'';
+        END IF;';
+    v_new := '    ELSIF TG_TABLE_NAME = ''vehicles_vehiclesale'' THEN
+        SELECT tenant_id, current_branch_id INTO v_company, v_branch
+          FROM vehicles_vehicle WHERE id = NEW.vehicle_id FOR UPDATE;';
+    IF length(v_definition) - length(replace(v_definition, v_old, '')) = length(v_old) THEN
+        v_definition := replace(v_definition, v_old, v_new);
+    END IF;
+
+    v_old := '    ELSIF TG_TABLE_NAME = ''vehicles_vehiclesalereceipt'' THEN
+        SELECT s.tenant_id, s.branch_id, s.id, s.sale_price, s.vehicle_id
+          INTO v_company, v_branch, v_sale, v_current_amount, v_vehicle
+          FROM vehicles_vehiclesale s WHERE s.id = NEW.sale_id FOR UPDATE;
+        IF EXISTS (SELECT 1 FROM vehicles_vehiclesalereversal r WHERE r.sale_id = NEW.sale_id) THEN
+            RAISE EXCEPTION ''Cannot record Buyer Receipt on a reversed Vehicle Sale''
+                USING ERRCODE = ''23514'';
+        END IF;';
+    v_new := '    ELSIF TG_TABLE_NAME = ''vehicles_vehiclesalereceipt'' THEN
+        SELECT s.tenant_id, s.branch_id, s.id, s.sale_price, s.vehicle_id
+          INTO v_company, v_branch, v_sale, v_current_amount, v_vehicle
+          FROM vehicles_vehiclesale s WHERE s.id = NEW.sale_id FOR UPDATE;';
+    IF length(v_definition) - length(replace(v_definition, v_old, '')) = length(v_old) THEN
+        v_definition := replace(v_definition, v_old, v_new);
+    END IF;
+
+    v_old := '        IF NEW.sale_reversal_id IS NOT NULL THEN
+            IF NOT EXISTS (
+                SELECT 1 FROM vehicles_vehiclesalereversal r
+                 WHERE r.id = NEW.sale_reversal_id
+                   AND r.sale_id = NEW.sale_id
+                   AND r.reversed_received_amount > 0
+            ) OR NEW.amount <= 0 OR NEW.amount IS DISTINCT FROM (v_received - v_sale_refunded) THEN
+                RAISE EXCEPTION ''Sale reversal Buyer refund must equal net actual Buyer Receipts''
+                    USING ERRCODE = ''23514'';
+            END IF;
+        ELSE
+            IF EXISTS (SELECT 1 FROM vehicles_vehiclesalereversal r WHERE r.sale_id = NEW.sale_id) THEN
+                RAISE EXCEPTION ''Cannot record standalone Buyer refund on a reversed Vehicle Sale''
+                    USING ERRCODE = ''23514'';
+            END IF;
+            IF NEW.amount <= 0 OR NEW.amount > v_received - v_sale_refunded - v_current_amount THEN
+                RAISE EXCEPTION ''Buyer refund exceeds net actual Buyer Receipts''
+                    USING ERRCODE = ''23514'';
+            END IF;
+        END IF;';
+    v_new := '        IF NEW.amount <= 0 OR NEW.amount > v_received - v_sale_refunded - v_current_amount THEN
+            RAISE EXCEPTION ''Buyer refund exceeds net actual Buyer Receipts''
+                USING ERRCODE = ''23514'';
+        END IF;';
+    IF length(v_definition) - length(replace(v_definition, v_old, '')) = length(v_old) THEN
+        v_definition := replace(v_definition, v_old, v_new);
+    END IF;
+
+    v_old := '    ELSIF TG_TABLE_NAME = ''vehicles_vehiclesalecorrection'' THEN
+        SELECT tenant_id, branch_id, sale_price INTO v_company, v_branch, v_current_amount
+          FROM vehicles_vehiclesale WHERE id = NEW.sale_id FOR UPDATE;
+        IF EXISTS (SELECT 1 FROM vehicles_vehiclesalereversal r WHERE r.sale_id = NEW.sale_id) THEN
+            RAISE EXCEPTION ''Cannot correct a reversed Vehicle Sale''
+                USING ERRCODE = ''23514'';
+        END IF;';
+    v_new := '    ELSIF TG_TABLE_NAME = ''vehicles_vehiclesalecorrection'' THEN
+        SELECT tenant_id, branch_id, sale_price INTO v_company, v_branch, v_current_amount
+          FROM vehicles_vehiclesale WHERE id = NEW.sale_id FOR UPDATE;';
+    IF length(v_definition) - length(replace(v_definition, v_old, '')) = length(v_old) THEN
+        v_definition := replace(v_definition, v_old, v_new);
+    END IF;
+
+    EXECUTE v_definition;
+END;
+$$;
+
+DO $$
+DECLARE
+    v_scope_def text;
+    v_old text;
+    v_new text;
+BEGIN
+    SELECT pg_get_functiondef('vehicle_scope_guard()'::regprocedure)
+      INTO v_scope_def;
+    v_old := '        IF NEW.confirmed_sale_id IS DISTINCT FROM OLD.confirmed_sale_id THEN
+            IF NEW.confirmed_sale_id IS NOT NULL THEN
+                IF OLD.confirmed_sale_id IS NOT NULL
+                   OR NOT EXISTS (
+                       SELECT 1 FROM vehicles_vehiclesale s
+                        WHERE s.id = NEW.confirmed_sale_id
+                          AND s.vehicle_id = NEW.id
+                          AND s.tenant_id = NEW.tenant_id
+                          AND NOT EXISTS (SELECT 1 FROM vehicles_vehiclesalereversal r WHERE r.sale_id = s.id)
+                   ) THEN
+                    RAISE EXCEPTION ''Vehicle active Sale pointer requires an active unreversed Sale''
+                        USING ERRCODE = ''23514'';
+                END IF;
+            ELSE
+                IF OLD.confirmed_sale_id IS NULL
+                   OR NOT EXISTS (
+                       SELECT 1 FROM vehicles_vehiclesalereversal r WHERE r.sale_id = OLD.confirmed_sale_id
+                   )
+                   OR COALESCE((SELECT SUM(amount) FROM vehicles_vehiclesalereceipt WHERE sale_id = OLD.confirmed_sale_id), 0)
+                      IS DISTINCT FROM COALESCE((SELECT SUM(amount) FROM vehicles_vehiclesalerefund WHERE sale_id = OLD.confirmed_sale_id), 0) THEN
+                    RAISE EXCEPTION ''Clearing Vehicle active Sale requires a Sale reversal with zero net Buyer receipts''
+                        USING ERRCODE = ''23514'';
+                END IF;
+            END IF;
+        END IF;
+        IF NEW.current_branch_id IS DISTINCT FROM OLD.current_branch_id';
+    v_new := '        IF NEW.current_branch_id IS DISTINCT FROM OLD.current_branch_id';
+    IF length(v_scope_def) - length(replace(v_scope_def, v_old, '')) = length(v_old) THEN
+        v_scope_def := replace(v_scope_def, v_old, v_new);
+        EXECUTE v_scope_def;
+    END IF;
+END;
+$$;
+
+DO $$
+DECLARE
+    v_cap_def text;
+    v_old text;
+    v_new text;
+BEGIN
+    SELECT pg_get_functiondef('capital_recovery_assert_complete()'::regprocedure)
+      INTO v_cap_def;
+    v_old := 'SELECT * INTO rec FROM investment_vehiclecapitalrecovery WHERE id=rid;
+    IF EXISTS (SELECT 1 FROM investment_vehiclecapitalrecoveryreversal rr WHERE rr.recovery_id = rid) THEN
+        RETURN NULL;
+    END IF;';
+    v_new := 'SELECT * INTO rec FROM investment_vehiclecapitalrecovery WHERE id=rid;';
+    IF length(v_cap_def) - length(replace(v_cap_def, v_old, '')) = length(v_old) THEN
+        v_cap_def := replace(v_cap_def, v_old, v_new);
+        EXECUTE v_cap_def;
+    END IF;
+END;
+$$;
 """
 
 

@@ -62,6 +62,7 @@ def profit_event_expressions():
                     AccountingEvent.EventType.EXPENSE,
                     AccountingEvent.EventType.GARAGE_COST_PAYMENT,
                     AccountingEvent.EventType.LABOUR_PAYMENT,
+                    AccountingEvent.EventType.VEHICLE_COMPANY_LOSS,
                 ),
                 then=net_amount,
             ),
