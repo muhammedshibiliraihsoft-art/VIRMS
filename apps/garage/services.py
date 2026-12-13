@@ -18,7 +18,12 @@ from apps.tenants.models import Branch, BranchAssignment, CompanyModuleCode, Com
 from apps.tenants.selectors import current_interval
 from apps.vehicles.models import Vehicle, VehicleExpense, VehicleIdempotencyRecord, VehiclePurchase
 from apps.vehicles.services import (
+    _ensure_expense_inventory_not_returned,
+    _ensure_expense_not_reversed,
+    _expense_effective_state,
+    _expense_reversal,
     _expense_totals,
+    _is_expense_stock_returned,
     _vehicle_financial_review_flags,
     _vehicle_has_active_investor_responsibility,
     _vehicle_investor_responsibility_data,
@@ -1922,24 +1927,29 @@ def correct_receipt(*, actor, company_id, job_id, receipt_id, expected_event_id,
 
 def stock_cost_data(link):
     expense = link.expense
-    correction = max(expense.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
-    amount = correction.amount if correction else expense.amount
-    fund_amount = correction.investor_fund_amount if correction else expense.investor_fund_amount
-    running_amount = correction.running_capital_amount if correction else expense.running_capital_amount
+    state = _expense_effective_state(expense)
+    amount = state["amount"]
+    fund_amount = state["investor_fund_amount"]
+    running_amount = state["running_capital_amount"]
+    investor = state["investor"]
     paid, applied_refunds, _net_paid, payable = _expense_totals(expense)
     product = expense.inventory_product
+    is_reversed = _expense_reversal(expense) is not None
+    is_stock_returned = _is_expense_stock_returned(expense)
     return {
         "id": str(link.pk),
         "expense_id": str(link.expense_id),
         "amount": format(amount, ".2f"),
-        "description": expense.description,
-        "investor_id": str(expense.investor_id) if expense.investor_id else None,
-        "investor_name": expense.investor.name if expense.investor else None,
+        "description": state["description"],
+        "investor_id": str(investor.pk) if investor else None,
+        "investor_name": investor.name if investor else None,
         "investor_fund_amount": format(fund_amount, ".2f"),
         "running_capital_amount": format(running_amount, ".2f"),
         "paid_amount": format(paid, ".2f"),
         "refunded_amount": format(applied_refunds, ".2f"),
         "payable": format(payable, ".2f"),
+        "is_reversed": is_reversed,
+        "is_stock_returned": is_stock_returned,
         "inventory_product_id": str(expense.inventory_product_id) if expense.inventory_product_id else None,
         "inventory_product_name": product.name if product else None,
         "inventory_product_unit": product.unit if product else None,
@@ -1963,7 +1973,7 @@ def link_stock_cost(*, actor, company_id, job_id, expense_id, key, path):
         company_id=company_id,
         expense_id=expense_id,
     )
-    investor_linked = expense_preview.investor_id is not None
+    investor_linked = _expense_effective_state(expense_preview)["investor_id"] is not None
     modules = [CompanyModuleCode.GARAGE, CompanyModuleCode.VEHICLE_MANAGEMENT]
     if investor_linked:
         modules.append(CompanyModuleCode.INVESTMENT)
@@ -1974,7 +1984,7 @@ def link_stock_cost(*, actor, company_id, job_id, expense_id, key, path):
         if expense is None:
             raise NotFound("Vehicle Expense not found.")
         require_action(current, "vehicle.expense.create", company=company, branch=branch, resource=expense)
-        if expense.investor_id is not None:
+        if _expense_effective_state(expense)["investor_id"] is not None:
             require_action(current, "vehicle.expense.fund", company=company, branch=branch, resource=expense)
 
     def operation(company, branch, revisions, current):
@@ -1982,11 +1992,19 @@ def link_stock_cost(*, actor, company_id, job_id, expense_id, key, path):
         if job is None:
             raise NotFound("Job not found.")
         _require_job_action(current, "garage.cost.link", company, branch, job)
-        expense = VehicleExpense.objects.select_for_update().filter(tenant=company, pk=expense_id).first()
+        expense = (
+            VehicleExpense.objects.select_for_update(of=("self",))
+            .filter(tenant=company, pk=expense_id)
+            .select_related("reversal", "investor", "category", "inventory_product")
+            .prefetch_related("corrections", "corrections__investor", "corrections__category", "stock_movements")
+            .first()
+        )
         if expense is None:
             raise NotFound("Vehicle Expense not found.")
         require_action(current, "vehicle.expense.create", company=company, branch=branch, resource=expense)
-        if (expense.investor_id is not None) != investor_linked:
+        _ensure_expense_not_reversed(expense, action_label="linked to a Garage Job")
+        _ensure_expense_inventory_not_returned(expense, action_label="link")
+        if (_expense_effective_state(expense)["investor_id"] is not None) != investor_linked:
             raise DomainConflict("Expense funding changed; reload.", code="GARAGE_COST_SOURCE_CHANGED")
         if investor_linked:
             require_action(current, "vehicle.expense.fund", company=company, branch=branch, resource=expense)

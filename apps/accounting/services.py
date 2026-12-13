@@ -749,12 +749,12 @@ def record_vehicle_expense_payment_reversal(
 def record_vehicle_company_share_recognition(
     *, tenant, result_confirmation, actor, accounting_revision,
 ):
-    """Recognize a verified positive Vehicle Company Share without cash movement.
+    """Recognize a verified Vehicle Company Share or Company Loss without cash movement.
 
     The Investment result-confirmation mutation owns the outer transaction and
     has already locked the Company and required module revisions. Each new
-    verified source version reverses the previously recognized share once,
-    then recognizes its replacement, if positive.
+    verified source version reverses the previously recognized share or loss once,
+    then recognizes its replacement, if non-zero.
     """
     if not connection.in_atomic_block:
         raise RuntimeError("Vehicle Company Share recognition requires an outer transaction.")
@@ -783,7 +783,10 @@ def record_vehicle_company_share_recognition(
     active_events = list(
         AccountingEvent.objects.filter(
             tenant=tenant,
-            event_type=AccountingEvent.EventType.VEHICLE_COMPANY_SHARE,
+            event_type__in=(
+                AccountingEvent.EventType.VEHICLE_COMPANY_SHARE,
+                AccountingEvent.EventType.VEHICLE_COMPANY_LOSS,
+            ),
             effect_sign=1,
             reversal_of__isnull=True,
             source_link__vehicle_result_confirmation__vehicle_id=result_confirmation.vehicle_id,
@@ -794,7 +797,7 @@ def record_vehicle_company_share_recognition(
     )
     if len(active_events) > 1:
         raise AccountingConflict(
-            "More than one open Company Share recognition exists for this Vehicle; manual review is required.",
+            "More than one open Company Share/Loss recognition exists for this Vehicle; manual review is required.",
             code="VEHICLE_COMPANY_SHARE_POSITION_AMBIGUOUS",
         )
 
@@ -803,7 +806,7 @@ def record_vehicle_company_share_recognition(
         reversal = _event_row(
             tenant=tenant,
             branch=prior.branch,
-            event_type=AccountingEvent.EventType.VEHICLE_COMPANY_SHARE,
+            event_type=prior.event_type,
             amount=prior.amount,
             actor=actor,
             revision=accounting_revision,
@@ -831,6 +834,24 @@ def record_vehicle_company_share_recognition(
             revision=accounting_revision,
             description=f"Verified Company Share for Vehicle {result_confirmation.vehicle_id}",
             source_reference=f"vehicle-company-share:{result_confirmation.pk}",
+            effective_at=sale.sold_at,
+        )
+        AccountingSourceLink.objects.create(
+            tenant=tenant,
+            event=recognition,
+            vehicle_result_confirmation=result_confirmation,
+        )
+    elif result_confirmation.result_kind == VehicleResultConfirmation.ResultKind.LOSS and amount < 0:
+        sale = result_confirmation.sale
+        recognition = _event_row(
+            tenant=tenant,
+            branch=sale.branch,
+            event_type=AccountingEvent.EventType.VEHICLE_COMPANY_LOSS,
+            amount=amount.copy_abs(),
+            actor=actor,
+            revision=accounting_revision,
+            description=f"Verified Company Loss for Vehicle {result_confirmation.vehicle_id}",
+            source_reference=f"vehicle-company-loss:{result_confirmation.pk}",
             effective_at=sale.sold_at,
         )
         AccountingSourceLink.objects.create(

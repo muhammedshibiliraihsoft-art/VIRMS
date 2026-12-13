@@ -667,6 +667,7 @@ class AccountingResultView(AccountingAPIView):
                         AccountingEvent.EventType.EXPENSE,
                         AccountingEvent.EventType.GARAGE_COST_PAYMENT,
                         AccountingEvent.EventType.LABOUR_PAYMENT,
+                        AccountingEvent.EventType.VEHICLE_COMPANY_LOSS,
                     ),
                 ),
             ),
