@@ -79,8 +79,8 @@ export const queryKeys = {
       ['companies', userId, companyId, 'phase5', 'expenses', vehicleId, page, branchId ?? 'all'] as const,
     expense: (userId: string, companyId: string, expenseId: string) =>
       ['companies', userId, companyId, 'phase5', 'expense', expenseId] as const,
-    sales: (userId: string, companyId: string, page: number, branchId?: string, investorId?: string, search?: string) =>
-      ['companies', userId, companyId, 'phase5', 'sales', page, branchId ?? 'all', ...(investorId ? [investorId] : []), ...(search?.trim() ? [search.trim()] : [])] as const,
+    sales: (userId: string, companyId: string, page: number, branchId?: string, investorId?: string, search?: string, includeReversed?: boolean) =>
+      ['companies', userId, companyId, 'phase5', 'sales', page, branchId ?? 'all', ...(investorId ? [investorId] : []), ...(search?.trim() ? [search.trim()] : []), ...(includeReversed ? ['with-reversed'] : [])] as const,
     sale: (userId: string, companyId: string, saleId: string) =>
       ['companies', userId, companyId, 'phase5', 'sale', saleId] as const,
     investors: (userId: string, companyId: string, page: number) =>

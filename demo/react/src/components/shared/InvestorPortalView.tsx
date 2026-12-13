@@ -463,12 +463,11 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
   const soldCount = profile.vehicles.filter((v) => resolveVehicleDisplayStatus(v) === 'SOLD').length;
   const advancedCount = profile.vehicles.filter((v) => resolveVehicleDisplayStatus(v) === 'ADVANCED').length;
   const inStockCount = profile.vehicles.filter((v) => resolveVehicleDisplayStatus(v) === 'IN_STOCK').length;
+  const creditTotalPaise = clampNonNegBigInt(moneyPaise(fund.credit_total));
   const committedNonNegPaise = clampNonNegBigInt(moneyPaise(fund.committed_vehicle_total));
   const returnedNonNegPaise = clampNonNegBigInt(moneyPaise(fund.principal_return_total));
-  const lossShareNonNegPaise = clampNonNegBigInt(aggregates.lossSharePaise);
-  const totalCapitalPaise = clampNonNegBigInt(committedNonNegPaise + returnedNonNegPaise + lossShareNonNegPaise);
-  const committedPct = percentOfTotal(committedNonNegPaise, totalCapitalPaise);
-  const returnedPct = percentOfTotal(returnedNonNegPaise, totalCapitalPaise);
+  const committedPct = percentOfTotal(committedNonNegPaise, creditTotalPaise);
+  const returnedPct = percentOfTotal(returnedNonNegPaise, creditTotalPaise);
 
   return (
     <main
@@ -644,10 +643,10 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
               </div>
             </div>
 
-            {profile.profit_summary && (profile.profit_summary.provisional_collected_total !== undefined || profile.profit_summary.provisional_pending_total !== undefined) && (
+            {profile.profit_summary && (profile.profit_summary.provisional_advanced_count ?? 0) > 0 && (
               <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-black/5 bg-white/60 px-3 py-2 text-[11px] dark:border-white/10 dark:bg-white/[0.04]">
                 <span className="font-bold text-gray-700 dark:text-gray-200">
-                  Collection Status across Sales{profile.profit_summary.provisional_advanced_count ? ` (${profile.profit_summary.provisional_advanced_count} Advanced)` : ''}
+                  Pending Collections on Advanced Sales ({profile.profit_summary.provisional_advanced_count} Advanced)
                 </span>
                 <div className="flex flex-wrap items-center gap-3 tabular-nums font-extrabold">
                   <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
@@ -819,7 +818,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 if (moneyPaise(overdraftVal) <= 0n) return null;
                 return (
                   <p className="mb-2 rounded-xl border border-rose-300/60 bg-rose-50/80 px-2.5 py-1.5 text-[11px] font-semibold text-rose-800 dark:border-rose-700/50 dark:bg-rose-950/35 dark:text-rose-200">
-                    Company Capital Overdraft: <strong className="tabular-nums">{money(overdraftVal)}</strong> — Refilled first from vehicle sales before Profit payout.
+                    Company Capital Overdraft: <strong className="tabular-nums">{fmtMoney(overdraftVal)}</strong> — Refilled first from vehicle sales before Profit payout.
                   </p>
                 );
               })()}
@@ -1227,7 +1226,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                   </span>
                 </div>
                 <span className="text-sm font-extrabold tabular-nums text-rose-700 dark:text-rose-300">
-                  {money(overdraftVal)}
+                  {fmtMoney(overdraftVal)}
                 </span>
               </section>
             );
@@ -1565,14 +1564,30 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
 
             {profile.profit_periods.length ? (
               <ul className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-                {profile.profit_periods.map((period) => (
-                  <li key={period.period_start} className="virms-glass-subcard rounded-xl p-3.5 space-y-2.5">
+                {profile.profit_periods.map((period) => {
+                  const cp = period.confirmed_position;
+                  const paidBadgeClass = (
+                    period.paid_status === 'PAID'
+                      ? 'bg-emerald-500/12 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
+                      : period.paid_status === 'OVERPAID_RECOVERY_PENDING' || period.paid_status === 'OVERPAID_REVIEW_REQUIRED'
+                        ? 'bg-rose-500/15 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300'
+                        : period.paid_status === 'PARTIALLY_RECOVERED' || period.paid_status === 'PARTIALLY_PAID'
+                          ? 'bg-amber-500/15 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                          : 'bg-gray-200/80 text-gray-700 dark:bg-zinc-800 dark:text-gray-300'
+                  );
+                  const paidBadgeLabel = (
+                    period.paid_status === 'OVERPAID_RECOVERY_PENDING' ? 'overpaid · recovery pending'
+                      : period.paid_status === 'PARTIALLY_RECOVERED' ? 'partially recovered'
+                        : period.paid_status.replaceAll('_', ' ').toLowerCase()
+                  );
+                  return (
+                  <li key={`${period.period_start}:${period.period_end}`} className="virms-glass-subcard rounded-xl p-3.5 space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-extrabold text-gray-950 dark:text-white">
                         {formatDate(period.period_start)} – {formatDate(period.period_end)}
                       </span>
-                      <span className="rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[10px] font-bold uppercase text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
-                        {period.paid_status.replaceAll('_', ' ').toLowerCase()}
+                      <span className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${paidBadgeClass}`}>
+                        {paidBadgeLabel}
                       </span>
                     </div>
 
@@ -1591,13 +1606,24 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                       </div>
                       <div className="rounded-xl bg-black/[0.03] px-2.5 py-1.5 dark:bg-white/[0.04]">
                         <p className="text-[9px] font-bold uppercase text-gray-500 dark:text-gray-400">
-                          {period.confirmed_snapshot ? 'Net' : 'Loss'}
+                          {cp ? `Position (${cp.kind.toLowerCase()})` : period.confirmed_snapshot ? 'Net' : 'Loss'}
                         </p>
-                        <p className="text-xs font-extrabold tabular-nums text-blue-700 dark:text-blue-300">
-                          {period.confirmed_snapshot ? fmtMoney(period.confirmed_snapshot.net_position) : fmtMoney(period.investor_loss_share)}
+                        <p className={`text-xs font-extrabold tabular-nums ${cp?.kind === 'RECOVERABLE' ? 'text-amber-700 dark:text-amber-300' : 'text-blue-700 dark:text-blue-300'}`}>
+                          {cp ? fmtMoney(cp.amount) : period.confirmed_snapshot ? fmtMoney(period.confirmed_snapshot.net_position) : fmtMoney(period.investor_loss_share)}
                         </p>
                       </div>
                     </div>
+
+                    {(cp || (period.overdraft_refill_applied && moneyPaise(period.overdraft_refill_applied) > 0n)) && (
+                      <p className="text-[10px] font-medium text-gray-600 dark:text-gray-300">
+                        {period.overdraft_refill_applied && moneyPaise(period.overdraft_refill_applied) > 0n
+                          ? `Overdraft refill: ${fmtMoney(period.overdraft_refill_applied)}`
+                          : ''}
+                        {cp && cp.kind === 'RECOVERABLE'
+                          ? `${period.overdraft_refill_applied && moneyPaise(period.overdraft_refill_applied) > 0n ? ' · ' : ''}Recovered ${fmtMoney(cp.recovery_received)}${cp.exit_overpayment_settled && moneyPaise(cp.exit_overpayment_settled) > 0n ? ` · Exit settled ${fmtMoney(cp.exit_overpayment_settled)}` : ''}`
+                          : ''}
+                      </p>
+                    )}
 
                     {period.reconciliation_status === 'RESTATEMENT_REQUIRED' && period.confirmed_snapshot?.pending_restatement_adjustment !== null && period.confirmed_snapshot && (
                       <p className="rounded-xl bg-amber-500/12 px-2.5 py-1.5 text-[10px] font-semibold text-amber-800 dark:text-amber-200">
@@ -1605,7 +1631,8 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                       </p>
                     )}
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             ) : <Empty>No period calculation is available yet.</Empty>}
             {profile.unassigned_result_count > 0 && <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300">{profile.unassigned_result_count} result(s) awaiting review.</p>}
@@ -1938,11 +1965,11 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                           <>
                             <div>
                               <div className="text-[9px] text-zinc-300">{t('inv.grossProfitShort')}</div>
-                              <div className="font-extrabold tabular-nums text-emerald-300">{fmtMoney(selectedVehicle.gross_profit)}</div>
+                              <div className={`font-extrabold tabular-nums ${moneyPaise(selectedVehicle.gross_profit) < 0n ? 'text-rose-300' : moneyPaise(selectedVehicle.gross_profit) > 0n ? 'text-emerald-300' : 'text-zinc-200'}`}>{fmtMoney(selectedVehicle.gross_profit)}</div>
                             </div>
                             <div>
                               <div className="text-[9px] text-zinc-300">{t('inv.netProfitShort')}</div>
-                              <div className="font-extrabold tabular-nums text-emerald-300">{fmtMoney(selectedVehicle.net_profit)}</div>
+                              <div className={`font-extrabold tabular-nums ${moneyPaise(selectedVehicle.net_profit) < 0n ? 'text-rose-300' : moneyPaise(selectedVehicle.net_profit) > 0n ? 'text-emerald-300' : 'text-zinc-200'}`}>{fmtMoney(selectedVehicle.net_profit)}</div>
                             </div>
                           </>
                         )}
@@ -1966,6 +1993,12 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                               <div className="text-[9px] text-rose-300">{t('inv.pendingAmount')}</div>
                               <div className="font-extrabold tabular-nums text-rose-300">{fmtMoney(selectedVehicle.pending_receivable)}</div>
                             </div>
+                            {moneyPaise(selectedVehicle.buyer_refund_payable) > 0n && (
+                              <div>
+                                <div className="text-[9px] text-amber-300">Buyer refund due</div>
+                                <div className="font-extrabold tabular-nums text-amber-300">{fmtMoney(selectedVehicle.buyer_refund_payable)}</div>
+                              </div>
+                            )}
                           </>
                         )}
                       </div>
@@ -2077,12 +2110,12 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 reg: v.registration,
                 model: v.model,
                 status: `${resolveVehicleDisplayStatus(v)}${v.sale_status !== 'NOT_SOLD' ? (v.is_handed_over === false ? ' (Not Handed Over)' : ' (Handed Over)') : ''}`,
-                acq: amountsHidden ? '0.00' : (v.acquisition_cost ?? v.investor_fund_used ?? '0.00'),
-                exp: amountsHidden ? '0.00' : (v.expenses_total ?? '0.00'),
-                gross: amountsHidden ? '0.00' : (v.gross_profit ?? ''),
-                net: amountsHidden ? '0.00' : (v.net_profit ?? ''),
-                received: amountsHidden ? '0.00' : (v.collected_amount ?? ''),
-                pending: amountsHidden ? '0.00' : (v.pending_receivable ?? ''),
+                acq: amountsHidden ? '••••••' : (v.acquisition_cost ?? v.investor_fund_used ?? '0.00'),
+                exp: amountsHidden ? '••••••' : (v.expenses_total ?? '0.00'),
+                gross: amountsHidden ? '••••••' : (v.gross_profit ?? ''),
+                net: amountsHidden ? '••••••' : (v.net_profit ?? ''),
+                received: amountsHidden ? '••••••' : (v.collected_amount ?? ''),
+                pending: amountsHidden ? '••••••' : (v.pending_receivable ?? ''),
                 handover_days: v.days_to_handover ?? '',
               })),
             },
@@ -2098,7 +2131,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 category: row.category,
                 source: row.source_kind === 'PURCHASE' ? 'Acquisition' : 'Vehicle Expense',
                 entries: row.entry_count,
-                amount: amountsHidden ? '0.00' : row.amount,
+                amount: amountsHidden ? '••••••' : row.amount,
               })),
             }] : []),
             ...(profile.returns_performance && profile.returns_performance.length > 0 ? [{
@@ -2112,10 +2145,10 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
               ],
               rows: profile.returns_performance.map((row) => ({
                 period: row.period,
-                committed: amountsHidden ? '0.00' : row.committed_capital,
-                net_profit: amountsHidden ? '0.00' : row.absolute_net_profit,
-                actual_pct: amountsHidden ? '0.00%' : `${row.actual_return_pct}%`,
-                interim: amountsHidden ? '0.00' : row.interim_paid_total,
+                committed: amountsHidden ? '••••••' : row.committed_capital,
+                net_profit: amountsHidden ? '••••••' : row.absolute_net_profit,
+                actual_pct: amountsHidden ? '••••%' : `${row.actual_return_pct}%`,
+                interim: amountsHidden ? '••••••' : row.interim_paid_total,
               })),
             }] : []),
           ],
@@ -2391,7 +2424,14 @@ function VehicleGalleryTile({
           {vehicle.acquisition_cost != null && <span>Bought {moneyFmt(vehicle.acquisition_cost)}</span>}
           {status === 'SOLD' && vehicle.sale_price != null && <span>Sold {moneyFmt(vehicle.sale_price)}</span>}
         </div>
-        <div className={`text-[10px] font-bold uppercase tracking-wide ${statusTone}`}>{statusLabel}</div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className={`text-[10px] font-bold uppercase tracking-wide ${statusTone}`}>{statusLabel}</span>
+          {(vehicle.sale_status === 'REFUND_PENDING' || moneyPaise(vehicle.buyer_refund_payable) > 0n) && (
+            <span className="rounded-full bg-rose-600/90 px-1.5 py-0.5 text-[8px] font-bold text-white">
+              Refund Pending
+            </span>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -2423,6 +2463,7 @@ function activityLabel(type: InvestorFundActivity['activity_type']) {
     EXIT_LOSS_ALLOCATION: 'Applied to Exit loss',
     CREDIT_ATTRIBUTION_IN: 'Fund credit transferred in',
     CREDIT_ATTRIBUTION_OUT: 'Fund credit transferred out',
+    PROFIT_OVERDRAFT_REFILL: 'Profit applied to overdraft',
   };
   return labels[type];
 }

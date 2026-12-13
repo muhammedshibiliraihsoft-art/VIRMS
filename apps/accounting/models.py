@@ -514,6 +514,10 @@ class AccountingSourceLink(TimestampedUUIDModel):
         "investment.InvestorExitProfitPayment", null=True, blank=True,
         on_delete=models.PROTECT, related_name="accounting_source_link",
     )
+    reversed_vehicle_expense_payment = models.OneToOneField(
+        "vehicles.VehicleExpensePayment", null=True, blank=True,
+        on_delete=models.PROTECT, related_name="reversal_accounting_source_link",
+    )
 
     class Meta:
         constraints = [
@@ -534,6 +538,7 @@ class AccountingSourceLink(TimestampedUUIDModel):
                         investor_profit_recovery_receipt__isnull=True,
                         investor_exit_loss_application__isnull=True,
                         investor_exit_profit_payment__isnull=True,
+                        reversed_vehicle_expense_payment__isnull=True,
                     )
                     | Q(
                         investor_fund_credit__isnull=True,
@@ -550,6 +555,7 @@ class AccountingSourceLink(TimestampedUUIDModel):
                         investor_profit_recovery_receipt__isnull=True,
                         investor_exit_loss_application__isnull=True,
                         investor_exit_profit_payment__isnull=True,
+                        reversed_vehicle_expense_payment__isnull=True,
                     )
                     | Q(
                         investor_fund_credit__isnull=True,
@@ -566,6 +572,7 @@ class AccountingSourceLink(TimestampedUUIDModel):
                         investor_profit_recovery_receipt__isnull=True,
                         investor_exit_loss_application__isnull=True,
                         investor_exit_profit_payment__isnull=True,
+                        reversed_vehicle_expense_payment__isnull=True,
                     )
                     | Q(
                         investor_fund_credit__isnull=True,
@@ -582,6 +589,7 @@ class AccountingSourceLink(TimestampedUUIDModel):
                         investor_profit_recovery_receipt__isnull=True,
                         investor_exit_loss_application__isnull=True,
                         investor_exit_profit_payment__isnull=True,
+                        reversed_vehicle_expense_payment__isnull=True,
                     )
                     | Q(
                         investor_fund_credit__isnull=True,
@@ -598,6 +606,7 @@ class AccountingSourceLink(TimestampedUUIDModel):
                         investor_profit_recovery_receipt__isnull=True,
                         investor_exit_loss_application__isnull=True,
                         investor_exit_profit_payment__isnull=True,
+                        reversed_vehicle_expense_payment__isnull=True,
                     )
                     | Q(
                         investor_fund_credit__isnull=True,
@@ -614,6 +623,7 @@ class AccountingSourceLink(TimestampedUUIDModel):
                         investor_profit_recovery_receipt__isnull=True,
                         investor_exit_loss_application__isnull=True,
                         investor_exit_profit_payment__isnull=True,
+                        reversed_vehicle_expense_payment__isnull=True,
                     )
                     | Q(
                         investor_fund_credit__isnull=True,
@@ -630,6 +640,7 @@ class AccountingSourceLink(TimestampedUUIDModel):
                         investor_profit_recovery_receipt__isnull=True,
                         investor_exit_loss_application__isnull=True,
                         investor_exit_profit_payment__isnull=True,
+                        reversed_vehicle_expense_payment__isnull=True,
                     )
                     | Q(
                         investor_fund_credit__isnull=True,
@@ -646,6 +657,7 @@ class AccountingSourceLink(TimestampedUUIDModel):
                         investor_profit_recovery_receipt__isnull=True,
                         investor_exit_loss_application__isnull=True,
                         investor_exit_profit_payment__isnull=True,
+                        reversed_vehicle_expense_payment__isnull=True,
                     )
                     | Q(
                         investor_fund_credit__isnull=True,
@@ -662,6 +674,7 @@ class AccountingSourceLink(TimestampedUUIDModel):
                         investor_profit_recovery_receipt__isnull=True,
                         investor_exit_loss_application__isnull=True,
                         investor_exit_profit_payment__isnull=True,
+                        reversed_vehicle_expense_payment__isnull=True,
                     )
                     | Q(
                         investor_fund_credit__isnull=True,
@@ -678,6 +691,7 @@ class AccountingSourceLink(TimestampedUUIDModel):
                         investor_profit_recovery_receipt__isnull=True,
                         investor_exit_loss_application__isnull=True,
                         investor_exit_profit_payment__isnull=True,
+                        reversed_vehicle_expense_payment__isnull=True,
                     )
                     | Q(
                         investor_fund_credit__isnull=True,
@@ -694,6 +708,7 @@ class AccountingSourceLink(TimestampedUUIDModel):
                         investor_profit_recovery_receipt__isnull=True,
                         investor_exit_loss_application__isnull=True,
                         investor_exit_profit_payment__isnull=True,
+                        reversed_vehicle_expense_payment__isnull=True,
                     )
                     | Q(
                         investor_fund_credit__isnull=True,
@@ -710,6 +725,7 @@ class AccountingSourceLink(TimestampedUUIDModel):
                         investor_profit_recovery_receipt__isnull=False,
                         investor_exit_loss_application__isnull=True,
                         investor_exit_profit_payment__isnull=True,
+                        reversed_vehicle_expense_payment__isnull=True,
                     )
                     | Q(
                         investor_fund_credit__isnull=True,
@@ -726,6 +742,7 @@ class AccountingSourceLink(TimestampedUUIDModel):
                         investor_profit_recovery_receipt__isnull=True,
                         investor_exit_loss_application__isnull=False,
                         investor_exit_profit_payment__isnull=True,
+                        reversed_vehicle_expense_payment__isnull=True,
                     )
                     | Q(
                         investor_fund_credit__isnull=True,
@@ -742,6 +759,24 @@ class AccountingSourceLink(TimestampedUUIDModel):
                         investor_profit_recovery_receipt__isnull=True,
                         investor_exit_loss_application__isnull=True,
                         investor_exit_profit_payment__isnull=False,
+                        reversed_vehicle_expense_payment__isnull=True,
+                    )
+                    | Q(
+                        investor_fund_credit__isnull=True,
+                        investor_principal_return__isnull=True,
+                        vehicle_purchase_payment__isnull=True,
+                        vehicle_expense_payment__isnull=True,
+                        vehicle_expense_refund__isnull=True,
+                        vehicle_purchase_refund__isnull=True,
+                        vehicle_sale_receipt__isnull=True,
+                        vehicle_sale_refund__isnull=True,
+                        vehicle_result_confirmation__isnull=True,
+                        investor_vehicle_profit_payment__isnull=True,
+                        investor_interim_payment__isnull=True,
+                        investor_profit_recovery_receipt__isnull=True,
+                        investor_exit_loss_application__isnull=True,
+                        investor_exit_profit_payment__isnull=True,
+                        reversed_vehicle_expense_payment__isnull=False,
                     )
                 ),
                 name="acct_source_exactly_one_ck",

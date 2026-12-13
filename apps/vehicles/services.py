@@ -616,6 +616,7 @@ def _expense_data(expense):
         "original_amount": format(raw_amount, ".2f"),
         "stock_returned": stock_returned,
         "is_reversed": is_reversed,
+        "is_post_settlement": bool(getattr(expense, "is_post_settlement", False)),
         "reversed_at": reversal.created_at.isoformat() if reversal else None,
         "reversal_reason": reversal.reason if reversal else None,
         "description": state["description"],
@@ -874,14 +875,43 @@ def _vehicle_data(vehicle):
     }
 
 
+def _sale_reversal(sale):
+    if sale is None:
+        return None
+    try:
+        return sale.reversal
+    except ObjectDoesNotExist:
+        return None
+
+
 def _sale_data(sale):
+    from apps.investment.models import VehicleCapitalRecovery, VehicleResultConfirmation
+
     corrections = sorted(sale.corrections.all(), key=lambda row: (row.version, str(row.pk)))
     correction = max(corrections, key=lambda row: (row.version, str(row.pk)), default=None)
     receipts = sorted(sale.receipts.all(), key=lambda row: (row.effective_at, str(row.pk)))
     refunds = sorted(sale.refunds.all(), key=lambda row: (row.effective_at, str(row.pk)))
     handover = _sale_handover_state(sale)
+    reversal = _sale_reversal(sale)
+    cache = getattr(sale, "_prefetched_objects_cache", {})
+    if "result_confirmations" in cache:
+        has_confirmed_result = bool(cache["result_confirmations"])
+    else:
+        has_confirmed_result = VehicleResultConfirmation.objects.filter(
+            tenant_id=sale.tenant_id, sale_id=sale.pk,
+        ).exists()
+    recovery_rows = list(
+        VehicleCapitalRecovery.objects.filter(
+            tenant_id=sale.tenant_id, sale_id=sale.pk, reversal__isnull=True,
+        )
+    )
+    has_capital_recovery = bool(recovery_rows)
     with localcontext() as context:
         context.prec = 80
+        recovered_investor_principal = sum(
+            (Decimal(row.investor_principal) for row in recovery_rows),
+            Decimal("0.00"),
+        )
         price = Decimal(correction.sale_price if correction else sale.sale_price)
         received = sum((Decimal(row.amount) for row in receipts), Decimal("0.00"))
         refunded = sum((Decimal(row.amount) for row in refunds), Decimal("0.00"))
@@ -914,7 +944,22 @@ def _sale_data(sale):
         # Buyer refund liability, rather than all net money received.
         "refund_available": format(refund_payable, ".2f"),
         "correction_version": correction.version if correction else 0,
-        "is_reversed": getattr(sale, "reversal", None) is not None,
+        "is_reversed": reversal is not None,
+        "reversal": (
+            {
+                "id": str(reversal.pk),
+                "reversed_sale_price": format(reversal.reversed_sale_price, ".2f"),
+                "reversed_received_amount": format(reversal.reversed_received_amount, ".2f"),
+                "reason": reversal.reason,
+                "effective_at": reversal.effective_at.isoformat(),
+                "recorded_at": reversal.created_at.isoformat(),
+            }
+            if reversal is not None
+            else None
+        ),
+        "has_confirmed_result": has_confirmed_result,
+        "has_capital_recovery": has_capital_recovery,
+        "recovered_investor_principal": format(recovered_investor_principal, ".2f"),
         "created_at": sale.created_at.isoformat(),
         "corrections": [
             {
@@ -1669,7 +1714,11 @@ def _build_vehicle_financial_source_payload(*, company, vehicle, purchase, expen
         expense_cost = Decimal("0.00")
         expense_versions = []
         for expense in sorted(expenses, key=lambda row: str(row.pk)):
-            if _is_expense_stock_returned(expense) or _expense_reversal(expense) is not None:
+            if (
+                getattr(expense, "is_post_settlement", False)
+                or _is_expense_stock_returned(expense)
+                or _expense_reversal(expense) is not None
+            ):
                 continue
             correction = max(expense.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
             expense_cost += Decimal(correction.amount if correction else expense.amount)
@@ -1776,27 +1825,39 @@ def _hash_vehicle_financial_payload(payload):
     ).hexdigest()
 
 
-def _matches_vehicle_financial_source_version(*, stored_version, payload, expenses):
-    """Compare stored source hashes without rewriting history or masking source edits.
+def _is_financial_neutral_purchase_correction(corr):
+    return bool(
+        getattr(corr, "is_post_recovery_reconciled", False)
+        and corr.purchase_cost == corr.previous_purchase_cost
+        and corr.investor_fund_amount == corr.previous_investor_fund_amount
+        and corr.running_capital_amount == corr.previous_running_capital_amount
+        and not corr.has_investor_override
+    )
 
-    Records confirmed prior to deterministic expense sorting or ``unfunded_purchase_cost``
-    carry an identical payload whose ``expense_correction_versions`` list or omitted zero
-    unfunded field matches legacy hashing; accept only exact equivalents otherwise fail closed.
-    """
-    if not stored_version:
-        return False
-    if stored_version == payload["source_version"]:
-        return True
+
+def _is_financial_neutral_expense_correction(corr):
+    return bool(
+        getattr(corr, "is_post_recovery_reconciled", False)
+        and corr.amount == corr.previous_amount
+        and corr.investor_fund_amount == corr.previous_investor_fund_amount
+        and corr.running_capital_amount == corr.previous_running_capital_amount
+        and not corr.has_investor_override
+    )
+
+
+def _matches_payload_with_versions(*, stored_version, payload, active_expenses):
     base_payloads = [{k: payload[k] for k in _SOURCE_FINGERPRINT_KEYS}]
     if payload.get("unfunded_purchase_cost") == "0.00":
         legacy_base = {k: payload[k] for k in _SOURCE_FINGERPRINT_KEYS if k != "unfunded_purchase_cost"}
         if _hash_vehicle_financial_payload(legacy_base) == stored_version:
             return True
         base_payloads.append(legacy_base)
-    if len(expenses) < 2:
+    current_versions = list(payload["expense_correction_versions"])
+    if _hash_vehicle_financial_payload(base_payloads[0]) == stored_version:
+        return True
+    if len(current_versions) < 2:
         return False
 
-    current_versions = list(payload["expense_correction_versions"])
     if len(current_versions) <= 6:
         for perm in itertools.permutations(current_versions):
             perm_list = list(perm)
@@ -1810,18 +1871,82 @@ def _matches_vehicle_financial_source_version(*, stored_version, payload, expens
 
     version_by_id = {entry["expense_id"]: entry for entry in current_versions}
     candidate_orders = (
-        sorted(expenses, key=lambda row: (getattr(row, "created_at", 0) or 0, str(row.pk))),
-        sorted(expenses, key=lambda row: (getattr(row, "created_at", 0) or 0, str(row.pk)), reverse=True),
-        sorted(expenses, key=lambda row: (getattr(row, "effective_at", 0) or 0, str(row.pk))),
-        sorted(expenses, key=lambda row: (getattr(row, "effective_at", 0) or 0, str(row.pk)), reverse=True),
+        sorted(active_expenses, key=lambda row: (getattr(row, "created_at", 0) or 0, str(row.pk))),
+        sorted(active_expenses, key=lambda row: (getattr(row, "created_at", 0) or 0, str(row.pk)), reverse=True),
+        sorted(active_expenses, key=lambda row: (getattr(row, "effective_at", 0) or 0, str(row.pk))),
+        sorted(active_expenses, key=lambda row: (getattr(row, "effective_at", 0) or 0, str(row.pk)), reverse=True),
     )
     for ordered_rows in candidate_orders:
-        candidate_list = [version_by_id[str(row.pk)] for row in ordered_rows]
+        candidate_list = [version_by_id[str(row.pk)] for row in ordered_rows if str(row.pk) in version_by_id]
         for base_payload in base_payloads:
             if candidate_list == current_versions and "unfunded_purchase_cost" in base_payload:
                 continue
             candidate = dict(base_payload, expense_correction_versions=candidate_list)
             if _hash_vehicle_financial_payload(candidate) == stored_version:
+                return True
+    return False
+
+
+def _matches_vehicle_financial_source_version(*, stored_version, payload, expenses, purchase=None):
+    """Compare stored source hashes without rewriting history or masking source edits.
+
+    Records confirmed prior to deterministic expense sorting, ``unfunded_purchase_cost``,
+    or pure metadata-only corrections carry equivalent payloads; accept only exact
+    financial equivalents otherwise fail closed.
+    """
+    if not stored_version:
+        return False
+    if stored_version == payload["source_version"]:
+        return True
+    active_expenses = [
+        exp for exp in expenses
+        if not getattr(exp, "is_post_settlement", False)
+        and not _is_expense_stock_returned(exp)
+        and _expense_reversal(exp) is None
+    ]
+    if _matches_payload_with_versions(
+        stored_version=stored_version, payload=payload, active_expenses=active_expenses,
+    ):
+        return True
+
+    # Also allow stepping back over trailing pure-metadata corrections that skipped recovery churn.
+    p_versions = [payload["purchase_correction_version"]]
+    if purchase is not None:
+        p_corrs = sorted(purchase.corrections.all(), key=lambda r: (r.version, str(r.pk)), reverse=True)
+        for corr in p_corrs:
+            if not _is_financial_neutral_purchase_correction(corr):
+                break
+            p_versions.append(max(0, corr.version - 1))
+
+    exp_version_options = []
+    for entry in payload["expense_correction_versions"]:
+        exp_obj = next((e for e in active_expenses if str(e.pk) == entry["expense_id"]), None)
+        opts = [entry["version"]]
+        if exp_obj is not None:
+            e_corrs = sorted(exp_obj.corrections.all(), key=lambda r: (r.version, str(r.pk)), reverse=True)
+            for corr in e_corrs:
+                if not _is_financial_neutral_expense_correction(corr):
+                    break
+                opts.append(max(0, corr.version - 1))
+        exp_version_options.append([(entry["expense_id"], v) for v in opts])
+
+    has_metadata_versions = len(p_versions) > 1 or any(len(opts) > 1 for opts in exp_version_options)
+    if not has_metadata_versions:
+        return False
+
+    for pv in p_versions:
+        exp_combos = itertools.product(*exp_version_options) if exp_version_options else [()]
+        for combo in exp_combos:
+            alt_payload = dict(
+                payload,
+                purchase_correction_version=pv,
+                expense_correction_versions=[
+                    {"expense_id": eid, "version": ver} for eid, ver in combo
+                ],
+            )
+            if _matches_payload_with_versions(
+                stored_version=stored_version, payload=alt_payload, active_expenses=active_expenses,
+            ):
                 return True
     return False
 
@@ -1879,6 +2004,19 @@ def get_vehicle_financial_position(*, actor, company_id, vehicle_id, authorized_
     payload, investor_fund_cost, running_capital_cost, result = _build_vehicle_financial_source_payload(
         company=company, vehicle=vehicle, purchase=purchase, expenses=expenses, sale=sale, sale_data=sale_data,
     )
+    with localcontext() as context:
+        context.prec = 80
+        post_settlement_company_cost = sum(
+            (
+                Decimal(_expense_effective_state(row)["amount"])
+                for row in expenses
+                if getattr(row, "is_post_settlement", False)
+                and _expense_reversal(row) is None
+                and not _is_expense_stock_returned(row)
+            ),
+            Decimal("0.00"),
+        )
+    payload["post_settlement_company_cost"] = format(post_settlement_company_cost, ".2f")
     # Expense-only Investor funding has no Purchase agreement snapshot. Keep
     # this review flag outside the historical source fingerprint, but never
     # present an earlier Company-only confirmation as a current result.
@@ -1886,6 +2024,7 @@ def get_vehicle_financial_position(*, actor, company_id, vehicle_id, authorized_
         _expense_effective_state(row)["investor_id"]
         for row in expenses
         if _expense_reversal(row) is None
+        and not getattr(row, "is_post_settlement", False)
         and not _is_expense_stock_returned(row)
         and _expense_effective_state(row)["investor_id"]
     }
@@ -1921,16 +2060,22 @@ def get_vehicle_financial_position(*, actor, company_id, vehicle_id, authorized_
         loss_offset_total = Decimal("0.00")
         future_adjustment_total = Decimal("0.00")
         exit_profit_paid_total = Decimal("0.00")
+        overdraft_refill_total = Decimal("0.00")
         if latest_result.investor_id is not None and latest_result.sale_id is not None and sale is not None:
             from apps.investment.services import _investor_sale_profit_remaining
 
-            effective_remaining, paid_total, loss_offset_total, future_adjustment_total, exit_profit_paid_total = (
-                _investor_sale_profit_remaining(
-                    company=company,
-                    investor_id=latest_result.investor_id,
-                    result=latest_result,
-                    sale=sale,
-                )
+            (
+                effective_remaining,
+                paid_total,
+                loss_offset_total,
+                future_adjustment_total,
+                exit_profit_paid_total,
+                overdraft_refill_total,
+            ) = _investor_sale_profit_remaining(
+                company=company,
+                investor_id=latest_result.investor_id,
+                result=latest_result,
+                sale=sale,
             )
             with localcontext() as context:
                 context.prec = 80
@@ -1940,6 +2085,7 @@ def get_vehicle_financial_position(*, actor, company_id, vehicle_id, authorized_
                     Decimal(paid_total)
                     + Decimal(loss_offset_total)
                     + Decimal(future_adjustment_total)
+                    + Decimal(overdraft_refill_total)
                     + Decimal(exit_profit_paid_total)
                     - max(Decimal("0.00"), Decimal(latest_result.investor_share_amount)),
                 )
@@ -1954,6 +2100,7 @@ def get_vehicle_financial_position(*, actor, company_id, vehicle_id, authorized_
                 stored_version=latest_result.source_version,
                 payload=payload,
                 expenses=expenses,
+                purchase=purchase,
             ),
             "result_kind": latest_result.result_kind,
             "result_amount": format(latest_result.result_amount, ".2f"),
@@ -1961,6 +2108,7 @@ def get_vehicle_financial_position(*, actor, company_id, vehicle_id, authorized_
             "investor_profit_paid": format(paid_total, ".2f"),
             "investor_loss_offset_applied": format(loss_offset_total, ".2f"),
             "investor_future_adjustment_applied": format(future_adjustment_total, ".2f"),
+            "investor_overdraft_refill_applied": format(overdraft_refill_total, ".2f"),
             "investor_profit_remaining": format(remaining_share, ".2f"),
             "investor_profit_overpaid": format(overpaid_share, ".2f"),
             "company_share_amount": format(latest_result.company_share_amount, ".2f"),
@@ -1977,18 +2125,20 @@ def get_vehicle_financial_position(*, actor, company_id, vehicle_id, authorized_
     recovery_current = recovery_rows.filter(
         Q(source_version=payload["source_version"]) | Q(reviews__source_version=payload["source_version"]),
     ).exists()
-    if not recovery_current and len(expenses) >= 2:
+    if not recovery_current:
         recovery_current = any(
             _matches_vehicle_financial_source_version(
                 stored_version=rec.source_version,
                 payload=payload,
                 expenses=expenses,
+                purchase=purchase,
             )
             or any(
                 _matches_vehicle_financial_source_version(
                     stored_version=rev.source_version,
                     payload=payload,
                     expenses=expenses,
+                    purchase=purchase,
                 )
                 for rev in rec.reviews.all()
             )
@@ -3425,6 +3575,19 @@ def get_expense(*, actor, company_id, expense_id):
     return _expense_data(expense)
 
 
+def _vehicle_has_recovery_or_confirmation(*, company_id, vehicle_id):
+    from apps.investment.models import VehicleCapitalRecovery, VehicleResultConfirmation
+
+    return (
+        VehicleCapitalRecovery.objects.filter(
+            tenant_id=company_id, sale__vehicle_id=vehicle_id, reversal__isnull=True,
+        ).exists()
+        or VehicleResultConfirmation.objects.filter(
+            tenant_id=company_id, vehicle_id=vehicle_id,
+        ).exists()
+    )
+
+
 def _normalize_expense_input(
     *,
     amount=None,
@@ -3439,6 +3602,7 @@ def _normalize_expense_input(
     inventory_price_type=None,
     fitting_charge=Decimal("0.00"),
     company_only=False,
+    post_settlement=False,
 ):
     has_inventory = inventory_product_id is not None
     if not has_inventory:
@@ -3452,7 +3616,13 @@ def _normalize_expense_input(
     inv_price_type_input = (inventory_price_type or "PURCHASE") if has_inventory else None
     requested_fund = _money(investor_fund_amount) if investor_fund_amount is not None else None
     requested_running = _money(running_capital_amount) if running_capital_amount is not None else None
-    is_company_only = bool(company_only)
+    is_post_settlement = bool(post_settlement)
+    is_company_only = bool(company_only) or is_post_settlement
+    if is_post_settlement:
+        if investor_id is not None:
+            raise ValidationError({"investor_id": "Do not select an Investor for a Post-Settlement Company-only expense."})
+        if requested_fund not in (None, Decimal("0.00")):
+            raise ValidationError({"investor_fund_amount": "Investor Fund allocation must be 0.00 for a Post-Settlement expense."})
     desc = (description or "").strip()
     body = {
         "amount": format(normalized_amount, ".2f") if normalized_amount is not None else None,
@@ -3469,6 +3639,8 @@ def _normalize_expense_input(
     }
     if is_company_only:
         body["company_only"] = True
+    if is_post_settlement:
+        body["post_settlement"] = True
     return {
         "has_inventory": has_inventory,
         "amount": normalized_amount,
@@ -3480,6 +3652,7 @@ def _normalize_expense_input(
         "fitting_charge": inv_fitting_input,
         "investor_id": investor_id,
         "company_only": is_company_only,
+        "post_settlement": is_post_settlement,
         "requested_fund": requested_fund,
         "requested_running": requested_running,
         "effective_at": effective_at,
@@ -3489,6 +3662,7 @@ def _normalize_expense_input(
 
 def _record_single_vehicle_expense(
     *, company, branch, vehicle, revisions, locked_actor, item,
+    is_post_recovery_reconciled=False,
 ):
     from apps.inventory.models import StockMovement
     from apps.inventory.services import consume_stock_for_expense, lock_and_quote_stock
@@ -3541,7 +3715,14 @@ def _record_single_vehicle_expense(
     investor = None
     investment_revision = None
     investor_id = item["investor_id"]
-    is_company_only = item.get("company_only", False)
+    is_post_settlement = bool(item.get("post_settlement", False))
+    is_company_only = item.get("company_only", False) or is_post_settlement
+    if is_post_settlement:
+        if getattr(vehicle, "confirmed_sale_id", None) is None:
+            raise DomainConflict(
+                "Post-settlement Company expenses require a Sold Vehicle.",
+                code="POST_SETTLEMENT_REQUIRES_SOLD_VEHICLE",
+            )
     if is_company_only:
         require_action(
             locked_actor, "vehicle.expense.fund", company=company,
@@ -3649,6 +3830,8 @@ def _record_single_vehicle_expense(
         actor=locked_actor,
         vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
         investment_module_revision=investment_revision,
+        is_post_recovery_reconciled=bool(is_post_recovery_reconciled and not is_post_settlement),
+        is_post_settlement=is_post_settlement,
     )
     if item["has_inventory"]:
         consume_stock_for_expense(
@@ -3700,7 +3883,7 @@ def create_vehicle_expense(
     running_capital_amount=None, effective_at=None,
     inventory_product_id=None, inventory_quantity=None,
     inventory_price_type=None, fitting_charge=Decimal("0.00"),
-    company_only=False,
+    company_only=False, post_settlement=False,
 ):
     item = _normalize_expense_input(
         amount=amount,
@@ -3715,6 +3898,7 @@ def create_vehicle_expense(
         inventory_price_type=inventory_price_type,
         fitting_charge=fitting_charge,
         company_only=company_only,
+        post_settlement=post_settlement,
     )
     preview = _preview_scoped_vehicle(
         actor=actor,
@@ -3725,8 +3909,14 @@ def create_vehicle_expense(
     )
     body = {"vehicle_id": str(vehicle_id), **item["body"]}
     modules = [CompanyModuleCode.VEHICLE_MANAGEMENT]
-    if investor_id or (item["requested_fund"] is not None and item["requested_fund"] > 0):
+    has_recovery_or_conf = (
+        not item["post_settlement"]
+        and _vehicle_has_recovery_or_confirmation(company_id=company_id, vehicle_id=vehicle_id)
+    )
+    if investor_id or (item["requested_fund"] is not None and item["requested_fund"] > 0) or has_recovery_or_conf:
         modules.append(CompanyModuleCode.INVESTMENT)
+    if has_recovery_or_conf:
+        modules.append(CompanyModuleCode.ACCOUNTING)
 
     def operation(company, _branch, revisions, locked_actor):
         vehicle = Vehicle.objects.select_for_update().filter(
@@ -3739,6 +3929,19 @@ def create_vehicle_expense(
             locked_actor, "vehicle.expense.create", company=company,
             branch=branch, resource=vehicle,
         )
+        reconciliation = {"had_recovery": False, "had_confirmation": False, "sale": None, "reversed_recovery_ids": []}
+        reconciled = {"recreated_recovery_id": None, "reconfirmed_result_id": None}
+        is_post_recovery = False
+        if not item["post_settlement"]:
+            reconciliation = _prepare_post_recovery_expense_mutation(
+                company=company,
+                vehicle=vehicle,
+                revisions=revisions,
+                locked_actor=locked_actor,
+                reason=item["description"] or "Vehicle Expense addition",
+                involved_investor_ids=(item["investor_id"],),
+            )
+            is_post_recovery = bool(reconciliation["had_recovery"] or reconciliation["had_confirmation"])
         data = _record_single_vehicle_expense(
             company=company,
             branch=branch,
@@ -3746,7 +3949,21 @@ def create_vehicle_expense(
             revisions=revisions,
             locked_actor=locked_actor,
             item=item,
+            is_post_recovery_reconciled=is_post_recovery,
         )
+        if not item["post_settlement"]:
+            reconciled = _reconcile_post_recovery_vehicle_state(
+                company=company,
+                vehicle=vehicle,
+                reconciliation=reconciliation,
+                revisions=revisions,
+                locked_actor=locked_actor,
+                reason=item["description"] or "Vehicle Expense addition",
+            )
+            data.update({
+                "reversed_recovery_ids": reconciliation["reversed_recovery_ids"],
+                **reconciled,
+            })
         return DomainMutationResult(201, data)
 
     return execute_domain_mutation(
@@ -3779,12 +3996,19 @@ def create_vehicle_expenses_batch(*, actor, company_id, vehicle_id, key, path, i
         "vehicle_id": str(vehicle_id),
         "items": [row["body"] for row in normalized_items],
     }
+    has_non_post_settlement = any(not row["post_settlement"] for row in normalized_items)
+    has_recovery_or_conf = (
+        has_non_post_settlement
+        and _vehicle_has_recovery_or_confirmation(company_id=company_id, vehicle_id=vehicle_id)
+    )
     modules = [CompanyModuleCode.VEHICLE_MANAGEMENT]
-    if any(
+    if has_recovery_or_conf or any(
         row["investor_id"] or (row["requested_fund"] is not None and row["requested_fund"] > 0)
         for row in normalized_items
     ):
         modules.append(CompanyModuleCode.INVESTMENT)
+    if has_recovery_or_conf:
+        modules.append(CompanyModuleCode.ACCOUNTING)
 
     def operation(company, _branch, revisions, locked_actor):
         vehicle = Vehicle.objects.select_for_update().filter(
@@ -3797,6 +4021,21 @@ def create_vehicle_expenses_batch(*, actor, company_id, vehicle_id, key, path, i
             locked_actor, "vehicle.expense.create", company=company,
             branch=branch, resource=vehicle,
         )
+        reconciliation = {"had_recovery": False, "had_confirmation": False, "sale": None, "reversed_recovery_ids": []}
+        reconciled = {"recreated_recovery_id": None, "reconfirmed_result_id": None}
+        is_post_recovery = False
+        if has_non_post_settlement:
+            reconciliation = _prepare_post_recovery_expense_mutation(
+                company=company,
+                vehicle=vehicle,
+                revisions=revisions,
+                locked_actor=locked_actor,
+                reason="Batch Vehicle Expense addition",
+                involved_investor_ids=tuple(
+                    row["investor_id"] for row in normalized_items if not row["post_settlement"]
+                ),
+            )
+            is_post_recovery = bool(reconciliation["had_recovery"] or reconciliation["had_confirmation"])
         created = [
             _record_single_vehicle_expense(
                 company=company,
@@ -3805,15 +4044,27 @@ def create_vehicle_expenses_batch(*, actor, company_id, vehicle_id, key, path, i
                 revisions=revisions,
                 locked_actor=locked_actor,
                 item=row,
+                is_post_recovery_reconciled=(is_post_recovery and not row["post_settlement"]),
             )
             for row in normalized_items
         ]
+        if has_non_post_settlement:
+            reconciled = _reconcile_post_recovery_vehicle_state(
+                company=company,
+                vehicle=vehicle,
+                reconciliation=reconciliation,
+                revisions=revisions,
+                locked_actor=locked_actor,
+                reason="Batch Vehicle Expense addition",
+            )
         return DomainMutationResult(
             201,
             {
                 "vehicle_id": str(vehicle.pk),
                 "count": len(created),
                 "results": created,
+                "reversed_recovery_ids": reconciliation["reversed_recovery_ids"],
+                **reconciled,
             },
         )
 
@@ -4043,7 +4294,7 @@ def create_expense_refund(
             and total_applied >= required_full_refund
         )
         reconciliation = None
-        if will_restore_stock:
+        if will_restore_stock and not expense.is_post_settlement:
             reconciliation = _prepare_post_recovery_expense_mutation(
                 company=company,
                 vehicle=expense.vehicle,
@@ -4193,14 +4444,15 @@ def create_expense_refund(
                     started_at=when,
                     reason=f"Full refund of vehicle expense {expense.pk}",
                 )
-            reconciled = _reconcile_post_recovery_vehicle_state(
-                company=company,
-                vehicle=expense.vehicle,
-                reconciliation=reconciliation,
-                revisions=revisions,
-                locked_actor=locked_actor,
-                reason=f"Full refund of vehicle expense {expense.pk}",
-            )
+            if reconciliation is not None:
+                reconciled = _reconcile_post_recovery_vehicle_state(
+                    company=company,
+                    vehicle=expense.vehicle,
+                    reconciliation=reconciliation,
+                    revisions=revisions,
+                    locked_actor=locked_actor,
+                    reason=f"Full refund of vehicle expense {expense.pk}",
+                )
         record_event(
             action="vehicle.expense.refund",
             actor=locked_actor,
@@ -4537,6 +4789,7 @@ def correct_purchase(
         preview_effective["investor_id"] is not None
         or preview_effective["investor_fund_amount"] > 0
         or requested_investor
+        or _vehicle_has_recovery_or_confirmation(company_id=company_id, vehicle_id=preview.vehicle_id)
     )
     modules = [CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING]
     if preview_has_investor:
@@ -4692,7 +4945,7 @@ def correct_purchase(
             new_fund = investor_fund_amount
         elif target_investor_id is None:
             new_fund = Decimal("0.00")
-        elif old_fund > 0:
+        elif investor_switched or (old_fund > 0 and purchase_cost != old_cost):
             with localcontext() as context:
                 context.prec = 80
                 raw_fund = Decimal(purchase_cost) * Decimal(old_fund) / Decimal(old_cost)
@@ -4706,13 +4959,30 @@ def correct_purchase(
                     _available_credit(row)
                 new_fund = desired_fund if credits else (Decimal(old_fund) if not investor_switched else Decimal("0.00"))
         else:
-            new_fund = Decimal("0.00")
+            new_fund = old_fund
 
         if (new_fund > 0) != bool(target_investor_id):
             raise ValidationError({"investor_id": "Select one Investor exactly when Investor Fund is used."})
 
         funding_changed = investor_switched or new_fund != old_fund
-        if existing_resp and existing_resp.status == VehicleInvestorResponsibility.Status.ENDED and funding_changed:
+        if explicit_running:
+            new_running = running_capital_amount
+        elif _money_sum(old_fund, old_running) == old_cost:
+            with localcontext() as context:
+                context.prec = 80
+                new_running = Decimal(purchase_cost) - new_fund
+        else:
+            new_running = old_running
+        _validate_purchase_funding_limits(
+            purchase_cost=purchase_cost,
+            investor_fund_amount=new_fund,
+            running_capital_amount=new_running,
+            net_paid=net_paid,
+        )
+
+        if existing_resp and existing_resp.status == VehicleInvestorResponsibility.Status.ENDED and (
+            purchase_cost != old_cost or funding_changed or new_running != old_running
+        ):
             raise DomainConflict(
                 "Investor responsibility for this Vehicle has already ended.",
                 code="INVESTOR_RESPONSIBILITY_ENDED",
@@ -4743,21 +5013,6 @@ def correct_purchase(
                     code="INSUFFICIENT_INVESTOR_FUND",
                 )
 
-        if explicit_running:
-            new_running = running_capital_amount
-        elif _money_sum(old_fund, old_running) == old_cost:
-            with localcontext() as context:
-                context.prec = 80
-                new_running = Decimal(purchase_cost) - new_fund
-        else:
-            new_running = old_running
-        _validate_purchase_funding_limits(
-            purchase_cost=purchase_cost,
-            investor_fund_amount=new_fund,
-            running_capital_amount=new_running,
-            net_paid=net_paid,
-        )
-
         effective_purchased_at = purchased_at if purchased_at is not None else effective["purchased_at"]
         recompute_snapshot = investor_switched or (
             target_investor is not None and effective_purchased_at != effective["purchased_at"]
@@ -4769,6 +5024,33 @@ def correct_purchase(
                 tenant=company, investor=target_investor, effective_at__lte=effective_purchased_at,
             ).order_by("-effective_at", "-id").first()
             snapshot = agreement.share_percentage if agreement else None
+
+        snapshot_changed = bool(
+            recompute_snapshot
+            and (
+                (agreement.pk if agreement else None) != effective["investor_share_agreement_id"]
+                or snapshot != effective["investor_share_percentage_snapshot"]
+            )
+        )
+        financial_or_investor_changed = (
+            purchase_cost != old_cost
+            or funding_changed
+            or new_running != old_running
+            or snapshot_changed
+        )
+        reconciliation = {"had_recovery": False, "had_confirmation": False, "sale": None, "reversed_recovery_ids": []}
+        if financial_or_investor_changed:
+            reconciliation = _prepare_post_recovery_expense_mutation(
+                company=company,
+                vehicle=purchase.vehicle,
+                revisions=revisions,
+                locked_actor=locked_actor,
+                reason=reason,
+                involved_investor_ids=(current_investor_id, target_investor_id),
+            )
+            is_post_recovery = bool(reconciliation["had_recovery"] or reconciliation["had_confirmation"])
+        else:
+            is_post_recovery = True
 
         investment_revision = revisions.get(CompanyModuleCode.INVESTMENT) if investor_involved else None
         correction = VehiclePurchaseCorrection.objects.create(
@@ -4784,6 +5066,7 @@ def correct_purchase(
             seller_name=(seller_name.strip() if seller_name is not None and seller_name.strip() != effective["seller_name"] else None),
             seller_phone=(seller_phone.strip() if seller_phone is not None and seller_phone.strip() != effective["seller_phone"] else None),
             purchased_at=(purchased_at if purchased_at is not None and purchased_at != effective["purchased_at"] else None),
+            is_post_recovery_reconciled=is_post_recovery,
             reason=reason, effective_at=effective_purchased_at, actor=locked_actor,
             vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
             investment_module_revision=investment_revision,
@@ -4862,6 +5145,18 @@ def correct_purchase(
                     revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
                     started_at=effective_purchased_at,
                 )
+        reconciled = (
+            _reconcile_post_recovery_vehicle_state(
+                company=company,
+                vehicle=purchase.vehicle,
+                reconciliation=reconciliation,
+                revisions=revisions,
+                locked_actor=locked_actor,
+                reason=reason,
+            )
+            if financial_or_investor_changed
+            else {"recreated_recovery_id": None, "reconfirmed_result_id": None}
+        )
         record_event(
             action="vehicle.purchase.correct", actor=locked_actor, subject=locked_actor,
             company=company, branch=purchase.branch, resource=purchase,
@@ -4875,6 +5170,8 @@ def correct_purchase(
         return DomainMutationResult(201, {
             **_purchase_data(purchase), "correction_id": str(correction.pk),
             "correction_version": correction.version,
+            "reversed_recovery_ids": reconciliation["reversed_recovery_ids"],
+            **reconciled,
         })
 
     return execute_domain_mutation(
@@ -4889,6 +5186,8 @@ def correct_purchase(
 def _expense_preview_requires_investment_module(*, company_id, expense, extra_investor_id=None):
     from apps.investment.models import VehicleCapitalRecovery, VehicleResultConfirmation
 
+    if getattr(expense, "is_post_settlement", False):
+        return False
     state = _expense_effective_state(expense)
     if state["investor_id"] is not None or state["investor_fund_amount"] > 0 or extra_investor_id is not None:
         return True
@@ -5421,6 +5720,11 @@ def correct_vehicle_expense(
         else:
             target_investor_id = old_investor_id
 
+        if expense.is_post_settlement and (target_investor_id is not None or company_only is False):
+            raise ValidationError(
+                {"investor_id": "Post-settlement expenses must remain Company-only."}
+            )
+
         investor_switched = str(target_investor_id or "") != str(old_investor_id or "")
         target_investor = None
         if target_investor_id is not None:
@@ -5433,16 +5737,6 @@ def correct_vehicle_expense(
             if target_investor is None:
                 raise NotFound("Investor not found.")
 
-        reconciliation = _prepare_post_recovery_expense_mutation(
-            company=company,
-            vehicle=expense.vehicle,
-            revisions=revisions,
-            locked_actor=locked_actor,
-            reason=reason,
-            involved_investor_ids=(old_investor_id, target_investor_id),
-        )
-        is_post_recovery = bool(reconciliation["had_recovery"] or reconciliation["had_confirmation"])
-
         has_investor = old_investor_id is not None or target_investor_id is not None or old_fund > 0
         if has_investor and CompanyModuleCode.INVESTMENT not in revisions:
             raise DomainConflict(
@@ -5450,8 +5744,33 @@ def correct_vehicle_expense(
                 code="VEHICLE_EXPENSE_SOURCE_CHANGED",
             )
 
+        financial_or_investor_changed = (
+            target_amount != old_amount
+            or investor_switched
+            or (target_investor_id is None and old_fund != Decimal("0.00"))
+        )
+        reconciliation = {"had_recovery": False, "had_confirmation": False, "sale": None, "reversed_recovery_ids": []}
+        if financial_or_investor_changed and not expense.is_post_settlement:
+            reconciliation = _prepare_post_recovery_expense_mutation(
+                company=company,
+                vehicle=expense.vehicle,
+                revisions=revisions,
+                locked_actor=locked_actor,
+                reason=reason,
+                involved_investor_ids=(old_investor_id, target_investor_id),
+            )
+            is_post_recovery = bool(reconciliation["had_recovery"] or reconciliation["had_confirmation"])
+        elif expense.is_post_settlement:
+            is_post_recovery = False
+        else:
+            # Metadata-only edits (description, category_id, effective_at) skip recovery churn
+            # and are marked reconciled so SQL freshness checks stay current.
+            is_post_recovery = True
+
         if target_investor_id is None:
             new_fund = Decimal("0.00")
+        elif target_amount == old_amount and not investor_switched:
+            new_fund = old_fund
         else:
             from apps.investment.services import is_investor_in_exit
 
@@ -5566,13 +5885,17 @@ def correct_vehicle_expense(
                 effective_at=correction_effective_at,
             )
 
-        reconciled = _reconcile_post_recovery_vehicle_state(
-            company=company,
-            vehicle=expense.vehicle,
-            reconciliation=reconciliation,
-            revisions=revisions,
-            locked_actor=locked_actor,
-            reason=reason,
+        reconciled = (
+            _reconcile_post_recovery_vehicle_state(
+                company=company,
+                vehicle=expense.vehicle,
+                reconciliation=reconciliation,
+                revisions=revisions,
+                locked_actor=locked_actor,
+                reason=reason,
+            )
+            if financial_or_investor_changed and not expense.is_post_settlement
+            else {"recreated_recovery_id": None, "reconfirmed_result_id": None}
         )
         record_event(
             action="vehicle.expense.correct", actor=locked_actor, subject=locked_actor,
@@ -5646,9 +5969,11 @@ def reverse_vehicle_expense(*, actor, company_id, expense_id, reason, effective_
                 "Inventory-backed Vehicle Expenses must be reversed via Inventory Stock Return.",
                 code="VEHICLE_EXPENSE_INVENTORY_RETURN_REQUIRED",
             )
-        if expense.refunds.exists():
+        _paid, _applied_refunds, net_paid, _payable = _expense_totals(expense)
+        has_refunds = expense.refunds.exists()
+        if has_refunds and net_paid != Decimal("0.00"):
             raise DomainConflict(
-                "Cannot reverse a Vehicle Expense that already has Vendor refunds recorded.",
+                "Cannot reverse a Vehicle Expense that already has Vendor refunds recorded with unreturned payments.",
                 code="VEHICLE_EXPENSE_HAS_REFUNDS",
             )
         if len(reason) < 3:
@@ -5670,16 +5995,20 @@ def reverse_vehicle_expense(*, actor, company_id, expense_id, reason, effective_
                 code="VEHICLE_EXPENSE_SOURCE_CHANGED",
             )
 
-        reconciliation = _prepare_post_recovery_expense_mutation(
-            company=company,
-            vehicle=expense.vehicle,
-            revisions=revisions,
-            locked_actor=locked_actor,
-            reason=reason,
-            involved_investor_ids=(eff_investor_id,),
-        )
-        payments = list(
-            expense.payments.select_for_update().select_related("account").order_by("effective_at", "id")
+        reconciliation = {"had_recovery": False, "had_confirmation": False, "sale": None, "reversed_recovery_ids": []}
+        if not expense.is_post_settlement:
+            reconciliation = _prepare_post_recovery_expense_mutation(
+                company=company,
+                vehicle=expense.vehicle,
+                revisions=revisions,
+                locked_actor=locked_actor,
+                reason=reason,
+                involved_investor_ids=(eff_investor_id,),
+            )
+        payments = (
+            []
+            if has_refunds
+            else list(expense.payments.select_for_update().select_related("account").order_by("effective_at", "id"))
         )
         if payments:
             require_action(
@@ -5749,13 +6078,17 @@ def reverse_vehicle_expense(*, actor, company_id, expense_id, reason, effective_
             actor=locked_actor,
             accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
         )
-        reconciled = _reconcile_post_recovery_vehicle_state(
-            company=company,
-            vehicle=expense.vehicle,
-            reconciliation=reconciliation,
-            revisions=revisions,
-            locked_actor=locked_actor,
-            reason=reason,
+        reconciled = (
+            _reconcile_post_recovery_vehicle_state(
+                company=company,
+                vehicle=expense.vehicle,
+                reconciliation=reconciliation,
+                revisions=revisions,
+                locked_actor=locked_actor,
+                reason=reason,
+            )
+            if not expense.is_post_settlement
+            else {"recreated_recovery_id": None, "reconfirmed_result_id": None}
         )
         record_event(
             action="vehicle.expense.reverse",
@@ -5796,14 +6129,17 @@ def reverse_vehicle_expense(*, actor, company_id, expense_id, reason, effective_
     )
 
 
-def list_sales(*, actor, company_id, branch_id=None, investor_id=None, search=""):
+def list_sales(*, actor, company_id, branch_id=None, investor_id=None, search="", include_reversed=False):
     company, scope, branch = read_scope(
         actor=actor, company_id=company_id, action="vehicle.read", branch_id=branch_id
     )
-    queryset = VehicleSale.objects.filter(tenant=company, reversal__isnull=True).select_related(
-        "vehicle", "branch", "vehicle__purchase", "handover_record"
+    queryset = VehicleSale.objects.filter(tenant=company)
+    if not include_reversed:
+        queryset = queryset.filter(reversal__isnull=True)
+    queryset = queryset.select_related(
+        "vehicle", "branch", "vehicle__purchase", "handover_record", "reversal",
     ).prefetch_related(
-        "receipts", "refunds", "corrections"
+        "receipts", "refunds", "corrections", "result_confirmations",
     )
     if branch is not None:
         if not scope.is_company_reader and branch.pk not in scope.allowed_branch_ids:
@@ -5908,6 +6244,7 @@ def operational_summary(*, actor, company_id, branch_id=None):
     purchases = VehiclePurchase.objects.filter(tenant=company, vehicle_id__in=Subquery(stock_vehicle_ids))
     expenses = VehicleExpense.objects.filter(
         tenant=company, vehicle_id__in=Subquery(stock_vehicle_ids), reversal__isnull=True,
+        is_post_settlement=False,
     )
     capital_recoveries = None
     inaccessible_capital_sources = False
@@ -6012,12 +6349,14 @@ def operational_summary(*, actor, company_id, branch_id=None):
                         stored_version=rec.source_version,
                         payload=payload,
                         expenses=rec_expenses,
+                        purchase=rec_purchase,
                     )
                     or any(
                         _matches_vehicle_financial_source_version(
                             stored_version=rev.source_version,
                             payload=payload,
                             expenses=rec_expenses,
+                            purchase=rec_purchase,
                         )
                         for rev in rec.reviews.all()
                     )

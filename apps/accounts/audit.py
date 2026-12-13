@@ -49,6 +49,7 @@ ACTIONS = {
     "investment.profit.future_adjust",
     "investment.profit.loss_offset.create",
     "investment.profit.loss_offset.cross",
+    "investment.profit.overdraft_refill",
     "investor.portal.exit.request",
     "investor.portal.exit.cancel_request",
     "investor.portal.exit.cancel_review",
@@ -267,6 +268,7 @@ METADATA_KEYS = {
     "sale_reversal_id",
     "reversed_sale_price",
     "reversed_received_amount",
+    "refill_id",
 }
 
 

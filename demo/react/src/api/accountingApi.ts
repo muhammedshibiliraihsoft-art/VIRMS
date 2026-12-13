@@ -142,7 +142,7 @@ export interface CompanyPeriodConfirmation {
   prior_loss_carried_forward: string; loss_carried_forward: string; positive_after_loss: string;
   distributable_amount: string; liabilities_reviewed: boolean; liability_review_reason: string;
   owner_split_configuration_id: string | null;
-  owner_allocation_snapshot: Array<{ recipient_id: string; recipient_label: string; percentage: string; amount: string; paid_amount?: string; outstanding_amount?: string }>;
+  owner_allocation_snapshot: Array<{ recipient_id: string; recipient_label: string; percentage: string; amount: string; paid_amount?: string; outstanding_amount?: string; payment_review_required?: boolean }>;
   reason: string; confirmed_at: string; confirmed_by_id: string;
   source_current?: boolean; is_latest?: boolean;
 }
@@ -381,7 +381,7 @@ function parseCompanyPeriodConfirmation(value: unknown): CompanyPeriodConfirmati
       typeof value.reason !== 'string' || typeof value.confirmed_at !== 'string' ||
       typeof value.confirmed_by_id !== 'string' || !uuidPattern.test(value.confirmed_by_id) ||
       !(value.owner_split_configuration_id === null || (typeof value.owner_split_configuration_id === 'string' && uuidPattern.test(value.owner_split_configuration_id))) ||
-      !Array.isArray(value.owner_allocation_snapshot) || !value.owner_allocation_snapshot.every((item) => isRecord(item) && typeof item.recipient_id === 'string' && uuidPattern.test(item.recipient_id) && typeof item.recipient_label === 'string' && typeof item.percentage === 'string' && /^\d+(\.\d+)?$/.test(item.percentage) && typeof item.amount === 'string' && money.test(item.amount) && (item.paid_amount === undefined || (typeof item.paid_amount === 'string' && money.test(item.paid_amount))) && (item.outstanding_amount === undefined || (typeof item.outstanding_amount === 'string' && money.test(item.outstanding_amount)))) ||
+      !Array.isArray(value.owner_allocation_snapshot) || !value.owner_allocation_snapshot.every((item) => isRecord(item) && typeof item.recipient_id === 'string' && uuidPattern.test(item.recipient_id) && typeof item.recipient_label === 'string' && typeof item.percentage === 'string' && /^\d+(\.\d+)?$/.test(item.percentage) && typeof item.amount === 'string' && money.test(item.amount) && (item.paid_amount === undefined || (typeof item.paid_amount === 'string' && money.test(item.paid_amount))) && (item.outstanding_amount === undefined || (typeof item.outstanding_amount === 'string' && money.test(item.outstanding_amount))) && (item.payment_review_required === undefined || typeof item.payment_review_required === 'boolean')) ||
       (value.source_current !== undefined && typeof value.source_current !== 'boolean') ||
       (value.is_latest !== undefined && typeof value.is_latest !== 'boolean')) throw new Error('Invalid Company period confirmation record.');
   return value as unknown as CompanyPeriodConfirmation;

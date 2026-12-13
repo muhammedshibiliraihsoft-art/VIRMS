@@ -265,6 +265,7 @@ function parseInvestorExitNotice(value: unknown): InvestorExitNotice {
 export interface InvestorProfitPosition {
   future_profit_recovered?: string;
   future_profit_applied?: string;
+  overdraft_refill_applied?: string;
   repaid?: string;
   id: string;
   source_version: string;
@@ -304,9 +305,10 @@ export interface InvestorProfitPeriodProjection {
     deal_profit_paid: string;
     interim_paid: string;
     loss_offset_applied: string;
+    overdraft_refill_applied?: string;
     result_count: number;
     status: 'CALCULATED_NOT_RECONCILED' | 'SOURCE_REVIEW_REQUIRED';
-    paid_status: 'NOT_RECONCILED' | 'NO_PAYMENT' | 'PARTIALLY_PAID' | 'PAID' | 'OVERPAID_REVIEW_REQUIRED';
+    paid_status: 'NOT_RECONCILED' | 'NO_PAYMENT' | 'PARTIALLY_PAID' | 'PAID' | 'OVERPAID_REVIEW_REQUIRED' | 'OVERPAID_RECOVERY_PENDING' | 'PARTIALLY_RECOVERED';
     source_version: string | null;
     reconciliation_status: 'NOT_RECONCILED' | 'RECONCILED' | 'RESTATEMENT_REQUIRED' | 'SOURCE_REVIEW_REQUIRED';
     reconciliation_id: string | null;
@@ -426,6 +428,7 @@ export interface InvestorPortalSnapshot {
     expenses_total?: string | null;
     collected_amount?: string | null;
     pending_receivable?: string | null;
+    buyer_refund_payable?: string | null;
     gross_profit?: string | null;
     net_profit?: string | null;
     purchased_at?: string | null;
@@ -521,9 +524,10 @@ export interface InvestorPortalSnapshot {
     deal_profit_paid: string;
     interim_paid: string;
     loss_offset_applied: string;
+    overdraft_refill_applied?: string;
     result_count: number;
     status: 'CALCULATED_NOT_RECONCILED' | 'SOURCE_REVIEW_REQUIRED';
-    paid_status: 'NOT_RECONCILED' | 'NO_PAYMENT' | 'PARTIALLY_PAID' | 'PAID' | 'OVERPAID_REVIEW_REQUIRED';
+    paid_status: 'NOT_RECONCILED' | 'NO_PAYMENT' | 'PARTIALLY_PAID' | 'PAID' | 'OVERPAID_REVIEW_REQUIRED' | 'OVERPAID_RECOVERY_PENDING' | 'PARTIALLY_RECOVERED';
     reconciliation_status: 'NOT_RECONCILED' | 'RECONCILED' | 'RESTATEMENT_REQUIRED' | 'SOURCE_REVIEW_REQUIRED';
     confirmed_snapshot: {
       version: number;
@@ -541,10 +545,13 @@ export interface InvestorPortalSnapshot {
     confirmed_position?: {
       kind: 'PAYABLE' | 'RECOVERABLE' | 'BALANCED';
       amount: string;
+      repaid?: string;
       profit_paid: string;
       recovery_received: string;
       future_profit_recovered: string;
       future_profit_applied: string;
+      exit_overpayment_settled?: string;
+      overdraft_refill_applied?: string;
       is_current: boolean;
     } | null;
   }>;
@@ -607,7 +614,8 @@ export interface InvestorFundActivity {
     | 'PRINCIPAL_REFUND_DEBIT'
     | 'EXIT_LOSS_ALLOCATION'
     | 'CREDIT_ATTRIBUTION_IN'
-    | 'CREDIT_ATTRIBUTION_OUT';
+    | 'CREDIT_ATTRIBUTION_OUT'
+    | 'PROFIT_OVERDRAFT_REFILL';
   branch_name: string;
   vehicle_registration: string | null;
   source_kind?: 'PURCHASE' | 'EXPENSE' | null;
@@ -707,6 +715,7 @@ export interface Phase5Expense {
   amount: string;
   original_amount?: string;
   stock_returned?: boolean;
+  is_post_settlement?: boolean;
   is_reversed?: boolean;
   reversed_at?: string | null;
   reversal_reason?: string | null;
@@ -764,6 +773,17 @@ export interface Phase5Sale {
   corrections: Phase5SaleCorrection[];
   receipts: Phase5Payment[];
   refunds: Phase5Refund[];
+  has_confirmed_result?: boolean;
+  has_capital_recovery?: boolean;
+  recovered_investor_principal?: string;
+  is_reversed?: boolean;
+  reversal?: {
+    id: string;
+    reversed_received_amount: string;
+    reason: string;
+    effective_at: string;
+    recorded_at: string;
+  } | null;
 }
 
 export interface Phase5SaleCorrection {
@@ -800,6 +820,8 @@ export interface VehicleConfirmedResult {
   result_amount: string;
   investor_share_amount: string;
   investor_profit_paid: string;
+  investor_loss_offset_applied?: string;
+  investor_overdraft_refill_applied?: string;
   investor_profit_remaining: string;
   investor_profit_overpaid: string;
   company_share_amount: string;
@@ -836,6 +858,7 @@ export interface VehicleFinancialPosition {
   total_vehicle_cost: string;
   investor_fund_cost: string;
   running_capital_cost: string;
+  post_settlement_company_cost?: string;
   unfunded_purchase_cost?: string;
   sale_price: string | null;
   actual_net_collection: string;
@@ -1180,7 +1203,7 @@ function parseInvestorProfitPeriodProjection(value: unknown): InvestorProfitPeri
     throw new Error('Invalid Investor Profit calendar projection.');
   }
   const periodStatuses = ['CALCULATED_NOT_RECONCILED', 'SOURCE_REVIEW_REQUIRED'];
-  const paidStatuses = ['NOT_RECONCILED', 'NO_PAYMENT', 'PARTIALLY_PAID', 'PAID', 'OVERPAID_REVIEW_REQUIRED'];
+  const paidStatuses = ['NOT_RECONCILED', 'NO_PAYMENT', 'PARTIALLY_PAID', 'PAID', 'OVERPAID_REVIEW_REQUIRED', 'OVERPAID_RECOVERY_PENDING', 'PARTIALLY_RECOVERED'];
   const reconciliationStatuses = ['NOT_RECONCILED', 'RECONCILED', 'RESTATEMENT_REQUIRED', 'SOURCE_REVIEW_REQUIRED'];
   const periods = Array.isArray(row.periods) ? row.periods.map((rawPeriod) => {
     const period = requireRecord(rawPeriod, 'Investor Profit period');
@@ -1568,6 +1591,12 @@ function parseVehicleFinancialPosition(value: unknown): VehicleFinancialPosition
     if (result.investor_future_adjustment_applied !== undefined) {
       requireMoney(result.investor_future_adjustment_applied, 'Investor future adjustment amount');
     }
+    if (result.investor_loss_offset_applied !== undefined) {
+      requireMoney(result.investor_loss_offset_applied, 'Investor loss offset applied amount');
+    }
+    if (result.investor_overdraft_refill_applied !== undefined) {
+      requireMoney(result.investor_overdraft_refill_applied, 'Investor overdraft refill applied amount');
+    }
     for (const field of ['suggested_investor_loss', 'suggested_company_loss']) {
       if (result[field] != null && (typeof result[field] !== 'string' || !/^\d+\.\d{2}$/.test(result[field] as string))) {
         throw new Error(`Invalid confirmed Vehicle result ${field}.`);
@@ -1659,7 +1688,7 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
         !Number.isInteger(period.duration_months) || (period.duration_months as number) < 1 ||
         !Number.isInteger(period.result_count) || (period.result_count as number) < 0 ||
         !['CALCULATED_NOT_RECONCILED', 'SOURCE_REVIEW_REQUIRED'].includes(String(period.status)) ||
-        !['NOT_RECONCILED', 'NO_PAYMENT', 'PARTIALLY_PAID', 'PAID', 'OVERPAID_REVIEW_REQUIRED'].includes(String(period.paid_status)) ||
+        !['NOT_RECONCILED', 'NO_PAYMENT', 'PARTIALLY_PAID', 'PAID', 'OVERPAID_REVIEW_REQUIRED', 'OVERPAID_RECOVERY_PENDING', 'PARTIALLY_RECOVERED'].includes(String(period.paid_status)) ||
         !['NOT_RECONCILED', 'RECONCILED', 'RESTATEMENT_REQUIRED', 'SOURCE_REVIEW_REQUIRED'].includes(String(period.reconciliation_status))) {
       throw new Error('Invalid Investor profit period.');
     }
@@ -1713,6 +1742,7 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
       status: period.status as InvestorPortalSnapshot['profit_periods'][number]['status'],
       paid_status: period.paid_status as InvestorPortalSnapshot['profit_periods'][number]['paid_status'],
       reconciliation_status: period.reconciliation_status as InvestorPortalSnapshot['profit_periods'][number]['reconciliation_status'],
+      ...(typeof period.overdraft_refill_applied === 'string' ? { overdraft_refill_applied: period.overdraft_refill_applied } : {}),
       confirmed_snapshot: confirmedSnapshot,
       ...(period.confirmed_position !== undefined
         ? { confirmed_position: period.confirmed_position as InvestorPortalSnapshot['profit_periods'][number]['confirmed_position'] }
@@ -1753,7 +1783,7 @@ function parseInvestorPortalSnapshot(value: unknown): InvestorPortalSnapshot {
     if (vehicle.company_running_capital_used !== undefined && vehicle.company_running_capital_used !== null) {
       requireMoney(vehicle.company_running_capital_used, 'Investor vehicle company running capital used');
     }
-    for (const moneyField of ['acquisition_cost', 'sale_price', 'expenses_total', 'collected_amount', 'pending_receivable', 'gross_profit', 'net_profit']) {
+    for (const moneyField of ['acquisition_cost', 'sale_price', 'expenses_total', 'collected_amount', 'pending_receivable', 'buyer_refund_payable', 'gross_profit', 'net_profit']) {
       if (vehicle[moneyField] !== undefined && vehicle[moneyField] !== null) {
         requireMoney(vehicle[moneyField], `Investor vehicle ${moneyField}`);
       }
@@ -1996,6 +2026,7 @@ function parseInvestorFundActivity(value: unknown): InvestorFundActivity {
         'EXIT_LOSS_ALLOCATION',
         'CREDIT_ATTRIBUTION_IN',
         'CREDIT_ATTRIBUTION_OUT',
+        'PROFIT_OVERDRAFT_REFILL',
       ].includes(String(row.activity_type))) {
     throw new Error('Invalid Investor Fund activity response.');
   }
@@ -2677,6 +2708,22 @@ export const phase5Api = {
       parseInvestorProfitLossOffset,
     );
   },
+  recordInvestorProfitOverdraftRefill(
+    companyId: string,
+    userId: string,
+    resultConfirmationId: string,
+    input: { amount?: string; credit_id?: string; effective_at?: string; reason: string },
+  ) {
+    requireUuid(resultConfirmationId, 'Vehicle result confirmation id');
+    return phase5Mutation<unknown>(
+      companyId,
+      userId,
+      'investment',
+      `vehicle-results/${resultConfirmationId}/overdraft-refills/`,
+      input,
+      'POST',
+    );
+  },
   purchases(companyId: string, options: { page?: number; branchId?: string; vehicleId?: string }, signal?: AbortSignal) {
     const path = queryPath(apiBase(companyId, 'vehicle-management'), 'purchases/', {
       page: options.page, branch_id: options.branchId, vehicle_id: options.vehicleId,
@@ -2728,9 +2775,10 @@ export const phase5Api = {
     requireUuid(expenseId, 'Expense id');
     return phase5Mutation<unknown>(companyId, actorId, 'vehicle-management', `expenses/${expenseId}/reverse/`, payload, 'POST').then(parseExpense);
   },
-  sales(companyId: string, options: { page?: number; branchId?: string; investorId?: string; search?: string }, signal?: AbortSignal) {
+  sales(companyId: string, options: { page?: number; branchId?: string; investorId?: string; search?: string; includeReversed?: boolean }, signal?: AbortSignal) {
     const path = queryPath(apiBase(companyId, 'vehicle-management'), 'sales/', {
       page: options.page, branch_id: options.branchId, investor_id: options.investorId, search: options.search,
+      include_reversed: options.includeReversed ? 'true' : undefined,
     });
     return requestApi<unknown>(path, { signal }).then((value) => parsePage(value, 'Sale list', parseSale));
   },

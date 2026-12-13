@@ -32,7 +32,7 @@ type RouteKey = 'Stock / Investor' | 'Sold Vehicles' | 'Investor Fund' | 'Vehicl
 type FormKind =
   | 'vehicle' | 'vehicleEdit' | 'purchase' | 'purchasePayment' | 'purchaseRefund' | 'purchaseCorrection'
   | 'expense' | 'expensePayment' | 'expenseRefund' | 'expenseCorrection' | 'expenseReverse' | 'sale'
-  | 'saleHandover' | 'saleReceipt' | 'saleRefund' | 'saleCorrection' | 'saleReverse' | 'investor' | 'investorEdit' | 'fundCredit' | 'fundCreditEdit' | 'fundCreditCorrection' | 'principalReturn' | 'vehicleMove' | 'profitPayment' | 'capitalRecovery' | 'principalRefundReview';
+  | 'saleHandover' | 'saleReceipt' | 'saleRefund' | 'saleCorrection' | 'saleReverse' | 'investor' | 'investorEdit' | 'fundCredit' | 'fundCreditEdit' | 'fundCreditCorrection' | 'principalReturn' | 'vehicleMove' | 'profitPayment' | 'overdraftRefill' | 'capitalRecovery' | 'principalRefundReview';
 type FormAction = { kind: FormKind; targetId?: string };
 type FieldType = 'text' | 'money' | 'datetime' | 'select' | 'checkbox';
 interface FieldOption { value: string; label: string }
@@ -208,7 +208,7 @@ function HandoverStatusBadge({ isHandedOver, handoverAt }: { isHandedOver?: bool
   );
 }
 
-function VehicleFinancialPositionCard({ position, canConfirm, isConfirming, confirmError, onConfirm, canPayInvestorProfit, onPayInvestorProfit, canCreateInvestorLossOffset, lossOffsetOptions, lossOffsetOptionsLoading, lossOffsetOptionsError, creatingInvestorLossOffset, investorLossOffsetError, onCreateInvestorLossOffset, canEndResponsibility, endingResponsibility, endResponsibilityError, onEndResponsibility }: {
+function VehicleFinancialPositionCard({ position, canConfirm, isConfirming, confirmError, onConfirm, canPayInvestorProfit, onPayInvestorProfit, investorOverdraftAmount, onApplyProfitToOverdraft, canCreateInvestorLossOffset, lossOffsetOptions, lossOffsetOptionsLoading, lossOffsetOptionsError, creatingInvestorLossOffset, investorLossOffsetError, onCreateInvestorLossOffset, canEndResponsibility, endingResponsibility, endResponsibilityError, onEndResponsibility }: {
   position: VehicleFinancialPosition;
   canConfirm: boolean;
   isConfirming: boolean;
@@ -216,6 +216,8 @@ function VehicleFinancialPositionCard({ position, canConfirm, isConfirming, conf
   onConfirm: (reason: string, loss?: ConfirmedLossAllocation) => void;
   canPayInvestorProfit: boolean;
   onPayInvestorProfit: (resultConfirmationId: string) => void;
+  investorOverdraftAmount?: string | null;
+  onApplyProfitToOverdraft?: (resultConfirmationId: string, suggestedMax: string) => void;
   canCreateInvestorLossOffset: boolean;
   lossOffsetOptions: InvestorProfitLossOffsetOptions | null;
   lossOffsetOptionsLoading: boolean;
@@ -360,12 +362,27 @@ function VehicleFinancialPositionCard({ position, canConfirm, isConfirming, conf
         <div><span className="text-gray-500">Net collected</span><div className="font-semibold">{formatMoney(position.actual_net_collection)}</div></div>
         <div><span className="text-gray-500">Investor Fund</span><div className="font-semibold">{formatMoney(position.investor_fund_cost)}</div></div>
         <div><span className="text-gray-500">Running Capital</span><div className="font-semibold">{formatMoney(position.running_capital_cost)}</div></div>
+        {position.post_settlement_company_cost && moneyCents(position.post_settlement_company_cost) > 0n && (
+          <div><span className="text-gray-500">Post-Settlement Co.</span><div className="font-semibold">{formatMoney(position.post_settlement_company_cost)}</div></div>
+        )}
         {position.unfunded_purchase_cost && moneyCents(position.unfunded_purchase_cost) > 0n && (
           <div><span className="text-amber-700 dark:text-amber-300">Unfunded Seller Due</span><div className="font-semibold text-amber-800 dark:text-amber-200">{formatMoney(position.unfunded_purchase_cost)}</div></div>
         )}
         {position.investor_share_percentage_snapshot !== null && <div><span className="text-gray-500">Investor share at Purchase</span><div className="font-semibold">{position.investor_share_percentage_snapshot}%</div></div>}
         {position.sale_price !== null && <div><span className="text-gray-500">Buyer receivable</span><div className="font-semibold">{formatMoney(position.buyer_receivable)}</div></div>}
         {position.sale_price !== null && <div><span className="text-gray-500">Refund payable</span><div className="font-semibold">{formatMoney(position.buyer_refund_payable)}</div></div>}
+        {position.capital_recovery && position.sale_price !== null && (
+          <div>
+            <span className="text-gray-500">Capital recovery</span>
+            <div className="font-semibold">
+              {formatMoney(position.capital_recovery.investor_principal)} inv · {formatMoney(position.capital_recovery.running_capital)} rc
+              {' '}
+              <span className={`ml-1 rounded-full px-1.5 py-0.5 text-[9px] font-bold ${position.capital_recovery.is_complete ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200'}`}>
+                {position.capital_recovery.is_complete ? 'Complete' : 'Pending'}
+              </span>
+            </div>
+          </div>
+        )}
       </div>
       {position.unfunded_purchase_cost && moneyCents(position.unfunded_purchase_cost) > 0n && (
         <p role="status" className="mt-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
@@ -381,11 +398,34 @@ function VehicleFinancialPositionCard({ position, canConfirm, isConfirming, conf
       {position.confirmed_result && <div className={`mt-2 rounded-lg px-3 py-2 text-[11px] ${position.confirmed_result.is_current ? 'bg-emerald-50 text-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200' : 'bg-amber-50 text-amber-900 dark:bg-amber-950/30 dark:text-amber-200'}`}>
         <p>{position.confirmed_result.is_current ? 'Accountant-confirmed result' : 'Source records changed after confirmation; a new review is required'} · Investor {formatMoney(position.confirmed_result.investor_share_amount)} · Company {formatMoney(position.confirmed_result.company_share_amount)}</p>
         {position.confirmed_result.result_kind === 'LOSS' && position.confirmed_result.suggested_investor_loss != null && position.confirmed_result.suggested_company_loss != null && <p className="mt-1">Original suggestion: Investor {formatMoney(position.confirmed_result.suggested_investor_loss)} · Company {formatMoney(position.confirmed_result.suggested_company_loss)}</p>}
-        {position.investor_id && position.confirmed_result.result_kind === 'PROFIT' && <p className="mt-1">Actual Investor Profit paid {formatMoney(position.confirmed_result.investor_profit_paid)} · Remaining share {formatMoney(position.confirmed_result.investor_profit_remaining)}</p>}
+        {position.investor_id && position.confirmed_result.result_kind === 'PROFIT' && <p className="mt-1">Actual Investor Profit paid {formatMoney(position.confirmed_result.investor_profit_paid)}{position.confirmed_result.investor_loss_offset_applied && moneyCents(position.confirmed_result.investor_loss_offset_applied) > 0n ? ` · Loss offset applied ${formatMoney(position.confirmed_result.investor_loss_offset_applied)}` : ''}{position.confirmed_result.investor_overdraft_refill_applied && moneyCents(position.confirmed_result.investor_overdraft_refill_applied) > 0n ? ` · Overdraft refill applied ${formatMoney(position.confirmed_result.investor_overdraft_refill_applied)}` : ''} · Remaining share {formatMoney(position.confirmed_result.investor_profit_remaining)}</p>}
+        {position.confirmed_result.result_kind === 'LOSS' && position.confirmed_result.investor_loss_offset_applied && moneyCents(position.confirmed_result.investor_loss_offset_applied) > 0n && (
+          <p className="mt-1">Loss offset applied to Profit: {formatMoney(position.confirmed_result.investor_loss_offset_applied)}</p>
+        )}
         {position.confirmed_result.investor_future_adjustment_applied && moneyCents(position.confirmed_result.investor_future_adjustment_applied) > 0n &&
           <p className="mt-1">Applied to earlier Investor recoverable {formatMoney(position.confirmed_result.investor_future_adjustment_applied)}</p>}
         {moneyCents(position.confirmed_result.investor_profit_overpaid) > 0n && <p role="status" className="mt-1 font-semibold text-amber-800 dark:text-amber-200">Paid exceeds the current confirmed share by {formatMoney(position.confirmed_result.investor_profit_overpaid)}. Review recovery manually; no automatic Fund deduction is made.</p>}
-        {canPayInvestorProfit && position.confirmed_result.result_kind === 'PROFIT' && moneyCents(position.confirmed_result.investor_profit_remaining) > 0n && <div className="mt-2"><button type="button" disabled={!profitPaymentReady} onClick={() => onPayInvestorProfit(position.confirmed_result!.id)} className="h-8 rounded-lg bg-[#18181b] px-3 text-[10px] font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black">Record Investor Profit payment</button><p className="mt-1">{profitPaymentReady ? 'Current source-linked recovery and Buyer balances are resolved.' : 'Payment requires current source-linked Investor/Company recovery, a current result, and resolved Buyer balances.'}</p></div>}
+        {canPayInvestorProfit && position.confirmed_result.result_kind === 'PROFIT' && moneyCents(position.confirmed_result.investor_profit_remaining) > 0n && (
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            {investorOverdraftAmount && moneyCents(investorOverdraftAmount) > 0n && onApplyProfitToOverdraft && (
+              <button
+                type="button"
+                disabled={!profitPaymentReady}
+                onClick={() => {
+                  const overdraftCents = moneyCents(investorOverdraftAmount);
+                  const remainCents = moneyCents(position.confirmed_result!.investor_profit_remaining);
+                  const suggested = moneyFromCents(overdraftCents < remainCents ? overdraftCents : remainCents);
+                  onApplyProfitToOverdraft(position.confirmed_result!.id, suggested);
+                }}
+                className="h-8 rounded-lg bg-amber-600 px-3 text-[10px] font-bold text-white hover:bg-amber-700 disabled:opacity-50 cursor-pointer"
+              >
+                Apply Profit to Overdraft ({formatMoney(investorOverdraftAmount)})
+              </button>
+            )}
+            <button type="button" disabled={!profitPaymentReady} onClick={() => onPayInvestorProfit(position.confirmed_result!.id)} className="h-8 rounded-lg bg-[#18181b] px-3 text-[10px] font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">Record Investor Profit payment</button>
+            <p className="w-full mt-0.5">{profitPaymentReady ? (investorOverdraftAmount && moneyCents(investorOverdraftAmount) > 0n ? 'Company Capital overdraft must be refilled first using Apply Profit to Overdraft before cash payout.' : 'Current source-linked recovery and Buyer balances are resolved.') : 'Payment requires current source-linked Investor/Company recovery, a current result, and resolved Buyer balances.'}</p>
+          </div>
+        )}
         {canCreateInvestorLossOffset && position.confirmed_result.result_kind === 'LOSS' && <button type="button" onClick={() => setOffsetOpen((open) => !open)} className="mt-2 ml-1 h-8 rounded-lg border border-[#e2d8ce] px-3 text-[10px] font-bold dark:border-zinc-700">{offsetOpen ? 'Close Loss offset' : 'Apply Loss to available Profit'}</button>}
       </div>}
       {offsetOpen && canCreateInvestorLossOffset && lossOffsetOptions && <form onSubmit={submitLossOffset} className="mt-2 grid gap-2 rounded-lg border border-[#e2d8ce] bg-white p-2.5 dark:border-zinc-700 dark:bg-zinc-900 sm:grid-cols-2">
@@ -524,6 +564,8 @@ export const Phase5WorkspaceView: React.FC<{
   const [removeVehicleImage, setRemoveVehicleImage] = useState(false);
   const [soldEditWarning, setSoldEditWarning] = useState<{ kind: FormKind; targetId?: string } | null>(null);
   const [soldCountdown, setSoldCountdown] = useState(5);
+  const [includeReversedSales, setIncludeReversedSales] = useState(false);
+  const expenseModeTouchedRef = useRef(false);
   const committedVehiclePatchRef = useRef<{ vehicleId: string; registration: string; model: string } | null>(null);
   const prevRouteKeyRef = useRef<RouteKey>(routeKey);
   const handledOpenRegRef = useRef(false);
@@ -630,8 +672,8 @@ export const Phase5WorkspaceView: React.FC<{
     retry: false,
   });
   const salesQuery = useQuery({
-    queryKey: currentCompany && user ? queryKeys.phase5.sales(user.id, currentCompany.id, page, branchId || undefined, activeInvestorFilter, debouncedSearch || undefined) : ['companies', 'unavailable', ...PHASE5_ROOT, 'sales'],
-    queryFn: ({ signal }) => currentCompany ? phase5Api.sales(currentCompany.id, { page, branchId: branchId || undefined, investorId: activeInvestorFilter, search: debouncedSearch || undefined }, signal) : Promise.reject(new Error('A Company is required.')),
+    queryKey: currentCompany && user ? queryKeys.phase5.sales(user.id, currentCompany.id, page, branchId || undefined, activeInvestorFilter, debouncedSearch || undefined, includeReversedSales) : ['companies', 'unavailable', ...PHASE5_ROOT, 'sales'],
+    queryFn: ({ signal }) => currentCompany ? phase5Api.sales(currentCompany.id, { page, branchId: branchId || undefined, investorId: activeInvestorFilter, search: debouncedSearch || undefined, includeReversed: includeReversedSales }, signal) : Promise.reject(new Error('A Company is required.')),
     enabled: canRead && isSalesRoute,
     retry: false,
   });
@@ -677,6 +719,40 @@ export const Phase5WorkspaceView: React.FC<{
     enabled: canRead && Boolean(selectedVehicleId) && isVehicleRoute,
     retry: false,
   });
+  const vehicleReversedSalesQuery = useQuery({
+    queryKey: currentCompany && user && selectedVehicle?.registration
+      ? queryKeys.phase5.sales(user.id, currentCompany.id, 1, undefined, undefined, selectedVehicle.registration, true)
+      : ['companies', 'unavailable', ...PHASE5_ROOT, 'vehicle-reversed-sales'],
+    queryFn: ({ signal }) => currentCompany && selectedVehicle?.registration
+      ? phase5Api.sales(currentCompany.id, { page: 1, search: selectedVehicle.registration, includeReversed: true }, signal)
+      : Promise.reject(new Error('Vehicle registration is required.')),
+    enabled: canRead && Boolean(selectedVehicleId) && Boolean(selectedVehicle?.registration) && isVehicleRoute,
+    retry: false,
+    select: (data) => data.results.filter((s) => s.vehicle_id === selectedVehicleId && Boolean(s.is_reversed)),
+  });
+  const positionInvestorId = financialPositionQuery.data?.investor_id ?? null;
+  const positionInvestorSummaryQuery = useQuery({
+    queryKey: currentCompany && user && positionInvestorId
+      ? queryKeys.phase5.fundSummary(user.id, currentCompany.id, undefined, positionInvestorId)
+      : ['companies', 'unavailable', ...PHASE5_ROOT, 'position-investor-fund-summary'],
+    queryFn: ({ signal }) => currentCompany && positionInvestorId
+      ? phase5Api.fundSummary(currentCompany.id, { investorId: positionInvestorId }, signal)
+      : Promise.reject(new Error('Investor id is required.')),
+    enabled: canRead && isVehicleRoute && Boolean(positionInvestorId) && investmentOn,
+    retry: false,
+  });
+  const positionInvestorOverdraft = (() => {
+    const avail = positionInvestorSummaryQuery.data?.available_amount;
+    if (!avail) return null;
+    const trimmed = avail.trim();
+    if (!trimmed.startsWith('-')) return null;
+    try {
+      const c = moneyCents(trimmed.slice(1));
+      return c > 0n ? moneyFromCents(c) : null;
+    } catch {
+      return null;
+    }
+  })();
   const lossResultId = financialPositionQuery.data?.confirmed_result?.result_kind === 'LOSS' && financialPositionQuery.data.confirmed_result.is_current
     ? financialPositionQuery.data.confirmed_result.id
     : null;
@@ -751,6 +827,7 @@ export const Phase5WorkspaceView: React.FC<{
     setMessage(null);
     setVehicleImageFile(null);
     setRemoveVehicleImage(false);
+    expenseModeTouchedRef.current = false;
     committedVehiclePatchRef.current = null;
     setFormAction({ kind, targetId });
     mutation.reset();
@@ -837,6 +914,22 @@ export const Phase5WorkspaceView: React.FC<{
     if (kind === 'expenseReverse' || kind === 'saleReverse') {
       defaults.reason = '';
     }
+    if (kind === 'saleCorrection') {
+      const targetSale = (saleDetailQuery.data?.id === targetId ? saleDetailQuery.data : null)
+        ?? sales.find((row) => row.id === targetId);
+      defaults.sale_price = targetSale?.sale_price ?? '';
+      defaults.reason = '';
+    }
+    if (kind === 'saleRefund') {
+      const targetSale = (saleDetailQuery.data?.id === targetId ? saleDetailQuery.data : null)
+        ?? sales.find((row) => row.id === targetId);
+      if (targetSale && moneyCents(targetSale.recovered_investor_principal ?? '0.00') > 0n) {
+        defaults.investor_principal_amount = '0.00';
+      }
+    }
+    if (kind === 'overdraftRefill') {
+      defaults.reason = '';
+    }
     if (['purchasePayment', 'purchaseRefund', 'expensePayment', 'expenseRefund', 'sale', 'saleReceipt', 'saleRefund', 'saleReverse'].includes(kind)) {
       defaults.account_id = preferenceQuery.data?.account_id ?? '';
     }
@@ -865,6 +958,7 @@ export const Phase5WorkspaceView: React.FC<{
     setFormValues({});
     setVehicleImageFile(null);
     setRemoveVehicleImage(false);
+    expenseModeTouchedRef.current = false;
     committedVehiclePatchRef.current = null;
     setExpenseInventory(EMPTY_INVENTORY_ATTACHMENT);
     setExpenseDraftRows([makeExpenseDraftRow('manual')]);
@@ -903,6 +997,34 @@ export const Phase5WorkspaceView: React.FC<{
     !formValues.excess_income_category_id || !formValues.excess_income_description?.trim()
   );
 
+  const isSoldVehicleSettled = Boolean(
+    selectedVehicle?.is_sold && financialPositionQuery.data && (
+      financialPositionQuery.data.investor_responsibility?.status === 'ENDED'
+      || moneyCents(financialPositionQuery.data.confirmed_result?.investor_profit_paid ?? '0.00') > 0n
+      || moneyCents(financialPositionQuery.data.confirmed_result?.investor_loss_offset_applied ?? '0.00') > 0n
+      || moneyCents(financialPositionQuery.data.confirmed_result?.investor_overdraft_refill_applied ?? '0.00') > 0n
+      || moneyCents(financialPositionQuery.data.confirmed_result?.investor_future_adjustment_applied ?? '0.00') > 0n
+    )
+  );
+
+  useEffect(() => {
+    if (
+      formAction?.kind !== 'expense'
+      || !formAction.targetId
+      || selectedVehicle?.id !== formAction.targetId
+      || !selectedVehicle.is_sold
+      || !financialPositionQuery.isSuccess
+      || !isSoldVehicleSettled
+      || expenseModeTouchedRef.current
+    ) {
+      return;
+    }
+    setFormValues((previous) => {
+      if (previous.funding_mode === 'POST_SETTLEMENT' && !previous.investor_id) return previous;
+      return { ...previous, funding_mode: 'POST_SETTLEMENT', investor_id: '' };
+    });
+  }, [formAction, selectedVehicle?.id, selectedVehicle?.is_sold, financialPositionQuery.isSuccess, isSoldVehicleSettled]);
+
   useEffect(() => {
     if (!formAction) return;
     if (!['vehicle', 'purchase', 'purchasePayment', 'purchaseRefund', 'expense', 'expensePayment', 'expenseRefund', 'saleReceipt', 'saleRefund', 'saleReverse', 'fundCredit', 'principalReturn'].includes(formAction.kind)) return;
@@ -915,6 +1037,14 @@ export const Phase5WorkspaceView: React.FC<{
   const mutation = useMutation({
     mutationFn: async ({ action, values }: { action: FormAction; values: Record<string, string> }) => {
       if (!currentCompany || !user) throw new Error('An authenticated Company session is required.');
+      if (action.kind === 'overdraftRefill') {
+        if (!currentCompany || !user || !action.targetId) throw new Error('Reload the confirmed Investor result before refilling overdraft.');
+        return phase5Api.recordInvestorProfitOverdraftRefill(currentCompany.id, user.id, action.targetId, {
+          ...(values.amount?.trim() ? { amount: values.amount.trim() } : {}),
+          reason: (values.reason ?? '').trim(),
+          ...(values.effective_at ? { effective_at: toIso(values.effective_at) } : {}),
+        });
+      }
       if (action.kind === 'profitPayment') {
         if (!currentCompany || !user || !action.targetId) throw new Error('Reload the confirmed Investor result before paying it.');
         return phase5Api.recordInvestorVehicleProfitPayment(currentCompany.id, user.id, action.targetId, {
@@ -1028,7 +1158,8 @@ export const Phase5WorkspaceView: React.FC<{
           throw new Error('Reload the Vehicle before adding an expense.');
         }
         const effectiveAtIso = toIso(values.effective_at);
-        const isCompanyOnly = companyAccountant && values.funding_mode === 'COMPANY_ONLY';
+        const isPostSettlement = Boolean(selectedVehicle.is_sold && values.funding_mode === 'POST_SETTLEMENT');
+        const isCompanyOnly = isPostSettlement || (companyAccountant && values.funding_mode === 'COMPANY_ONLY');
         const sharedInvestorId = isCompanyOnly ? null : (values.investor_id || null);
         const buildExpensePayload = (row: ExpenseDraftRow, index: number) => {
           const isInv = row.mode === 'inventory' || Boolean(row.inventory.productId);
@@ -1045,6 +1176,7 @@ export const Phase5WorkspaceView: React.FC<{
               fitting_charge: row.inventory.fittingCharge || '0.00',
               investor_id: sharedInvestorId,
               ...(isCompanyOnly ? { company_only: true } : {}),
+              ...(isPostSettlement ? { post_settlement: true } : {}),
               effective_at: effectiveAtIso,
             };
           }
@@ -1058,6 +1190,7 @@ export const Phase5WorkspaceView: React.FC<{
             ...(row.category_id ? { category_id: row.category_id } : {}),
             investor_id: sharedInvestorId,
             ...(isCompanyOnly ? { company_only: true } : {}),
+            ...(isPostSettlement ? { post_settlement: true } : {}),
             effective_at: effectiveAtIso,
           };
         };
@@ -1135,7 +1268,7 @@ export const Phase5WorkspaceView: React.FC<{
       }
       return phase5Mutation<unknown>(currentCompany.id, user.id, command.module, command.suffix, submitBody, command.method ?? 'POST');
     },
-    onSuccess: async () => {
+    onSuccess: async (_data, variables) => {
       if (!currentCompany || !user) return;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'phase5'] }),
@@ -1146,6 +1279,9 @@ export const Phase5WorkspaceView: React.FC<{
         queryClient.invalidateQueries({ queryKey: queryKeys.accountingBase(user.id, currentCompany.id) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.inventory.base(user.id, currentCompany.id) }),
       ]);
+      if (variables.action.kind === 'saleReverse' && routeKey === 'Sold Vehicles') {
+        setSelectedVehicleId(null);
+      }
       setMessage('Saved successfully. The latest server records are refreshing.');
       closeForm();
     },
@@ -1161,8 +1297,14 @@ export const Phase5WorkspaceView: React.FC<{
     },
     onSuccess: async (_result, variables) => {
       if (!currentCompany || !user) return;
-      await queryClient.invalidateQueries({ queryKey: queryKeys.phase5.vehicleFinancialPosition(user.id, currentCompany.id, variables.vehicleId) });
-      await queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'accounting'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.phase5.vehicleFinancialPosition(user.id, currentCompany.id, variables.vehicleId) }),
+        queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'accounting'] }),
+        queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'phase8'] }),
+        queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'phase5', 'fund-summary'] }),
+        queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'phase5', 'vehicles'] }),
+        queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'phase5', 'sales'] }),
+      ]);
     },
   });
   const profitLossOffsetMutation = useMutation({
@@ -1469,10 +1611,12 @@ export const Phase5WorkspaceView: React.FC<{
             className="w-full max-w-md rounded-2xl border border-red-200 bg-white p-5 shadow-2xl dark:border-red-900 dark:bg-zinc-900"
           >
             <h2 className="text-sm font-extrabold text-red-700 dark:text-red-400">
-              Warning: Editing a Sold Vehicle
+              {soldEditWarning.kind === 'expense' ? 'Adding Expense on a Sold Vehicle' : 'Warning: Editing a Sold Vehicle'}
             </h2>
             <p className="mt-2 text-xs leading-relaxed text-gray-700 dark:text-gray-300">
-              This vehicle is already marked as <strong>Sold</strong>. Editing its details, purchase cost, or Investor Fund allocation will automatically recalculate financial totals and mark any confirmed profit/loss result for re-review.
+              {soldEditWarning.kind === 'expense'
+                ? 'This vehicle is already marked as Sold. Pre-settlement expenses automatically recalculate capital recovery and Profit/Loss confirmation. If the deal is already settled (Profit paid, Loss offset, or Investor responsibility ended), choose Post-Settlement Company Only so Company P&L records the expense without reopening Investor obligations.'
+                : 'This vehicle is already marked as Sold. Editing its details, purchase cost, or Investor Fund allocation will automatically recalculate financial totals and mark any confirmed profit/loss result for re-review.'}
             </p>
             <div className="mt-4 flex items-center justify-end gap-2">
               <button
@@ -1566,6 +1710,11 @@ export const Phase5WorkspaceView: React.FC<{
           )}
           {formAction.kind === 'expense' && selectedVehicle ? (
             <div className="space-y-3">
+              {selectedVehicle.is_sold && isSoldVehicleSettled && (
+                <Notice tone="info">
+                  This Sold vehicle has settled obligations (Profit paid, Loss offset, or Investor responsibility ended). Funding mode defaulted to <strong>Post-Settlement · Company Only</strong> so Company P&amp;L captures the cost without altering Investor Profit/Result.
+                </Notice>
+              )}
               {/* Shared Investor, Funding Mode & Date defaults */}
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
                 {companyAccountant && (
@@ -1575,20 +1724,26 @@ export const Phase5WorkspaceView: React.FC<{
                       value={formValues.funding_mode ?? 'FUND_FIRST'}
                       onChange={(event) => {
                         const mode = event.target.value;
+                        expenseModeTouchedRef.current = true;
                         setFormValues((previous) => ({
                           ...previous,
                           funding_mode: mode,
-                          ...(mode === 'COMPANY_ONLY' ? { investor_id: '' } : { investor_id: previous.investor_id || allowedInvestorId || '' }),
+                          ...(mode === 'COMPANY_ONLY' || mode === 'POST_SETTLEMENT'
+                            ? { investor_id: '' }
+                            : { investor_id: previous.investor_id || allowedInvestorId || '' }),
                         }));
                       }}
                       className="h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
                     >
                       <option value="FUND_FIRST">Investor Fund first (Default)</option>
                       <option value="COMPANY_ONLY">Company Running Capital only</option>
+                      {selectedVehicle.is_sold && (
+                        <option value="POST_SETTLEMENT">Post-Settlement · Company Only</option>
+                      )}
                     </select>
                   </label>
                 )}
-                {companyAccountant && investmentOn && formValues.funding_mode !== 'COMPANY_ONLY' && (
+                {companyAccountant && investmentOn && formValues.funding_mode !== 'COMPANY_ONLY' && formValues.funding_mode !== 'POST_SETTLEMENT' && (
                   <label className="flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
                     <span>Investor</span>
                     <select
@@ -2099,6 +2254,8 @@ export const Phase5WorkspaceView: React.FC<{
         <SalesPanel
           routeKey={routeKey}
           sales={sales}
+          includeReversed={includeReversedSales}
+          onToggleIncludeReversed={(next) => { setIncludeReversedSales(next); setPage(1); }}
           branches={branches}
           branchId={branchId}
           onBranch={(value) => { setBranchId(value); setPage(1); }}
@@ -2131,6 +2288,12 @@ export const Phase5WorkspaceView: React.FC<{
           expenses={expenses}
           sale={saleDetailQuery.data ?? null}
           financialPosition={financialPositionQuery.data ?? null}
+          reversedSales={vehicleReversedSalesQuery.data ?? []}
+          investorOverdraftAmount={positionInvestorOverdraft}
+          onApplyProfitToOverdraft={(resultId, suggestedMax) => {
+            startForm('overdraftRefill', resultId);
+            setFormValues((previous) => ({ ...previous, amount: suggestedMax, reason: 'Apply earned Profit to refill Company Capital overdraft' }));
+          }}
           canConfirmResult={companyAccountant && allModuleStatesLoaded && moduleOn(VEHICLE_MODULE) && moduleOn(ACCOUNTING_MODULE) && (!financialPositionQuery.data?.investor_id || investmentOn)}
           canPayInvestorProfit={canPayInvestorProfit}
           onPrincipalRefundReview={() => {
@@ -2182,7 +2345,14 @@ export const Phase5WorkspaceView: React.FC<{
           onAddVehicle={() => startForm('vehicle')}
           onEditVehicle={(vehicle) => startEditWithSoldGuard('vehicleEdit', vehicle.id)}
           onPurchase={(vehicle) => { setSelectedVehicleId(vehicle.id); startForm('purchase', vehicle.id); }}
-          onAddExpense={(vehicle) => { setSelectedVehicleId(vehicle.id); startForm('expense', vehicle.id); }}
+          onAddExpense={(vehicle) => {
+            setSelectedVehicleId(vehicle.id);
+            if (vehicle.is_sold) {
+              setSoldEditWarning({ kind: 'expense', targetId: vehicle.id });
+            } else {
+              startForm('expense', vehicle.id);
+            }
+          }}
           onPurchasePayment={(item) => startForm('purchasePayment', item.id)}
           onPurchaseRefund={(item) => startForm('purchaseRefund', item.id)}
           onPurchaseCorrection={(item) => startEditWithSoldGuard('purchaseCorrection', item.id)}
@@ -2225,7 +2395,7 @@ function formTitle(kind: FormKind): string {
     principalRefundReview: 'Confirm Buyer principal refund obligation',
     vehicle: 'Register stock vehicle', vehicleEdit: 'Edit vehicle details', purchase: 'Record vehicle purchase', purchasePayment: 'Pay seller installment', purchaseRefund: 'Record seller refund', purchaseCorrection: 'Edit purchase & funding',
     expense: 'Add vehicle expense', expensePayment: 'Pay vehicle expense installment', expenseRefund: 'Record expense refund', expenseCorrection: 'Edit vehicle expense', expenseReverse: 'Delete (reverse) vehicle expense', sale: 'Confirm vehicle sale',
-    saleHandover: 'Mark vehicle handed over', saleReceipt: 'Record buyer receipt', saleRefund: 'Record buyer refund', saleCorrection: 'Correct sale price', saleReverse: 'Reverse Sale / Return to Unsold', investor: 'Create investor profile', investorEdit: 'Edit investor profile', fundCredit: 'Record investor fund credit', fundCreditEdit: 'Edit or Reverse Fund Credit', fundCreditCorrection: 'Correct Fund Credit Investor', principalReturn: 'Return unused principal', vehicleMove: 'Move vehicle to another Branch', profitPayment: 'Pay Investor Vehicle Profit',
+    saleHandover: 'Mark vehicle handed over', saleReceipt: 'Record buyer receipt', saleRefund: 'Record buyer refund', saleCorrection: 'Correct sale price', saleReverse: 'Reverse Sale / Return to Unsold', investor: 'Create investor profile', investorEdit: 'Edit investor profile', fundCredit: 'Record investor fund credit', fundCreditEdit: 'Edit or Reverse Fund Credit', fundCreditCorrection: 'Correct Fund Credit Investor', principalReturn: 'Return unused principal', vehicleMove: 'Move vehicle to another Branch', profitPayment: 'Pay Investor Vehicle Profit', overdraftRefill: 'Apply Profit to Company Capital Overdraft',
   };
   return titles[kind];
 }
@@ -2242,6 +2412,7 @@ function formHelp(kind: FormKind): string {
   if (kind === 'fundCreditCorrection') return 'The original credit and Cash/Bank movement stay unchanged. If the credit was used or returned, review the related Investor calculations manually.';
   if (kind === 'principalReturn') return 'Only unused Investor principal can be returned. The server allocates the return using the credit ledger.';
   if (kind === 'profitPayment') return 'This records an actual payment against the confirmed Investor share for this Sale. It does not reconcile the whole Profit period.';
+  if (kind === 'overdraftRefill') return 'Non-cash settlement: applies earned Investor Profit to restore negative Investor Fund lot(s) without creating Cash/Bank movements.';
   return 'The server validates Company scope, module availability and the financial limits before saving.';
 }
 
@@ -2394,6 +2565,7 @@ function fieldsForAction(kind: FormAction, context: {
     case 'principalRefundReview': return [money('principal_amount', 'Total outstanding Investor principal refund'), text('reason', 'Refund obligation confirmation reason')];
     case 'capitalRecovery': return [text('reason', 'Recovery confirmation reason')];
     case 'profitPayment': return [...accountFields, money('amount', `Investor Profit payment (up to ${formatMoney(context.investorProfitRemaining)})`), text('description', 'Note', false), date()];
+    case 'overdraftRefill': return [money('amount', `Overdraft refill amount (up to ${formatMoney(context.investorProfitRemaining)}; blank = auto max)`, false), text('reason', 'Reason'), date()];
     case 'vehicleMove': return [{ key: 'to_branch_id', label: 'Destination Branch', type: 'select', required: true, options: context.branches }, text('reason', 'Reason')];
     default: return [];
   }
@@ -3588,6 +3760,9 @@ function VehiclePanel(props: {
   onPrincipalRefundReview: () => void;
   onOpenGarageJobs?: () => void;
   routeKey: 'Stock / Investor' | 'Sold Vehicles' | 'Running Capital'; vehicles: Phase5Vehicle[]; selectedVehicle: Phase5Vehicle | null; purchase: Phase5Purchase | null; expenses: Phase5Expense[]; sale: Phase5Sale | null; financialPosition: VehicleFinancialPosition | null;
+  reversedSales?: Phase5Sale[];
+  investorOverdraftAmount?: string | null;
+  onApplyProfitToOverdraft?: (resultConfirmationId: string, suggestedMax: string) => void;
   canConfirmResult: boolean; confirmingResult: boolean; resultConfirmationError: string | null; onConfirmResult: (reason: string, loss?: ConfirmedLossAllocation) => void;
   canEndResponsibility?: boolean; endingResponsibility?: boolean; endResponsibilityError?: string | null; onEndResponsibility?: (reason: string) => Promise<unknown>;
   canPayInvestorProfit: boolean; onPayInvestorProfit: (resultConfirmationId: string) => void;
@@ -3809,12 +3984,17 @@ function VehiclePanel(props: {
               {(props.canConfirmResult && props.financialPosition?.sale_id) && (
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
                   <button
-                    type="button" onClick={props.onCapitalRecovery}
-                    className="h-7 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                    type="button"
+                    disabled={Boolean(props.financialPosition.capital_recovery?.is_complete) || moneyCents(props.financialPosition.actual_net_collection) <= 0n}
+                    title={props.financialPosition.capital_recovery?.is_complete ? 'Capital recovery is already complete' : moneyCents(props.financialPosition.actual_net_collection) <= 0n ? 'Record Buyer receipts before confirming capital recovery' : undefined}
+                    onClick={props.onCapitalRecovery}
+                    className="h-7 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold hover:bg-gray-50 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer"
                   >Confirm capital recovery</button>
                   {props.companyAccountant && props.canVehicleWrite && props.canAccountingWrite &&
+                    moneyCents(props.financialPosition.investor_fund_cost) > 0n &&
+                    moneyCents(props.financialPosition.capital_recovery?.investor_principal ?? '0.00') > 0n &&
                     moneyCents(props.financialPosition.running_capital_cost) > 0n && moneyCents(props.financialPosition.buyer_refund_payable ?? '0.00') > 0n &&
-                    <button type="button" onClick={props.onPrincipalRefundReview} className="h-7 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800">Confirm principal refund obligation</button>}
+                    <button type="button" onClick={props.onPrincipalRefundReview} className="h-7 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer">Confirm principal refund obligation</button>}
                 </div>
               )}
             </div>
@@ -3823,7 +4003,7 @@ function VehiclePanel(props: {
             <div className="flex-1 space-y-2 overflow-y-auto p-2.5 sm:p-3">
             {props.detailLoading ? <div role="status" className="py-5 text-center text-xs text-gray-500">Loading purchase and expense records…</div> : (
               <>
-                {props.financialPosition && <VehicleFinancialPositionCard position={props.financialPosition} canConfirm={props.canConfirmResult} isConfirming={props.confirmingResult} confirmError={props.resultConfirmationError} onConfirm={props.onConfirmResult} canPayInvestorProfit={props.canPayInvestorProfit} onPayInvestorProfit={props.onPayInvestorProfit} canCreateInvestorLossOffset={props.canCreateInvestorLossOffset} lossOffsetOptions={props.lossOffsetOptions} lossOffsetOptionsLoading={props.lossOffsetOptionsLoading} lossOffsetOptionsError={props.lossOffsetOptionsError} creatingInvestorLossOffset={props.creatingInvestorLossOffset} investorLossOffsetError={props.investorLossOffsetError} onCreateInvestorLossOffset={props.onCreateInvestorLossOffset} canEndResponsibility={props.canEndResponsibility} endingResponsibility={props.endingResponsibility} endResponsibilityError={props.endResponsibilityError} onEndResponsibility={props.onEndResponsibility} />}
+                {props.financialPosition && <VehicleFinancialPositionCard position={props.financialPosition} canConfirm={props.canConfirmResult} isConfirming={props.confirmingResult} confirmError={props.resultConfirmationError} onConfirm={props.onConfirmResult} canPayInvestorProfit={props.canPayInvestorProfit} onPayInvestorProfit={props.onPayInvestorProfit} investorOverdraftAmount={props.investorOverdraftAmount} onApplyProfitToOverdraft={props.onApplyProfitToOverdraft} canCreateInvestorLossOffset={props.canCreateInvestorLossOffset} lossOffsetOptions={props.lossOffsetOptions} lossOffsetOptionsLoading={props.lossOffsetOptionsLoading} lossOffsetOptionsError={props.lossOffsetOptionsError} creatingInvestorLossOffset={props.creatingInvestorLossOffset} investorLossOffsetError={props.investorLossOffsetError} onCreateInvestorLossOffset={props.onCreateInvestorLossOffset} canEndResponsibility={props.canEndResponsibility} endingResponsibility={props.endingResponsibility} endResponsibilityError={props.endResponsibilityError} onEndResponsibility={props.onEndResponsibility} />}
                 {props.purchase ? (() => {
                   const purchasePaid = moneyCents(props.purchase.seller_payable) <= 0n;
                   return (
@@ -3925,6 +4105,11 @@ function VehiclePanel(props: {
                                       </span>
                                     )
                                   )}
+                                  {expense.is_post_settlement && (
+                                    <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-300">
+                                      Post-Settlement
+                                    </span>
+                                  )}
                                   {stockReturned && (
                                     <span className="rounded-full border border-gray-200 bg-gray-100 px-2 py-0.5 text-[9px] font-extrabold uppercase text-gray-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-300">
                                       Stock Returned
@@ -3986,6 +4171,28 @@ function VehiclePanel(props: {
                 {props.routeKey === 'Running Capital' && !props.detailLoading && props.expenseRunningCapitalTotal !== undefined && <div className="rounded-lg border border-dashed border-[#e2d8ce] p-2.5 text-[11px] text-gray-600 dark:border-zinc-700 dark:text-gray-300"><strong>Vehicle Company Running Capital:</strong> {formatMoney(moneyFromCents(moneyCents(props.purchase?.running_capital_amount ?? '0.00') + moneyCents(props.expenseRunningCapitalTotal)))}. This includes expenses visible under the selected Branch filter.</div>}
 
                 {props.sale && <div className="rounded-lg border border-[#e5ddd4] bg-white p-2.5 dark:border-zinc-800 dark:bg-zinc-900"><div className="flex flex-wrap items-center justify-between gap-2"><div><div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold uppercase text-gray-400"><span>{salePaymentStatusForSale(props.sale) === 'PAID' ? 'Confirmed Sale' : 'Advanced Sale'} · {props.sale.buyer_name}</span><SalePaymentBadge status={salePaymentStatusForSale(props.sale)} /><HandoverStatusBadge isHandedOver={props.sale.is_handed_over} handoverAt={props.sale.handover_at} /></div><div className="mt-1 text-xs font-extrabold">Sale {formatMoney(props.sale.sale_price)} · <span className="text-emerald-700 dark:text-emerald-400">Received {formatMoney(props.sale.net_received)}</span> · <span className={moneyCents(props.sale.receivable) > 0n ? 'text-red-600 dark:text-red-400' : 'text-gray-500'}>Receivable {formatMoney(props.sale.receivable)}</span></div><div className="mt-1 text-[10px] text-gray-500">Buyer refund payable {formatMoney(props.sale.refund_payable)} · Buyer {props.sale.buyer_phone}</div><div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-gray-500 dark:text-gray-400"><span>Sold {displayDateTime(props.sale.sold_at)}</span>{props.sale.handover_at && <span>· Handover {displayDateTime(props.sale.handover_at)}</span>}{props.sale.corrections.length > 0 && <span>· Edited {displayDateTime(props.sale.corrections[props.sale.corrections.length - 1].recorded_at)}</span>}</div></div><div className="flex flex-wrap gap-1.5"><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (Boolean(props.sale.investor_funded) && !props.canInvestmentWrite) || moneyCents(props.sale.receivable) <= 0n} onClick={() => props.onSaleReceipt(props.sale!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Receipt</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(props.sale.refund_payable) <= 0n} onClick={() => props.onSaleRefund(props.sale!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Refund</button><button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onSaleCorrection(props.sale!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct Sale</button>{props.sale.is_handed_over === false && <button type="button" disabled={!props.canVehicleWrite} onClick={() => props.onSaleHandover(props.sale!)} className="h-7 rounded-md bg-emerald-600 px-2.5 text-[10px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer">Mark Handed Over</button>}<button type="button" disabled={!props.canVehicleWrite || (moneyCents(props.sale.net_received) > 0n && !props.canAccountingWrite) || (Boolean(props.sale.investor_funded) && !props.canInvestmentWrite) || Boolean(props.financialPosition?.confirmed_result)} title={props.financialPosition?.confirmed_result ? 'Cannot return to Unsold after Vehicle Profit/Loss result is confirmed' : 'Reverse Sale and return vehicle to Unsold'} onClick={() => props.onSaleReverse(props.sale!)} className="h-7 rounded-md border border-rose-200 px-2.5 text-[10px] font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/30 cursor-pointer">Return to Unsold</button></div></div><SaleCorrectionHistory corrections={props.sale.corrections} /></div>}
+                {props.reversedSales && props.reversedSales.length > 0 && (
+                  <details className="rounded-lg border border-rose-200/70 bg-rose-50/40 px-2.5 py-2 dark:border-rose-900/50 dark:bg-rose-950/20">
+                    <summary className="cursor-pointer text-[11px] font-bold text-rose-800 dark:text-rose-200">
+                      Prior Reversed Sales ({props.reversedSales.length})
+                    </summary>
+                    <ul className="mt-2 space-y-1.5 text-[11px] text-gray-700 dark:text-gray-300">
+                      {props.reversedSales.map((revSale) => (
+                        <li key={revSale.id} className="rounded-md border border-rose-200/60 bg-white/80 px-2.5 py-1.5 dark:border-rose-900/40 dark:bg-zinc-900/70">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="line-through font-bold">{revSale.buyer_name} · {formatMoney(revSale.sale_price)}</span>
+                            <span className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">Reversed</span>
+                          </div>
+                          {revSale.reversal && (
+                            <p className="mt-0.5 text-[10px] text-gray-500">
+                              Sold {displayDate(revSale.sold_at)} · Reversed {displayDate(revSale.reversal.effective_at)} · {revSale.reversal.reason}
+                            </p>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
                 {!props.selectedVehicle.is_sold && props.purchase && !runningView && <button type="button" disabled={!props.canVehicleWrite} onClick={() => props.onSale(props.selectedVehicle!)} className="h-8 rounded-md bg-[#18181b] px-3.5 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">Confirm Sale</button>}
               </>
             )}
@@ -4023,7 +4230,7 @@ function VehiclePanel(props: {
 }
 
 function SalesPanel(props: {
-  routeKey: RouteKey; sales: Phase5Sale[]; branches: Array<BranchSummary | BranchListItem>; branchId: string; onBranch: (value: string) => void;
+  routeKey: RouteKey; sales: Phase5Sale[]; includeReversed: boolean; onToggleIncludeReversed: (next: boolean) => void; branches: Array<BranchSummary | BranchListItem>; branchId: string; onBranch: (value: string) => void;
   investors: Phase5Investor[]; investorId: string; onInvestor: (value: string) => void; search: string; onSearch: (value: string) => void;
   onReceipt: (sale: Phase5Sale) => void; onRefund: (sale: Phase5Sale) => void; onCorrection: (sale: Phase5Sale) => void; onHandover: (sale: Phase5Sale) => void; onReverse: (sale: Phase5Sale) => void; onOpenWorkspace?: (sale: Phase5Sale) => void;
   page: number; hasPrevious: boolean; hasNext: boolean; onPage: (page: number) => void; canRead: boolean; canVehicleWrite: boolean; canAccountingWrite: boolean; canInvestmentWrite: boolean;
@@ -4036,6 +4243,15 @@ function SalesPanel(props: {
           <label className="relative min-w-[190px] flex-1 sm:max-w-xs"><span className="sr-only">Search sales</span><input value={props.search} onChange={(event) => props.onSearch(event.target.value)} placeholder="Search reg, model, buyer..." className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white" /></label>
           <BranchFilter branches={props.branches} value={props.branchId} onChange={props.onBranch} />
           <InvestorFilter investors={props.investors} value={props.investorId} onChange={props.onInvestor} />
+          <label className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-[11px] font-bold text-gray-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-gray-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={props.includeReversed}
+              onChange={(event) => props.onToggleIncludeReversed(event.target.checked)}
+              className="h-3.5 w-3.5 accent-[var(--theme-primary)]"
+            />
+            <span>Show Reversed Sales</span>
+          </label>
         </div>
         <EntityViewToggle value={viewMode} onChange={setViewMode} />
       </div>
@@ -4058,14 +4274,22 @@ function SalesPanel(props: {
                   </tr>
                 </thead>
                 <tbody className={LOCKED_TABLE_TBODY_CLASS}>
-                  {props.sales.map((sale) => (
-                    <tr key={sale.id} className="hover:bg-[var(--theme-primary-subtle)]">
+                  {props.sales.map((sale) => {
+                    const isRev = Boolean(sale.is_reversed);
+                    return (
+                    <tr key={sale.id} className={`hover:bg-[var(--theme-primary-subtle)] ${isRev ? 'opacity-65' : ''}`}>
                       <td className="px-3.5 py-2.5">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-extrabold text-gray-950 dark:text-white">{sale.vehicle_registration} · {sale.vehicle_model}</span>
-                          <span className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${salePaymentStatusForSale(sale) === 'PAID' ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'border border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'}`}>
-                            {salePaymentStatusForSale(sale) === 'PAID' ? 'Sold' : 'Advanced'}
-                          </span>
+                          <span className={`font-extrabold text-gray-950 dark:text-white ${isRev ? 'line-through text-gray-500 dark:text-gray-400' : ''}`}>{sale.vehicle_registration} · {sale.vehicle_model}</span>
+                          {isRev ? (
+                            <span className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[9px] font-bold uppercase text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+                              Reversed
+                            </span>
+                          ) : (
+                            <span className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${salePaymentStatusForSale(sale) === 'PAID' ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'border border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300'}`}>
+                              {salePaymentStatusForSale(sale) === 'PAID' ? 'Sold' : 'Advanced'}
+                            </span>
+                          )}
                           <SalePaymentBadge status={salePaymentStatusForSale(sale)} />
                           <HandoverStatusBadge isHandedOver={sale.is_handed_over} handoverAt={sale.handover_at} />
                           {sale.investor_funded && (
@@ -4075,6 +4299,11 @@ function SalesPanel(props: {
                           )}
                         </div>
                         <div className="mt-0.5 text-[10px] text-gray-500">{sale.buyer_name} · {sale.buyer_phone}</div>
+                        {isRev && sale.reversal && (
+                          <div className="mt-0.5 text-[10px] font-medium text-rose-700 dark:text-rose-300">
+                            Reversed {displayDate(sale.reversal.effective_at)} · {sale.reversal.reason}
+                          </div>
+                        )}
                         <SaleCorrectionHistory corrections={sale.corrections} />
                       </td>
                       <td className="whitespace-nowrap px-3.5 py-2.5 text-[11px] text-gray-600 dark:text-gray-300">
@@ -4087,27 +4316,36 @@ function SalesPanel(props: {
                       <td className="whitespace-nowrap px-3.5 py-2.5 text-right font-bold tabular-nums">{formatMoney(sale.refund_payable)}</td>
                       <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
                         <div className="inline-flex flex-wrap justify-end gap-1.5">
-                          <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (Boolean(sale.investor_funded) && !props.canInvestmentWrite) || moneyCents(sale.receivable) <= 0n} onClick={() => props.onReceipt(sale)} className="h-7 rounded-md bg-[#18181b] px-2.5 text-[10px] font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">Add Receipt</button>
-                          <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(sale.refund_payable) <= 0n} onClick={() => props.onRefund(sale)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Buyer Refund</button>
-                          <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onCorrection(sale)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct Price</button>
-                          {sale.is_handed_over === false && (
+                          <button type="button" disabled={isRev || !props.canVehicleWrite || !props.canAccountingWrite || (Boolean(sale.investor_funded) && !props.canInvestmentWrite) || moneyCents(sale.receivable) <= 0n} onClick={() => props.onReceipt(sale)} className="h-7 rounded-md bg-[#18181b] px-2.5 text-[10px] font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">Add Receipt</button>
+                          <button type="button" disabled={isRev || !props.canVehicleWrite || !props.canAccountingWrite || moneyCents(sale.refund_payable) <= 0n} onClick={() => props.onRefund(sale)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Buyer Refund</button>
+                          <button type="button" disabled={isRev || !props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onCorrection(sale)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct Price</button>
+                          {!isRev && sale.is_handed_over === false && (
                             <button type="button" disabled={!props.canVehicleWrite} onClick={() => props.onHandover(sale)} className="h-7 rounded-md bg-emerald-600 px-2.5 text-[10px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer">Mark Handed Over</button>
                           )}
                           {props.onOpenWorkspace && (
                             <button type="button" onClick={() => props.onOpenWorkspace?.(sale)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer">Workspace</button>
                           )}
-                          <button type="button" disabled={!props.canVehicleWrite || (moneyCents(sale.net_received) > 0n && !props.canAccountingWrite) || (Boolean(sale.investor_funded) && !props.canInvestmentWrite)} onClick={() => props.onReverse(sale)} className="h-7 rounded-md border border-rose-200 px-2.5 text-[10px] font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/30 cursor-pointer">Return to Unsold</button>
+                          <button
+                            type="button"
+                            disabled={isRev || !props.canVehicleWrite || (moneyCents(sale.net_received) > 0n && !props.canAccountingWrite) || (Boolean(sale.investor_funded) && !props.canInvestmentWrite) || Boolean(sale.has_confirmed_result)}
+                            title={isRev ? 'Sale is already reversed' : sale.has_confirmed_result ? 'Cannot return to Unsold after Vehicle Profit/Loss result is confirmed' : 'Reverse Sale and return vehicle to Unsold'}
+                            onClick={() => props.onReverse(sale)}
+                            className="h-7 rounded-md border border-rose-200 px-2.5 text-[10px] font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/30 cursor-pointer"
+                          >Return to Unsold</button>
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </LockedTableShell>
           ) : (
             <div className={ENTITY_CARD_GRID_CLASS}>
-              {props.sales.map((sale) => (
-                <div key={sale.id} className="group flex flex-col justify-between rounded-lg border border-[#e5ddd4] bg-white p-2 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700">
+              {props.sales.map((sale) => {
+                const isRev = Boolean(sale.is_reversed);
+                return (
+                <div key={sale.id} className={`group flex flex-col justify-between rounded-lg border border-[#e5ddd4] bg-white p-2 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700 ${isRev ? 'opacity-65' : ''}`}>
                   <div>
                     <VehicleImageSlot
                       imageUrl={sale.vehicle_image_url}
@@ -4115,18 +4353,18 @@ function SalesPanel(props: {
                       size="card"
                       topLeftBadge={(
                         <span className="rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-bold text-gray-800 shadow-xs dark:bg-zinc-900/95 dark:text-gray-100">
-                          {salePaymentStatusForSale(sale) === 'PAID' ? 'Sold' : 'Advanced'}
+                          {isRev ? 'Reversed' : salePaymentStatusForSale(sale) === 'PAID' ? 'Sold' : 'Advanced'}
                         </span>
                       )}
-                      topRightBadge={(
+                      topRightBadge={!isRev ? (
                         <div className="flex flex-col items-end gap-1">
                           <SalePaymentBadge status={salePaymentStatusForSale(sale)} />
                           {sale.is_handed_over === false && <HandoverStatusBadge isHandedOver={false} />}
                         </div>
-                      )}
+                      ) : undefined}
                     />
                     <div className="mt-1.5 flex items-baseline justify-between gap-1.5 px-0.5">
-                      <span className="truncate text-xs font-extrabold tracking-tight text-gray-950 dark:text-white">{sale.vehicle_registration}</span>
+                      <span className={`truncate text-xs font-extrabold tracking-tight text-gray-950 dark:text-white ${isRev ? 'line-through text-gray-500' : ''}`}>{sale.vehicle_registration}</span>
                       <span className="shrink-0 truncate text-[11px] font-semibold text-gray-700 dark:text-gray-300">{sale.vehicle_model}</span>
                     </div>
                     <div className="mt-0.5 truncate px-0.5 text-[10px] text-gray-500 dark:text-gray-400">
@@ -4144,19 +4382,26 @@ function SalesPanel(props: {
                     </div>
                   </div>
                   <div className="mt-1.5 flex flex-wrap gap-1.5 border-t border-[#f0eae4] pt-1.5 dark:border-zinc-800">
-                    <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (Boolean(sale.investor_funded) && !props.canInvestmentWrite) || moneyCents(sale.receivable) <= 0n} onClick={() => props.onReceipt(sale)} className="h-7 flex-1 rounded-lg bg-[#18181b] px-2 text-[10px] font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">Add Receipt</button>
-                    <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(sale.refund_payable) <= 0n} onClick={() => props.onRefund(sale)} className="h-7 flex-1 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Buyer Refund</button>
-                    <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onCorrection(sale)} className="h-7 flex-1 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct Price</button>
-                    {sale.is_handed_over === false && (
+                    <button type="button" disabled={isRev || !props.canVehicleWrite || !props.canAccountingWrite || (Boolean(sale.investor_funded) && !props.canInvestmentWrite) || moneyCents(sale.receivable) <= 0n} onClick={() => props.onReceipt(sale)} className="h-7 flex-1 rounded-lg bg-[#18181b] px-2 text-[10px] font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer">Add Receipt</button>
+                    <button type="button" disabled={isRev || !props.canVehicleWrite || !props.canAccountingWrite || moneyCents(sale.refund_payable) <= 0n} onClick={() => props.onRefund(sale)} className="h-7 flex-1 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Buyer Refund</button>
+                    <button type="button" disabled={isRev || !props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onCorrection(sale)} className="h-7 flex-1 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Correct Price</button>
+                    {!isRev && sale.is_handed_over === false && (
                       <button type="button" disabled={!props.canVehicleWrite} onClick={() => props.onHandover(sale)} className="h-7 flex-1 rounded-lg bg-emerald-600 px-2 text-[10px] font-bold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer">Mark Handed Over</button>
                     )}
                     {props.onOpenWorkspace && (
                       <button type="button" onClick={() => props.onOpenWorkspace?.(sale)} className="h-7 flex-1 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer">Workspace</button>
                     )}
-                    <button type="button" disabled={!props.canVehicleWrite || (moneyCents(sale.net_received) > 0n && !props.canAccountingWrite) || (Boolean(sale.investor_funded) && !props.canInvestmentWrite)} onClick={() => props.onReverse(sale)} className="h-7 flex-1 rounded-lg border border-rose-200 px-2 text-[10px] font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/30 cursor-pointer">Return to Unsold</button>
+                    <button
+                      type="button"
+                      disabled={isRev || !props.canVehicleWrite || (moneyCents(sale.net_received) > 0n && !props.canAccountingWrite) || (Boolean(sale.investor_funded) && !props.canInvestmentWrite) || Boolean(sale.has_confirmed_result)}
+                      title={isRev ? 'Sale is already reversed' : sale.has_confirmed_result ? 'Cannot return to Unsold after Vehicle Profit/Loss result is confirmed' : 'Reverse Sale and return vehicle to Unsold'}
+                      onClick={() => props.onReverse(sale)}
+                      className="h-7 flex-1 rounded-lg border border-rose-200 px-2 text-[10px] font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/30 cursor-pointer"
+                    >Return to Unsold</button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )
         ) : <Empty>No confirmed Sale records are available in this view.</Empty>}

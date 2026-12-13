@@ -742,6 +742,11 @@ def record_vehicle_expense_payment_reversal(
             account=account,
             delta=Decimal(payment.amount),
         )
+        AccountingSourceLink.objects.create(
+            tenant=tenant,
+            event=event,
+            reversed_vehicle_expense_payment=payment,
+        )
         created_events.append(event)
     return created_events
 

@@ -55,11 +55,15 @@ def compute_exit_overpayment_settled_by_period(*, tenant_id, investor_id):
 
 
 def position_data(position, *, is_current, repaid=None, profit_paid=None, recovery_received=None,
-                  future_recovered=None, future_applied=None, exit_overpayment_settled=None):
+                  future_recovered=None, future_applied=None, exit_overpayment_settled=None,
+                  overdraft_refill_applied=None):
     calculation = position.reconciliation
-    from apps.investment.models import InvestorProfitRecoveryReceipt
-    from apps.investment.models import InvestorExitProfitPayment
-    from apps.investment.models import InvestorProfitFutureAdjustment
+    from datetime import datetime, time, timedelta
+    from zoneinfo import ZoneInfo
+    from apps.investment.models import (
+        InvestorProfitRecoveryReceipt, InvestorExitProfitPayment,
+        InvestorProfitFutureAdjustment, InvestorProfitOverdraftRefill,
+    )
     from apps.investment.finance import exact_money_difference
     all_supplied = all(
         arg is not None
@@ -98,6 +102,17 @@ def position_data(position, *, is_current, repaid=None, profit_paid=None, recove
             exit_overpayment_settled = compute_exit_overpayment_settled_by_period(
                 tenant_id=position.tenant_id, investor_id=calculation.investor_id,
             ).get(pkey, Decimal("0.00"))
+    if overdraft_refill_applied is None:
+        ist = ZoneInfo("Asia/Kolkata")
+        start_dt = datetime.combine(calculation.period_start, time.min, tzinfo=ist)
+        end_dt = datetime.combine(calculation.period_end + timedelta(days=1), time.min, tzinfo=ist)
+        overdraft_refill_applied = InvestorProfitOverdraftRefill.objects.filter(
+            tenant_id=position.tenant_id,
+            investor_id=calculation.investor_id,
+            sale__reversal__isnull=True,
+            sale__sold_at__gte=start_dt,
+            sale__sold_at__lt=end_dt,
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
     if repaid is None:
         repaid = exact_money_difference(recovery_received, -profit_paid, -exit_overpayment_settled)
     # Keep Investor-to-company receipts and company-to-Investor payments signed.
@@ -105,7 +120,7 @@ def position_data(position, *, is_current, repaid=None, profit_paid=None, recove
     # the opposite. Future adjustments move the signed position in their named
     # direction and may cross zero after a restatement.
     net = exact_money_difference(
-        calculation.net_position, profit_paid, future_applied,
+        calculation.net_position, profit_paid, future_applied, overdraft_refill_applied,
         -recovery_received, -future_recovered, -exit_overpayment_settled,
     )
     return {
@@ -118,6 +133,7 @@ def position_data(position, *, is_current, repaid=None, profit_paid=None, recove
         "recovery_received": format(recovery_received, ".2f"),
         "future_profit_recovered": format(future_recovered, ".2f"),
         "future_profit_applied": format(future_applied, ".2f"),
+        "overdraft_refill_applied": format(overdraft_refill_applied, ".2f"),
         "is_current": is_current, "source_version": calculation.source_version,
         "confirmed_at": position.created_at.isoformat(), "reason": position.reason,
     }

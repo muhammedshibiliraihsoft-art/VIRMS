@@ -347,7 +347,7 @@ class VehicleExpenseListCreateView(VehicleAPIView):
         current_capital = VehicleExpenseCorrection.objects.filter(
             expense_id=OuterRef("pk")
         ).order_by("-version", "-id").values("running_capital_amount")[:1]
-        total = rows.filter(reversal__isnull=True).filter(~Exists(returned_expense_qs)).order_by().aggregate(
+        total = rows.filter(reversal__isnull=True, is_post_settlement=False).filter(~Exists(returned_expense_qs)).order_by().aggregate(
             total=Sum(Coalesce(Subquery(current_capital), "running_capital_amount"))
         )["total"]
         response = self.paginate(rows, services._expense_data)
@@ -442,7 +442,7 @@ class VehicleExpenseReversalView(VehicleAPIView):
 
 class VehicleSaleListCreateView(VehicleAPIView):
     def get(self, request, company_id):
-        if set(request.query_params) - {"page", "branch_id", "investor_id", "search"}:
+        if set(request.query_params) - {"page", "branch_id", "investor_id", "search", "include_reversed"}:
             raise ValidationError({"query": "Unsupported query parameter."})
         filter_data = {
             key: request.query_params[key]
@@ -450,6 +450,10 @@ class VehicleSaleListCreateView(VehicleAPIView):
             if request.query_params.get(key)
         }
         filters = _query(filter_data) if filter_data else {}
+        include_reversed = (
+            str(request.query_params.get("include_reversed", "")).strip().lower()
+            in ("1", "true", "yes")
+        )
         return self.paginate(
             services.list_sales(
                 actor=request.user,
@@ -457,6 +461,7 @@ class VehicleSaleListCreateView(VehicleAPIView):
                 branch_id=filters.get("branch_id"),
                 investor_id=filters.get("investor_id"),
                 search=filters.get("search", ""),
+                include_reversed=include_reversed,
             ),
             services._sale_data,
         )

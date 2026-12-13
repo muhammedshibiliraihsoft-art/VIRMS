@@ -53,6 +53,7 @@ from apps.investment.models import (
     InvestorProfitCalendarConfiguration,
     InvestorProfitFutureAdjustment,
     InvestorProfitLossOffset,
+    InvestorProfitOverdraftRefill,
     InvestorProfitPeriodReconciliation,
     InvestorProfitRecoveryReceipt,
     InvestorProfitShareAgreement,
@@ -370,16 +371,23 @@ def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_sour
             first = prior.order_by("created_at", "id").first()
             totals = prior.aggregate(investor=Sum("investor_principal"), running=Sum("running_capital"))
             confirmed = position.get("confirmed_result") or {}
-            expenses = VehicleExpense.objects.filter(tenant=company, vehicle_id=sale.vehicle_id, reversal__isnull=True)
+            from apps.inventory.models import StockMovement
+            returned_expense_qs = StockMovement.objects.filter(
+                vehicle_expense_id=OuterRef("pk"),
+                movement_type=StockMovement.MovementType.RETURN_IN,
+            )
+            expenses = VehicleExpense.objects.filter(
+                tenant=company, vehicle_id=sale.vehicle_id, reversal__isnull=True, is_post_settlement=False,
+            ).filter(~Exists(returned_expense_qs))
             non_deferred_purchase_changed = purchase.corrections.filter(
-                created_at__gt=first.created_at, is_deferred_funding=False,
+                created_at__gt=first.created_at, is_deferred_funding=False, is_post_recovery_reconciled=False,
             ).exists()
             deferred_purchase_changed = purchase.corrections.filter(
                 created_at__gt=first.created_at, is_deferred_funding=True,
             ).exists()
             expenses_or_sale_changed = (
                 expenses.filter(
-                    Q(created_at__gt=first.created_at)
+                    Q(created_at__gt=first.created_at, is_post_recovery_reconciled=False)
                     | Q(corrections__created_at__gt=first.created_at, corrections__is_post_recovery_reconciled=False)
                 ).exists()
                 or sale.corrections.filter(created_at__gt=first.created_at).exists()
@@ -395,7 +403,7 @@ def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_sour
             )
             if not pure_deferred_progression:
                 funding_changed = non_deferred_purchase_changed or expenses.filter(
-                    Q(created_at__gt=first.created_at)
+                    Q(created_at__gt=first.created_at, is_post_recovery_reconciled=False)
                     | Q(corrections__created_at__gt=first.created_at, corrections__is_post_recovery_reconciled=False),
                 ).exists()
                 if (
@@ -702,7 +710,7 @@ def _investor_profit_period_for_sale(*, company, investor_id, sale):
 
 
 def _investor_sale_profit_remaining(*, company, investor_id, result, sale):
-    """Return (effective_remaining, paid_total, offset_total, future_adjusted, exit_profit_paid).
+    """Return (effective_remaining, paid_total, offset_total, future_adjusted, exit_profit_paid, overdraft_refill_total).
 
     Effective remaining is capped by both the individual Sale share and the
     enclosing profit period's remaining payable pool after confirmed Interim advances.
@@ -724,11 +732,16 @@ def _investor_sale_profit_remaining(*, company, investor_id, result, sale):
     future_adjusted = InvestorProfitFutureAdjustment.objects.filter(
         tenant=company, profit_result__sale_id=sale.pk,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    overdraft_refill_total = InvestorProfitOverdraftRefill.objects.filter(
+        tenant=company,
+        investor_id=investor_id,
+        sale_id=sale.pk,
+    ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
     exit_profit_paid = _exit_profit_paid_for_sale(
         company=company, investor_id=investor_id, sale=sale,
     )
     deal_remaining = exact_money_difference(
-        result.investor_share_amount, paid_total, offset_total, future_adjusted,
+        result.investor_share_amount, paid_total, offset_total, future_adjusted, overdraft_refill_total,
     )
     period = _investor_profit_period_for_sale(company=company, investor_id=investor_id, sale=sale)
     if period is not None:
@@ -801,6 +814,13 @@ def _investor_sale_profit_remaining(*, company, investor_id, result, sale):
             position__reconciliation__period_start=period_start,
             position__reconciliation__period_end=period_end,
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        period_overdraft_refills = InvestorProfitOverdraftRefill.objects.filter(
+            tenant=company,
+            investor_id=investor_id,
+            sale__reversal__isnull=True,
+            sale__sold_at__gte=start_dt,
+            sale__sold_at__lt=end_dt,
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
         period_overpayment_settled = compute_exit_overpayment_settled_by_period(
             tenant_id=company.pk, investor_id=investor_id,
         ).get((period.start, period.end), Decimal("0.00"))
@@ -819,6 +839,7 @@ def _investor_sale_profit_remaining(*, company, investor_id, result, sale):
             period_interim_paid,
             period_future_applied,
             period_exit_paid,
+            period_overdraft_refills,
         )
         effective_remaining = (
             min(deal_remaining, max(Decimal("0.00"), period_remaining))
@@ -827,7 +848,10 @@ def _investor_sale_profit_remaining(*, company, investor_id, result, sale):
         )
     else:
         effective_remaining = deal_remaining
-    return effective_remaining, paid_total, offset_total, future_adjusted, exit_profit_paid
+    return (
+        effective_remaining, paid_total, offset_total,
+        future_adjusted, exit_profit_paid, overdraft_refill_total,
+    )
 
 
 def _has_credit_attribution_review(*, company, investor_id=None, branch_id=None, allowed_branch_ids=None):
@@ -902,13 +926,20 @@ def _assert_vehicle_profit_payment_lots_and_refunds_clear(*, company, investor, 
     if purchase is None or effective_investor_id != investor.pk:
         raise DomainConflict("Vehicle funding ownership requires review.", code="RECOVERY_REFUND_REVIEW_REQUIRED")
     first_recovery = recoveries[0].created_at
+    from apps.inventory.models import StockMovement
+    returned_expense_qs = StockMovement.objects.filter(
+        vehicle_expense_id=OuterRef("pk"),
+        movement_type=StockMovement.MovementType.RETURN_IN,
+    )
     expenses = list(
         VehicleExpense.objects.filter(
-            tenant=company, vehicle_id=result.vehicle_id, reversal__isnull=True,
-        ).prefetch_related("corrections")
+            tenant=company, vehicle_id=result.vehicle_id, reversal__isnull=True, is_post_settlement=False,
+        ).filter(~Exists(returned_expense_qs)).prefetch_related("corrections")
     )
-    if purchase.corrections.filter(created_at__gt=first_recovery, is_deferred_funding=False).exists() or any(
-        exp.created_at > first_recovery
+    if purchase.corrections.filter(
+        created_at__gt=first_recovery, is_deferred_funding=False, is_post_recovery_reconciled=False,
+    ).exists() or any(
+        (exp.created_at > first_recovery and not exp.is_post_recovery_reconciled)
         or any(
             row.created_at > first_recovery and not row.is_post_recovery_reconciled
             for row in exp.corrections.all()
@@ -1039,7 +1070,7 @@ def create_vehicle_profit_payment(
                 code="VEHICLE_RESULT_NOT_CURRENT_PROFIT",
             )
 
-        remaining, paid_total, offset_total, _, _ = _investor_sale_profit_remaining(
+        remaining, paid_total, offset_total, _, _, _ = _investor_sale_profit_remaining(
             company=company, investor_id=investor.pk, result=result, sale=result.sale,
         )
         if requested_amount <= 0:
@@ -1140,6 +1171,249 @@ def create_vehicle_profit_payment(
             CompanyModuleCode.VEHICLE_MANAGEMENT,
             CompanyModuleCode.INVESTMENT,
             CompanyModuleCode.ACCOUNTING,
+        ),
+        idempotency_model=InvestmentIdempotencyRecord,
+        branch_id=preview.sale.branch_id,
+        operation=operation,
+    )
+
+
+def create_investor_profit_overdraft_refill(
+    *, actor, company_id, result_confirmation_id, reason, key, path,
+    amount=None, credit_id=None, effective_at=None,
+):
+    """Non-cash: apply earned Investor Profit to refill negative Investor Fund lot(s)."""
+    from apps.vehicles.models import Vehicle
+    from apps.vehicles.services import get_vehicle_financial_position
+
+    preview = VehicleResultConfirmation.objects.select_related(
+        "sale", "investor"
+    ).filter(tenant_id=company_id, pk=result_confirmation_id).first()
+    if preview is None or preview.investor_id is None:
+        raise NotFound("Investor Vehicle result not found.")
+    note = (reason or "").strip()
+    if len(note) < 3:
+        raise ValidationError({"reason": "A reason of at least 3 characters is required."})
+    requested_amount = Decimal(amount) if amount is not None else None
+    if requested_amount is not None and requested_amount <= 0:
+        raise ValidationError({"amount": "Refill amount must be greater than zero."})
+    when = effective_at or timezone.now()
+    if when > timezone.now():
+        raise ValidationError({"effective_at": "An overdraft refill cannot be future-dated."})
+    if when < preview.sale.sold_at:
+        raise ValidationError({"effective_at": "An overdraft refill cannot precede the Vehicle Sale date."})
+    body = {
+        "result_confirmation_id": str(result_confirmation_id),
+        "credit_id": str(credit_id) if credit_id else None,
+        "amount": format(requested_amount, ".2f") if requested_amount is not None else None,
+        "effective_at": effective_at.isoformat() if effective_at else None,
+        "reason": note,
+    }
+
+    def operation(company, _branch, revisions, locked_actor):
+        investor = Investor.objects.select_for_update().filter(
+            tenant=company, pk=preview.investor_id, is_active=True,
+        ).first()
+        if investor is None:
+            raise NotFound("Investor not found.")
+        if _investor_exit_block_state(company=company, investor=investor) == "SETTLED":
+            raise DomainConflict(
+                "Overdraft refills are unavailable after Investor Exit settlement.",
+                code="INVESTOR_EXIT_SETTLED",
+            )
+        _assert_investor_offsets_current(
+            actor=locked_actor, company=company, investor=investor,
+        )
+        vehicle = Vehicle.objects.select_for_update().filter(
+            tenant=company, pk=preview.vehicle_id,
+        ).first()
+        if vehicle is None:
+            raise NotFound("Vehicle not found.")
+        result = VehicleResultConfirmation.objects.select_for_update(
+            of=("self",),
+        ).filter(tenant=company, pk=result_confirmation_id, vehicle=vehicle).first()
+        latest = VehicleResultConfirmation.objects.filter(
+            tenant=company, vehicle=vehicle,
+        ).order_by("-version", "-id").first()
+        if result is None or latest is None or latest.pk != result.pk:
+            raise DomainConflict(
+                "A newer Vehicle result exists; reload before applying an overdraft refill.",
+                code="VEHICLE_RESULT_STALE",
+            )
+        position = get_vehicle_financial_position(
+            actor=locked_actor, company_id=company.pk, vehicle_id=vehicle.pk,
+            authorized_investor_id=investor.pk,
+        )
+        current_result = position.get("confirmed_result") or {}
+        if (
+            result.result_kind != VehicleResultConfirmation.ResultKind.PROFIT
+            or result.investor_id is None
+            or str(current_result.get("id")) != str(result.pk)
+            or not current_result.get("is_current")
+        ):
+            raise DomainConflict(
+                "Only the current verified positive Investor result can refill an overdraft.",
+                code="VEHICLE_RESULT_NOT_CURRENT_PROFIT",
+            )
+        recovery = position.get("capital_recovery") or {}
+        if (
+            Decimal(position["buyer_receivable"] or "0") != 0
+            or Decimal(position["buyer_refund_payable"] or "0") != 0
+            or not recovery.get("is_complete")
+        ):
+            raise DomainConflict(
+                "Confirm current Capital Recovery and resolve Buyer balances before refilling overdraft.",
+                code="VEHICLE_CAPITAL_RECOVERY_REQUIRED",
+            )
+        _assert_vehicle_profit_payment_lots_and_refunds_clear(
+            company=company, investor=investor, result=result, position=position,
+        )
+        remaining, _, _, _, _, _ = _investor_sale_profit_remaining(
+            company=company, investor_id=investor.pk, result=result, sale=result.sale,
+        )
+        if remaining <= 0:
+            raise DomainConflict(
+                "No remaining Investor Profit is available to refill overdraft.",
+                code="INVESTOR_PROFIT_REFILL_EXCEEDS_PROFIT",
+            )
+        credits_qs = with_fund_credit_available(
+            with_effective_fund_credit_state(
+                exclude_reversed_fund_credits(
+                    InvestorFundCredit.objects.filter(tenant=company)
+                )
+            )
+        ).filter(current_investor_id=investor.pk)
+        credit_rows = list(credits_qs.order_by("effective_effective_at", "created_at", "id"))
+        if any(row.fund_available is None for row in credit_rows):
+            raise DomainConflict(
+                "Fund recovery sources require review.",
+                code="FUND_RECOVERY_REVIEW_REQUIRED",
+            )
+        list(InvestorFundCredit.objects.select_for_update().filter(
+            tenant=company, pk__in=[row.pk for row in credit_rows],
+        ))
+        if credit_id is not None:
+            target = next((row for row in credit_rows if str(row.pk) == str(credit_id)), None)
+            if target is None:
+                raise NotFound("Investor Fund credit lot not found.")
+            if Decimal(target.fund_available) >= 0:
+                raise DomainConflict(
+                    "Selected Fund credit lot is not in overdraft.",
+                    code="INVESTOR_CREDIT_NOT_IN_OVERDRAFT",
+                )
+            target_lots = [target]
+        else:
+            target_lots = [row for row in credit_rows if Decimal(row.fund_available) < 0]
+            if not target_lots:
+                raise DomainConflict(
+                    "No Company Capital overdraft exists on this Investor's Fund.",
+                    code="INVESTOR_NO_OVERDRAFT",
+                )
+        with localcontext() as context:
+            context.prec = 80
+            max_overdraft = sum((-Decimal(row.fund_available) for row in target_lots), Decimal("0.00"))
+        if requested_amount is None:
+            apply_total = min(max_overdraft, remaining)
+        else:
+            if requested_amount > remaining:
+                raise DomainConflict(
+                    "Refill exceeds remaining unpaid Investor Profit.",
+                    code="INVESTOR_PROFIT_REFILL_EXCEEDS_PROFIT",
+                )
+            if requested_amount > max_overdraft:
+                raise DomainConflict(
+                    "Refill exceeds the negative balance on the target Fund credit lot(s).",
+                    code="INVESTOR_PROFIT_REFILL_EXCEEDS_OVERDRAFT",
+                )
+            apply_total = requested_amount
+        pending = apply_total
+        created_rows = []
+        for lot in target_lots:
+            if pending <= 0:
+                break
+            lot_deficit = -Decimal(lot.fund_available)
+            portion = min(lot_deficit, pending)
+            if portion <= 0:
+                continue
+            refill = InvestorProfitOverdraftRefill.objects.create(
+                tenant=company,
+                investor=investor,
+                result_confirmation=result,
+                sale=result.sale,
+                credit=lot,
+                amount=portion,
+                reason=note,
+                effective_at=when,
+                actor=locked_actor,
+                investment_revision=revisions[CompanyModuleCode.INVESTMENT],
+                vehicle_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            )
+            record_event(
+                action="investment.profit.overdraft_refill",
+                actor=locked_actor,
+                subject=locked_actor,
+                company=company,
+                branch=result.sale.branch,
+                resource=refill,
+                reason=note,
+                metadata={
+                    "refill_id": str(refill.pk),
+                    "result_id": str(result.pk),
+                    "investor_id": str(investor.pk),
+                    "vehicle_id": str(vehicle.pk),
+                    "sale_id": str(result.sale_id),
+                    "credit_id": str(lot.pk),
+                    "amount": format(portion, ".2f"),
+                    "cash_movement_created": False,
+                },
+            )
+            created_rows.append(refill)
+            pending -= portion
+        updated_credits = list(
+            with_fund_credit_available(
+                with_effective_fund_credit_state(
+                    exclude_reversed_fund_credits(InvestorFundCredit.objects.filter(tenant=company))
+                )
+            ).filter(current_investor_id=investor.pk)
+        )
+        overdraft_remaining = sum(
+            (-Decimal(row.fund_available) for row in updated_credits if Decimal(row.fund_available) < 0),
+            Decimal("0.00"),
+        )
+        new_remaining_profit, _, _, _, _, total_refilled = _investor_sale_profit_remaining(
+            company=company, investor_id=investor.pk, result=result, sale=result.sale,
+        )
+        return DomainMutationResult(201, {
+            "result_confirmation_id": str(result.pk),
+            "investor_id": str(investor.pk),
+            "vehicle_id": str(vehicle.pk),
+            "sale_id": str(result.sale_id),
+            "applied_amount": format(apply_total, ".2f"),
+            "total_refill_on_sale": format(total_refilled, ".2f"),
+            "remaining_profit": format(new_remaining_profit, ".2f"),
+            "overdraft_remaining": format(overdraft_remaining, ".2f"),
+            "refills": [
+                {
+                    "id": str(row.pk),
+                    "credit_id": str(row.credit_id),
+                    "amount": format(row.amount, ".2f"),
+                    "effective_at": row.effective_at.isoformat(),
+                }
+                for row in created_rows
+            ],
+        })
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="investment.profit.overdraft_refill",
+        module_codes=(
+            CompanyModuleCode.VEHICLE_MANAGEMENT,
+            CompanyModuleCode.INVESTMENT,
         ),
         idempotency_model=InvestmentIdempotencyRecord,
         branch_id=preview.sale.branch_id,
@@ -1402,7 +1676,6 @@ def create_profit_loss_offset(
         _assert_investor_offsets_current(
             actor=locked_actor, company=company, investor=investor,
         )
-        _assert_no_company_capital_overdraft(company=company, investor=investor)
         current_positions = {}
         for row in (loss, profit):
             current_positions[row.vehicle_id] = get_vehicle_financial_position(
@@ -1441,7 +1714,7 @@ def create_profit_loss_offset(
         loss_remaining = exact_money_difference(
             abs(Decimal(loss.investor_share_amount)), loss_offset_total, exit_loss_total,
         )
-        profit_remaining, _, _, _, _ = _investor_sale_profit_remaining(
+        profit_remaining, _, _, _, _, _ = _investor_sale_profit_remaining(
             company=company, investor_id=investor.pk, result=profit, sale=profit.sale,
         )
         if requested_amount <= 0:
@@ -2457,12 +2730,31 @@ def _compute_investor_profit_period_projection(*, company, investor, actor, auth
             tenant=company, investor=investor, reversal__isnull=True,
         ).order_by("effective_at", "id")
     ]
+    overdraft_refills = []
+    for refill in InvestorProfitOverdraftRefill.objects.filter(
+        tenant=company, investor=investor,
+    ).select_related("result_confirmation__sale").order_by("effective_at", "id"):
+        current = current_results_by_sale.get(str(refill.sale_id))
+        matching_current_result = bool(
+            current
+            and current["status"] == "CURRENT"
+            and current["investor_id"] == str(refill.investor_id)
+        )
+        overdraft_refills.append({
+            "id": str(refill.pk),
+            "result_confirmation_id": current["id"] if matching_current_result else str(refill.result_confirmation_id),
+            "credit_id": str(refill.credit_id),
+            "effective_sale_date": current["effective_sale_date"] if matching_current_result else None,
+            "amount": format(refill.amount, ".2f"),
+            "effective_at": refill.effective_at.isoformat(),
+        })
 
     periods, unassigned_count = summarize_investor_profit_periods(
         vehicle_results, calendar_versions,
         deal_profit_payments=deal_profit_payments,
         interim_payments=interim_payments,
         loss_offsets=loss_offsets,
+        overdraft_refills=overdraft_refills,
     )
     if not calendar_versions:
         status = "CALENDAR_NOT_AVAILABLE"
@@ -2506,6 +2798,7 @@ def _compute_investor_profit_period_projection(*, company, investor, actor, auth
             "deal_profit_paid": row["deal_profit_paid"],
             "interim_paid": row["interim_paid"],
             "loss_offset_applied": row["loss_offset_applied"],
+            "overdraft_refill_applied": row["overdraft_refill_applied"],
             "result_count": row["result_count"],
             "status": row["status"],
             "source_version": row["source_version"],
@@ -2537,6 +2830,7 @@ def _compute_investor_profit_period_projection(*, company, investor, actor, auth
             "deal_profit_paid": format(latest.deal_profit_paid, ".2f"),
             "interim_paid": format(latest.interim_paid, ".2f"),
             "loss_offset_applied": format(latest.loss_offset_applied, ".2f"),
+            "overdraft_refill_applied": "0.00",
             "result_count": latest.result_count,
             "status": "SOURCE_REVIEW_REQUIRED",
             "source_version": None,
@@ -2604,6 +2898,7 @@ def _compute_investor_profit_period_projection(*, company, investor, actor, auth
             future_recovered=future_recovered.get((period["period_start"], period["period_end"]), Decimal("0")),
             future_applied=future_applied.get((period["period_start"], period["period_end"]), Decimal("0")),
             exit_overpayment_settled=exit_overpayment_settled_by_period.get((period["period_start"], period["period_end"]), Decimal("0")),
+            overdraft_refill_applied=Decimal(period.get("overdraft_refill_applied") or "0"),
         ) if confirmed_position else None
         cp = period["confirmed_position"]
         if cp is not None:
@@ -2615,11 +2910,13 @@ def _compute_investor_profit_period_projection(*, company, investor, actor, auth
                     Decimal(period["deal_profit_paid"])
                     + Decimal(period["interim_paid"])
                     + Decimal(period["loss_offset_applied"])
+                    + Decimal(period.get("overdraft_refill_applied") or "0")
                 )
                 period["paid_status"] = "PARTIALLY_PAID" if (settled_after + prior_paid) > 0 else "NO_PAYMENT"
             else:
-                recovered_after = Decimal(cp["recovery_received"]) + Decimal(cp["future_profit_recovered"])
-                period["paid_status"] = "PARTIALLY_PAID" if recovered_after > 0 else "NO_PAYMENT"
+                exit_settled = exit_overpayment_settled_by_period.get((period["period_start"], period["period_end"]), Decimal("0"))
+                recovered_after = Decimal(cp["recovery_received"]) + Decimal(cp["future_profit_recovered"]) + exit_settled
+                period["paid_status"] = "PARTIALLY_RECOVERED" if recovered_after > 0 else "OVERPAID_RECOVERY_PENDING"
         period["future_profit_targets"] = []
         current_position = period["confirmed_position"]
         if current_position and current_position["is_current"] and current_position["kind"] == "PAYABLE":
@@ -3390,6 +3687,7 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
             (InvestorFundUseAllocation.objects.filter(credit_id__in=use_credit_ids).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
             + (InvestorFundUseAdjustment.objects.filter(credit_id__in=use_credit_ids).aggregate(total=Sum("amount_delta"))["total"] or Decimal("0.00"))
             - (VehicleCapitalRecoveryCreditAllocation.objects.filter(credit_id__in=use_credit_ids, recovery__reversal__isnull=True).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
+            - (InvestorProfitOverdraftRefill.objects.filter(credit_id__in=use_credit_ids).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
             + (VehiclePrincipalRefundDebit.objects.filter(fund_credit_id__in=use_credit_ids).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
             + (InvestorExitLossAllocation.objects.filter(tenant=company, credit_id__in=use_credit_ids).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
         )
@@ -3479,18 +3777,22 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
     interim_qs = InvestorInterimPayment.objects.filter(tenant=company, reversal__isnull=True)
     exit_profit_qs = InvestorExitProfitPayment.objects.filter(tenant=company)
     recovery_qs = InvestorProfitRecoveryReceipt.objects.filter(tenant=company)
+    overdraft_refill_qs = InvestorProfitOverdraftRefill.objects.filter(tenant=company, sale__reversal__isnull=True)
     if investor_id is not None:
         interim_qs = interim_qs.filter(investor_id=investor_id)
         exit_profit_qs = exit_profit_qs.filter(exit_request__investor_id=investor_id)
         recovery_qs = recovery_qs.filter(position__reconciliation__investor_id=investor_id)
+        overdraft_refill_qs = overdraft_refill_qs.filter(investor_id=investor_id)
     if branch_id is not None:
         interim_qs = interim_qs.filter(branch_id=branch_id)
         exit_profit_qs = exit_profit_qs.filter(branch_id=branch_id)
         recovery_qs = recovery_qs.filter(branch_id=branch_id)
+        overdraft_refill_qs = overdraft_refill_qs.filter(sale__branch_id=branch_id)
     elif not scope.is_company_reader:
         interim_qs = interim_qs.filter(branch_id__in=scope.allowed_branch_ids)
         exit_profit_qs = exit_profit_qs.filter(branch_id__in=scope.allowed_branch_ids)
         recovery_qs = recovery_qs.filter(branch_id__in=scope.allowed_branch_ids)
+        overdraft_refill_qs = overdraft_refill_qs.filter(sale__branch_id__in=scope.allowed_branch_ids)
 
     interim_by_investor = {
         row["investor_id"]: Decimal(row["total"] or Decimal("0.00"))
@@ -3504,6 +3806,10 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
         row["position__reconciliation__investor_id"]: Decimal(row["total"] or Decimal("0.00"))
         for row in recovery_qs.values("position__reconciliation__investor_id").annotate(total=Sum("amount"))
     }
+    overdraft_refill_by_investor = {
+        row["investor_id"]: Decimal(row["total"] or Decimal("0.00"))
+        for row in overdraft_refill_qs.values("investor_id").annotate(total=Sum("amount"))
+    }
 
     investor_ids_with_profit = (
         set(share_by_investor)
@@ -3512,6 +3818,7 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
         | set(interim_by_investor)
         | set(exit_profit_by_investor)
         | set(recovery_by_investor)
+        | set(overdraft_refill_by_investor)
     )
     from apps.investment.period_positions import compute_exit_overpayment_settled_by_period
 
@@ -3531,6 +3838,7 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
                 - loss_offset_by_investor.get(inv_id, Decimal("0.00"))
                 - interim_by_investor.get(inv_id, Decimal("0.00"))
                 - exit_profit_by_investor.get(inv_id, Decimal("0.00"))
+                - overdraft_refill_by_investor.get(inv_id, Decimal("0.00"))
                 + recovery_by_investor.get(inv_id, Decimal("0.00"))
                 + exit_overpay_settled
             )
@@ -4268,6 +4576,15 @@ def list_profit_positions(*, actor, company_id, investor_id):
     exit_overpayment_settled_by_period = compute_exit_overpayment_settled_by_period(
         tenant_id=company.pk, investor_id=investor.pk,
     )
+    overdraft_refill_by_period = {}
+    for row in overdraft_refills:
+        sale_date = row.get("effective_sale_date")
+        if not sale_date:
+            continue
+        p = investor_profit_period_for_date(date.fromisoformat(sale_date), calendar_versions)
+        if p is not None:
+            pkey = (p.start, p.end)
+            overdraft_refill_by_period[pkey] = overdraft_refill_by_period.get(pkey, Decimal("0.00")) + Decimal(row["amount"])
     latest_by_period = {}
     for pos in positions:
         key = (pos.reconciliation.period_start, pos.reconciliation.period_end)

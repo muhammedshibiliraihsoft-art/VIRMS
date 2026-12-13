@@ -32,6 +32,7 @@ from apps.investment.models import (
     InvestorProfitCalendarConfiguration,
     InvestorProfitFutureAdjustment,
     InvestorProfitLossOffset,
+    InvestorProfitOverdraftRefill,
     InvestorInterimPayment,
     InvestorProfitPeriodPosition,
     InvestorProfitPeriodReconciliation,
@@ -654,10 +655,24 @@ def self_fund_history(*, actor, company_id):
 
     # The first queryset defines the common output column names. Values are
     # source-owned records; the union stays in PostgreSQL and is paginated there.
+    overdraft_refills = InvestorProfitOverdraftRefill.objects.filter(
+        tenant=company, credit_id__in=credit_ids, investor=investor,
+    ).annotate(
+        activity_amount=F("amount"),
+        branch_name=F("credit__branch__name"),
+        activity_type=Value("PROFIT_OVERDRAFT_REFILL", output_field=CharField(max_length=32)),
+        vehicle_registration=F("sale__vehicle__registration"),
+        source_kind=Value(None, output_field=CharField(max_length=16, null=True)),
+        category_label=Value("Profit Applied to Overdraft", output_field=CharField(max_length=255, null=True)),
+    ).values(
+        "id", "effective_at", "activity_amount", "branch_name", "activity_type",
+        "vehicle_registration", "source_kind", "category_label",
+    )
+
     return credits.union(
         returns, uses, adjustments, recoveries, principal_refunds,
         exit_losses, credit_corrections_in, credit_corrections_out,
-        credit_reversals, credit_amendments, all=True,
+        credit_reversals, credit_amendments, overdraft_refills, all=True,
     ).order_by(
         "-effective_at", "-activity_type", "-id",
     )
@@ -1060,6 +1075,7 @@ def _investor_portal_snapshot(*, company, binding):
             "expenses_total": position["vehicle_expense_cost"],
             "collected_amount": position["actual_net_collection"] if sale_obj is not None else None,
             "pending_receivable": position["buyer_receivable"] if sale_obj is not None else None,
+            "buyer_refund_payable": position["buyer_refund_payable"] if sale_obj is not None else None,
             "gross_profit": gross_profit_str,
             "net_profit": net_profit_str,
             "purchased_at": purchase_state["purchased_at"].isoformat() if purchase_state else None,
@@ -1183,20 +1199,19 @@ def _investor_portal_snapshot(*, company, binding):
         tenant=company, investor=investor,
     ).select_related("result_confirmation__sale").order_by("effective_at", "id"):
         current = current_results_by_sale.get(str(payment.result_confirmation.sale_id))
-        matching_current_profit = bool(
+        matching_current_result = bool(
             current
             and current["status"] == "CURRENT"
-            and current["result_kind"] == VehicleResultConfirmation.ResultKind.PROFIT
             and current["investor_id"] == str(payment.investor_id)
         )
         deal_profit_payments.append({
             "id": str(payment.pk),
             "vehicle_result_id": (
-                current["id"] if matching_current_profit
+                current["id"] if matching_current_result
                 else str(payment.result_confirmation_id)
             ),
             "effective_sale_date": (
-                current["effective_sale_date"] if matching_current_profit else None
+                current["effective_sale_date"] if matching_current_result else None
             ),
             "amount": format(payment.amount, ".2f"),
             "effective_at": payment.effective_at.isoformat(),
@@ -1240,11 +1255,34 @@ def _investor_portal_snapshot(*, company, binding):
             "effective_sale_date": profit_result["effective_sale_date"] if valid_link else None,
             "amount": format(offset.amount, ".2f"),
         })
+    overdraft_refills = []
+    for refill in InvestorProfitOverdraftRefill.objects.filter(
+        tenant=company, investor=investor,
+    ).select_related("result_confirmation__sale").order_by("effective_at", "id"):
+        current = current_results_by_sale.get(str(refill.sale_id))
+        matching_current_result = bool(
+            current
+            and current["status"] == "CURRENT"
+            and current["investor_id"] == str(refill.investor_id)
+        )
+        overdraft_refills.append({
+            "id": str(refill.pk),
+            "result_confirmation_id": (
+                current["id"] if matching_current_result else str(refill.result_confirmation_id)
+            ),
+            "credit_id": str(refill.credit_id),
+            "effective_sale_date": (
+                current["effective_sale_date"] if matching_current_result else None
+            ),
+            "amount": format(refill.amount, ".2f"),
+            "effective_at": refill.effective_at.isoformat(),
+        })
     profit_periods, unassigned_result_count = summarize_investor_profit_periods(
         latest_results, calendar_versions,
         deal_profit_payments=deal_profit_payments,
         interim_payments=interim_payments,
         loss_offsets=loss_offsets,
+        overdraft_refills=overdraft_refills,
     )
     if has_manual_review:
         profit_periods = []
@@ -1308,6 +1346,7 @@ def _investor_portal_snapshot(*, company, binding):
             "deal_profit_paid": row["deal_profit_paid"],
             "interim_paid": row["interim_paid"],
             "loss_offset_applied": row["loss_offset_applied"],
+            "overdraft_refill_applied": row["overdraft_refill_applied"],
             "result_count": row["result_count"],
             "status": "CALCULATED_NOT_RECONCILED",
             "paid_status": "NOT_RECONCILED",
@@ -1338,6 +1377,7 @@ def _investor_portal_snapshot(*, company, binding):
             "deal_profit_paid": format(latest.deal_profit_paid, ".2f"),
             "interim_paid": format(latest.interim_paid, ".2f"),
             "loss_offset_applied": format(latest.loss_offset_applied, ".2f"),
+            "overdraft_refill_applied": "0.00",
             "result_count": latest.result_count,
             "status": "SOURCE_REVIEW_REQUIRED",
             "paid_status": "NOT_RECONCILED",
@@ -1390,6 +1430,7 @@ def _investor_portal_snapshot(*, company, binding):
         confirmed_position = confirmed_positions.get(pkey)
         latest = latest_by_period.get(pkey)
         if confirmed_position and latest:
+            exit_settled = exit_overpayment_settled_by_period.get(pkey, Decimal("0"))
             pos_raw = position_data(
                 confirmed_position,
                 is_current=bool(
@@ -1401,7 +1442,8 @@ def _investor_portal_snapshot(*, company, binding):
                 profit_paid=profit_paid_by_period.get(pkey, Decimal("0")),
                 future_recovered=future_recovered.get(pkey, Decimal("0")),
                 future_applied=future_applied.get(pkey, Decimal("0")),
-                exit_overpayment_settled=exit_overpayment_settled_by_period.get(pkey, Decimal("0")),
+                exit_overpayment_settled=exit_settled,
+                overdraft_refill_applied=Decimal(period.get("overdraft_refill_applied") or "0"),
             )
             period["confirmed_position"] = {
                 "id": pos_raw["id"],
@@ -1412,6 +1454,8 @@ def _investor_portal_snapshot(*, company, binding):
                 "recovery_received": pos_raw["recovery_received"],
                 "future_profit_recovered": pos_raw["future_profit_recovered"],
                 "future_profit_applied": pos_raw["future_profit_applied"],
+                "exit_overpayment_settled": format(exit_settled, ".2f"),
+                "overdraft_refill_applied": pos_raw["overdraft_refill_applied"],
                 "is_current": pos_raw["is_current"],
                 "confirmed_at": pos_raw["confirmed_at"],
             }
@@ -1423,11 +1467,18 @@ def _investor_portal_snapshot(*, company, binding):
                     Decimal(period["deal_profit_paid"])
                     + Decimal(period["interim_paid"])
                     + Decimal(period["loss_offset_applied"])
+                    + Decimal(period.get("overdraft_refill_applied") or "0")
                 )
                 period["paid_status"] = "PARTIALLY_PAID" if (settled_after + prior_paid) > 0 else "NO_PAYMENT"
             else:
-                recovered_after = Decimal(pos_raw["recovery_received"]) + Decimal(pos_raw["future_profit_recovered"])
-                period["paid_status"] = "PARTIALLY_PAID" if recovered_after > 0 else "NO_PAYMENT"
+                recovered_after = (
+                    Decimal(pos_raw["recovery_received"])
+                    + Decimal(pos_raw["future_profit_recovered"])
+                    + exit_settled
+                )
+                period["paid_status"] = (
+                    "PARTIALLY_RECOVERED" if recovered_after > 0 else "OVERPAID_RECOVERY_PENDING"
+                )
         else:
             period["confirmed_position"] = None
 

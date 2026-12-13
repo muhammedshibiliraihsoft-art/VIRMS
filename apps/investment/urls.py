@@ -23,6 +23,7 @@ from apps.investment.views import (
     InvestorProfitPeriodProjectionView,
     InvestorProfitPeriodReconciliationView,
     InvestorVehicleProfitPaymentView,
+    InvestorProfitOverdraftRefillView,
     InvestorProfitLossOffsetView,
     InvestorPortalBindingRevokeView,
     InvestorPortalBindingView,
@@ -131,6 +132,11 @@ urlpatterns = [
         "vehicle-results/<uuid:result_confirmation_id>/profit-payments/",
         InvestorVehicleProfitPaymentView.as_view(),
         name="investor-vehicle-profit-payment",
+    ),
+    path(
+        "vehicle-results/<uuid:result_confirmation_id>/overdraft-refills/",
+        InvestorProfitOverdraftRefillView.as_view(),
+        name="investor-profit-overdraft-refill",
     ),
     path(
         "vehicle-results/<uuid:loss_result_id>/profit-loss-offsets/",
