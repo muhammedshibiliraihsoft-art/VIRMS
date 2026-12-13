@@ -154,6 +154,7 @@ BUSINESS_WRITE_ACTIONS = {
     "vehicle.sale.receipt",
     "vehicle.sale.refund",
     "vehicle.sale.correct",
+    "vehicle.sale.reverse",
 }
 BUSINESS_COMPANY_ONLY_ACTIONS = {
     "investment.portal.binding.manage",

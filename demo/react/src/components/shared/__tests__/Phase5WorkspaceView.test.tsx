@@ -1835,8 +1835,112 @@ describe('Phase 5 Vehicle API workspace', () => {
     expect(await screen.findByRole('button', { name: 'Add Receipt' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Buyer Refund' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Correct Price' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Return to Unsold' })).toBeEnabled();
     await userEvent.click(screen.getByRole('button', { name: 'Workspace' }));
     expect(onOpenWorkspace).toHaveBeenCalledWith(ids.vehicle);
+  });
+
+  it('allows reversing a sale with collected buyer cash to Unsold via cash/bank refund', async () => {
+    mocks.accountingAccounts.mockResolvedValue([
+      { id: ids.account, company_id: ids.company, branch_id: ids.branch, branch_name: 'Central', label: 'Main Cash', account_type: 'CASH', is_active: true },
+    ]);
+    mocks.phase5Api.paymentAccountPreference.mockResolvedValue({ account_id: ids.account });
+    mocks.phase5Api.sales.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{
+        id: ids.sale,
+        vehicle_id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        vehicle_registration: 'KL01REV123',
+        vehicle_model: 'Sedan',
+        branch_name: 'Central',
+        buyer_name: 'Buyer Rev',
+        buyer_phone: '9999999999',
+        sale_price: '250000.00',
+        net_received: '50000.00',
+        receivable: '200000.00',
+        refund_payable: '0.00',
+        sold_at: '2026-11-10T00:00:00Z',
+        is_handed_over: true,
+        handover_at: '2026-11-10T00:00:00Z',
+        investor_funded: false,
+        corrections: [],
+      }],
+    });
+    mocks.phase5Mutation.mockResolvedValue({ id: ids.vehicle, is_sold: false, sale_id: null });
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <Phase5WorkspaceView routeKey="Vehicle Sales" />
+      </QueryClientProvider>,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Return to Unsold' }));
+    expect(await screen.findByText('Reverse Sale / Return to Unsold')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Cash \/ Bank account/i)).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(/Reason for returning to Unsold/i), 'Deal cancelled by buyer');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledWith(
+      ids.company,
+      ids.user,
+      'vehicle-management',
+      `sales/${ids.sale}/reverse/`,
+      expect.objectContaining({
+        reason: 'Deal cancelled by buyer',
+        account_id: ids.account,
+      }),
+      'POST',
+    ));
+  });
+
+  it('reverses an unpaid sale to Unsold without requiring a Cash/Bank account', async () => {
+    mocks.phase5Api.sales.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{
+        id: ids.sale,
+        vehicle_id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        vehicle_registration: 'KL01UNP123',
+        vehicle_model: 'SUV',
+        branch_name: 'Central',
+        buyer_name: 'Buyer Unpaid',
+        buyer_phone: '9999999999',
+        sale_price: '250000.00',
+        net_received: '0.00',
+        receivable: '250000.00',
+        refund_payable: '0.00',
+        sold_at: '2026-11-10T00:00:00Z',
+        is_handed_over: false,
+        handover_at: null,
+        investor_funded: false,
+        corrections: [],
+      }],
+    });
+    mocks.phase5Mutation.mockResolvedValue({ id: ids.vehicle, is_sold: false, sale_id: null });
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <Phase5WorkspaceView routeKey="Vehicle Sales" />
+      </QueryClientProvider>,
+    );
+    await userEvent.click(await screen.findByRole('button', { name: 'Return to Unsold' }));
+    expect(await screen.findByText('Reverse Sale / Return to Unsold')).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Cash \/ Bank account/i)).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText(/Reason for returning to Unsold/i), 'Booking cancelled');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledWith(
+      ids.company,
+      ids.user,
+      'vehicle-management',
+      `sales/${ids.sale}/reverse/`,
+      expect.objectContaining({
+        reason: 'Booking cancelled',
+      }),
+      'POST',
+    ));
   });
 
   it('shows Advanced vs Sold and allows marking a Not Handed Over sale as handed over', async () => {
