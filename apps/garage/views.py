@@ -438,9 +438,14 @@ class JobStockCostView(GarageView):
         paginator.page_size = 20
         page = paginator.paginate_queryset(
             job.stock_cost_links.select_related(
-                "expense__investor", "expense__inventory_product",
+                "expense__investor", "expense__inventory_product", "expense__category", "expense__reversal",
             ).prefetch_related(
-                "expense__corrections", "expense__payments", "expense__refunds",
+                "expense__corrections",
+                "expense__corrections__investor",
+                "expense__corrections__category",
+                "expense__payments",
+                "expense__refunds",
+                "expense__stock_movements",
             ).order_by("created_at", "id"),
             request,
             view=self,

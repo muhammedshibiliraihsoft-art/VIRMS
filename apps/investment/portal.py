@@ -456,6 +456,16 @@ def self_fund_history(*, actor, company_id):
                 tenant=company, investor=investor, expense_id=OuterRef("expense_correction__expense_id"),
             )
         )
+        | Exists(
+            InvestorFundUse.objects.filter(
+                tenant=company, investor=investor, expense_id=OuterRef("expense_reversal__expense_id"),
+            )
+        )
+        | Exists(
+            InvestorFundUse.objects.filter(
+                tenant=company, investor=investor, expense_id=OuterRef("expense_refund__expense_id"),
+            )
+        )
     ).annotate(
         _purchase_pay_kind=corr_payment_kind_sq,
         activity_amount=ExpressionWrapper(
@@ -466,11 +476,15 @@ def self_fund_history(*, actor, company_id):
         vehicle_registration=Coalesce(
             F("purchase_correction__purchase__vehicle__registration"),
             F("expense_correction__expense__vehicle__registration"),
+            F("expense_reversal__expense__vehicle__registration"),
+            F("expense_refund__expense__vehicle__registration"),
             Value("", output_field=CharField()),
         ),
         source_kind=Case(
             When(purchase_correction_id__isnull=False, then=Value("PURCHASE")),
             When(expense_correction_id__isnull=False, then=Value("EXPENSE")),
+            When(expense_reversal_id__isnull=False, then=Value("EXPENSE")),
+            When(expense_refund_id__isnull=False, then=Value("EXPENSE")),
             default=Value(None),
             output_field=CharField(max_length=16, null=True),
         ),
@@ -494,6 +508,22 @@ def self_fund_history(*, actor, company_id):
                     Value("Vehicle Expense"),
                 ),
             ),
+            When(
+                expense_reversal_id__isnull=False,
+                then=Coalesce(
+                    NullIf(F("expense_reversal__expense__category__label"), Value("")),
+                    NullIf(F("expense_reversal__expense__description"), Value("")),
+                    Value("Vehicle Expense Reversal"),
+                ),
+            ),
+            When(
+                expense_refund_id__isnull=False,
+                then=Coalesce(
+                    NullIf(F("expense_refund__expense__category__label"), Value("")),
+                    NullIf(F("expense_refund__expense__description"), Value("")),
+                    Value("Vehicle Expense Stock Return"),
+                ),
+            ),
             default=Value(None),
             output_field=CharField(max_length=255, null=True),
         ),
@@ -504,6 +534,7 @@ def self_fund_history(*, actor, company_id):
 
     recoveries = VehicleCapitalRecoveryCreditAllocation.objects.filter(
         tenant=company, credit_id__in=credit_ids, recovery__investor=investor,
+        recovery__reversal__isnull=True,
     ).annotate(
         activity_effective_at=F("recovery__created_at"),
         activity_amount=F("amount"),
@@ -810,6 +841,16 @@ def _investor_portal_snapshot(*, company, binding):
                     tenant=company, investor=investor, expense_id=OuterRef("expense_correction__expense_id"),
                 )
             )
+            | Exists(
+                InvestorFundUse.objects.filter(
+                    tenant=company, investor=investor, expense_id=OuterRef("expense_reversal__expense_id"),
+                )
+            )
+            | Exists(
+                InvestorFundUse.objects.filter(
+                    tenant=company, investor=investor, expense_id=OuterRef("expense_refund__expense_id"),
+                )
+            )
         )
         .select_related(
             "credit__branch",
@@ -817,6 +858,10 @@ def _investor_portal_snapshot(*, company, binding):
             "expense_correction__expense",
             "expense_correction__category",
             "expense_correction__expense__category",
+            "expense_reversal__expense",
+            "expense_reversal__expense__category",
+            "expense_refund__expense",
+            "expense_refund__expense__category",
         )
         .prefetch_related("purchase_correction__purchase__payments")
     ):
@@ -837,6 +882,30 @@ def _investor_portal_snapshot(*, company, binding):
                 or adj_row.expense_correction.description
                 or adj_row.expense_correction.expense.description
                 or "Vehicle Expense"
+            )
+        elif adj_row.expense_reversal_id:
+            v_id = adj_row.expense_reversal.expense.vehicle_id
+            src_kind = "EXPENSE"
+            cat_label = (
+                (
+                    adj_row.expense_reversal.expense.category.label
+                    if adj_row.expense_reversal.expense.category_id
+                    else None
+                )
+                or adj_row.expense_reversal.expense.description
+                or "Vehicle Expense Reversal"
+            )
+        elif adj_row.expense_refund_id:
+            v_id = adj_row.expense_refund.expense.vehicle_id
+            src_kind = "EXPENSE"
+            cat_label = (
+                (
+                    adj_row.expense_refund.expense.category.label
+                    if adj_row.expense_refund.expense.category_id
+                    else None
+                )
+                or adj_row.expense_refund.expense.description
+                or "Vehicle Expense Stock Return"
             )
         else:
             continue
@@ -1632,7 +1701,7 @@ def _investor_portal_snapshot(*, company, binding):
                     with localcontext() as context:
                         context.prec = 80
                         if conf["result_kind"] == VehicleResultConfirmation.ResultKind.PROFIT:
-                            inv_net = Decimal(conf["investor_share_amount"]) - Decimal(conf.get("loss_offset_applied") or "0.00")
+                            inv_net = Decimal(conf["investor_share_amount"])
                             comp_net = Decimal(conf.get("company_share_amount") or "0.00")
                             bucket["net_profit"] += inv_net
                             bucket["company_profit"] += comp_net
@@ -1661,7 +1730,7 @@ def _investor_portal_snapshot(*, company, binding):
     # 3. Gross vs Net Profit Summary (excluding Monthly Interim)
     with localcontext() as context:
         context.prec = 80
-        net_investor_profit_sum = investor_profit_sum - investor_loss_offset_sum + confirmed_loss_investor_sum
+        net_investor_profit_sum = investor_profit_sum + confirmed_loss_investor_sum
         net_company_profit_sum = company_profit_sum + confirmed_loss_company_sum
         net_total_profit_sum = net_investor_profit_sum + net_company_profit_sum
 
@@ -1702,7 +1771,7 @@ def _investor_portal_snapshot(*, company, binding):
                 with localcontext() as context:
                     context.prec = 80
                     if conf["result_kind"] == VehicleResultConfirmation.ResultKind.PROFIT:
-                        window_net_profit += Decimal(conf["investor_share_amount"]) - Decimal(conf.get("loss_offset_applied") or "0.00")
+                        window_net_profit += Decimal(conf["investor_share_amount"])
                     elif conf["result_kind"] == VehicleResultConfirmation.ResultKind.LOSS:
                         window_net_profit += Decimal(conf["investor_share_amount"])
         window_interim = Decimal("0.00")
