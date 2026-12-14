@@ -694,6 +694,26 @@ describe('Phase 5 Vehicle API workspace', () => {
       ],
     });
   });
+
+  it('hides inventory attachment on manual rows and supports Enter-to-add-row fast multi-expense entry', async () => {
+    const user = userEvent.setup();
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    await user.click(await screen.findByRole('button', { name: 'Add expense' }));
+
+    expect(screen.queryByText(/ATTACH INVENTORY PRODUCT/i)).not.toBeInTheDocument();
+    const firstAmount = screen.getByLabelText('Total vehicle expense *');
+    await user.type(firstAmount, '250');
+    const firstDesc = screen.getByLabelText('Expense description (optional)');
+    await user.type(firstDesc, 'Washing{Enter}');
+
+    expect(screen.getByRole('button', { name: 'Save All (2)' })).toBeInTheDocument();
+    const secondAmount = screen.getByLabelText('Expense amount *');
+    expect(secondAmount).toHaveFocus();
+
+    await user.click(screen.getByRole('button', { name: 'Switch item 2 to Inventory Part' }));
+    expect(await screen.findByText(/ATTACH INVENTORY PRODUCT/i)).toBeInTheDocument();
+  });
   it('loads Investor choices beyond the first page', async () => {
     const first = { id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', company_id: ids.company, name: 'First Investor', is_active: true };
     const later = { id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', company_id: ids.company, name: 'Later Investor', is_active: true };

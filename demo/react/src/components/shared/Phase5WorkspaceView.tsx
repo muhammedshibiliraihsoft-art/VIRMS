@@ -618,6 +618,12 @@ export const Phase5WorkspaceView: React.FC<{
   const [soldCountdown, setSoldCountdown] = useState(5);
   const [includeReversedSales, setIncludeReversedSales] = useState(false);
   const expenseModeTouchedRef = useRef(false);
+  const lastAddedExpenseRowIdRef = useRef<string | null>(null);
+  const appendExpenseRow = (mode: 'manual' | 'inventory') => {
+    const nextRow = makeExpenseDraftRow(mode);
+    lastAddedExpenseRowIdRef.current = nextRow.localId;
+    setExpenseDraftRows((prev) => (prev.length >= 50 ? prev : [...prev, nextRow]));
+  };
   const committedVehiclePatchRef = useRef<{ vehicleId: string; registration: string; model: string } | null>(null);
   const prevRouteKeyRef = useRef<RouteKey>(routeKey);
   const handledOpenRegRef = useRef(false);
@@ -1742,7 +1748,23 @@ export const Phase5WorkspaceView: React.FC<{
           >
           <div className="mb-3 flex items-start justify-between gap-3">
             <div>
-              <h2 className="text-sm font-extrabold text-gray-950 dark:text-white">{formTitle(formAction.kind)}</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-extrabold text-gray-950 dark:text-white">{formTitle(formAction.kind)}</h2>
+                {formAction.kind === 'expense' && selectedVehicle && (
+                  <>
+                    <span className="rounded-md bg-gray-100 px-2 py-0.5 text-[10px] font-extrabold text-gray-800 dark:bg-zinc-800 dark:text-gray-200">
+                      {selectedVehicle.registration}
+                    </span>
+                    <span className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold ${
+                      selectedVehicle.is_sold
+                        ? 'bg-amber-100 text-amber-800 dark:bg-amber-950/50 dark:text-amber-300'
+                        : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-300'
+                    }`}>
+                      {selectedVehicle.is_sold ? 'SOLD' : 'IN STOCK'}
+                    </span>
+                  </>
+                )}
+              </div>
               <p className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">{formHelp(formAction.kind)}</p>
             </div>
             <button type="button" aria-label="Close form" onClick={closeForm} className="rounded-full p-1.5 text-gray-500 hover:bg-gray-100 dark:hover:bg-zinc-800"><X className="h-4 w-4" /></button>
@@ -1849,8 +1871,12 @@ export const Phase5WorkspaceView: React.FC<{
                         <option key={investor.id} value={investor.id}>{investor.name}</option>
                       ))}
                     </select>
-                    <span className="font-medium leading-4 text-gray-400">
-                      Available Investor Fund is used first; Company Running Capital covers the balance.
+                    <span className={`font-medium leading-4 ${positionInvestorOverdraft && formValues.investor_id === positionInvestorId ? 'text-amber-700 dark:text-amber-300' : 'text-gray-400'}`}>
+                      {formValues.investor_id && formValues.investor_id === positionInvestorId && positionInvestorSummaryQuery.data
+                        ? positionInvestorOverdraft
+                          ? `Investor Overdraft: -${formatMoney(positionInvestorOverdraft)} (charges add to Company Capital Overdraft).`
+                          : `Available Investor Fund: ${formatMoney(positionInvestorSummaryQuery.data.available_amount)}.`
+                        : 'Available Investor Fund is used first; Company Running Capital covers the balance.'}
                     </span>
                   </label>
                 )}
@@ -1868,8 +1894,37 @@ export const Phase5WorkspaceView: React.FC<{
                 </label>
               </div>
 
+              {/* Sold vehicle profit impact preview */}
+              {selectedVehicle.is_sold && financialPositionQuery.data && expenseGrandTotalCents > 0n && (() => {
+                const currentNetStr = financialPositionQuery.data.calculated_result ?? financialPositionQuery.data.confirmed_result?.result_amount ?? '0.00';
+                const currentNetCents = (() => { try { return moneyCents(currentNetStr); } catch { return 0n; } })();
+                const projectedNetCents = currentNetCents - expenseGrandTotalCents;
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-1.5 text-[11px] text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200">
+                    {formValues.funding_mode === 'POST_SETTLEMENT' ? (
+                      <span>
+                        <strong>Post-Settlement Company Only:</strong> {formatMoney(moneyFromCents(expenseGrandTotalCents))} posts to Company P&amp;L; Investor Profit stays unchanged.
+                      </span>
+                    ) : (
+                      <span>
+                        <strong>Sold Vehicle Impact:</strong> Net Result {formatMoney(moneyFromCents(currentNetCents))} → <strong>{formatMoney(moneyFromCents(projectedNetCents))}</strong> after this expense.
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
+
               {/* Expense line items */}
-              <div className="space-y-2.5">
+              <div className="space-y-1.5">
+                {expenseDraftRows.some((r) => r.mode !== 'inventory' && !r.inventory.productId) && (
+                  <div className="hidden px-2.5 text-[10px] font-extrabold uppercase tracking-wide text-gray-400 sm:grid sm:grid-cols-[24px_124px_minmax(140px,1fr)_minmax(140px,1.2fr)_56px] sm:items-center sm:gap-2">
+                    <span>#</span>
+                    <span>Amount *</span>
+                    <span>Category</span>
+                    <span>Description</span>
+                    <span className="text-right">Row</span>
+                  </div>
+                )}
                 {expenseDraftRows.map((row, idx) => {
                   const isInvRow = row.mode === 'inventory' || Boolean(row.inventory.productId);
                   const rowCalc = expenseRowCalcs[idx];
@@ -1878,6 +1933,128 @@ export const Phase5WorkspaceView: React.FC<{
                       prevRows.map((item) => (item.localId === row.localId ? updater(item) : item)),
                     );
                   };
+                  const handleQuickEnter = (event: React.KeyboardEvent<HTMLInputElement>) => {
+                    if (event.key !== 'Enter') return;
+                    event.preventDefault();
+                    if (!mutation.isPending && expenseDraftRows.length < 50) {
+                      appendExpenseRow('manual');
+                    }
+                  };
+
+                  if (!isInvRow) {
+                    return (
+                      <div
+                        key={row.localId}
+                        className="grid grid-cols-1 gap-2 rounded-xl border border-[#e2d8ce] bg-[#faf7f4]/60 px-2.5 py-2 dark:border-zinc-700 dark:bg-zinc-950/40 sm:grid-cols-[24px_124px_minmax(140px,1fr)_minmax(140px,1.2fr)_56px] sm:items-center"
+                      >
+                        <div className="flex items-center justify-between sm:justify-start">
+                          <span className="text-[11px] font-extrabold tabular-nums text-gray-500 dark:text-gray-400">
+                            {idx + 1}
+                          </span>
+                          <div className="flex items-center gap-1 sm:hidden">
+                            <button
+                              type="button"
+                              onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '' }))}
+                              className="rounded border border-[#e2d8ce] bg-white px-2 py-0.5 text-[10px] font-bold text-gray-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-200"
+                            >
+                              Inventory Part
+                            </button>
+                            {expenseDraftRows.length > 1 && (
+                              <button
+                                type="button"
+                                aria-label={`Remove item ${idx + 1}`}
+                                onClick={() => setExpenseDraftRows((prev) => prev.filter((item) => item.localId !== row.localId))}
+                                className="rounded border border-[#e2d8ce] px-2 py-0.5 text-[10px] font-bold text-red-600 dark:border-zinc-700 dark:text-red-400"
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <label className="flex min-w-0 flex-col gap-0.5 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                          <span className="sm:sr-only">{idx === 0 ? 'Total vehicle expense *' : 'Expense amount *'}</span>
+                          <input
+                            ref={(el) => {
+                              if (el && lastAddedExpenseRowIdRef.current === row.localId) {
+                                lastAddedExpenseRowIdRef.current = null;
+                                el.focus();
+                              }
+                            }}
+                            required
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="0.00"
+                            value={row.amount}
+                            onKeyDown={handleQuickEnter}
+                            onChange={(event) => {
+                              const val = event.target.value;
+                              updateRow((r) => ({ ...r, amount: val }));
+                            }}
+                            className="h-9 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-bold tabular-nums text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                          />
+                        </label>
+                        <div className="min-w-0">
+                          {currentCompany && user && (
+                            <SmartCategorySelect
+                              companyId={currentCompany.id}
+                              userId={user.id}
+                              kind="VEHICLE_EXPENSE"
+                              label=""
+                              categories={allCategories}
+                              canManage={companyAccountant && moduleOn(ACCOUNTING_MODULE)}
+                              disabled={mutation.isPending}
+                              value={row.category_id}
+                              onChange={(categoryId, categoryLabel) => {
+                                updateRow((r) => ({
+                                  ...r,
+                                  category_id: categoryId,
+                                  ...(categoryLabel && !r.description ? { description: categoryLabel } : {}),
+                                }));
+                              }}
+                              placeholder="Category (optional)..."
+                            />
+                          )}
+                        </div>
+                        <label className="flex min-w-0 flex-col gap-0.5 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                          <span className="sm:sr-only">{idx === 0 ? 'Expense description (optional)' : 'Description (optional)'}</span>
+                          <input
+                            type="text"
+                            maxLength={500}
+                            placeholder="Description (optional)..."
+                            value={row.description}
+                            onKeyDown={handleQuickEnter}
+                            onChange={(event) => {
+                              const val = event.target.value;
+                              updateRow((r) => ({ ...r, description: val }));
+                            }}
+                            className="h-9 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                          />
+                        </label>
+                        <div className="hidden items-center justify-end gap-1 sm:flex">
+                          <button
+                            type="button"
+                            title="Attach inventory part"
+                            aria-label={`Switch item ${idx + 1} to Inventory Part`}
+                            onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '' }))}
+                            className="inline-flex h-8 items-center rounded-md border border-[#e2d8ce] bg-white px-1.5 text-[10px] font-bold text-gray-600 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-300 cursor-pointer"
+                          >
+                            Part
+                          </button>
+                          {expenseDraftRows.length > 1 && (
+                            <button
+                              type="button"
+                              aria-label={`Remove item ${idx + 1}`}
+                              onClick={() => setExpenseDraftRows((prev) => prev.filter((item) => item.localId !== row.localId))}
+                              className="inline-flex h-8 w-6 items-center justify-center rounded-md border border-[#e2d8ce] text-[11px] font-bold text-red-600 hover:bg-red-50 dark:border-zinc-700 dark:text-red-400 dark:hover:bg-red-950/30 cursor-pointer"
+                            >
+                              ×
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  }
+
                   return (
                     <div
                       key={row.localId}
@@ -1892,21 +2069,21 @@ export const Phase5WorkspaceView: React.FC<{
                             <button
                               type="button"
                               onClick={() => updateRow((r) => ({ ...r, mode: 'manual', inventory: EMPTY_INVENTORY_ATTACHMENT }))}
-                              className={`rounded-md px-2 py-0.5 ${!isInvRow ? 'bg-[#18181b] text-white dark:bg-white dark:text-black' : 'text-gray-600 dark:text-gray-300'}`}
+                              className="rounded-md px-2 py-0.5 text-gray-600 dark:text-gray-300"
                             >
                               Manual Expense
                             </button>
                             <button
                               type="button"
                               onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '' }))}
-                              className={`rounded-md px-2 py-0.5 ${isInvRow ? 'bg-[#18181b] text-white dark:bg-white dark:text-black' : 'text-gray-600 dark:text-gray-300'}`}
+                              className="rounded-md bg-[#18181b] px-2 py-0.5 text-white dark:bg-white dark:text-black"
                             >
                               Inventory Part
                             </button>
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
-                          {isInvRow && rowCalc?.totalStr && (
+                          {rowCalc?.totalStr && (
                             <span className="text-xs font-extrabold tabular-nums text-gray-900 dark:text-white">
                               {formatMoney(rowCalc.totalStr)}
                             </span>
@@ -1924,41 +2101,23 @@ export const Phase5WorkspaceView: React.FC<{
                         </div>
                       </div>
 
-                      {idx === 0 && !isInvRow ? (
-                        <div className="mb-2">
-                          <InventoryAttachmentSection
-                            companyId={currentCompany?.id ?? ''}
-                            userId={user?.id ?? ''}
-                            branchId={selectedVehicle.branch_id}
-                            value={row.inventory}
-                            onChange={(nextInv) => updateRow((r) => ({
-                              ...r,
-                              mode: nextInv.productId ? 'inventory' : r.mode,
-                              inventory: nextInv,
-                            }))}
-                            disabled={mutation.isPending}
-                            idPrefix={`vehicle-expense-inv-${idx}`}
-                          />
-                        </div>
-                      ) : isInvRow ? (
-                        <div className="mb-2">
-                          <InventoryAttachmentSection
-                            companyId={currentCompany?.id ?? ''}
-                            userId={user?.id ?? ''}
-                            branchId={selectedVehicle.branch_id}
-                            value={row.inventory}
-                            onChange={(nextInv) => updateRow((r) => ({
-                              ...r,
-                              mode: nextInv.productId ? 'inventory' : 'manual',
-                              inventory: nextInv,
-                            }))}
-                            disabled={mutation.isPending}
-                            idPrefix={`vehicle-expense-inv-${idx}`}
-                          />
-                        </div>
-                      ) : null}
+                      <div className="mb-2">
+                        <InventoryAttachmentSection
+                          companyId={currentCompany?.id ?? ''}
+                          userId={user?.id ?? ''}
+                          branchId={selectedVehicle.branch_id}
+                          value={row.inventory}
+                          onChange={(nextInv) => updateRow((r) => ({
+                            ...r,
+                            mode: nextInv.productId ? 'inventory' : 'manual',
+                            inventory: nextInv,
+                          }))}
+                          disabled={mutation.isPending}
+                          idPrefix={`vehicle-expense-inv-${idx}`}
+                        />
+                      </div>
 
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                         {currentCompany && user && (
                           <SmartCategorySelect
                             companyId={currentCompany.id}
@@ -1979,23 +2138,6 @@ export const Phase5WorkspaceView: React.FC<{
                             placeholder="Search or add expense category..."
                           />
                         )}
-                        {!isInvRow && (
-                          <label className="flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
-                            <span>{idx === 0 ? 'Total vehicle expense *' : 'Expense amount *'}</span>
-                            <input
-                              required
-                              type="text"
-                              inputMode="decimal"
-                              placeholder="0.00"
-                              value={row.amount}
-                              onChange={(event) => {
-                                const val = event.target.value;
-                                updateRow((r) => ({ ...r, amount: val }));
-                              }}
-                              className="h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
-                            />
-                          </label>
-                        )}
                         <label className="flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
                           <span>{idx === 0 ? 'Expense description (optional)' : 'Description (optional)'}</span>
                           <input
@@ -2006,7 +2148,7 @@ export const Phase5WorkspaceView: React.FC<{
                               const val = event.target.value;
                               updateRow((r) => ({ ...r, description: val }));
                             }}
-                            className="h-10 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                            className="h-9 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
                           />
                         </label>
                       </div>
@@ -2021,7 +2163,7 @@ export const Phase5WorkspaceView: React.FC<{
                   <button
                     type="button"
                     disabled={mutation.isPending || expenseDraftRows.length >= 50}
-                    onClick={() => setExpenseDraftRows((prev) => [...prev, makeExpenseDraftRow('manual')])}
+                    onClick={() => appendExpenseRow('manual')}
                     className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-[11px] font-bold text-gray-800 hover:bg-gray-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-gray-200 cursor-pointer"
                   >
                     <Plus className="h-3.5 w-3.5" /> Add Expense
@@ -2029,11 +2171,14 @@ export const Phase5WorkspaceView: React.FC<{
                   <button
                     type="button"
                     disabled={mutation.isPending || expenseDraftRows.length >= 50}
-                    onClick={() => setExpenseDraftRows((prev) => [...prev, makeExpenseDraftRow('inventory')])}
+                    onClick={() => appendExpenseRow('inventory')}
                     className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-[11px] font-bold text-gray-800 hover:bg-gray-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-gray-200 cursor-pointer"
                   >
                     <Plus className="h-3.5 w-3.5" /> Add Inventory Part
                   </button>
+                  <span className="hidden text-[10px] font-medium text-gray-400 sm:inline">
+                    Enter in row adds next item
+                  </span>
                 </div>
                 <div className="text-xs font-extrabold tabular-nums text-gray-900 dark:text-white">
                   {expenseDraftRows.length} {expenseDraftRows.length === 1 ? 'item' : 'items'} · Total {formatMoney(moneyFromCents(expenseGrandTotalCents))}
@@ -2284,7 +2429,21 @@ export const Phase5WorkspaceView: React.FC<{
               )}
             </div>
           )}
-          <div className="mt-3 flex items-center justify-end gap-2">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              {formAction?.kind === 'expense' && (
+                <span className={`inline-flex items-center rounded-md px-2.5 py-1 text-[11px] font-bold tabular-nums ${
+                  formValues.pay_now === '1'
+                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                    : 'bg-gray-100 text-gray-600 dark:bg-zinc-800 dark:text-gray-300'
+                }`}>
+                  {formValues.pay_now === '1'
+                    ? `Pay Now · ${formatMoney(moneyFromCents(expenseGrandTotalCents))}`
+                    : `Save as Unpaid · ${formatMoney(moneyFromCents(expenseGrandTotalCents))}`}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
             <button type="button" onClick={closeForm} className="h-9 rounded-lg px-3 text-xs font-bold text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-zinc-800">Cancel</button>
             <button type="submit" disabled={mutation.isPending || !allModuleStatesLoaded || Boolean(refundDestinationBlocked) || hasAnyExpenseInvError || (isInventoryExpense && Boolean(expenseInvCalc.stockError))} className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[#18181b] px-3.5 text-xs font-bold text-white disabled:cursor-wait disabled:opacity-60 dark:bg-white dark:text-black">
               {mutation.isPending ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : null}
@@ -2296,6 +2455,7 @@ export const Phase5WorkspaceView: React.FC<{
                     ? 'Confirm & Save'
                     : 'Save'}
             </button>
+            </div>
           </div>
           </form>
         </div>
@@ -2506,7 +2666,7 @@ function formHelp(kind: FormKind): string {
   if (kind === 'purchaseReverse') return 'Reverses a mistaken unsold, expense-free Purchase and releases Investor Fund allocation. Any net Seller payment is refunded back to the chosen Cash/Bank account.';
   if (kind === 'vehicleDeactivate') return 'Archives an unsold vehicle that has no active purchase or expenses.';
   if (kind === 'vehicleReassignInvestor') return 'Atomically switches this Vehicle Purchase, active Expenses, and Investor responsibility to the selected Investor or Company Running Capital.';
-  if (kind === 'expense') return 'Record a vehicle-linked cost. Any actual payment is entered separately.';
+  if (kind === 'expense') return 'Add one or more vehicle costs below. Optional payment can be recorded in the same step.';
   if (kind === 'expenseRefund') return 'Record the full money received once. Any excess is a separate Company Income entry with its own category and note.';
   if (kind === 'purchaseCorrection' || kind === 'expenseCorrection' || kind === 'saleCorrection') return 'The server validates paid/refunded amounts, investor limits, and records an audited correction (reconciling capital recovery/result if applicable).';
   if (kind === 'expenseReverse') return 'Soft-deletes (reverses) this expense from vehicle cost & investor funding, restoring paid cash/bank balances via an audited reversal entry.';
