@@ -29,7 +29,7 @@ import {
 import { useAccountingAccounts } from '../../api/accountingQueries';
 import { garageApi, GarageJob } from '../../api/garageApi';
 import { inventoryApi } from '../../api/inventoryApi';
-import { phase5Api, VehicleRegisterRow } from '../../api/phase5Api';
+import { phase5Api } from '../../api/phase5Api';
 import { downloadTenantReportXlsx } from '../../api/reportsApi';
 import type { FormalDocumentSpec } from '../../utils/formalPrint';
 import { FormalPrintModal } from './FormalPrintModal';
@@ -40,6 +40,7 @@ import {
   OwnerReportsDrawer,
   OwnerVehicleDetailModal,
 } from './OwnerReadOnlyDrawers';
+import { OwnerVehiclesView } from './OwnerVehiclesView';
 import {
   CollapsibleCard,
   KpiTile,
@@ -111,10 +112,6 @@ export const OwnerPortalView: React.FC<Props> = ({
   const [navDirection, setNavDirection] = useState<'right' | 'left'>('right');
   const [swipeOffset, setSwipeOffset] = useState(0);
   const [dashboardPool, setDashboardPool] = useState<'company' | 'investor'>('company');
-  const [vehicleContext, setVehicleContext] = useState<'stock' | 'customer'>('stock');
-  const [vehicleFilter, setVehicleFilter] = useState<'all' | 'unsold' | 'sold'>('all');
-  const [vehicleSearch, setVehicleSearch] = useState('');
-  const [expandedVehicleId, setExpandedVehicleId] = useState<string | null>(null);
   const [expandedPeriodId, setExpandedPeriodId] = useState<string | null>(null);
   const [selectedInvestorId, setSelectedInvestorId] = useState<string | null>(null);
   const [selectedVehicleDetail, setSelectedVehicleDetail] = useState<{ id: string; title: string } | null>(null);
@@ -216,23 +213,6 @@ export const OwnerPortalView: React.FC<Props> = ({
     queryKey: ['owner-portal', 'exit-requests', companyId],
     queryFn: ({ signal }) => phase5Api.companyExitRequests(companyId, { page: 1 }, signal),
     enabled: enabled && (activeTab === 'Investor Fund' || activeTab === 'Dashboard'),
-  });
-
-  const vehicleRegisterQuery = useQuery({
-    queryKey: ['owner-portal', 'vehicle-register', companyId, branchId ?? 'all', vehicleContext, vehicleFilter, vehicleSearch],
-    queryFn: ({ signal }) =>
-      phase5Api.vehicleRegister(
-        companyId,
-        {
-          page: 1,
-          branchId,
-          context: vehicleContext,
-          status: vehicleFilter,
-          search: vehicleSearch.trim() || undefined,
-        },
-        signal,
-      ),
-    enabled: enabled && activeTab === 'Stock / Investor',
   });
 
   const garageJobsQuery = useQuery({
@@ -723,164 +703,13 @@ export const OwnerPortalView: React.FC<Props> = ({
 
         {/* 3. VEHICLES & SALES TAB */}
         {activeTab === 'Stock / Investor' && (
-          <div key="owner-vehicles" className={`${pageAnimClass} flex flex-col gap-2.5 sm:gap-3`}>
-            <section className="grid grid-cols-2 gap-2.5 lg:grid-cols-4" aria-label="Vehicle summary">
-              <KpiTile
-                label="Total Vehicles"
-                value={String(vehicleOpSummaryQuery.data?.vehicle_count ?? 0)}
-                tone="zinc"
-                icon={<CarFront className="h-3.5 w-3.5" />}
-              />
-              <KpiTile
-                label="In Stock"
-                value={String(vehicleOpSummaryQuery.data?.unsold_vehicle_count ?? 0)}
-                tone="blue"
-                icon={<Building2 className="h-3.5 w-3.5" />}
-              />
-              <KpiTile
-                label="Sold Vehicles"
-                value={String(vehicleOpSummaryQuery.data?.sold_vehicle_count ?? 0)}
-                subtext={`Sales: ${money(vehicleOpSummaryQuery.data?.current_sale_price_total)}`}
-                tone="emerald"
-                icon={<TrendingUp className="h-3.5 w-3.5" />}
-              />
-              <KpiTile
-                label="Buyer Receivable"
-                value={money(vehicleOpSummaryQuery.data?.buyer_receivable)}
-                subtext={`Net receipts: ${money(vehicleOpSummaryQuery.data?.buyer_net_receipts)}`}
-                tone="amber"
-                icon={<Wallet className="h-3.5 w-3.5" />}
-              />
-            </section>
-
-            {/* Pool Switcher + Status Filter Bar */}
-            <div className="virms-glass-card rounded-2xl p-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <div className="inline-flex rounded-full bg-black/5 p-0.5 dark:bg-white/10" role="tablist" aria-label="Vehicle pool filter">
-                  {([
-                    { key: 'stock', label: 'Stock / Investor' },
-                    { key: 'customer', label: 'Customer Vehicles' },
-                  ] as const).map((ctx) => (
-                    <button
-                      key={ctx.key}
-                      type="button"
-                      role="tab"
-                      aria-selected={vehicleContext === ctx.key}
-                      onClick={() => setVehicleContext(ctx.key)}
-                      className={`rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap cursor-pointer transition ${
-                        vehicleContext === ctx.key
-                          ? 'bg-emerald-600 text-white'
-                          : 'text-gray-700 dark:text-gray-200'
-                      }`}
-                    >
-                      {ctx.label}
-                    </button>
-                  ))}
-                </div>
-                {(['all', 'unsold', 'sold'] as const).map((statusOption) => (
-                  <button
-                    key={statusOption}
-                    type="button"
-                    onClick={() => setVehicleFilter(statusOption)}
-                    className={`rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap cursor-pointer transition ${
-                      vehicleFilter === statusOption
-                        ? 'bg-blue-600 text-white'
-                        : 'bg-black/5 text-gray-700 dark:bg-white/10 dark:text-gray-200'
-                    }`}
-                  >
-                    {statusOption === 'all' ? 'All' : statusOption === 'unsold' ? 'In Stock' : 'Sold'}
-                  </button>
-                ))}
-              </div>
-              <input
-                type="search"
-                value={vehicleSearch}
-                onChange={(e) => setVehicleSearch(e.target.value)}
-                placeholder="Search reg / model..."
-                aria-label="Search vehicles"
-                className="w-full sm:w-56 rounded-full border border-black/10 bg-white/70 px-3 py-1.5 text-xs text-gray-900 placeholder:text-gray-400 focus:outline-none focus:ring-2 focus:ring-blue-500/40 dark:border-white/10 dark:bg-zinc-900/70 dark:text-white"
-              />
-            </div>
-
-            <CollapsibleCard
-              title="Vehicle Register"
-              summaryText="Tap any vehicle inside to expand internal cost & charge details"
-              count={vehicleRegisterQuery.data?.count ?? 0}
-              defaultOpen
-              icon={<CarFront className="h-4 w-4 text-blue-600 dark:text-blue-400" />}
-            >
-              {vehicleRegisterQuery.isLoading ? (
-                <p className="text-xs text-gray-500">Loading vehicles…</p>
-              ) : !(vehicleRegisterQuery.data?.results.length) ? (
-                <p className="text-xs text-gray-500">No vehicles match the selected filter.</p>
-              ) : (
-                <ul className="space-y-2">
-                  {vehicleRegisterQuery.data.results.map((v: VehicleRegisterRow) => {
-                    const isOpen = expandedVehicleId === v.id;
-                    return (
-                      <li key={v.id} className="virms-glass-subcard rounded-xl p-3">
-                        <button
-                          type="button"
-                          onClick={() => setExpandedVehicleId(isOpen ? null : v.id)}
-                          aria-expanded={isOpen}
-                          className="flex w-full items-center justify-between gap-2 text-left cursor-pointer min-w-0"
-                        >
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="truncate text-xs font-extrabold text-gray-950 dark:text-white">
-                                {v.registration}
-                              </span>
-                              <span className="shrink-0 rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-bold text-blue-700 dark:bg-blue-500/20 dark:text-blue-300">
-                                {v.status.replaceAll('_', ' ')}
-                              </span>
-                            </div>
-                            <p className="truncate text-[11px] text-gray-500 dark:text-gray-400 mt-0.5">
-                              {v.model} · {v.person_label}: {v.person || '—'}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span className="text-xs font-extrabold tabular-nums text-gray-950 dark:text-white">
-                              {money(v.total_cost ?? v.customer_charge_total)}
-                            </span>
-                            <ChevronDown className={`h-4 w-4 text-gray-500 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
-                          </div>
-                        </button>
-
-                        {isOpen && (
-                          <div className="mt-2.5 pt-2.5 border-t border-black/5 dark:border-white/10 space-y-2">
-                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                              <div>
-                                <p className="text-gray-500 dark:text-gray-400">Type</p>
-                                <p className="font-bold text-gray-900 dark:text-white">{v.type}</p>
-                              </div>
-                              <div>
-                                <p className="text-gray-500 dark:text-gray-400">Purchase Cost</p>
-                                <p className="font-bold tabular-nums text-gray-900 dark:text-white">{money(v.purchase_cost)}</p>
-                              </div>
-                              <div>
-                                <p className="text-gray-500 dark:text-gray-400">Total Cost</p>
-                                <p className="font-bold tabular-nums text-gray-900 dark:text-white">{money(v.total_cost)}</p>
-                              </div>
-                              <div>
-                                <p className="text-gray-500 dark:text-gray-400">Customer Charge</p>
-                                <p className="font-bold tabular-nums text-emerald-700 dark:text-emerald-300">{money(v.customer_charge_total)}</p>
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => setSelectedVehicleDetail({ id: v.id, title: `${v.registration} · ${v.model}` })}
-                              className="inline-flex items-center gap-1 rounded-full bg-blue-600 px-3 py-1 text-[11px] font-bold text-white hover:bg-blue-700 cursor-pointer"
-                            >
-                              Full Financial Position →
-                            </button>
-                          </div>
-                        )}
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </CollapsibleCard>
+          <div key="owner-vehicles" className={pageAnimClass}>
+            <OwnerVehiclesView
+              companyId={companyId}
+              branchId={branchId}
+              vehicleOpSummary={vehicleOpSummaryQuery.data}
+              onSelectStockVehicle={setSelectedVehicleDetail}
+            />
           </div>
         )}
 
