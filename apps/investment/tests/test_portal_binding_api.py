@@ -928,3 +928,105 @@ class InvestorPortalBindingTests(TestCase):
         self.assertIn("spreadsheetml.sheet", export_resp["Content-Type"])
         self.assertTrue(export_resp.content.startswith(b"PK"))
 
+    def test_portal_gross_profit_before_expenses_and_sold_only_return_pct(self):
+        from decimal import Decimal
+        from apps.investment.models import InvestorProfitShareAgreement
+        from apps.investment.services import create_vehicle_capital_recovery
+
+        cash = AccountingAccount.objects.create(
+            tenant=self.company, account_type=AccountingAccount.AccountType.CASH,
+            label="ROI Cash", created_by=self.accountant,
+        )
+        InvestorProfitShareAgreement.objects.create(
+            tenant=self.company, investor=self.investor, share_percentage=Decimal("50.0000"),
+            effective_at=timezone.now() - timedelta(days=30), actor=self.accountant,
+        )
+        self.assertEqual(
+            self.post(f"investors/{self.investor.pk}/portal-binding/", {"account_id": str(self.investor_user.pk)}).status_code,
+            201,
+        )
+        self.assertEqual(
+            self.post(
+                "fund/credits/",
+                {
+                    "investor_id": str(self.investor.pk),
+                    "branch_id": str(self.branch.pk),
+                    "account_id": str(cash.pk),
+                    "amount": "50000.00",
+                    "reference": "ROI-CREDIT",
+                    "effective_at": (timezone.now() - timedelta(days=10)).isoformat(),
+                },
+            ).status_code,
+            201,
+        )
+
+        def vm_post(suffix, body):
+            self.client.force_authenticate(user=self.accountant)
+            return self.client.post(
+                f"/api/v1/tenants/{self.company.pk}/vehicle-management/{suffix}",
+                body,
+                format="json",
+                HTTP_IDEMPOTENCY_KEY=str(uuid4()),
+            )
+
+        # Sold vehicle: cost 10000 + expense 2000 = 12000; sold 16000 -> Gross 6000, Net 4000 (Investor 2000)
+        v_sold = vm_post("vehicles/", {"registration": "KL07SLD01", "model": "Sedan", "branch_id": str(self.branch.pk)}).data["id"]
+        self.assertEqual(
+            vm_post("purchases/", {
+                "vehicle_id": v_sold, "branch_id": str(self.branch.pk),
+                "purchase_cost": "10000.00", "seller_name": "Seller 1",
+                "investor_id": str(self.investor.pk), "investor_fund_amount": "10000.00",
+                "running_capital_amount": "0.00", "initial_payment_amount": "0.00",
+            }).status_code,
+            201,
+        )
+        self.assertEqual(
+            vm_post(f"vehicles/{v_sold}/expenses/", {
+                "amount": "2000.00", "description": "Paint", "investor_id": str(self.investor.pk),
+            }).status_code,
+            201,
+        )
+        sale_id = vm_post("sales/", {
+            "vehicle_id": v_sold, "branch_id": str(self.branch.pk),
+            "sale_price": "16000.00", "buyer_name": "Buyer 1", "buyer_phone": "9999999999",
+        }).data["id"]
+        vm_post(f"sales/{sale_id}/receipts/", {"account_id": str(cash.pk), "amount": "16000.00", "reference": "ROI-REC"})
+        pos = self.client.get(f"/api/v1/tenants/{self.company.pk}/vehicle-management/vehicles/{v_sold}/financial-position/").data
+        create_vehicle_capital_recovery(
+            actor=self.accountant, company_id=self.company.pk,
+            sale_id=sale_id, expected_source_version=pos["source_version"],
+            reason="Recover sold", key="roi-rec-1", path="/internal/roi-rec-1/",
+        )
+        pos = self.client.get(f"/api/v1/tenants/{self.company.pk}/vehicle-management/vehicles/{v_sold}/financial-position/").data
+        self.assertEqual(
+            vm_post(f"vehicles/{v_sold}/financial-position/confirm/", {"expected_source_version": pos["source_version"], "reason": "Confirm"}).status_code,
+            201,
+        )
+
+        # Unsold vehicle: cost 20000 should NOT dilute Actual Return (%)
+        v_unsold = vm_post("vehicles/", {"registration": "KL07STK02", "model": "Hatch", "branch_id": str(self.branch.pk)}).data["id"]
+        self.assertEqual(
+            vm_post("purchases/", {
+                "vehicle_id": v_unsold, "branch_id": str(self.branch.pk),
+                "purchase_cost": "20000.00", "seller_name": "Seller 2",
+                "investor_id": str(self.investor.pk), "investor_fund_amount": "20000.00",
+                "running_capital_amount": "0.00", "initial_payment_amount": "0.00",
+            }).status_code,
+            201,
+        )
+
+        self.client.force_authenticate(user=self.investor_user)
+        portal = self.client.get(self.path("portal/self/"))
+        self.assertEqual(portal.status_code, 200, portal.content)
+        summary = portal.data["profit_summary"]
+        # Gross Profit = 16000 - 10000 = 6000 (50% investor = 3000); Net Profit = 4000 (50% investor = 2000)
+        self.assertEqual(summary["gross"], {"total_profit": "6000.00", "investor_profit": "3000.00", "company_profit": "3000.00"})
+        self.assertEqual(summary["net"], {"total_profit": "4000.00", "investor_profit": "2000.00", "company_profit": "2000.00"})
+
+        # Sold-only Committed Capital = 12000.00; Actual Return (%) = 2000 / 12000 * 100 = 16.67%
+        win_1y = next(r for r in portal.data["returns_performance"] if r["period"] == "1Y")
+        self.assertEqual(win_1y["committed_capital"], "12000.00")
+        self.assertEqual(win_1y["absolute_net_profit"], "2000.00")
+        self.assertEqual(win_1y["actual_return_pct"], "16.67")
+        self.assertEqual(win_1y["sold_count"], 1)
+
