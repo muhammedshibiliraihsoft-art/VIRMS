@@ -1474,7 +1474,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                     })}
                   </div>
                 </div>
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="grid grid-cols-2 items-start gap-2.5 sm:grid-cols-4">
                   <div className="virms-glass-subcard rounded-xl p-3">
                     <p className="text-[9px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">Committed Capital ({activeWindow.period})</p>
                     <p className="mt-1 text-base font-extrabold tabular-nums text-gray-950 dark:text-white">{fmtMoney(activeWindow.committed_capital)}</p>
@@ -2355,6 +2355,7 @@ function VehicleGalleryTile({
   const status = resolveVehicleDisplayStatus(vehicle);
   const moneyFmt = fmtMoney ?? ((v: string | null | undefined) => money(v));
   const hasBreakdown = vehicle.acquisition_cost !== undefined || vehicle.expenses_total !== undefined;
+  const hasPhoto = Boolean(vehicle.image_url);
   return (
     <button
       type="button"
@@ -2362,18 +2363,12 @@ function VehicleGalleryTile({
       aria-label={`${vehicle.registration} · ${vehicle.model}`}
       className="group flex flex-col overflow-hidden rounded-2xl border border-black/8 bg-white/85 text-left transition duration-200 hover:-translate-y-0.5 hover:shadow-xl dark:border-white/12 dark:bg-zinc-900/90 cursor-pointer"
     >
-      <div className="relative w-full">
-        <VehicleImageSlot
-          imageUrl={vehicle.image_url}
-          alt={`${vehicle.registration} · ${vehicle.model}`}
-          size="card"
-          className="!rounded-none !border-0"
-        />
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-1.5 bg-gradient-to-t from-black/85 via-black/45 to-transparent px-2.5 pb-2 pt-7">
-          <span className="truncate text-[11px] sm:text-xs font-extrabold tracking-tight text-white drop-shadow-xs">
+      <div className={`flex w-full items-center justify-between gap-2.5 px-3 pt-2.5 ${hasBreakdown ? 'pb-1.5' : 'pb-2.5'}`}>
+        <div className="min-w-0 flex-1 space-y-1">
+          <div className="truncate text-xs font-extrabold tracking-tight text-gray-950 dark:text-white">
             {vehicle.registration}
-          </span>
-          <div className="flex shrink-0 items-center gap-1">
+          </div>
+          <div className="flex flex-wrap items-center gap-1">
             {vehicle.sale_status !== 'NOT_SOLD' && vehicle.is_handed_over === false && (
               <span className="rounded-full bg-amber-500/90 px-1.5 py-0.5 text-[8px] font-bold text-white">
                 {t ? t('inv.notHandedOver') : 'Not Handed Over'}
@@ -2387,20 +2382,28 @@ function VehicleGalleryTile({
             <span
               className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-bold tracking-wide ${
                 status === 'SOLD'
-                  ? 'bg-emerald-500/90 text-white'
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300'
                   : status === 'ADVANCED'
-                    ? 'bg-amber-500/90 text-white'
-                    : 'bg-white/25 text-white backdrop-blur-xs'
+                    ? 'bg-amber-500/15 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300'
+                    : 'bg-gray-100 text-gray-700 dark:bg-white/10 dark:text-gray-200'
               }`}
             >
               {status === 'SOLD' ? soldLabel : status === 'ADVANCED' ? advancedLabel : notSoldLabel}
             </span>
           </div>
         </div>
+        {hasPhoto && (
+          <VehicleImageSlot
+            imageUrl={vehicle.image_url}
+            alt={`${vehicle.registration} · ${vehicle.model}`}
+            size="thumbnail"
+            className="!w-16 sm:!w-20 !rounded-xl"
+          />
+        )}
       </div>
 
       {hasBreakdown && (
-        <div className="w-full space-y-1.5 px-2.5 py-2 text-[10px]">
+        <div className="w-full space-y-1.5 px-3 pb-2.5 pt-1 text-[10px]">
           <div className="truncate font-semibold text-gray-700 dark:text-gray-300">
             {vehicle.model} · <span className="text-gray-500 dark:text-gray-400">{vehicle.branch_name}</span>
           </div>
