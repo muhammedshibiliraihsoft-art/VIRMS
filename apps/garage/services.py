@@ -1,17 +1,20 @@
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal, ROUND_HALF_UP, localcontext
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.db import IntegrityError, transaction
 from django.db.models import Case, Count, DecimalField, Exists, ExpressionWrapper, F, OuterRef, Prefetch, Q, Subquery, Sum, Value, When
 from django.db.models.functions import Coalesce
 from django.utils import timezone
-from decimal import Decimal, ROUND_HALF_UP, localcontext
 from rest_framework.exceptions import NotFound, ValidationError
-from uuid import uuid4
 
 from apps.accounts.audit import record_event
 from apps.accounts.policy import require_action
 from apps.common.business_scope import business_scope
 from apps.common.domain_mutations import DomainConflict, DomainMutationResult, execute_domain_mutation
-from apps.garage.models import GarageCustomerCharge, GarageCustomerCost, GarageCustomerCostCancellation, GarageCustomerCostCorrection, GarageCustomerCostPayment, GarageCustomerCostPaymentCorrection, GarageCustomerCostRefund, GarageCustomerReceipt, GarageReceiptCorrection, GarageJob, GarageJobStatusChange, GarageStockCostLink, GarageWorkEntry, LabourPayment, LabourPaymentCorrection, LabourPerson, LabourStatusChange, normalize_voucher_reference
+from apps.garage.models import GarageCustomerCharge, GarageCustomerCost, GarageCustomerCostCancellation, GarageCustomerCostCorrection, GarageCustomerCostPayment, GarageCustomerCostPaymentCorrection, GarageCustomerCostRefund, GarageCustomerReceipt, GarageReceiptCorrection, GarageJob, GarageJobStatusChange, GarageStockCostLink, GarageWorkEntry, LabourAttendance, LabourAttendanceRevision, LabourPayment, LabourPaymentCorrection, LabourPerson, LabourStatusChange, LabourWageChange, normalize_voucher_reference
 from apps.accounting.models import AccountingAccount, AccountingApplication, AccountingCategory, AccountingEvent, AccountMovement
 from apps.accounting.services import _event_row, _reverse_event
 from apps.tenants.models import Branch, BranchAssignment, CompanyModuleCode, CompanyModuleState, Tenant
@@ -229,12 +232,164 @@ def job_data(job):
     return data
 
 
-def labour_person_data(person):
-    return {"id": str(person.pk), "branch_id": str(person.branch_id), "branch_name": person.branch.name, "name": person.name, "phone": person.phone,
-            "is_active": person.is_active, "status_version": person.status_version, "created_at": person.created_at.isoformat(), "updated_at": person.updated_at.isoformat()}
+BUSINESS_TIME_ZONE = ZoneInfo("Asia/Kolkata")
 
 
-def list_labour_people(*, actor, company_id):
+def _parse_month_window(month_str):
+    if not month_str:
+        today = timezone.localdate(timezone=BUSINESS_TIME_ZONE)
+        start = today.replace(day=1)
+    else:
+        try:
+            year_s, mon_s = month_str.split("-", 1)
+            start = date(int(year_s), int(mon_s), 1)
+        except Exception:
+            raise ValidationError({"month": "Month must use YYYY-MM format."})
+    if start.month == 12:
+        end = date(start.year + 1, 1, 1) - timedelta(days=1)
+    else:
+        end = date(start.year, start.month + 1, 1) - timedelta(days=1)
+    start_dt = timezone.make_aware(datetime.combine(start, time.min), BUSINESS_TIME_ZONE)
+    end_dt = timezone.make_aware(datetime.combine(end, time.max), BUSINESS_TIME_ZONE)
+    return start, end, start_dt, end_dt
+
+
+def _labour_salary_totals_map(*, person_ids, start_date=None, end_date=None, start_dt=None, end_dt=None):
+    person_ids = list(person_ids)
+    result = {
+        pid: {
+            "earned_total": Decimal("0.00"),
+            "paid_total": Decimal("0.00"),
+            "balance_due": Decimal("0.00"),
+            "period_earned": Decimal("0.00"),
+            "period_paid": Decimal("0.00"),
+            "period_days_present": 0,
+            "period_half_days": 0,
+            "period_absent": 0,
+            "period_hours": Decimal("0.00"),
+        }
+        for pid in person_ids
+    }
+    if not person_ids:
+        return result
+
+    all_att = (
+        LabourAttendance.objects.filter(person_id__in=person_ids)
+        .values("person_id")
+        .annotate(earned=Coalesce(Sum("earned_amount"), Decimal("0.00")))
+    )
+    for row in all_att:
+        with localcontext() as ctx:
+            ctx.prec = 80
+            result[row["person_id"]]["earned_total"] = Decimal(row["earned"] or "0.00")
+
+    if start_date is not None and end_date is not None:
+        period_att = (
+            LabourAttendance.objects.filter(
+                person_id__in=person_ids,
+                attendance_date__gte=start_date,
+                attendance_date__lte=end_date,
+            )
+            .values("person_id")
+            .annotate(
+                earned=Coalesce(Sum("earned_amount"), Decimal("0.00")),
+                hours=Coalesce(Sum("worked_hours"), Decimal("0.00")),
+                present_cnt=Count("id", filter=Q(status=LabourAttendance.Status.PRESENT)),
+                half_cnt=Count("id", filter=Q(status=LabourAttendance.Status.HALF_DAY)),
+                absent_cnt=Count("id", filter=Q(status=LabourAttendance.Status.ABSENT)),
+            )
+        )
+        for row in period_att:
+            entry = result[row["person_id"]]
+            with localcontext() as ctx:
+                ctx.prec = 80
+                entry["period_earned"] = Decimal(row["earned"] or "0.00")
+                entry["period_hours"] = Decimal(row["hours"] or "0.00")
+            entry["period_days_present"] = int(row["present_cnt"] or 0)
+            entry["period_half_days"] = int(row["half_cnt"] or 0)
+            entry["period_absent"] = int(row["absent_cnt"] or 0)
+
+    payments = (
+        LabourPayment.objects.filter(person_id__in=person_ids)
+        .select_related("event")
+        .prefetch_related(
+            Prefetch(
+                "corrections",
+                queryset=LabourPaymentCorrection.objects.select_related("replacement_event").order_by("-version"),
+                to_attr="ordered_corrections",
+            )
+        )
+    )
+    for pay in payments:
+        corr = pay.ordered_corrections[0] if pay.ordered_corrections else None
+        active_event = corr.replacement_event if corr else pay.event
+        if active_event is None:
+            continue
+        entry = result[pay.person_id]
+        with localcontext() as ctx:
+            ctx.prec = 80
+            amt = Decimal(active_event.amount)
+            entry["paid_total"] += amt
+            if start_dt is not None and end_dt is not None and start_dt <= active_event.effective_at <= end_dt:
+                entry["period_paid"] += amt
+
+    for entry in result.values():
+        with localcontext() as ctx:
+            ctx.prec = 80
+            entry["balance_due"] = entry["earned_total"] - entry["paid_total"]
+    return result
+
+
+def labour_person_data(person, *, totals=None, include_period=False):
+    if totals is None:
+        totals = _labour_salary_totals_map(person_ids=[person.pk])[person.pk]
+    data = {
+        "id": str(person.pk),
+        "branch_id": str(person.branch_id),
+        "branch_name": person.branch.name,
+        "name": person.name,
+        "phone": person.phone,
+        "role_label": person.role_label,
+        "wage_type": person.wage_type,
+        "wage_rate": format(person.wage_rate, ".2f"),
+        "face_enrolled": person.face_enrolled,
+        "face_subject_ref": person.face_subject_ref,
+        "earned_total": format(totals["earned_total"], ".2f"),
+        "paid_total": format(totals["paid_total"], ".2f"),
+        "balance_due": format(totals["balance_due"], ".2f"),
+        "is_active": person.is_active,
+        "status_version": person.status_version,
+        "created_at": person.created_at.isoformat(),
+        "updated_at": person.updated_at.isoformat(),
+    }
+    if include_period:
+        data.update(
+            {
+                "period_earned": format(totals["period_earned"], ".2f"),
+                "period_paid": format(totals["period_paid"], ".2f"),
+                "period_days_present": totals["period_days_present"],
+                "period_half_days": totals["period_half_days"],
+                "period_absent": totals["period_absent"],
+                "period_hours": format(totals["period_hours"], ".2f"),
+            }
+        )
+    return data
+
+
+def _validate_wage_fields(*, wage_type, wage_rate):
+    if wage_type not in {LabourPerson.WageType.NONE, LabourPerson.WageType.DAILY, LabourPerson.WageType.HOURLY}:
+        raise ValidationError({"wage_type": "Invalid wage type."})
+    rate = Decimal(wage_rate or "0.00").quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if rate < 0:
+        raise ValidationError({"wage_rate": "Wage rate cannot be negative."})
+    if wage_type == LabourPerson.WageType.NONE:
+        return wage_type, Decimal("0.00")
+    if rate <= 0:
+        raise ValidationError({"wage_rate": "Provide a wage rate greater than zero for Daily or Hourly pay."})
+    return wage_type, rate
+
+
+def list_labour_people(*, actor, company_id, branch_id=None, is_active=None, search=None):
     company = Tenant.objects.filter(pk=company_id, is_active=True).first()
     if company is None:
         raise NotFound("Company not found.")
@@ -243,27 +398,144 @@ def list_labour_people(*, actor, company_id):
     rows = LabourPerson.objects.filter(tenant=company).select_related("branch")
     if not scope.is_company_reader:
         rows = rows.filter(branch_id__in=scope.allowed_branch_ids)
+    if branch_id:
+        rows = rows.filter(branch_id=branch_id)
+    if is_active is not None:
+        rows = rows.filter(is_active=is_active)
+    if search:
+        term = search.strip()
+        if term:
+            rows = rows.filter(Q(name__icontains=term) | Q(phone__icontains=term) | Q(role_label__icontains=term))
     return rows.order_by("-created_at", "-id")
 
 
-def create_labour_person(*, actor, company_id, branch_id, name, phone, key, path):
-    body = {"branch_id": str(branch_id), "name": name, "phone": phone}
+def create_labour_person(
+    *,
+    actor,
+    company_id,
+    branch_id,
+    name,
+    phone="",
+    role_label="",
+    wage_type=LabourPerson.WageType.NONE,
+    wage_rate=Decimal("0.00"),
+    face_enrolled=False,
+    face_subject_ref="",
+    key,
+    path,
+):
+    clean_wage_type, clean_wage_rate = _validate_wage_fields(wage_type=wage_type, wage_rate=wage_rate)
+    clean_role = (role_label or "").strip()
+    clean_face_ref = (face_subject_ref or "").strip()
+    body = {
+        "branch_id": str(branch_id),
+        "name": name,
+        "phone": phone,
+        "role_label": clean_role,
+        "wage_type": clean_wage_type,
+        "wage_rate": format(clean_wage_rate, ".2f"),
+        "face_enrolled": bool(face_enrolled),
+        "face_subject_ref": clean_face_ref,
+    }
+
     def operation(company, branch, revisions, current):
         _require_job_action(current, "labour.person.create", company, branch)
         if not branch.is_active:
             raise DomainConflict("Selected Branch is inactive.", code="GARAGE_BRANCH_INACTIVE")
-        person = LabourPerson.objects.create(tenant=company, branch=branch, name=name.strip(), phone=phone.strip(), created_by=current, module_revision=revisions[CompanyModuleCode.LABOUR])
-        record_event(action="labour.person.create", actor=current, subject=current, company=company, branch=branch, resource=person, metadata={"labour_person_id": str(person.pk)})
+        person = LabourPerson.objects.create(
+            tenant=company,
+            branch=branch,
+            name=name.strip(),
+            phone=phone.strip(),
+            role_label=clean_role,
+            wage_type=clean_wage_type,
+            wage_rate=clean_wage_rate,
+            face_enrolled=bool(face_enrolled),
+            face_subject_ref=clean_face_ref,
+            created_by=current,
+            module_revision=revisions[CompanyModuleCode.LABOUR],
+        )
+        if clean_wage_type != LabourPerson.WageType.NONE or clean_wage_rate > 0:
+            LabourWageChange.objects.create(
+                person=person,
+                version=1,
+                wage_type=clean_wage_type,
+                wage_rate=clean_wage_rate,
+                note="Initial wage rate",
+                actor=current,
+                module_revision=revisions[CompanyModuleCode.LABOUR],
+            )
+        record_event(
+            action="labour.person.create",
+            actor=current,
+            subject=current,
+            company=company,
+            branch=branch,
+            resource=person,
+            metadata={
+                "labour_person_id": str(person.pk),
+                "role_label": clean_role,
+                "wage_type": clean_wage_type,
+                "wage_rate": format(clean_wage_rate, ".2f"),
+            },
+        )
         return DomainMutationResult(201, labour_person_data(person))
-    return execute_domain_mutation(actor=actor, company_id=company_id, method="POST", path=path, key=key, body=body,
-        action="labour.person.create", module_codes=(CompanyModuleCode.LABOUR,), idempotency_model=VehicleIdempotencyRecord,
-        operation=operation, branch_id=branch_id, require_active_branch=False, authorize_replay=lambda current, company, branch: _require_job_action(current, "labour.person.create", company, branch))
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="labour.person.create",
+        module_codes=(CompanyModuleCode.LABOUR,),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+        branch_id=branch_id,
+        require_active_branch=False,
+        authorize_replay=lambda current, company, branch: _require_job_action(current, "labour.person.create", company, branch),
+    )
 
 
-def update_labour_person(*, actor, company_id, person_id, name, expected_updated_at, key, path, phone=None):
+def update_labour_person(
+    *,
+    actor,
+    company_id,
+    person_id,
+    name,
+    expected_updated_at,
+    key,
+    path,
+    phone=None,
+    role_label=None,
+    wage_type=None,
+    wage_rate=None,
+    wage_note="",
+    face_enrolled=None,
+    face_subject_ref=None,
+):
     preview = _preview_scoped_labour_person(actor=actor, company_id=company_id, person_id=person_id, action="labour.person.update")
     clean_phone = None if phone is None else phone.strip()
-    body = {"name": name.strip(), "phone": clean_phone, "expected_updated_at": expected_updated_at.isoformat()}
+    clean_role = None if role_label is None else role_label.strip()
+    clean_face_ref = None if face_subject_ref is None else face_subject_ref.strip()
+    clean_wage_note = (wage_note or "").strip()
+    validated_wage = None
+    if wage_type is not None or wage_rate is not None:
+        eff_type = wage_type if wage_type is not None else preview.wage_type
+        eff_rate = wage_rate if wage_rate is not None else preview.wage_rate
+        validated_wage = _validate_wage_fields(wage_type=eff_type, wage_rate=eff_rate)
+    body = {
+        "name": name.strip(),
+        "phone": clean_phone,
+        "role_label": clean_role,
+        "wage_type": validated_wage[0] if validated_wage else None,
+        "wage_rate": format(validated_wage[1], ".2f") if validated_wage else None,
+        "wage_note": clean_wage_note,
+        "face_enrolled": face_enrolled,
+        "face_subject_ref": clean_face_ref,
+        "expected_updated_at": expected_updated_at.isoformat(),
+    }
 
     def operation(company, branch, revisions, current):
         person = LabourPerson.objects.select_for_update().filter(tenant=company, branch=branch, pk=person_id).first()
@@ -277,14 +549,608 @@ def update_labour_person(*, actor, company_id, person_id, name, expected_updated
         phone_changed = person.phone != new_phone
         person.name = body["name"]
         person.phone = new_phone
-        person.save(update_fields=("name", "phone", "updated_at"))
-        record_event(action="labour.person.update", actor=current, subject=current, company=company, branch=branch, resource=person,
-                     metadata={"labour_person_id": str(person.pk), "old_name": old_name, "new_name": person.name, "phone_changed": phone_changed})
+        update_fields = ["name", "phone", "updated_at"]
+        if clean_role is not None:
+            person.role_label = clean_role
+            update_fields.append("role_label")
+        if face_enrolled is not None:
+            person.face_enrolled = bool(face_enrolled)
+            update_fields.append("face_enrolled")
+        if clean_face_ref is not None:
+            person.face_subject_ref = clean_face_ref
+            update_fields.append("face_subject_ref")
+        wage_changed = False
+        if validated_wage is not None:
+            new_wt, new_wr = validated_wage
+            if person.wage_type != new_wt or person.wage_rate != new_wr:
+                wage_changed = True
+                person.wage_type = new_wt
+                person.wage_rate = new_wr
+                update_fields.extend(["wage_type", "wage_rate"])
+                last_ver = LabourWageChange.objects.filter(person=person).order_by("-version").values_list("version", flat=True).first() or 0
+                LabourWageChange.objects.create(
+                    person=person,
+                    version=last_ver + 1,
+                    wage_type=new_wt,
+                    wage_rate=new_wr,
+                    note=clean_wage_note or "Wage rate updated",
+                    actor=current,
+                    module_revision=revisions[CompanyModuleCode.LABOUR],
+                )
+        person.save(update_fields=tuple(update_fields))
+        record_event(
+            action="labour.person.update",
+            actor=current,
+            subject=current,
+            company=company,
+            branch=branch,
+            resource=person,
+            metadata={
+                "labour_person_id": str(person.pk),
+                "old_name": old_name,
+                "new_name": person.name,
+                "phone_changed": phone_changed,
+                "role_label": person.role_label,
+                "wage_type": person.wage_type,
+                "wage_rate": format(person.wage_rate, ".2f"),
+                "face_enrolled": person.face_enrolled,
+            },
+        )
+        if wage_changed:
+            record_event(
+                action="labour.person.wage_update",
+                actor=current,
+                subject=current,
+                company=company,
+                branch=branch,
+                resource=person,
+                reason=clean_wage_note or "Wage rate updated",
+                metadata={
+                    "labour_person_id": str(person.pk),
+                    "wage_type": person.wage_type,
+                    "wage_rate": format(person.wage_rate, ".2f"),
+                },
+            )
         return DomainMutationResult(200, labour_person_data(person))
 
-    return execute_domain_mutation(actor=actor, company_id=company_id, method="PATCH", path=path, key=key, body=body,
-        action="labour.person.update", module_codes=(CompanyModuleCode.LABOUR,), idempotency_model=VehicleIdempotencyRecord,
-        operation=operation, branch_id=preview.branch_id, authorize_replay=lambda current, company, branch: _require_job_action(current, "labour.person.update", company, branch))
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="PATCH",
+        path=path,
+        key=key,
+        body=body,
+        action="labour.person.update",
+        module_codes=(CompanyModuleCode.LABOUR,),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+        branch_id=preview.branch_id,
+        authorize_replay=lambda current, company, branch: _require_job_action(current, "labour.person.update", company, branch),
+    )
+
+
+def _compute_attendance_metrics(*, wage_type, wage_rate, status, worked_hours=None, check_in_at=None, check_out_at=None, allow_open_checkin=False):
+    if status == LabourAttendance.Status.ABSENT:
+        return Decimal("0.00"), Decimal("0.00")
+    hours = Decimal("0.00")
+    if worked_hours is not None:
+        hours = Decimal(worked_hours).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if hours < 0 or hours > Decimal("24.00"):
+            raise ValidationError({"worked_hours": "Worked hours must be between 0.00 and 24.00."})
+    elif check_in_at is not None and check_out_at is not None:
+        if check_out_at < check_in_at:
+            raise ValidationError({"check_out_at": "Check-out cannot be earlier than check-in."})
+        seconds = Decimal(str((check_out_at - check_in_at).total_seconds()))
+        hours = min(Decimal("24.00"), (seconds / Decimal("3600")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+    with localcontext() as ctx:
+        ctx.prec = 80
+        rate = Decimal(wage_rate or "0.00")
+        if wage_type == LabourPerson.WageType.NONE:
+            return hours, Decimal("0.00")
+        if wage_type == LabourPerson.WageType.DAILY:
+            factor = Decimal("1.0") if status == LabourAttendance.Status.PRESENT else Decimal("0.5")
+            earned = (rate * factor).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            return hours, earned
+        if wage_type == LabourPerson.WageType.HOURLY:
+            if hours <= 0 and not allow_open_checkin:
+                raise ValidationError({"worked_hours": "Worked hours (> 0) are required for Hourly wage attendance."})
+            earned = (rate * hours).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            return hours, earned
+    raise ValidationError({"wage_type": "Unsupported wage type."})
+
+
+def labour_attendance_data(att):
+    return {
+        "id": str(att.pk),
+        "person_id": str(att.person_id),
+        "person_name": att.person.name,
+        "branch_id": str(att.branch_id),
+        "branch_name": att.branch.name,
+        "attendance_date": att.attendance_date.isoformat(),
+        "status": att.status,
+        "worked_hours": format(att.worked_hours, ".2f"),
+        "check_in_at": att.check_in_at.isoformat() if att.check_in_at else None,
+        "check_out_at": att.check_out_at.isoformat() if att.check_out_at else None,
+        "source": att.source,
+        "external_capture_ref": att.external_capture_ref,
+        "wage_type_snapshot": att.wage_type_snapshot,
+        "wage_rate_snapshot": format(att.wage_rate_snapshot, ".2f"),
+        "earned_amount": format(att.earned_amount, ".2f"),
+        "note": att.note,
+        "revision_version": att.revision_version,
+        "updated_at": att.updated_at.isoformat(),
+    }
+
+
+def _apply_attendance_upsert(
+    *,
+    company,
+    branch,
+    person,
+    attendance_date,
+    status,
+    worked_hours=None,
+    check_in_at=None,
+    check_out_at=None,
+    source=LabourAttendance.Source.MANUAL,
+    external_capture_ref="",
+    note="",
+    reason="",
+    expected_revision_version=None,
+    allow_open_checkin=False,
+    actor,
+    revision,
+):
+    today_ist = timezone.localdate(timezone=BUSINESS_TIME_ZONE)
+    if attendance_date > today_ist:
+        raise ValidationError({"attendance_date": "Attendance date cannot be in the future."})
+    if not branch.is_active:
+        raise DomainConflict("Selected Branch is inactive.", code="GARAGE_BRANCH_INACTIVE")
+
+    existing = (
+        LabourAttendance.objects.select_for_update()
+        .filter(tenant=company, person=person, attendance_date=attendance_date)
+        .first()
+    )
+    if existing is None:
+        if not person.is_active:
+            raise DomainConflict("Labour person is inactive.", code="LABOUR_PERSON_INACTIVE")
+        if expected_revision_version not in (None, 0):
+            raise DomainConflict("Attendance record changed; reload and retry.", code="LABOUR_ATTENDANCE_CONFLICT")
+        wt = person.wage_type
+        wr = person.wage_rate
+        hours, earned = _compute_attendance_metrics(
+            wage_type=wt,
+            wage_rate=wr,
+            status=status,
+            worked_hours=worked_hours,
+            check_in_at=check_in_at,
+            check_out_at=check_out_at,
+            allow_open_checkin=allow_open_checkin,
+        )
+        att = LabourAttendance.objects.create(
+            tenant=company,
+            branch=branch,
+            person=person,
+            attendance_date=attendance_date,
+            status=status,
+            worked_hours=hours,
+            check_in_at=check_in_at,
+            check_out_at=check_out_at,
+            source=source,
+            external_capture_ref=(external_capture_ref or "").strip(),
+            wage_type_snapshot=wt,
+            wage_rate_snapshot=wr,
+            earned_amount=earned,
+            note=(note or "").strip(),
+            revision_version=1,
+            created_by=actor,
+            updated_by=actor,
+            module_revision=revision,
+        )
+        LabourAttendanceRevision.objects.create(
+            attendance=att,
+            version=1,
+            status=att.status,
+            worked_hours=att.worked_hours,
+            earned_amount=att.earned_amount,
+            source=att.source,
+            reason=(reason or note or "Initial attendance mark").strip(),
+            actor=actor,
+            module_revision=revision,
+        )
+        return att
+
+    if expected_revision_version is not None and existing.revision_version != expected_revision_version:
+        raise DomainConflict("Attendance record changed; reload and retry.", code="LABOUR_ATTENDANCE_CONFLICT")
+    eff_in = check_in_at if check_in_at is not None else existing.check_in_at
+    eff_out = check_out_at if check_out_at is not None else existing.check_out_at
+    if status == LabourAttendance.Status.ABSENT:
+        eff_in = None
+        eff_out = None
+    hours, earned = _compute_attendance_metrics(
+        wage_type=existing.wage_type_snapshot,
+        wage_rate=existing.wage_rate_snapshot,
+        status=status,
+        worked_hours=worked_hours,
+        check_in_at=eff_in,
+        check_out_at=eff_out,
+        allow_open_checkin=allow_open_checkin,
+    )
+    existing.status = status
+    existing.worked_hours = hours
+    existing.check_in_at = eff_in
+    existing.check_out_at = eff_out
+    existing.source = source
+    if external_capture_ref:
+        existing.external_capture_ref = external_capture_ref.strip()
+    if note is not None:
+        existing.note = note.strip()
+    existing.earned_amount = earned
+    existing.revision_version += 1
+    existing.updated_by = actor
+    existing.save(
+        update_fields=(
+            "status",
+            "worked_hours",
+            "check_in_at",
+            "check_out_at",
+            "source",
+            "external_capture_ref",
+            "note",
+            "earned_amount",
+            "revision_version",
+            "updated_by",
+            "updated_at",
+        )
+    )
+    LabourAttendanceRevision.objects.create(
+        attendance=existing,
+        version=existing.revision_version,
+        status=existing.status,
+        worked_hours=existing.worked_hours,
+        earned_amount=existing.earned_amount,
+        source=existing.source,
+        reason=(reason or note or "Attendance updated").strip(),
+        actor=actor,
+        module_revision=revision,
+    )
+    return existing
+
+
+def list_labour_daily_attendance(*, actor, company_id, attendance_date=None, branch_id=None, is_active=None):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    current = require_action(actor, "labour.attendance.read", company=company)
+    require_action(current, "labour.person.read", company=company)
+    target_date = attendance_date or timezone.localdate(timezone=BUSINESS_TIME_ZONE)
+    people = list(list_labour_people(actor=current, company_id=company_id, branch_id=branch_id, is_active=is_active))
+    att_by_person = {
+        row.person_id: row
+        for row in LabourAttendance.objects.filter(
+            tenant=company,
+            person_id__in=[p.pk for p in people],
+            attendance_date=target_date,
+        ).select_related("person", "branch")
+    }
+    return {
+        "attendance_date": target_date.isoformat(),
+        "results": [
+            {
+                "person": labour_person_data(p),
+                "attendance": labour_attendance_data(att_by_person[p.pk]) if p.pk in att_by_person else None,
+            }
+            for p in people
+        ],
+    }
+
+
+def list_person_attendance(*, actor, company_id, person_id, date_from=None, date_to=None):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    current = require_action(actor, "labour.attendance.read", company=company)
+    person = list_labour_people(actor=current, company_id=company_id).filter(pk=person_id).first()
+    if person is None:
+        raise NotFound("Labour person not found.")
+    qs = LabourAttendance.objects.filter(tenant=company, person=person).select_related("person", "branch")
+    if date_from is not None:
+        qs = qs.filter(attendance_date__gte=date_from)
+    if date_to is not None:
+        qs = qs.filter(attendance_date__lte=date_to)
+    return qs.order_by("-attendance_date", "-id")
+
+
+def bulk_mark_labour_attendance(*, actor, company_id, attendance_date, entries, source=LabourAttendance.Source.MANUAL, branch_id=None, key, path):
+    if not entries:
+        raise ValidationError({"entries": "Provide at least one worker attendance entry."})
+    today_ist = timezone.localdate(timezone=BUSINESS_TIME_ZONE)
+    if attendance_date > today_ist:
+        raise ValidationError({"attendance_date": "Attendance date cannot be in the future."})
+
+    # Deduplicate/validate deterministic ordering by person_id
+    seen = set()
+    normalized_entries = []
+    for item in entries:
+        pid = str(item["person_id"])
+        if pid in seen:
+            raise ValidationError({"entries": "Duplicate person_id in attendance batch."})
+        seen.add(pid)
+        normalized_entries.append({
+            "person_id": pid,
+            "status": item["status"],
+            "worked_hours": format(Decimal(item.get("worked_hours") or "0.00"), ".2f") if item.get("worked_hours") is not None else None,
+            "note": (item.get("note") or "").strip(),
+            "reason": (item.get("reason") or "").strip(),
+            "expected_revision_version": item.get("expected_revision_version"),
+        })
+    normalized_entries.sort(key=lambda row: row["person_id"])
+
+    body = {
+        "attendance_date": attendance_date.isoformat(),
+        "branch_id": str(branch_id) if branch_id else None,
+        "source": source,
+        "entries": normalized_entries,
+    }
+
+    def authorize(current, company, branch):
+        if branch is not None:
+            _require_job_action(current, "labour.attendance.mark", company, branch)
+        else:
+            require_action(current, "labour.attendance.mark", company=company)
+
+    def operation(company, branch, revisions, current):
+        ordered_ids = [item["person_id"] for item in normalized_entries]
+        people_qs = LabourPerson.objects.select_for_update().select_related("branch").filter(tenant=company, pk__in=ordered_ids).order_by("pk")
+        if branch is not None:
+            people_qs = people_qs.filter(branch=branch)
+        people_map = {str(p.pk): p for p in people_qs}
+        if len(people_map) != len(ordered_ids):
+            raise NotFound("One or more Labour people were not found in scope.")
+
+        marked = []
+        for item in normalized_entries:
+            person = people_map[item["person_id"]]
+            _require_job_action(current, "labour.attendance.mark", company, person.branch, person)
+            att = _apply_attendance_upsert(
+                company=company,
+                branch=person.branch,
+                person=person,
+                attendance_date=attendance_date,
+                status=item["status"],
+                worked_hours=Decimal(item["worked_hours"]) if item["worked_hours"] is not None else None,
+                source=source,
+                note=item["note"],
+                reason=item["reason"],
+                expected_revision_version=item["expected_revision_version"],
+                actor=current,
+                revision=revisions[CompanyModuleCode.LABOUR],
+            )
+            marked.append(labour_attendance_data(att))
+
+        record_event(
+            action="labour.attendance.mark",
+            actor=current,
+            subject=current,
+            company=company,
+            branch=branch,
+            metadata={
+                "attendance_date": attendance_date.isoformat(),
+                "marked_count": len(marked),
+                "source": source,
+            },
+        )
+        return DomainMutationResult(200, {"attendance_date": attendance_date.isoformat(), "marked_count": len(marked), "results": marked})
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="labour.attendance.mark",
+        module_codes=(CompanyModuleCode.LABOUR,),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+        branch_id=branch_id,
+        require_active_branch=False,
+        authorize_replay=authorize,
+    )
+
+
+def check_in_labour_attendance(
+    *,
+    actor,
+    company_id,
+    person_id=None,
+    face_subject_ref=None,
+    attendance_date=None,
+    action="MARK",
+    status=None,
+    worked_hours=None,
+    check_in_at=None,
+    check_out_at=None,
+    source=LabourAttendance.Source.MANUAL,
+    external_capture_ref="",
+    note="",
+    reason="",
+    expected_revision_version=None,
+    key,
+    path,
+):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    current = require_action(actor, "labour.attendance.mark", company=company)
+    if person_id is not None:
+        person_preview = _preview_scoped_labour_person(actor=current, company_id=company_id, person_id=person_id, action="labour.attendance.mark")
+    elif face_subject_ref:
+        scope = business_scope(actor=current, company=company)
+        qs = LabourPerson.objects.filter(tenant=company, face_subject_ref=face_subject_ref.strip())
+        if not scope.is_company_accountant:
+            qs = qs.filter(branch_id__in=scope.allowed_branch_ids)
+        matches = list(qs[:2])
+        if not matches:
+            raise NotFound("No Labour person matched that face reference.")
+        if len(matches) > 1:
+            raise DomainConflict("Multiple workers matched this face reference.", code="LABOUR_FACE_REF_AMBIGUOUS")
+        person_preview = matches[0]
+    else:
+        raise ValidationError({"person_id": "Provide person_id or face_subject_ref."})
+
+    eff_date = attendance_date or timezone.localdate(check_in_at or check_out_at or timezone.now(), BUSINESS_TIME_ZONE)
+    if eff_date > timezone.localdate(timezone=BUSINESS_TIME_ZONE):
+        raise ValidationError({"attendance_date": "Attendance date cannot be in the future."})
+
+    body = {
+        "person_id": str(person_preview.pk),
+        "attendance_date": eff_date.isoformat(),
+        "action": action,
+        "status": status,
+        "worked_hours": format(Decimal(worked_hours), ".2f") if worked_hours is not None else None,
+        "check_in_at": check_in_at.isoformat() if check_in_at else None,
+        "check_out_at": check_out_at.isoformat() if check_out_at else None,
+        "source": source,
+        "external_capture_ref": (external_capture_ref or "").strip(),
+        "note": (note or "").strip(),
+        "reason": (reason or "").strip(),
+        "expected_revision_version": expected_revision_version,
+    }
+
+    def operation(company, branch, revisions, locked_actor):
+        person = LabourPerson.objects.select_for_update().select_related("branch").filter(tenant=company, branch=branch, pk=person_preview.pk).first()
+        if person is None:
+            raise NotFound("Labour person not found.")
+        _require_job_action(locked_actor, "labour.attendance.mark", company, branch, person)
+        now = timezone.now()
+        eff_in = check_in_at
+        eff_out = check_out_at
+        eff_status = status
+        allow_open = False
+        if action == "CHECK_IN":
+            eff_in = check_in_at or now
+            eff_status = status or LabourAttendance.Status.PRESENT
+            allow_open = True
+        elif action == "CHECK_OUT":
+            eff_out = check_out_at or now
+            eff_status = status or LabourAttendance.Status.PRESENT
+        else:
+            if not eff_status:
+                raise ValidationError({"status": "Attendance status is required."})
+        att = _apply_attendance_upsert(
+            company=company,
+            branch=branch,
+            person=person,
+            attendance_date=eff_date,
+            status=eff_status,
+            worked_hours=worked_hours,
+            check_in_at=eff_in,
+            check_out_at=eff_out,
+            source=source,
+            external_capture_ref=external_capture_ref,
+            note=note,
+            reason=reason,
+            expected_revision_version=expected_revision_version,
+            allow_open_checkin=allow_open,
+            actor=locked_actor,
+            revision=revisions[CompanyModuleCode.LABOUR],
+        )
+        record_event(
+            action="labour.attendance.mark",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=branch,
+            resource=person,
+            reason=(reason or "").strip(),
+            metadata={
+                "labour_person_id": str(person.pk),
+                "attendance_id": str(att.pk),
+                "attendance_date": att.attendance_date.isoformat(),
+                "status": att.status,
+                "worked_hours": format(att.worked_hours, ".2f"),
+                "earned_amount": format(att.earned_amount, ".2f"),
+                "source": att.source,
+            },
+        )
+        return DomainMutationResult(200, labour_attendance_data(att))
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="labour.attendance.mark",
+        module_codes=(CompanyModuleCode.LABOUR,),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+        branch_id=person_preview.branch_id,
+        require_active_branch=False,
+        authorize_replay=lambda locked_actor, company, branch: _require_job_action(locked_actor, "labour.attendance.mark", company, branch),
+    )
+
+
+def get_labour_salary_summary(*, actor, company_id, month=None, branch_id=None):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    current = require_action(actor, "labour.attendance.read", company=company)
+    require_action(current, "labour.person.read", company=company)
+    start_date, end_date, start_dt, end_dt = _parse_month_window(month)
+    people = list(list_labour_people(actor=current, company_id=company_id, branch_id=branch_id))
+    totals_map = _labour_salary_totals_map(
+        person_ids=[p.pk for p in people],
+        start_date=start_date,
+        end_date=end_date,
+        start_dt=start_dt,
+        end_dt=end_dt,
+    )
+    today_ist = timezone.localdate(timezone=BUSINESS_TIME_ZONE)
+    today_rows = LabourAttendance.objects.filter(
+        tenant=company,
+        person_id__in=[p.pk for p in people],
+        attendance_date=today_ist,
+    ).values_list("person_id", "status")
+    today_status_map = dict(today_rows)
+
+    active_workers = sum(1 for p in people if p.is_active)
+    today_present = sum(1 for p in people if p.is_active and today_status_map.get(p.pk) == LabourAttendance.Status.PRESENT)
+    today_half_day = sum(1 for p in people if p.is_active and today_status_map.get(p.pk) == LabourAttendance.Status.HALF_DAY)
+    today_absent = sum(1 for p in people if p.is_active and today_status_map.get(p.pk) == LabourAttendance.Status.ABSENT)
+    today_unmarked = max(0, active_workers - (today_present + today_half_day + today_absent))
+
+    with localcontext() as ctx:
+        ctx.prec = 80
+        period_earned_total = sum((totals_map[p.pk]["period_earned"] for p in people), Decimal("0.00"))
+        period_paid_total = sum((totals_map[p.pk]["period_paid"] for p in people), Decimal("0.00"))
+        total_balance_due = sum((max(Decimal("0.00"), totals_map[p.pk]["balance_due"]) for p in people), Decimal("0.00"))
+        total_advance_balance = sum((max(Decimal("0.00"), -totals_map[p.pk]["balance_due"]) for p in people), Decimal("0.00"))
+
+    return {
+        "month": start_date.strftime("%Y-%m"),
+        "period_start": start_date.isoformat(),
+        "period_end": end_date.isoformat(),
+        "today_date": today_ist.isoformat(),
+        "active_workers": active_workers,
+        "total_workers": len(people),
+        "today_present_count": today_present,
+        "today_half_day_count": today_half_day,
+        "today_absent_count": today_absent,
+        "today_unmarked_count": today_unmarked,
+        "period_earned_total": format(period_earned_total, ".2f"),
+        "period_paid_total": format(period_paid_total, ".2f"),
+        "total_balance_due": format(total_balance_due, ".2f"),
+        "total_advance_balance": format(total_advance_balance, ".2f"),
+        "workers": [
+            labour_person_data(p, totals=totals_map[p.pk], include_period=True)
+            for p in people
+        ],
+    }
 
 
 def change_labour_status(*, actor, company_id, person_id, is_active, expected_version, key, path):

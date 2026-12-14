@@ -384,21 +384,145 @@ class GarageCustomerCostPaymentCorrection(TimestampedUUIDModel):
 
 
 class LabourPerson(TimestampedUUIDModel):
+    class WageType(models.TextChoices):
+        NONE = "NONE", "Manual Only"
+        DAILY = "DAILY", "Daily Wage"
+        HOURLY = "HOURLY", "Hourly Wage"
+
     tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="labour_people")
     branch = models.ForeignKey("tenants.Branch", on_delete=models.PROTECT, related_name="labour_people")
     name = models.CharField(max_length=160)
     phone = models.CharField(max_length=40, blank=True, default="")
+    role_label = models.CharField(max_length=80, blank=True, default="")
+    wage_type = models.CharField(max_length=16, choices=WageType.choices, default=WageType.NONE)
+    wage_rate = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    face_enrolled = models.BooleanField(default=False)
+    face_subject_ref = models.CharField(max_length=120, blank=True, default="")
     is_active = models.BooleanField(default=True)
     status_version = models.PositiveIntegerField(default=0)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="labour_people_created")
     module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="labour_people_created")
 
     class Meta:
-        constraints = [models.CheckConstraint(condition=Q(name__regex=r"\S"), name="labour_person_name_ck")]
+        constraints = [
+            models.CheckConstraint(condition=Q(name__regex=r"\S"), name="labour_person_name_ck"),
+            models.CheckConstraint(condition=Q(wage_type__in=("NONE", "DAILY", "HOURLY")), name="labour_person_wage_type_ck"),
+            models.CheckConstraint(
+                condition=(Q(wage_type="NONE", wage_rate=Decimal("0.00")) | (Q(wage_type__in=("DAILY", "HOURLY")) & Q(wage_rate__gte=0))),
+                name="labour_person_wage_rate_ck",
+            ),
+        ]
         indexes = [models.Index(fields=("tenant", "branch", "is_active", "id"), name="labour_person_scope_idx")]
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Labour records are retained.")
+
+
+class LabourWageChange(TimestampedUUIDModel):
+    person = models.ForeignKey(LabourPerson, on_delete=models.PROTECT, related_name="wage_history")
+    version = models.PositiveIntegerField()
+    wage_type = models.CharField(max_length=16, choices=LabourPerson.WageType.choices)
+    wage_rate = models.DecimalField(max_digits=12, decimal_places=2)
+    note = models.CharField(max_length=300, blank=True, default="")
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="labour_wage_changes")
+    module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="labour_wage_changes")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("person", "version"), name="labour_wage_version_uq"),
+            models.CheckConstraint(condition=Q(version__gt=0), name="labour_wage_version_ck"),
+            models.CheckConstraint(condition=Q(wage_type__in=("NONE", "DAILY", "HOURLY")), name="labour_wage_type_ck"),
+            models.CheckConstraint(condition=Q(wage_rate__gte=0), name="labour_wage_rate_ck"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Labour wage history is append-only.")
+        self.note = self.note.strip()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Labour wage history is retained.")
+
+
+class LabourAttendance(TimestampedUUIDModel):
+    class Status(models.TextChoices):
+        PRESENT = "PRESENT", "Present"
+        HALF_DAY = "HALF_DAY", "Half Day"
+        ABSENT = "ABSENT", "Absent"
+
+    class Source(models.TextChoices):
+        MANUAL = "MANUAL", "Manual Entry"
+        FACE_RECOGNITION = "FACE_RECOGNITION", "Face Recognition"
+
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="labour_attendance")
+    branch = models.ForeignKey("tenants.Branch", on_delete=models.PROTECT, related_name="labour_attendance")
+    person = models.ForeignKey(LabourPerson, on_delete=models.PROTECT, related_name="attendance_records")
+    attendance_date = models.DateField()
+    status = models.CharField(max_length=16, choices=Status.choices)
+    worked_hours = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("0.00"))
+    check_in_at = models.DateTimeField(null=True, blank=True)
+    check_out_at = models.DateTimeField(null=True, blank=True)
+    source = models.CharField(max_length=24, choices=Source.choices, default=Source.MANUAL)
+    external_capture_ref = models.CharField(max_length=160, blank=True, default="")
+    wage_type_snapshot = models.CharField(max_length=16, choices=LabourPerson.WageType.choices, default=LabourPerson.WageType.NONE)
+    wage_rate_snapshot = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    earned_amount = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0.00"))
+    note = models.CharField(max_length=500, blank=True, default="")
+    revision_version = models.PositiveIntegerField(default=1)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="labour_attendance_created")
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="labour_attendance_updated")
+    module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="labour_attendance")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("person", "attendance_date"), name="labour_attendance_person_date_uq"),
+            models.CheckConstraint(condition=Q(status__in=("PRESENT", "HALF_DAY", "ABSENT")), name="labour_att_status_ck"),
+            models.CheckConstraint(condition=Q(source__in=("MANUAL", "FACE_RECOGNITION")), name="labour_att_source_ck"),
+            models.CheckConstraint(condition=Q(wage_type_snapshot__in=("NONE", "DAILY", "HOURLY")), name="labour_att_wage_type_ck"),
+            models.CheckConstraint(condition=Q(worked_hours__gte=0, worked_hours__lte=Decimal("24.00")), name="labour_att_hours_ck"),
+            models.CheckConstraint(condition=Q(wage_rate_snapshot__gte=0, earned_amount__gte=0), name="labour_att_earned_ck"),
+            models.CheckConstraint(condition=Q(revision_version__gt=0), name="labour_att_rev_ck"),
+            models.CheckConstraint(
+                condition=Q(check_in_at__isnull=True) | Q(check_out_at__isnull=True) | Q(check_out_at__gte=models.F("check_in_at")),
+                name="labour_att_check_window_ck",
+            ),
+        ]
+        indexes = [
+            models.Index(fields=("tenant", "branch", "attendance_date", "person"), name="labour_att_scope_date_idx"),
+            models.Index(fields=("person", "attendance_date"), name="labour_att_person_date_idx"),
+        ]
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Labour attendance records are retained.")
+
+
+class LabourAttendanceRevision(TimestampedUUIDModel):
+    attendance = models.ForeignKey(LabourAttendance, on_delete=models.PROTECT, related_name="revisions")
+    version = models.PositiveIntegerField()
+    status = models.CharField(max_length=16, choices=LabourAttendance.Status.choices)
+    worked_hours = models.DecimalField(max_digits=5, decimal_places=2)
+    earned_amount = models.DecimalField(max_digits=14, decimal_places=2)
+    source = models.CharField(max_length=24, choices=LabourAttendance.Source.choices)
+    reason = models.CharField(max_length=500, blank=True, default="")
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="labour_attendance_revisions")
+    module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="labour_attendance_revisions")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("attendance", "version"), name="labour_att_rev_version_uq"),
+            models.CheckConstraint(condition=Q(version__gt=0), name="labour_att_rev_version_ck"),
+            models.CheckConstraint(condition=Q(earned_amount__gte=0), name="labour_att_rev_earned_ck"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Labour attendance revision history is append-only.")
+        self.reason = self.reason.strip()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Labour attendance revision history is retained.")
 
 
 class LabourStatusChange(TimestampedUUIDModel):

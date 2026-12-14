@@ -8,7 +8,7 @@ from django.db.models import DecimalField, ExpressionWrapper, F, OuterRef, Prefe
 from django.db.models.functions import Coalesce
 
 from apps.garage import services
-from apps.garage.models import GarageCustomerCostPayment, GarageCustomerCostPaymentCorrection, GarageCustomerCostRefund, GarageJob, GarageReceiptCorrection, LabourPaymentCorrection
+from apps.garage.models import GarageCustomerCostPayment, GarageCustomerCostPaymentCorrection, GarageCustomerCostRefund, GarageJob, GarageReceiptCorrection, LabourAttendance, LabourPaymentCorrection, LabourPerson
 from apps.accounting.models import AccountMovement, AccountingApplication
 from apps.vehicles.serializers import VehicleExpenseWriteSerializer
 
@@ -133,6 +133,11 @@ class LabourPersonSerializer(serializers.Serializer):
     branch_id = serializers.UUIDField()
     name = serializers.CharField(max_length=160, trim_whitespace=True)
     phone = serializers.CharField(max_length=40, required=False, allow_blank=True, default="", trim_whitespace=True)
+    role_label = serializers.CharField(max_length=80, required=False, allow_blank=True, default="", trim_whitespace=True)
+    wage_type = serializers.ChoiceField(choices=LabourPerson.WageType.choices, required=False, default=LabourPerson.WageType.NONE)
+    wage_rate = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00"))
+    face_enrolled = serializers.BooleanField(required=False, default=False)
+    face_subject_ref = serializers.CharField(max_length=120, required=False, allow_blank=True, default="", trim_whitespace=True)
 
 
 class LabourStatusSerializer(serializers.Serializer):
@@ -143,7 +148,45 @@ class LabourStatusSerializer(serializers.Serializer):
 class LabourPersonUpdateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=160, trim_whitespace=True)
     phone = serializers.CharField(max_length=40, required=False, allow_blank=True, allow_null=True, default=None, trim_whitespace=True)
+    role_label = serializers.CharField(max_length=80, required=False, allow_blank=True, allow_null=True, default=None, trim_whitespace=True)
+    wage_type = serializers.ChoiceField(choices=LabourPerson.WageType.choices, required=False, allow_null=True, default=None)
+    wage_rate = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.00"), required=False, allow_null=True, default=None)
+    wage_note = serializers.CharField(max_length=300, required=False, allow_blank=True, default="", trim_whitespace=True)
+    face_enrolled = serializers.BooleanField(required=False, allow_null=True, default=None)
+    face_subject_ref = serializers.CharField(max_length=120, required=False, allow_blank=True, allow_null=True, default=None, trim_whitespace=True)
     expected_updated_at = serializers.DateTimeField()
+
+
+class LabourBulkAttendanceEntrySerializer(serializers.Serializer):
+    person_id = serializers.UUIDField()
+    status = serializers.ChoiceField(choices=LabourAttendance.Status.choices)
+    worked_hours = serializers.DecimalField(max_digits=5, decimal_places=2, min_value=Decimal("0.00"), max_value=Decimal("24.00"), required=False, allow_null=True, default=None)
+    note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
+    reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
+    expected_revision_version = serializers.IntegerField(min_value=0, required=False, allow_null=True, default=None)
+
+
+class LabourBulkAttendanceSerializer(serializers.Serializer):
+    attendance_date = serializers.DateField()
+    branch_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    source = serializers.ChoiceField(choices=LabourAttendance.Source.choices, required=False, default=LabourAttendance.Source.MANUAL)
+    entries = LabourBulkAttendanceEntrySerializer(many=True)
+
+
+class LabourAttendanceCheckInSerializer(serializers.Serializer):
+    person_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    face_subject_ref = serializers.CharField(max_length=120, required=False, allow_blank=True, allow_null=True, default=None, trim_whitespace=True)
+    attendance_date = serializers.DateField(required=False, allow_null=True, default=None)
+    action = serializers.ChoiceField(choices=("MARK", "CHECK_IN", "CHECK_OUT"), required=False, default="MARK")
+    status = serializers.ChoiceField(choices=LabourAttendance.Status.choices, required=False, allow_null=True, default=None)
+    worked_hours = serializers.DecimalField(max_digits=5, decimal_places=2, min_value=Decimal("0.00"), max_value=Decimal("24.00"), required=False, allow_null=True, default=None)
+    check_in_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
+    check_out_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
+    source = serializers.ChoiceField(choices=LabourAttendance.Source.choices, required=False, default=LabourAttendance.Source.MANUAL)
+    external_capture_ref = serializers.CharField(max_length=160, required=False, allow_blank=True, default="", trim_whitespace=True)
+    note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
+    reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
+    expected_revision_version = serializers.IntegerField(min_value=0, required=False, allow_null=True, default=None)
 
 
 class LabourPaymentSerializer(serializers.Serializer):
@@ -182,21 +225,155 @@ class GarageView(APIView):
         return response
 
 
+def _parse_bool_query(raw, name):
+    if raw is None or raw == "":
+        return None
+    if raw in ("true", "1", "True"):
+        return True
+    if raw in ("false", "0", "False"):
+        return False
+    raise serializers.ValidationError({name: f"Invalid boolean filter for {name}."})
+
+
+def _parse_uuid_query(raw, name):
+    if not raw:
+        return None
+    try:
+        return serializers.UUIDField().to_internal_value(raw)
+    except Exception:
+        raise serializers.ValidationError({name: f"Invalid {name}."})
+
+
+def _parse_date_query(raw, name):
+    if not raw:
+        return None
+    try:
+        return serializers.DateField().to_internal_value(raw)
+    except Exception:
+        raise serializers.ValidationError({name: f"Invalid date for {name}."})
+
+
 class LabourPersonListCreateView(GarageView):
     def get(self, request, company_id):
-        if set(request.query_params) - {"page"}:
+        if set(request.query_params) - {"page", "branch_id", "is_active", "search", "month"}:
             raise serializers.ValidationError({"query": "Unsupported query parameter."})
-        rows = services.list_labour_people(actor=request.user, company_id=company_id)
+        branch_id = _parse_uuid_query(request.query_params.get("branch_id"), "branch_id")
+        is_active = _parse_bool_query(request.query_params.get("is_active"), "is_active")
+        search = request.query_params.get("search")
+        month = request.query_params.get("month")
+        rows = services.list_labour_people(
+            actor=request.user,
+            company_id=company_id,
+            branch_id=branch_id,
+            is_active=is_active,
+            search=search,
+        )
         paginator = PageNumberPagination()
         paginator.page_size = 20
         page = paginator.paginate_queryset(rows, request, view=self)
-        return paginator.get_paginated_response([services.labour_person_data(person) for person in page])
+        start_d = end_d = start_dt = end_dt = None
+        if month:
+            start_d, end_d, start_dt, end_dt = services._parse_month_window(month)
+        totals_map = services._labour_salary_totals_map(
+            person_ids=[person.pk for person in page],
+            start_date=start_d,
+            end_date=end_d,
+            start_dt=start_dt,
+            end_dt=end_dt,
+        )
+        return paginator.get_paginated_response(
+            [services.labour_person_data(person, totals=totals_map[person.pk], include_period=bool(month)) for person in page]
+        )
 
     def post(self, request, company_id):
         serializer = LabourPersonSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         result = services.create_labour_person(actor=request.user, company_id=company_id, key=request.headers.get("Idempotency-Key"), path=request.path, **serializer.validated_data)
         return Response(result.body, status=result.status)
+
+
+class LabourPersonAttendanceView(GarageView):
+    def get(self, request, company_id, person_id):
+        if set(request.query_params) - {"page", "month", "date_from", "date_to"}:
+            raise serializers.ValidationError({"query": "Unsupported query parameter."})
+        month = request.query_params.get("month")
+        date_from = _parse_date_query(request.query_params.get("date_from"), "date_from")
+        date_to = _parse_date_query(request.query_params.get("date_to"), "date_to")
+        if month and (date_from is None and date_to is None):
+            date_from, date_to, _, _ = services._parse_month_window(month)
+        rows = services.list_person_attendance(
+            actor=request.user,
+            company_id=company_id,
+            person_id=person_id,
+            date_from=date_from,
+            date_to=date_to,
+        )
+        paginator = PageNumberPagination()
+        paginator.page_size = 31
+        page = paginator.paginate_queryset(rows, request, view=self)
+        return paginator.get_paginated_response([services.labour_attendance_data(row) for row in page])
+
+
+class LabourDailyAttendanceView(GarageView):
+    def get(self, request, company_id):
+        if set(request.query_params) - {"date", "branch_id", "is_active"}:
+            raise serializers.ValidationError({"query": "Unsupported query parameter."})
+        att_date = _parse_date_query(request.query_params.get("date"), "date")
+        branch_id = _parse_uuid_query(request.query_params.get("branch_id"), "branch_id")
+        is_active = _parse_bool_query(request.query_params.get("is_active"), "is_active")
+        return Response(
+            services.list_labour_daily_attendance(
+                actor=request.user,
+                company_id=company_id,
+                attendance_date=att_date,
+                branch_id=branch_id,
+                is_active=is_active,
+            )
+        )
+
+
+class LabourBulkAttendanceView(GarageView):
+    def post(self, request, company_id):
+        serializer = LabourBulkAttendanceSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.bulk_mark_labour_attendance(
+            actor=request.user,
+            company_id=company_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class LabourAttendanceCheckInView(GarageView):
+    def post(self, request, company_id):
+        serializer = LabourAttendanceCheckInSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.check_in_labour_attendance(
+            actor=request.user,
+            company_id=company_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class LabourSalarySummaryView(GarageView):
+    def get(self, request, company_id):
+        if set(request.query_params) - {"month", "branch_id"}:
+            raise serializers.ValidationError({"query": "Unsupported query parameter."})
+        month = request.query_params.get("month")
+        branch_id = _parse_uuid_query(request.query_params.get("branch_id"), "branch_id")
+        return Response(
+            services.get_labour_salary_summary(
+                actor=request.user,
+                company_id=company_id,
+                month=month,
+                branch_id=branch_id,
+            )
+        )
 
 
 class LabourPersonDetailView(GarageView):
