@@ -303,7 +303,7 @@ export const OwnerVehiclesView: React.FC<{
                 return (
                   <li
                     key={v.id}
-                    className="group virms-glass-card rounded-2xl p-3 flex flex-col justify-between gap-2.5"
+                    className="group virms-glass-card h-full rounded-2xl p-3 flex flex-col justify-between gap-2.5"
                   >
                     <button
                       type="button"
@@ -313,7 +313,7 @@ export const OwnerVehiclesView: React.FC<{
                           title: `${v.registration} · ${v.model}`,
                         })
                       }
-                      className="flex w-full flex-col gap-2.5 text-left cursor-pointer"
+                      className="flex h-full min-h-[168px] w-full flex-col justify-between gap-2.5 text-left cursor-pointer"
                     >
                       <div className="flex items-start gap-3 min-w-0">
                         <VehicleImageSlot
@@ -467,7 +467,7 @@ export const OwnerVehiclesView: React.FC<{
                     <button
                       type="button"
                       onClick={() => setSelectedCustomerVehicle(v)}
-                      className="virms-glass-card flex h-full w-full flex-col justify-between gap-2 rounded-2xl p-2.5 text-left cursor-pointer hover:ring-1 hover:ring-indigo-500/30 transition"
+                      className="virms-glass-card flex h-full min-h-[116px] w-full flex-col justify-between gap-2 rounded-2xl p-2.5 text-left cursor-pointer hover:ring-1 hover:ring-indigo-500/30 transition"
                     >
                       <div className="space-y-1 min-w-0">
                         <div className="flex items-start justify-between gap-1">
