@@ -1436,11 +1436,14 @@ describe('Phase 5 Vehicle API workspace', () => {
     await user.click(await screen.findByRole('button', { name: 'Open' }));
 
     // Unfunded Seller Due warning shown and Confirm result hidden until funded
-    expect(await screen.findByText(/Unfunded Purchase balance \(₹1,60,000\.00\) remains as Seller Due/)).toBeInTheDocument();
+    const sellerDueBanner = await screen.findByText(/Seller Due: ₹1,60,000\.00 unfunded/);
+    expect(sellerDueBanner).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Confirm result' })).not.toBeInTheDocument();
 
-    // Pay modal shows non-auto-applied suggestion and sends explicit allocation only when chosen
-    await user.click(screen.getByRole('button', { name: 'Pay' }));
+    // Clicking the Seller Due warning routes directly to the Pay seller installment modal
+    await user.click(sellerDueBanner);
+    expect(await screen.findByRole('button', { name: /Fill Remaining/i })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /Receipt/i }).length).toBeGreaterThanOrEqual(1);
     await user.selectOptions(await screen.findByLabelText(/Cash \/ Bank account/), ids.account);
     const amountInput = await screen.findByLabelText(/Installment amount/);
     await user.type(amountInput, '160000.00');
