@@ -4488,7 +4488,7 @@ def edit_fund_credit(
     )
 
 
-def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
+def fund_summary(*, actor, company_id, investor_id=None, branch_id=None, allow_inactive_investor=False):
     company, scope, _ = read_scope(
         actor=actor,
         company_id=company_id,
@@ -4500,9 +4500,10 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
     )
     returns = InvestorPrincipalReturn.objects.filter(tenant=company)
     if investor_id is not None:
-        investor_exists = Investor.objects.filter(
-            tenant=company, pk=investor_id, is_active=True
-        ).exists()
+        investor_qs = Investor.objects.filter(tenant=company, pk=investor_id)
+        if not allow_inactive_investor:
+            investor_qs = investor_qs.filter(is_active=True)
+        investor_exists = investor_qs.exists()
         if not investor_exists:
             raise NotFound("Investor not found.")
         credits = credits.filter(current_investor_id=investor_id)
@@ -4811,6 +4812,153 @@ def pool_summary(*, actor, company_id, branch_id=None):
         "stock_refund_obligation": ops["refund_obligation"],
         "interim_due_count": interim["due_count"],
         "interim_due_total": interim["due_total"],
+    }
+
+
+def pool_breakdown(*, actor, company_id, branch_id=None):
+    """Return per-Investor account breakdown for Company-wide Owner/Accountant inspection."""
+    from django.core.exceptions import PermissionDenied
+    from apps.vehicles.models import Vehicle
+    from apps.vehicles.services import (
+        _expense_effective_state,
+        _is_expense_stock_returned,
+        _purchase_effective_state,
+    )
+
+    company, scope, branch = read_scope(
+        actor=actor,
+        company_id=company_id,
+        action="investment.fund.read",
+        branch_id=branch_id,
+    )
+    require_action(actor, "vehicle.read", company=company, branch=branch)
+    if not scope.is_company_reader:
+        raise PermissionDenied("Company-wide Owner or Accountant access required.")
+
+    investors = list(Investor.objects.filter(tenant=company).order_by("-is_active", "name", "id"))
+    interim = interim_overview(actor=actor, company_id=company_id, branch_id=None)
+    interim_due_by_investor = {}
+    with localcontext() as context:
+        context.prec = 80
+        for item in interim.get("due_items", []):
+            inv_key = str(item["investor_id"])
+            interim_due_by_investor[inv_key] = (
+                interim_due_by_investor.get(inv_key, Decimal("0.00"))
+                + Decimal(item.get("outstanding_amount") or item.get("configured_amount") or "0.00")
+            )
+
+    latest_exit_by_investor = {}
+    for req in InvestorExitRequest.objects.filter(tenant=company).order_by("investor_id", "-created_at", "-id"):
+        inv_key = str(req.investor_id)
+        if inv_key not in latest_exit_by_investor:
+            latest_exit_by_investor[inv_key] = req.status
+
+    vehicles_qs = (
+        Vehicle.objects.filter(tenant=company)
+        .select_related("purchase", "purchase__reversal", "confirmed_sale", "confirmed_sale__reversal")
+        .prefetch_related(
+            "purchase__corrections",
+            "direct_expenses__reversal",
+            "direct_expenses__corrections",
+            "direct_expenses__stock_movements",
+        )
+    )
+    if branch is not None:
+        vehicles_qs = vehicles_qs.filter(current_branch=branch)
+
+    veh_stats = {}
+    for vehicle in vehicles_qs:
+        purchase = getattr(vehicle, "purchase", None)
+        has_active_purchase = bool(purchase is not None and getattr(purchase, "reversal", None) is None)
+        p_state = _purchase_effective_state(purchase) if has_active_purchase else None
+        inv_id = p_state["investor_id"] if p_state else None
+        rc_total = Decimal(p_state["running_capital_amount"] or "0.00") if p_state else Decimal("0.00")
+        exp_inv_id = None
+        for exp in vehicle.direct_expenses.all():
+            if getattr(exp, "reversal", None) is not None or _is_expense_stock_returned(exp):
+                continue
+            e_state = _expense_effective_state(exp)
+            if e_state["investor_id"] is not None and exp_inv_id is None:
+                exp_inv_id = e_state["investor_id"]
+            with localcontext() as context:
+                context.prec = 80
+                rc_total += Decimal(e_state["running_capital_amount"] or "0.00")
+        effective_inv_id = inv_id or exp_inv_id
+        if effective_inv_id is None:
+            continue
+        inv_key = str(effective_inv_id)
+        bucket = veh_stats.setdefault(
+            inv_key,
+            {
+                "vehicle_count": 0,
+                "unsold_stock_count": 0,
+                "sold_stock_count": 0,
+                "running_capital": Decimal("0.00"),
+            },
+        )
+        sale = getattr(vehicle, "confirmed_sale", None)
+        is_sold = bool(sale is not None and getattr(sale, "reversal", None) is None)
+        bucket["vehicle_count"] += 1
+        if is_sold:
+            bucket["sold_stock_count"] += 1
+        else:
+            bucket["unsold_stock_count"] += 1
+        with localcontext() as context:
+            context.prec = 80
+            bucket["running_capital"] += rc_total
+
+    rows = []
+    for inv in investors:
+        inv_key = str(inv.pk)
+        _, account_label = _investor_default_fund_account(inv)
+        stats = veh_stats.get(
+            inv_key,
+            {
+                "vehicle_count": 0,
+                "unsold_stock_count": 0,
+                "sold_stock_count": 0,
+                "running_capital": Decimal("0.00"),
+            },
+        )
+        manual_review_required = False
+        try:
+            summary = fund_summary(
+                actor=actor,
+                company_id=company_id,
+                investor_id=inv.pk,
+                allow_inactive_investor=True,
+            )
+        except DomainConflict:
+            manual_review_required = True
+            summary = None
+
+        rows.append(
+            {
+                "investor_id": inv_key,
+                "name": inv.name,
+                "is_active": inv.is_active,
+                "cycle_number": getattr(inv, "cycle_number", 1),
+                "default_fund_account_label": account_label,
+                "manual_review_required": manual_review_required,
+                "credit_total": summary["credit_total"] if summary else None,
+                "principal_return_total": summary["principal_return_total"] if summary else None,
+                "used_total": summary["used_total"] if summary else None,
+                "reserved_amount": summary["reserved_amount"] if summary else None,
+                "available_amount": summary["available_amount"] if summary else None,
+                "investor_share_total": summary["investor_share_total"] if summary else None,
+                "investor_profit_payable": summary["investor_profit_payable"] if summary else None,
+                "interim_due_amount": format(interim_due_by_investor.get(inv_key, Decimal("0.00")), ".2f"),
+                "vehicle_count": stats["vehicle_count"],
+                "unsold_stock_count": stats["unsold_stock_count"],
+                "sold_stock_count": stats["sold_stock_count"],
+                "company_running_capital_on_vehicles": format(stats["running_capital"], ".2f"),
+                "exit_status": latest_exit_by_investor.get(inv_key, "NONE"),
+            }
+        )
+    return {
+        "company_id": str(company.pk),
+        "branch_id": str(branch.pk) if branch else None,
+        "investors": rows,
     }
 
 
