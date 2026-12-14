@@ -102,6 +102,8 @@ ACTIONS = {
     "labour.person.create",
     "labour.person.update",
     "labour.person.status",
+    "labour.person.wage_update",
+    "labour.attendance.mark",
     "labour.payment.create",
     "labour.payment.correct",
     "vehicle.update",
@@ -316,6 +318,15 @@ METADATA_KEYS = {
     "target_investor_id",
     "updated_expense_count",
     "operation",
+    "role_label",
+    "wage_type",
+    "wage_rate",
+    "face_enrolled",
+    "attendance_id",
+    "attendance_date",
+    "worked_hours",
+    "earned_amount",
+    "marked_count",
 }
 
 
