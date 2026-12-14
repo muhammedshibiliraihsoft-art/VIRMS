@@ -1872,7 +1872,7 @@ describe('Phase 5 Vehicle API workspace', () => {
       ids.user,
       'vehicle-management',
       `expenses/${createdExpenseId}/installments/`,
-      expect.objectContaining({ account_id: investorBankId, amount: '450.00', reference: 'Direct payment' }),
+      expect.objectContaining({ account_id: investorBankId, amount: '450.00', reference: 'Direct payment · 99999999' }),
       'POST',
     ));
 
