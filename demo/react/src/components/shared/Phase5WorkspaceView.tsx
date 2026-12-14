@@ -2412,36 +2412,74 @@ export const Phase5WorkspaceView: React.FC<{
                       </div>
                     )}
                   </div>
-                  {unfundedCents > 0n && (
-                    <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
-                      <div>
-                        Unfunded seller balance: <strong>{formatMoney(moneyFromCents(unfundedCents))}</strong>.
-                        {neededFundingCents > 0n
-                          ? ` Paying ${formatMoney(formValues.amount || '0.00')} requires at least ${formatMoney(moneyFromCents(neededFundingCents))} manual allocation below.`
-                          : ' Leave allocations blank unless funding additional seller balance now.'}
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[10px]">
-                        <span className="text-amber-800 dark:text-amber-300">
-                          Suggestion (not auto-applied): {purchase.investor_id ? `Investor Fund ${formatMoney(suggestedAmt)}` : `Running Capital ${formatMoney(suggestedAmt)}`}
+                  {unfundedCents > 0n && companyAccountant && (
+                    <div role="status" className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-200">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span>
+                          Unfunded Seller Due: <strong>{formatMoney(moneyFromCents(unfundedCents))}</strong> — choose full or split below:
                         </span>
-                        {purchase.investor_id && companyAccountant && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                          {purchase.investor_id && (
+                            <button
+                              type="button"
+                              onClick={() => setFormValues((prev) => ({
+                                ...prev,
+                                amount: payNowCents > 0n ? prev.amount : suggestedAmt,
+                                investor_fund_amount: suggestedAmt,
+                                running_capital_amount: '0.00',
+                              }))}
+                              className={`rounded-md border px-2.5 py-1 font-extrabold cursor-pointer ${
+                                (() => { try { return moneyCents(formValues.investor_fund_amount || '0') > 0n && moneyCents(formValues.running_capital_amount || '0') === 0n; } catch { return false; } })()
+                                  ? 'border-[#18181b] bg-[#18181b] text-white dark:border-white dark:bg-white dark:text-black'
+                                  : 'border-amber-300 bg-white text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200'
+                              }`}
+                            >
+                              Pay from Investor Fund
+                            </button>
+                          )}
                           <button
                             type="button"
-                            onClick={() => setFormValues((prev) => ({ ...prev, investor_fund_amount: suggestedAmt, running_capital_amount: '0.00' }))}
-                            className="rounded border border-amber-300 bg-white px-2 py-0.5 font-bold text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
+                            onClick={() => setFormValues((prev) => ({
+                              ...prev,
+                              amount: payNowCents > 0n ? prev.amount : suggestedAmt,
+                              investor_fund_amount: '0.00',
+                              running_capital_amount: suggestedAmt,
+                            }))}
+                            className={`rounded-md border px-2.5 py-1 font-extrabold cursor-pointer ${
+                              (() => { try { return moneyCents(formValues.running_capital_amount || '0') > 0n && moneyCents(formValues.investor_fund_amount || '0') === 0n; } catch { return false; } })()
+                                ? 'border-[#18181b] bg-[#18181b] text-white dark:border-white dark:bg-white dark:text-black'
+                                : 'border-amber-300 bg-white text-amber-950 hover:bg-amber-100 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200'
+                            }`}
                           >
-                            Use Investor suggestion
+                            Pay from Running Capital
                           </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 gap-2 border-t border-amber-200/70 pt-2 dark:border-amber-800/60 sm:grid-cols-2">
+                        {investmentOn && (
+                          <label className="flex flex-col gap-1 text-[10px] font-bold text-amber-900 dark:text-amber-200">
+                            <span>Investor Fund allocation</span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              placeholder="0.00"
+                              value={formValues.investor_fund_amount ?? ''}
+                              onChange={(event) => setFormValues((prev) => ({ ...prev, investor_fund_amount: event.target.value }))}
+                              className="h-8 rounded-md border border-amber-300 bg-white px-2 text-xs font-semibold tabular-nums text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-amber-700 dark:bg-zinc-950 dark:text-white"
+                            />
+                          </label>
                         )}
-                        {companyAccountant && (
-                          <button
-                            type="button"
-                            onClick={() => setFormValues((prev) => ({ ...prev, investor_fund_amount: '0.00', running_capital_amount: suggestedAmt }))}
-                            className="rounded border border-amber-300 bg-white px-2 py-0.5 font-bold text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:bg-zinc-900 dark:text-amber-200"
-                          >
-                            Use Running Capital suggestion
-                          </button>
-                        )}
+                        <label className="flex flex-col gap-1 text-[10px] font-bold text-amber-900 dark:text-amber-200">
+                          <span>Running Capital allocation</span>
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            placeholder="0.00"
+                            value={formValues.running_capital_amount ?? ''}
+                            onChange={(event) => setFormValues((prev) => ({ ...prev, running_capital_amount: event.target.value }))}
+                            className="h-8 rounded-md border border-amber-300 bg-white px-2 text-xs font-semibold tabular-nums text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-amber-700 dark:bg-zinc-950 dark:text-white"
+                          />
+                        </label>
                       </div>
                     </div>
                   )}
@@ -2848,12 +2886,8 @@ function fieldsForAction(kind: FormAction, context: {
     case 'purchasePayment': {
       const p = context.purchase;
       const unfundedCents = p ? (moneyCents(p.purchase_cost) - moneyCents(p.investor_fund_amount) - moneyCents(p.running_capital_amount)) : 0n;
-      const payAllocFields: FieldSpec[] = context.companyAccountant && unfundedCents > 0n
-        ? [
-            ...(context.investmentOn && !p?.investor_id ? [{ key: 'investor_id', label: 'Investor (optional for fund allocation)', type: 'select' as const, required: false, options: context.investors.map((investor) => ({ value: investor.id, label: investor.name })) }] : []),
-            ...(context.investmentOn ? [money('investor_fund_amount', 'Allocate Investor Fund now', false)] : []),
-            money('running_capital_amount', 'Allocate Running Capital now', false),
-          ]
+      const payAllocFields: FieldSpec[] = context.companyAccountant && unfundedCents > 0n && context.investmentOn && !p?.investor_id
+        ? [{ key: 'investor_id', label: 'Investor (optional for fund allocation)', type: 'select' as const, required: false, options: context.investors.map((investor) => ({ value: investor.id, label: investor.name })) }]
         : [];
       return [...accountFields, money('amount', 'Installment amount'), ...payAllocFields, text('reference', 'Reference', false), date()];
     }

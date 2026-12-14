@@ -1447,8 +1447,7 @@ describe('Phase 5 Vehicle API workspace', () => {
     await user.selectOptions(await screen.findByLabelText(/Cash \/ Bank account/), ids.account);
     const amountInput = await screen.findByLabelText(/Installment amount/);
     await user.type(amountInput, '160000.00');
-    expect(screen.getByText(/Suggestion \(not auto-applied\)/)).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Use Investor suggestion' }));
+    await user.click(screen.getByRole('button', { name: 'Pay from Investor Fund' }));
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledWith(
