@@ -4344,6 +4344,28 @@ function VehiclePanel(props: {
                       <span className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold uppercase ${props.selectedVehicle.is_sold ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'border border-[#e2d8ce] bg-[#fcfaf8] text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200'}`}>
                         {props.selectedVehicle.is_sold ? 'Sold' : 'Active'}
                       </span>
+                      {(() => {
+                        const investorName = props.financialPosition?.investor_responsibility?.investor_name ?? null;
+                        const customerName = props.sale?.buyer_name || null;
+                        return (
+                          <>
+                            {investorName && (
+                              <span className="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-0.5 text-[10px] font-extrabold text-sky-800 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200">
+                                Investor: {investorName}
+                              </span>
+                            )}
+                            {customerName ? (
+                              <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                                Customer: {customerName}
+                              </span>
+                            ) : !investorName && props.purchase?.seller_name ? (
+                              <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-800 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                                Company Stock · {props.purchase.seller_name}
+                              </span>
+                            ) : null}
+                          </>
+                        );
+                      })()}
                     </div>
                     <h2 className="mt-0.5 truncate text-sm font-extrabold text-gray-950 dark:text-white">{props.selectedVehicle.model} · {props.selectedVehicle.registration} <span className="text-xs font-medium text-gray-500">· {props.selectedVehicle.branch_name}</span></h2>
                     {(props.selectedVehicle.created_at || props.selectedVehicle.updated_at) && (
@@ -4493,17 +4515,20 @@ function VehiclePanel(props: {
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5"><h3 className="text-xs font-extrabold text-gray-900 dark:text-white">Direct vehicle expenses</h3><button type="button" disabled={!props.canVehicleWrite} onClick={() => props.onAddExpense(props.selectedVehicle!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer"><Plus className="mr-1 inline h-3 w-3" />Add expense</button></div>
                 {props.expenses.length ? (
                   <div className="overflow-x-auto rounded-lg border border-[#e5ddd4] bg-white dark:border-zinc-800 dark:bg-zinc-900">
-                    <table className="w-full border-collapse text-left text-xs">
+                    <table className="w-full border-collapse text-left text-[11px]">
                       <thead className={LOCKED_TABLE_THEAD_CLASS}>
                         <tr>
-                          <th className="px-3 py-2">Expense</th>
-                          <th className="px-3 py-2">Allocation</th>
-                          <th className="px-3 py-2">Status</th>
-                          <th className="px-3 py-2 text-right">Actions</th>
+                          <th className="w-7 px-2 py-1.5 text-center">#</th>
+                          <th className="px-2 py-1.5 whitespace-nowrap">Date</th>
+                          <th className="px-2 py-1.5">Item</th>
+                          <th className="px-2 py-1.5 whitespace-nowrap">Funding</th>
+                          <th className="px-2 py-1.5 text-right whitespace-nowrap">Amount</th>
+                          <th className="px-2 py-1.5 text-center whitespace-nowrap">Status</th>
+                          <th className="px-2 py-1.5 text-right whitespace-nowrap">Actions</th>
                         </tr>
                       </thead>
                       <tbody className={LOCKED_TABLE_TBODY_CLASS}>
-                        {props.expenses.map((expense) => {
+                        {props.expenses.map((expense, expenseIdx) => {
                           const stockReturned = Boolean(expense.stock_returned);
                           const isReversed = Boolean(expense.is_reversed);
                           const inactive = stockReturned || isReversed;
@@ -4512,13 +4537,23 @@ function VehiclePanel(props: {
                           const requiresInvestment = Boolean(expense.investor_id);
                           const cannotRefund = moneyCents(expense.paid_total) <= 0n;
                           const hasRefundsOrInventory = Boolean(expense.inventory_product_id) || (moneyCents(expense.applied_refund_total ?? '0.00') > 0n && moneyCents(expense.net_paid) > 0n);
+                          const invAmtCents = moneyCents(expense.investor_fund_amount);
+                          const runAmtCents = moneyCents(expense.running_capital_amount);
                           return (
-                            <tr key={expense.id} className={`hover:bg-[var(--theme-primary-subtle)] ${isReversed ? 'opacity-65' : ''}`}>
-                              <td className="px-3 py-2">
-                                <div className="flex flex-wrap items-center gap-1.5 font-bold tabular-nums text-gray-950 dark:text-white">
-                                  <span className={isReversed ? 'line-through text-gray-500 dark:text-gray-400' : ''}>{expense.description || expense.category_name || expense.inventory_product_name || 'Vehicle expense'} · {formatMoney(isReversed ? (expense.original_amount ?? expense.amount) : expense.amount)}</span>
+                            <tr key={expense.id} className={`hover:bg-[var(--theme-primary-subtle)] ${isReversed ? 'opacity-60' : ''}`}>
+                              <td className="px-2 py-1 text-center text-[10px] font-bold tabular-nums text-gray-400">
+                                {expenseIdx + 1}
+                              </td>
+                              <td className="whitespace-nowrap px-2 py-1 text-[10px] tabular-nums text-gray-500 dark:text-gray-400">
+                                {displayDateTime(expense.effective_at)}
+                              </td>
+                              <td className="px-2 py-1">
+                                <div className="flex flex-wrap items-center gap-1">
+                                  <span className={`font-bold ${isReversed ? 'line-through text-gray-500 dark:text-gray-400' : 'text-gray-950 dark:text-white'}`}>
+                                    {expense.description || expense.category_name || expense.inventory_product_name || 'Vehicle expense'}
+                                  </span>
                                   {expense.category_name && (
-                                    <span className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-sky-700 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300">
+                                    <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-sky-700 dark:bg-sky-950/40 dark:text-sky-300">
                                       {expense.category_name}
                                     </span>
                                   )}
@@ -4528,74 +4563,96 @@ function VehiclePanel(props: {
                                         type="button"
                                         onClick={props.onOpenGarageJobs}
                                         title="Open Garage Jobs workspace"
-                                        className="rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-orange-700 hover:bg-orange-100 dark:border-orange-900 dark:bg-orange-950/40 dark:text-orange-300 cursor-pointer"
+                                        className="rounded bg-orange-50 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-orange-700 hover:bg-orange-100 dark:bg-orange-950/40 dark:text-orange-300 cursor-pointer"
                                       >
                                         Garage Job{jobCompleted ? ' · Completed' : ''}
                                       </button>
                                     ) : (
-                                      <span className="rounded-full border border-orange-200 bg-orange-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-orange-700 dark:border-orange-900 dark:bg-orange-950/40 dark:text-orange-300">
+                                      <span className="rounded bg-orange-50 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-orange-700 dark:bg-orange-950/40 dark:text-orange-300">
                                         Garage Job{jobCompleted ? ' · Completed' : ''}
                                       </span>
                                     )
                                   )}
                                   {expense.is_post_settlement && (
-                                    <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-indigo-700 dark:border-indigo-900 dark:bg-indigo-950/40 dark:text-indigo-300">
+                                    <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-indigo-700 dark:bg-indigo-950/40 dark:text-indigo-300">
                                       Post-Settlement
                                     </span>
                                   )}
                                   {stockReturned && (
-                                    <span className="rounded-full border border-gray-200 bg-gray-100 px-2 py-0.5 text-[9px] font-extrabold uppercase text-gray-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-300">
+                                    <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-gray-600 dark:bg-zinc-800 dark:text-gray-300">
                                       Stock Returned
                                     </span>
                                   )}
                                   {isReversed && (
-                                    <span className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[9px] font-extrabold uppercase text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300">
+                                    <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-rose-700 dark:bg-rose-950/40 dark:text-rose-300">
                                       Reversed
                                     </span>
                                   )}
+                                  {formatInventoryRowSummary(expense) && (
+                                    <span className="text-[10px] font-semibold text-[var(--theme-primary)]">
+                                      · {formatInventoryRowSummary(expense)}
+                                    </span>
+                                  )}
+                                  {expense.corrected_at && (
+                                    <span className="text-[9px] text-gray-400">· Edited</span>
+                                  )}
                                 </div>
-                                {formatInventoryRowSummary(expense) && (
-                                  <div className="mt-0.5 text-[10px] font-semibold text-[var(--theme-primary)]">
-                                    {formatInventoryRowSummary(expense)}
-                                  </div>
+                              </td>
+                              <td className="whitespace-nowrap px-2 py-1 text-[10px] tabular-nums text-gray-500 dark:text-gray-400">
+                                {invAmtCents > 0n && runAmtCents > 0n
+                                  ? `Inv ${formatMoney(expense.investor_fund_amount)} · Run ${formatMoney(expense.running_capital_amount)}`
+                                  : invAmtCents > 0n
+                                    ? `Inv ${formatMoney(expense.investor_fund_amount)}`
+                                    : `Run ${formatMoney(expense.running_capital_amount)}`}
+                              </td>
+                              <td className="whitespace-nowrap px-2 py-1 text-right font-extrabold tabular-nums text-gray-950 dark:text-white">
+                                <span className={isReversed ? 'line-through text-gray-400' : ''}>
+                                  {formatMoney(isReversed ? (expense.original_amount ?? expense.amount) : expense.amount)}
+                                </span>
+                                {!isPaid && !inactive && moneyCents(expense.paid_total) > 0n && (
+                                  <span className="ml-1 text-[9px] font-bold text-amber-600 dark:text-amber-400">
+                                    (Due {formatMoney(expense.payable)})
+                                  </span>
                                 )}
-                                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-gray-500 dark:text-gray-400">
-                                  <span>{displayDateTime(expense.effective_at)}</span>
-                                  {expense.corrected_at && <span>· Edited {displayDateTime(expense.corrected_at)}</span>}
-                                  {isReversed && expense.reversed_at && <span>· Reversed {displayDateTime(expense.reversed_at)}{expense.reversal_reason ? ` (${expense.reversal_reason})` : ''}</span>}
-                                </div>
                               </td>
-                              <td className="px-3 py-2 text-[10px] tabular-nums text-gray-500">
-                                <div>{inactive ? `Original ${formatMoney(expense.original_amount ?? expense.amount)}` : isPaid ? `Paid ${formatMoney(expense.paid_total)}` : `Payable ${formatMoney(expense.payable)} · Paid ${formatMoney(expense.paid_total)}`}</div>
-                                <div>Investor {formatMoney(expense.investor_fund_amount)} · Running {formatMoney(expense.running_capital_amount)}</div>
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2">
-                                <span className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold uppercase ${isReversed ? 'border border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300' : isPaid ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-[#18181b] text-white dark:bg-white dark:text-black'}`}>
+                              <td className="whitespace-nowrap px-2 py-1 text-center">
+                                <span className={`inline-block rounded-full px-1.5 py-0.5 text-[9px] font-extrabold uppercase ${isReversed ? 'border border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-300' : isPaid ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'bg-[#18181b] text-white dark:bg-white dark:text-black'}`}>
                                   {isReversed ? 'Reversed' : stockReturned ? 'Returned' : isPaid ? 'Paid' : 'Unpaid'}
                                 </span>
                               </td>
-                              <td className="whitespace-nowrap px-3 py-2 text-right">
-                                <div className="inline-flex flex-wrap justify-end gap-1">
+                              <td className="whitespace-nowrap px-2 py-1 text-right">
+                                <div className="inline-flex flex-nowrap items-center justify-end gap-1">
                                   {!isPaid && !inactive && (
                                     <button
                                       type="button"
                                       disabled={!props.canAccountingWrite}
                                       title={jobCompleted ? 'Pay installment on expense linked to a completed Garage Job' : undefined}
                                       onClick={() => props.onExpensePayment(expense)}
-                                      className="h-7 rounded-md bg-[#18181b] px-2 text-[10px] font-bold text-white hover:bg-black disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
+                                      className="h-6 rounded bg-[#18181b] px-1.5 text-[10px] font-bold text-white hover:bg-black disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
                                     >
                                       Pay
                                     </button>
                                   )}
-                                  <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (requiresInvestment && !props.canInvestmentWrite && Boolean(expense.inventory_product_id)) || inactive || cannotRefund} title={cannotRefund ? 'Expense has no cash payments to refund' : undefined} onClick={() => props.onExpenseRefund(expense)} className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Refund</button>
-                                  <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (requiresInvestment && !props.canInvestmentWrite) || inactive} title={jobCompleted ? 'Post-completion override confirmation required in form' : undefined} onClick={() => props.onExpenseCorrection(expense)} className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Edit</button>
-                                  <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (requiresInvestment && !props.canInvestmentWrite) || inactive || hasRefundsOrInventory} title={hasRefundsOrInventory ? 'Reverse via Inventory Return or settle non-zero net paid refunds first' : jobCompleted ? 'Post-completion override confirmation required in form' : undefined} onClick={() => props.onExpenseReverse(expense)} className="h-7 rounded-md border border-rose-200 px-2 text-[10px] font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/30 cursor-pointer">Delete</button>
+                                  <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (requiresInvestment && !props.canInvestmentWrite && Boolean(expense.inventory_product_id)) || inactive || cannotRefund} title={cannotRefund ? 'Expense has no cash payments to refund' : undefined} onClick={() => props.onExpenseRefund(expense)} className="h-6 rounded border border-[#e2d8ce] px-1.5 text-[10px] font-bold disabled:opacity-40 dark:border-zinc-700 cursor-pointer">Refund</button>
+                                  <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (requiresInvestment && !props.canInvestmentWrite) || inactive} title={jobCompleted ? 'Post-completion override confirmation required in form' : undefined} onClick={() => props.onExpenseCorrection(expense)} className="h-6 rounded border border-[#e2d8ce] px-1.5 text-[10px] font-bold disabled:opacity-40 dark:border-zinc-700 cursor-pointer">Edit</button>
+                                  <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (requiresInvestment && !props.canInvestmentWrite) || inactive || hasRefundsOrInventory} title={hasRefundsOrInventory ? 'Reverse via Inventory Return or settle non-zero net paid refunds first' : jobCompleted ? 'Post-completion override confirmation required in form' : undefined} onClick={() => props.onExpenseReverse(expense)} className="h-6 rounded border border-rose-200 px-1.5 text-[10px] font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-40 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/30 cursor-pointer">Delete</button>
                                 </div>
                               </td>
                             </tr>
                           );
                         })}
                       </tbody>
+                      <tfoot className="border-t border-[#e5ddd4] bg-[#faf8f6] text-[11px] font-extrabold text-gray-900 dark:border-zinc-800 dark:bg-zinc-950/60 dark:text-white">
+                        <tr>
+                          <td colSpan={4} className="px-2 py-1.5 text-right text-[10px] uppercase tracking-wide text-gray-500">
+                            Total ({props.expenses.filter((e) => !e.is_reversed && !e.stock_returned).length} active)
+                          </td>
+                          <td className="whitespace-nowrap px-2 py-1.5 text-right tabular-nums">
+                            {formatMoney(moneyFromCents(props.expenses.reduce((sum, e) => (e.is_reversed || e.stock_returned ? sum : sum + moneyCents(e.amount)), 0n)))}
+                          </td>
+                          <td colSpan={2} />
+                        </tr>
+                      </tfoot>
                     </table>
                   </div>
                 ) : <div className="rounded-lg border border-[#e5ddd4] bg-white px-3 py-2.5 text-center text-xs font-medium text-gray-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-gray-400">No direct vehicle expenses recorded.</div>}
