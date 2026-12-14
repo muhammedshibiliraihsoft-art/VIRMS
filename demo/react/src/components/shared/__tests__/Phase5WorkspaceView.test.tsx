@@ -2428,4 +2428,44 @@ describe('Phase 5 Vehicle API workspace', () => {
     expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled();
   });
+
+  it('shows card image only when image_url is added and hides blank placeholder box otherwise', async () => {
+    mocks.phase5Api.vehicles.mockResolvedValue({
+      count: 2,
+      next: null,
+      previous: null,
+      results: [
+        {
+          id: ids.vehicle,
+          company_id: ids.company,
+          branch_id: ids.branch,
+          branch_name: 'Central',
+          registration: 'KL 11 NO IMG',
+          model: 'Swift',
+          image_url: null,
+          is_active: true,
+          is_sold: false,
+          sale_id: null,
+        },
+        {
+          id: 'ffffffff-ffff-4fff-8fff-ffffffffffff',
+          company_id: ids.company,
+          branch_id: ids.branch,
+          branch_name: 'Central',
+          registration: 'KL 11 WITH IMG',
+          model: 'Creta',
+          image_url: 'https://cdn.example.com/creta.jpg',
+          is_active: true,
+          is_sold: false,
+          sale_id: null,
+        },
+      ],
+    });
+
+    renderView('Stock / Investor');
+    expect(await screen.findByText('KL 11 NO IMG')).toBeInTheDocument();
+    const img = screen.getByRole('img', { name: 'KL 11 WITH IMG Creta' });
+    expect(img).toHaveAttribute('src', 'https://cdn.example.com/creta.jpg');
+    expect(screen.queryByRole('img', { name: 'KL 11 NO IMG Swift' })).not.toBeInTheDocument();
+  });
 });
