@@ -606,7 +606,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
               </div>
             </div>
             <p className="mt-1 text-[10px] font-medium text-gray-500 dark:text-gray-400">
-              {profitFilter === 'NET' ? 'Showing Net Profit (after expenses & loss offsets)' : 'Showing Gross Profit (before loss offsets)'} · Excludes Monthly Interim · Company Profit shows Company Share from your funded vehicles.
+              {profitFilter === 'NET' ? 'Showing Net Profit (after expenses & loss offsets)' : 'Showing Gross Profit (before expenses)'} · Excludes Monthly Interim · Company Profit shows Company Share from your funded vehicles.
             </p>
 
             <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-2.5">
@@ -1484,7 +1484,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                   <div className="virms-glass-subcard rounded-xl p-3">
                     <p className="text-[9px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">Committed Capital ({activeWindow.period})</p>
                     <p className="mt-1 text-base font-extrabold tabular-nums text-gray-950 dark:text-white">{fmtMoney(activeWindow.committed_capital)}</p>
-                    <p className="mt-0.5 text-[10px] text-gray-500">{activeWindow.vehicle_count} vehicles ({activeWindow.sold_count} sold)</p>
+                    <p className="mt-0.5 text-[10px] text-gray-500">{activeWindow.sold_count} sold {activeWindow.sold_count === 1 ? 'vehicle' : 'vehicles'}</p>
                   </div>
                   <div className="virms-glass-subcard rounded-xl p-3">
                     <p className="text-[9px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">Absolute Net Profit</p>
@@ -1496,7 +1496,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                     <p className={`mt-1 text-base font-extrabold tabular-nums ${signedMoneyClass(activeWindow.actual_return_pct)}`}>
                       {amountsHidden ? '••%' : `${activeWindow.actual_return_pct}%`}
                     </p>
-                    <p className="mt-0.5 text-[10px] text-gray-500">Net Profit / Committed Capital</p>
+                    <p className="mt-0.5 text-[10px] text-gray-500">Net Profit / Sold Capital</p>
                   </div>
                   <div className="virms-glass-subcard rounded-xl p-3">
                     <p className="text-[9px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">Interim Paid (Ref)</p>

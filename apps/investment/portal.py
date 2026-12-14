@@ -1171,6 +1171,9 @@ def _investor_portal_snapshot(*, company, binding):
     total_profit_sum = Decimal("0.00")
     investor_profit_sum = Decimal("0.00")
     company_profit_sum = Decimal("0.00")
+    gross_total_margin_sum = Decimal("0.00")
+    gross_investor_margin_sum = Decimal("0.00")
+    gross_company_margin_sum = Decimal("0.00")
     investor_loss_offset_sum = Decimal("0.00")
     confirmed_loss_investor_sum = Decimal("0.00")
     confirmed_loss_company_sum = Decimal("0.00")
@@ -1282,8 +1285,21 @@ def _investor_portal_snapshot(*, company, binding):
             with localcontext() as context:
                 context.prec = 80
                 sp_dec = Decimal(sale_price_str)
-                gross_profit_str = format(sp_dec - acq_cost_dec, ".2f")
+                gross_margin_dec = sp_dec - acq_cost_dec
+                gross_profit_str = format(gross_margin_dec, ".2f")
                 net_profit_str = format(sp_dec - total_cost_dec, ".2f")
+                if display_status == "SOLD" or (confirmed and confirmed["is_current"]):
+                    pct_raw = position.get("investor_share_percentage_snapshot")
+                    if pct_raw is not None:
+                        inv_pct = Decimal(pct_raw) / Decimal("100")
+                        g_inv = (gross_margin_dec * inv_pct).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                        g_comp = gross_margin_dec - g_inv
+                    else:
+                        g_inv = Decimal("0.00")
+                        g_comp = gross_margin_dec
+                    gross_total_margin_sum += gross_margin_dec
+                    gross_investor_margin_sum += g_inv
+                    gross_company_margin_sum += g_comp
         if sale_obj is not None and display_status == "ADVANCED":
             provisional_advanced_count += 1
             with localcontext() as context:
@@ -2053,29 +2069,26 @@ def _investor_portal_snapshot(*, company, binding):
         window_vehicle_count = 0
         window_sold_count = 0
         for v_row in vehicles:
-            p_date = (
-                timezone.localdate(timezone.datetime.fromisoformat(v_row["purchased_at"]), INVESTOR_PROFIT_TIME_ZONE)
-                if v_row["purchased_at"] else None
-            )
             s_date = (
                 timezone.localdate(timezone.datetime.fromisoformat(v_row["sold_at"]), INVESTOR_PROFIT_TIME_ZONE)
                 if v_row["sold_at"] else None
             )
-            in_window = bool(
-                v_row["display_status"] != "SOLD"
-                or (s_date is not None and s_date >= cutoff_date)
-                or (p_date is not None and p_date >= cutoff_date)
+            conf = v_row.get("confirmed_result")
+            is_settled_or_sold = bool(
+                v_row["display_status"] == "SOLD"
+                or (conf and conf.get("current"))
             )
-            if not in_window:
+            if not is_settled_or_sold:
+                continue
+            if s_date is not None and s_date < cutoff_date:
                 continue
             window_vehicle_count += 1
+            if v_row["display_status"] == "SOLD":
+                window_sold_count += 1
             with localcontext() as context:
                 context.prec = 80
                 window_committed += Decimal(v_row["investor_fund_used"] or "0.00")
-            if v_row["display_status"] == "SOLD" and s_date is not None and s_date >= cutoff_date:
-                window_sold_count += 1
-            conf = v_row.get("confirmed_result")
-            if conf and conf.get("current") and (s_date is None or s_date >= cutoff_date):
+            if conf and conf.get("current"):
                 with localcontext() as context:
                     context.prec = 80
                     if conf["result_kind"] == VehicleResultConfirmation.ResultKind.PROFIT:
@@ -2148,9 +2161,9 @@ def _investor_portal_snapshot(*, company, binding):
             "company_profit": format(company_profit_sum, ".2f"),
             "confirmed_profit_vehicle_count": confirmed_profit_vehicle_count,
             "gross": {
-                "total_profit": format(total_profit_sum, ".2f"),
-                "investor_profit": format(investor_profit_sum, ".2f"),
-                "company_profit": format(company_profit_sum, ".2f"),
+                "total_profit": format(gross_total_margin_sum, ".2f"),
+                "investor_profit": format(gross_investor_margin_sum, ".2f"),
+                "company_profit": format(gross_company_margin_sum, ".2f"),
             },
             "net": {
                 "total_profit": format(net_total_profit_sum, ".2f"),
