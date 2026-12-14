@@ -1022,7 +1022,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                     <ArrowUpRight className="h-3 w-3" />
                   </button>
                 </div>
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="grid grid-cols-2 items-start gap-2.5 sm:grid-cols-4">
                   {profile.vehicles.slice(0, 4).map((vehicle) => (
                     <VehicleGalleryTile
                       key={vehicle.vehicle_id}
@@ -1175,7 +1175,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                 </button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+              <div className="grid grid-cols-1 items-start gap-2.5 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
                 {filteredVehicles.map((vehicle) => (
                   <VehicleGalleryTile
                     key={vehicle.vehicle_id}
