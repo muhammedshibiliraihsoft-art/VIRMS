@@ -1,4 +1,5 @@
 import { escapeHtml, printHtml } from './garagePrint';
+import type { Phase5Purchase, Phase5Vehicle } from '../api/phase5Api';
 
 export type FormalPrintOrientation = 'portrait' | 'landscape';
 export type FormalPrintColorMode = 'color' | 'bw';
@@ -784,5 +785,65 @@ export function buildVehicleCustomerPrintSpec(input: VehicleDualPrintInput): For
     kpis,
     sections,
     signatures: sale ? ['Prepared By', 'Buyer Signature'] : ['Prepared By', 'Authorized Signatory'],
+  };
+}
+
+export function buildSellerPurchaseReceiptSpec(input: {
+  companyName?: string;
+  vehicle: Phase5Vehicle;
+  purchase: Phase5Purchase;
+  formatDate?: (value: string) => string;
+}): FormalDocumentSpec {
+  const { vehicle, purchase } = input;
+  const fmtDate = input.formatDate ?? ((v: string) => v.slice(0, 10));
+  const payments = purchase.payments ?? [];
+
+  const sections: FormalPrintSection[] = [
+    {
+      title: 'Seller Payment Installments',
+      columns: [
+        { key: 'idx', label: '#', align: 'center', format: 'text' },
+        { key: 'date', label: 'Date', align: 'center', format: 'text' },
+        { key: 'reference', label: 'Reference', align: 'left', format: 'text' },
+        { key: 'kind', label: 'Type', align: 'center', format: 'text' },
+        { key: 'amount', label: 'Amount', align: 'right', format: 'currency' },
+      ],
+      rows: payments.length > 0
+        ? payments.map((p, idx) => ({
+            idx: String(idx + 1),
+            date: fmtDate(p.effective_at),
+            reference: p.reference || 'Seller payment',
+            kind: p.payment_kind ?? 'BALANCE',
+            amount: p.amount,
+          }))
+        : [{ idx: '—', date: '—', reference: 'No seller payments recorded yet', kind: '—', amount: '0.00' }],
+      totals: payments.length > 0
+        ? { idx: '', date: '', reference: 'Total Paid to Seller', kind: '', amount: formatFormalINR(purchase.seller_paid) }
+        : null,
+    },
+  ];
+
+  return {
+    companyName: input.companyName ?? 'VIRMS',
+    branchName: vehicle.branch_name,
+    title: 'Seller Purchase Payment Receipt',
+    subtitle: `${vehicle.model} · ${vehicle.registration} · Seller: ${purchase.seller_name}`,
+    documentCode: `SPAY-${purchase.id.slice(0, 8).toUpperCase()}`,
+    orientation: 'portrait',
+    metadata: [
+      { label: 'Registration', value: vehicle.registration },
+      { label: 'Model', value: vehicle.model },
+      { label: 'Seller Name', value: purchase.seller_name },
+      { label: 'Seller Phone', value: purchase.seller_phone || '—' },
+      { label: 'Purchase Date', value: fmtDate(purchase.purchased_at) },
+    ],
+    kpis: [
+      { label: 'Purchase Cost', value: formatFormalINR(purchase.purchase_cost) },
+      { label: 'Paid So Far', value: formatFormalINR(purchase.seller_paid) },
+      { label: 'Remaining Due', value: formatFormalINR(purchase.seller_payable) },
+      { label: 'Investor Fund', value: formatFormalINR(purchase.investor_fund_amount) },
+    ],
+    sections,
+    signatures: ['Prepared By', 'Seller Signature'],
   };
 }
