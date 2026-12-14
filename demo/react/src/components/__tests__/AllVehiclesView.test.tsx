@@ -539,7 +539,7 @@ describe('AllVehiclesView live Vehicle register', () => {
     expect(officePreview).toContain('₹1,800.00');
   });
 
-  it('displays Sold metrics (Acquisition, Expenses, Gross/Net Profit, Handover Days) while hiding profit & stock days on In Stock cards', async () => {
+  it('renders uniform first-frame Acquisition & Expenses across Sold, Advanced, and In Stock cards without extra card-face rows', async () => {
     vi.mocked(phase5Api.vehicleRegister).mockResolvedValue({
       company_id: ids.company,
       branch_id: null,
@@ -658,14 +658,15 @@ describe('AllVehiclesView live Vehicle register', () => {
 
     renderView('all');
     expect(await screen.findByText('KL 11 SOLD 1')).toBeInTheDocument();
-    expect(screen.getByText('₹50,000.00')).toBeInTheDocument();
-    expect(screen.getAllByText('₹40,000.00').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText('12d')).toBeInTheDocument();
+    expect(screen.getByText('₹1,00,000.00')).toBeInTheDocument();
+    expect(screen.getByText('₹10,000.00')).toBeInTheDocument();
     expect(screen.getByText('KL 11 ADV 2')).toBeInTheDocument();
     expect(screen.getByText('Not Handed Over')).toBeInTheDocument();
-    expect(screen.getByText(/Due ₹80,000\.00/)).toBeInTheDocument();
     expect(screen.getByText('KL 11 STK 3')).toBeInTheDocument();
     expect(screen.getByText('₹1,90,000.00')).toBeInTheDocument();
+    expect(screen.queryByText('Gross Profit')).not.toBeInTheDocument();
+    expect(screen.queryByText('12d')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Due ₹80,000\.00/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Stock Days/i)).not.toBeInTheDocument();
   });
 });
