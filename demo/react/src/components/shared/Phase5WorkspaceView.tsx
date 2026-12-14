@@ -4327,24 +4327,38 @@ function VehiclePanel(props: {
             <div className={ENTITY_CARD_GRID_CLASS}>
               {props.vehicles.map((vehicle) => <div key={vehicle.id} className="flex flex-col rounded-lg border border-[#e5ddd4] bg-white p-2 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700">
                 <button type="button" onClick={() => props.onSelectVehicle(vehicle)} className="group flex flex-1 flex-col text-left cursor-pointer">
-                  <VehicleImageSlot
-                    imageUrl={vehicle.image_url}
-                    alt={`${vehicle.registration} ${vehicle.model}`}
-                    size="card"
-                    topLeftBadge={(
-                      <span className="rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-bold text-gray-800 shadow-xs dark:bg-zinc-900/95 dark:text-gray-100">
+                  {vehicle.image_url ? (
+                    <VehicleImageSlot
+                      imageUrl={vehicle.image_url}
+                      alt={`${vehicle.registration} ${vehicle.model}`}
+                      size="card"
+                      topLeftBadge={(
+                        <span className="rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-bold text-gray-800 shadow-xs dark:bg-zinc-900/95 dark:text-gray-100">
+                          {vehicle.is_sold ? (vehicle.sale_payment_status === 'PAID' ? 'Sold' : 'Advanced') : 'Active Stock'}
+                        </span>
+                      )}
+                      topRightBadge={vehicle.is_sold ? (
+                        <div className="flex flex-col items-end gap-1">
+                          {vehicle.sale_payment_status && <SalePaymentBadge status={vehicle.sale_payment_status} />}
+                          {vehicle.is_handed_over === false && <HandoverStatusBadge isHandedOver={false} />}
+                        </div>
+                      ) : undefined}
+                    />
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-1 px-0.5 pb-1">
+                      <span className="rounded-full border border-[#e5ddd4] bg-[#faf7f4] px-2 py-0.5 text-[9px] font-bold text-gray-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100">
                         {vehicle.is_sold ? (vehicle.sale_payment_status === 'PAID' ? 'Sold' : 'Advanced') : 'Active Stock'}
                       </span>
-                    )}
-                    topRightBadge={vehicle.is_sold ? (
-                      <div className="flex flex-col items-end gap-1">
-                        {vehicle.sale_payment_status && <SalePaymentBadge status={vehicle.sale_payment_status} />}
-                        {vehicle.is_handed_over === false && <HandoverStatusBadge isHandedOver={false} />}
-                      </div>
-                    ) : undefined}
-                  />
+                      {vehicle.is_sold && (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {vehicle.sale_payment_status && <SalePaymentBadge status={vehicle.sale_payment_status} />}
+                          {vehicle.is_handed_over === false && <HandoverStatusBadge isHandedOver={false} />}
+                        </div>
+                      )}
+                    </div>
+                  )}
 
-                  <div className="mt-2 flex items-baseline justify-between gap-1.5 px-0.5">
+                  <div className={`${vehicle.image_url ? 'mt-2' : 'mt-0.5'} flex items-baseline justify-between gap-1.5 px-0.5`}>
                     <span className="truncate text-xs font-extrabold tracking-tight text-gray-950 dark:text-white">{vehicle.registration}</span>
                     <span className="shrink-0 truncate text-[11px] font-semibold text-gray-700 dark:text-gray-300">{vehicle.model}</span>
                   </div>
@@ -4965,22 +4979,36 @@ function SalesPanel(props: {
                 return (
                 <div key={sale.id} className={`group flex flex-col justify-between rounded-lg border border-[#e5ddd4] bg-white p-2 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700 ${isRev ? 'opacity-65' : ''}`}>
                   <div>
-                    <VehicleImageSlot
-                      imageUrl={sale.vehicle_image_url}
-                      alt={`${sale.vehicle_registration} ${sale.vehicle_model}`}
-                      size="card"
-                      topLeftBadge={(
-                        <span className="rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-bold text-gray-800 shadow-xs dark:bg-zinc-900/95 dark:text-gray-100">
+                    {sale.vehicle_image_url ? (
+                      <VehicleImageSlot
+                        imageUrl={sale.vehicle_image_url}
+                        alt={`${sale.vehicle_registration} ${sale.vehicle_model}`}
+                        size="card"
+                        topLeftBadge={(
+                          <span className="rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-bold text-gray-800 shadow-xs dark:bg-zinc-900/95 dark:text-gray-100">
+                            {isRev ? 'Reversed' : salePaymentStatusForSale(sale) === 'PAID' ? 'Sold' : 'Advanced'}
+                          </span>
+                        )}
+                        topRightBadge={!isRev ? (
+                          <div className="flex flex-col items-end gap-1">
+                            <SalePaymentBadge status={salePaymentStatusForSale(sale)} />
+                            {sale.is_handed_over === false && <HandoverStatusBadge isHandedOver={false} />}
+                          </div>
+                        ) : undefined}
+                      />
+                    ) : (
+                      <div className="flex flex-wrap items-center justify-between gap-1 px-0.5 pb-1">
+                        <span className="rounded-full border border-[#e5ddd4] bg-[#faf7f4] px-2 py-0.5 text-[9px] font-bold text-gray-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100">
                           {isRev ? 'Reversed' : salePaymentStatusForSale(sale) === 'PAID' ? 'Sold' : 'Advanced'}
                         </span>
-                      )}
-                      topRightBadge={!isRev ? (
-                        <div className="flex flex-col items-end gap-1">
-                          <SalePaymentBadge status={salePaymentStatusForSale(sale)} />
-                          {sale.is_handed_over === false && <HandoverStatusBadge isHandedOver={false} />}
-                        </div>
-                      ) : undefined}
-                    />
+                        {!isRev && (
+                          <div className="flex flex-wrap items-center gap-1">
+                            <SalePaymentBadge status={salePaymentStatusForSale(sale)} />
+                            {sale.is_handed_over === false && <HandoverStatusBadge isHandedOver={false} />}
+                          </div>
+                        )}
+                      </div>
+                    )}
                     <div className="mt-1.5 flex items-baseline justify-between gap-1.5 px-0.5">
                       <span className={`truncate text-xs font-extrabold tracking-tight text-gray-950 dark:text-white ${isRev ? 'line-through text-gray-500' : ''}`}>{sale.vehicle_registration}</span>
                       <span className="shrink-0 truncate text-[11px] font-semibold text-gray-700 dark:text-gray-300">{sale.vehicle_model}</span>
