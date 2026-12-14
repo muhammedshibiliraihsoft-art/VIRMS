@@ -14,6 +14,8 @@ from apps.investment.views import (
     FundCreditEditView,
     FundSummaryView,
     InvestorPoolSummaryView,
+    InvestorPoolBreakdownListView,
+    OwnerInvestorPortalDetailView,
     InvestorDetailView,
     InvestorInterimConfigurationView,
     InvestorInterimPaymentView,
@@ -101,7 +103,9 @@ urlpatterns = [
     path("investors/<uuid:investor_id>/profit-share-agreements/", InvestorProfitShareAgreementView.as_view(), name="investor-profit-share-agreements"),
     path("branches/", Phase5BranchListView.as_view(), name="phase5-branch-list"),
     path("investors/", InvestorListCreateView.as_view(), name="investor-list-create"),
+    path("investors/pool-breakdown/", InvestorPoolBreakdownListView.as_view(), name="investor-pool-breakdown"),
     path("investors/<uuid:investor_id>/", InvestorDetailView.as_view(), name="investor-detail"),
+    path("investors/<uuid:investor_id>/portal-view/", OwnerInvestorPortalDetailView.as_view(), name="owner-investor-portal-view"),
     path("investors/<uuid:investor_id>/new-cycle/", InvestorNewCycleView.as_view(), name="investor-new-cycle"),
     path(
         "investors/<uuid:investor_id>/interim-configurations/",

@@ -424,8 +424,19 @@ export const garageApi = {
     if (!Number.isSafeInteger(value.receipt_event_count) || Number(value.receipt_event_count) < 0) throw new Error('Invalid Garage Revenue summary event count.');
     return value as unknown as GarageRevenueSummary;
   },
-  async companyPoolSummary(companyId: string, signal?: AbortSignal): Promise<CompanyPoolSummary> {
-    const value = await requestApi(path(companyId, 'garage', 'company-pool-summary/'), { signal });
+  async companyPoolSummary(
+    companyId: string,
+    signalOrOptions?: AbortSignal | { branchId?: string },
+    signalArg?: AbortSignal,
+  ): Promise<CompanyPoolSummary> {
+    const options = signalOrOptions && !(signalOrOptions instanceof AbortSignal) ? signalOrOptions : undefined;
+    const signal = signalOrOptions instanceof AbortSignal ? signalOrOptions : signalArg;
+    let query = '';
+    if (options?.branchId) {
+      requireId(options.branchId);
+      query = `?branch_id=${encodeURIComponent(options.branchId)}`;
+    }
+    const value = await requestApi(path(companyId, 'garage', `company-pool-summary/${query}`), { signal });
     if (!isObject(value)) throw new Error('Invalid Company Pool summary response.');
     if (value.company_id !== undefined) requireId(value.company_id);
     if (value.branch_id !== undefined && value.branch_id !== null) requireId(value.branch_id);
