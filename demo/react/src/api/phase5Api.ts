@@ -780,6 +780,8 @@ export interface Phase5Sale {
   reversal?: {
     id: string;
     reversed_received_amount: string;
+    cancellation_fee?: string;
+    refund_amount?: string;
     reason: string;
     effective_at: string;
     recorded_at: string;
@@ -791,6 +793,14 @@ export interface Phase5SaleCorrection {
   version: number;
   previous_sale_price: string;
   sale_price: string;
+  has_buyer_override?: boolean;
+  buyer_name?: string;
+  buyer_phone?: string;
+  has_sold_at_override?: boolean;
+  new_sold_at?: string | null;
+  has_handover_override?: boolean;
+  new_is_handed_over?: boolean | null;
+  new_handover_at?: string | null;
   reason: string;
   effective_at: string;
   recorded_at: string;
@@ -842,7 +852,15 @@ export interface VehicleInvestorResponsibility {
 }
 
 export interface VehicleFinancialPosition {
-  capital_recovery?: { investor_principal: string; running_capital: string; is_current: boolean; is_complete: boolean };
+  capital_recovery?: {
+    investor_principal: string;
+    running_capital: string;
+    gross_investor_principal?: string;
+    principal_refund_debited?: string;
+    net_investor_principal?: string;
+    is_current: boolean;
+    is_complete: boolean;
+  };
   investor_responsibility?: VehicleInvestorResponsibility;
   vehicle_id: string;
   company_id: string;
@@ -2648,7 +2666,19 @@ export const phase5Api = {
       },
     );
   },
-  confirmVehicleResult(companyId: string, userId: string, vehicleId: string, body: { expected_source_version: string; reason: string; investor_loss_amount?: string; company_loss_amount?: string }) {
+  confirmVehicleResult(
+    companyId: string,
+    userId: string,
+    vehicleId: string,
+    body: {
+      expected_source_version: string;
+      reason: string;
+      investor_loss_amount?: string;
+      company_loss_amount?: string;
+      use_suggested_split?: boolean;
+      allow_open_seller_payable?: boolean;
+    },
+  ) {
     requireUuid(vehicleId, 'Vehicle id');
     return phase5Mutation(
       companyId, userId, 'vehicle-management',
@@ -3055,6 +3085,114 @@ export const phase5Api = {
       userId,
       'investment',
       `investors/${investorId}/profit-share-agreements/`,
+      input,
+      'POST',
+    );
+  },
+  deactivateVehicle(companyId: string, userId: string, vehicleId: string, input: { reason?: string } = {}) {
+    requireUuid(vehicleId, 'Vehicle id');
+    return phase5Mutation<unknown>(
+      companyId, userId, 'vehicle-management', `vehicles/${vehicleId}/deactivate/`, input, 'POST',
+    );
+  },
+  reversePurchase(
+    companyId: string,
+    userId: string,
+    purchaseId: string,
+    input: { reason: string; account_id?: string | null; effective_at?: string | null; deactivate_vehicle?: boolean },
+  ) {
+    requireUuid(purchaseId, 'Purchase id');
+    return phase5Mutation<unknown>(
+      companyId, userId, 'vehicle-management', `purchases/${purchaseId}/reverse/`, input, 'POST',
+    );
+  },
+  attachPurchaseShareAgreement(
+    companyId: string,
+    userId: string,
+    purchaseId: string,
+    input: { agreement_id: string; reason: string },
+  ) {
+    requireUuid(purchaseId, 'Purchase id');
+    requireUuid(input.agreement_id, 'Agreement id');
+    return phase5Mutation<unknown>(
+      companyId, userId, 'vehicle-management', `purchases/${purchaseId}/attach-share-agreement/`, input, 'POST',
+    );
+  },
+  reassignVehicleInvestor(
+    companyId: string,
+    userId: string,
+    vehicleId: string,
+    input: { target_investor_id?: string | null; reason: string },
+  ) {
+    requireUuid(vehicleId, 'Vehicle id');
+    return phase5Mutation<unknown>(
+      companyId, userId, 'vehicle-management', `vehicles/${vehicleId}/reassign-investor/`, input, 'POST',
+    );
+  },
+  reverseProfitLossOffset(companyId: string, userId: string, offsetId: string, input: { reason: string }) {
+    requireUuid(offsetId, 'Offset id');
+    return phase5Mutation<unknown>(
+      companyId, userId, 'investment', `loss-offsets/${offsetId}/reverse/`, input, 'POST',
+    );
+  },
+  reconcileCreditCorrection(
+    companyId: string,
+    userId: string,
+    correctionId: string,
+    input: { compensating_credit_id?: string | null; reason: string },
+  ) {
+    requireUuid(correctionId, 'Correction id');
+    return phase5Mutation<unknown>(
+      companyId, userId, 'investment', `fund/credits/corrections/${correctionId}/reconcile/`, input, 'POST',
+    );
+  },
+  startInvestorNewCycle(companyId: string, userId: string, investorId: string, input: { reason: string; name?: string }) {
+    requireUuid(investorId, 'Investor id');
+    return phase5Mutation<unknown>(
+      companyId, userId, 'investment', `investors/${investorId}/new-cycle/`, input, 'POST',
+    );
+  },
+  recordExitOverdraftSettlement(
+    companyId: string,
+    userId: string,
+    investorId: string,
+    exitRequestId: string,
+    input: {
+      source: 'PROFIT_OFFSET' | 'DIRECT_RECEIPT';
+      branch_id: string;
+      amount: string;
+      effective_at: string;
+      reason: string;
+      position_id?: string | null;
+      account_id?: string | null;
+      expected_source_version?: string | null;
+    },
+  ) {
+    requireUuid(investorId, 'Investor id');
+    requireUuid(exitRequestId, 'Exit request id');
+    return phase5Mutation<unknown>(
+      companyId,
+      userId,
+      'investment',
+      `investors/${investorId}/exit-requests/${exitRequestId}/overdraft-settlements/`,
+      input,
+      'POST',
+    );
+  },
+  buyoutExitVehicle(
+    companyId: string,
+    userId: string,
+    investorId: string,
+    exitRequestId: string,
+    input: { vehicle_id: string; reason: string },
+  ) {
+    requireUuid(investorId, 'Investor id');
+    requireUuid(exitRequestId, 'Exit request id');
+    return phase5Mutation<unknown>(
+      companyId,
+      userId,
+      'investment',
+      `investors/${investorId}/exit-requests/${exitRequestId}/vehicle-buyout/`,
       input,
       'POST',
     );

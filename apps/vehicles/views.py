@@ -25,6 +25,9 @@ from .serializers import (
     VehicleExpenseReversalSerializer,
     VehiclePurchaseRefundSerializer,
     VehiclePurchaseCorrectionSerializer,
+    VehiclePurchaseReversalSerializer,
+    VehiclePurchaseShareAgreementAttachSerializer,
+    VehicleInvestorReassignSerializer,
     VehicleSaleCorrectionSerializer,
     VehicleSaleHandoverSerializer,
     VehicleSaleReceiptSerializer,
@@ -248,10 +251,14 @@ class VehicleBranchMovementView(VehicleAPIView):
 
 class VehiclePurchaseListCreateView(VehicleAPIView):
     def get(self, request, company_id):
-        if set(request.query_params) - {"page", "branch_id", "vehicle_id"}:
+        if set(request.query_params) - {"page", "branch_id", "vehicle_id", "include_reversed"}:
             raise ValidationError({"query": "Unsupported query parameter."})
         branch_id = request.query_params.get("branch_id")
         vehicle_id = request.query_params.get("vehicle_id")
+        include_reversed = (
+            str(request.query_params.get("include_reversed", "")).strip().lower()
+            in ("1", "true", "yes")
+        )
         if branch_id:
             serializer = VehicleListQuerySerializer(data={"branch_id": branch_id})
             serializer.is_valid(raise_exception=True)
@@ -261,7 +268,8 @@ class VehiclePurchaseListCreateView(VehicleAPIView):
             serializer.is_valid(raise_exception=True)
             vehicle_id = serializer.validated_data["vehicle_id"]
         rows = services.list_purchases(
-            actor=request.user, company_id=company_id, branch_id=branch_id, vehicle_id=vehicle_id
+            actor=request.user, company_id=company_id, branch_id=branch_id,
+            vehicle_id=vehicle_id, include_reversed=include_reversed,
         )
         return self.paginate(rows, services._purchase_data)
 
@@ -323,6 +331,42 @@ class VehiclePurchaseCorrectionView(VehicleAPIView):
         serializer.is_valid(raise_exception=True)
         result = services.correct_purchase(
             actor=request.user, company_id=company_id, purchase_id=purchase_id,
+            key=request.headers.get("Idempotency-Key"), path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class VehiclePurchaseReversalView(VehicleAPIView):
+    def post(self, request, company_id, purchase_id):
+        serializer = VehiclePurchaseReversalSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.reverse_vehicle_purchase(
+            actor=request.user, company_id=company_id, purchase_id=purchase_id,
+            key=request.headers.get("Idempotency-Key"), path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class VehiclePurchaseShareAgreementAttachView(VehicleAPIView):
+    def post(self, request, company_id, purchase_id):
+        serializer = VehiclePurchaseShareAgreementAttachSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.attach_purchase_share_agreement(
+            actor=request.user, company_id=company_id, purchase_id=purchase_id,
+            key=request.headers.get("Idempotency-Key"), path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class VehicleInvestorReassignView(VehicleAPIView):
+    def post(self, request, company_id, vehicle_id):
+        serializer = VehicleInvestorReassignSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.reassign_vehicle_investor(
+            actor=request.user, company_id=company_id, vehicle_id=vehicle_id,
             key=request.headers.get("Idempotency-Key"), path=request.path,
             **serializer.validated_data,
         )

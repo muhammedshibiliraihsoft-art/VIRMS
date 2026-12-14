@@ -16,7 +16,7 @@ from apps.accounting.models import AccountingAccount, AccountingApplication, Acc
 from apps.accounting.services import _event_row, _reverse_event
 from apps.tenants.models import Branch, BranchAssignment, CompanyModuleCode, CompanyModuleState, Tenant
 from apps.tenants.selectors import current_interval
-from apps.vehicles.models import Vehicle, VehicleExpense, VehicleIdempotencyRecord, VehiclePurchase
+from apps.vehicles.models import Vehicle, VehicleExpense, VehicleIdempotencyRecord, VehiclePurchase, VehicleSale
 from apps.vehicles.services import (
     _ensure_expense_inventory_not_returned,
     _ensure_expense_not_reversed,
@@ -24,11 +24,30 @@ from apps.vehicles.services import (
     _expense_reversal,
     _expense_totals,
     _is_expense_stock_returned,
+    _sale_handover_state,
     _vehicle_financial_review_flags,
     _vehicle_has_active_investor_responsibility,
     _vehicle_investor_responsibility_data,
     create_vehicle_expense,
 )
+
+
+def _stock_job_vehicle_closed(*, company, vehicle):
+    """Allow Stock Garage Jobs while Unsold or Advanced (not handed over & unconfirmed)."""
+    review_flags = _vehicle_financial_review_flags(company=company, vehicle=vehicle)
+    if review_flags["restatement_review_triggered"]:
+        return True
+    if not review_flags["is_sold"]:
+        return False
+    sale = (
+        VehicleSale.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True)
+        .select_related("handover_record")
+        .prefetch_related("corrections")
+        .first()
+    )
+    if sale is None:
+        return False
+    return bool(_sale_handover_state(sale)["is_handed_over"])
 
 
 def _preview_scoped_labour_person(*, actor, company_id, person_id, action, extra_actions=()):
@@ -2010,11 +2029,10 @@ def link_stock_cost(*, actor, company_id, job_id, expense_id, key, path):
             require_action(current, "vehicle.expense.fund", company=company, branch=branch, resource=expense)
         if job.status != GarageJob.Status.OPEN or job.context != GarageJob.Context.STOCK:
             raise DomainConflict("An open Stock Job is required.", code="GARAGE_STOCK_JOB_REQUIRED")
-        if not VehiclePurchase.objects.filter(tenant=company, vehicle_id=job.vehicle_id).exists():
+        if not VehiclePurchase.objects.filter(tenant=company, vehicle_id=job.vehicle_id, reversal__isnull=True).exists():
             raise DomainConflict("Only a recorded Stock Vehicle Purchase can have Stock Job costs.", code="GARAGE_STOCK_VEHICLE_PURCHASE_REQUIRED")
-        review_flags = _vehicle_financial_review_flags(company=company, vehicle=job.vehicle)
-        if review_flags["is_sold"] or review_flags["restatement_review_triggered"]:
-            raise DomainConflict("Cannot link a Stock cost after the Vehicle is sold or its financial result is confirmed.", code="GARAGE_STOCK_JOB_VEHICLE_CLOSED")
+        if _stock_job_vehicle_closed(company=company, vehicle=job.vehicle):
+            raise DomainConflict("Cannot link a Stock cost after the Vehicle is handed over or its financial result is confirmed.", code="GARAGE_STOCK_JOB_VEHICLE_CLOSED")
         if expense.vehicle_id != job.vehicle_id or expense.branch_id != job.branch_id:
             raise DomainConflict("The expense must belong to this Job's Vehicle and Branch.", code="GARAGE_COST_SCOPE_MISMATCH")
         if GarageStockCostLink.objects.filter(expense=expense).exists():
@@ -2030,8 +2048,13 @@ def create_stock_cost(*, actor, company_id, job_id, key, path, amount=None, desc
                       category_id=None, inventory_product_id=None, inventory_quantity=None,
                       inventory_price_type=None, fitting_charge=None,
                       investor_id=None, investor_fund_amount=None,
-                      running_capital_amount=None, effective_at=None):
-    investor_linked = investor_id is not None or (investor_fund_amount is not None and investor_fund_amount > 0)
+                      running_capital_amount=None, company_only=False, post_settlement=False,
+                      effective_at=None):
+    if post_settlement:
+        raise ValidationError({"post_settlement": "Post-settlement expenses cannot be created through a Stock Garage Job."})
+    investor_linked = (not company_only) and (
+        investor_id is not None or (investor_fund_amount is not None and investor_fund_amount > 0)
+    )
     extra = ("vehicle.expense.create", "vehicle.expense.fund") if investor_linked else ("vehicle.expense.create",)
     preview = _preview_scoped_job(
         actor=actor,
@@ -2054,6 +2077,7 @@ def create_stock_cost(*, actor, company_id, job_id, key, path, amount=None, desc
         "investor_id": str(investor_id) if investor_id else None,
         "investor_fund_amount": str(investor_fund_amount) if investor_fund_amount is not None else None,
         "running_capital_amount": str(running_capital_amount) if running_capital_amount is not None else None,
+        "company_only": bool(company_only),
         "effective_at": effective_at.isoformat() if effective_at else None,
     }
 
@@ -2073,11 +2097,10 @@ def create_stock_cost(*, actor, company_id, job_id, key, path, amount=None, desc
         vehicle = Vehicle.objects.select_for_update().filter(tenant=company, pk=job.vehicle_id, is_active=True).first()
         if vehicle is None or vehicle.current_branch_id != branch.pk:
             raise DomainConflict("Vehicle has moved; create the cost at its current Branch.", code="GARAGE_VEHICLE_BRANCH_CHANGED")
-        if not VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle).exists():
+        if not VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True).exists():
             raise DomainConflict("Only a recorded Stock Vehicle Purchase can have Stock Job costs.", code="GARAGE_STOCK_VEHICLE_PURCHASE_REQUIRED")
-        review_flags = _vehicle_financial_review_flags(company=company, vehicle=vehicle)
-        if review_flags["is_sold"] or review_flags["restatement_review_triggered"]:
-            raise DomainConflict("Cannot record a Stock cost after the Vehicle is sold or its financial result is confirmed.", code="GARAGE_STOCK_JOB_VEHICLE_CLOSED")
+        if _stock_job_vehicle_closed(company=company, vehicle=vehicle):
+            raise DomainConflict("Cannot record a Stock cost after the Vehicle is handed over or its financial result is confirmed.", code="GARAGE_STOCK_JOB_VEHICLE_CLOSED")
         result = create_vehicle_expense(
             actor=current, company_id=company.pk, vehicle_id=vehicle.pk,
             key=f"garage-internal-{uuid4()}", path=path + "#vehicle-cost",
@@ -2087,7 +2110,8 @@ def create_stock_cost(*, actor, company_id, job_id, key, path, amount=None, desc
             inventory_price_type=inventory_price_type,
             fitting_charge=fitting_charge,
             investor_id=investor_id, investor_fund_amount=investor_fund_amount,
-            running_capital_amount=running_capital_amount, effective_at=effective_at,
+            running_capital_amount=running_capital_amount, company_only=company_only,
+            effective_at=effective_at,
         )
         expense = VehicleExpense.objects.get(tenant=company, pk=result.body["id"])
         link = GarageStockCostLink.objects.create(job=job, expense=expense, actor=current, module_revision=revisions[CompanyModuleCode.GARAGE])
@@ -2132,15 +2156,14 @@ def create_job(*, actor, company_id, branch_id, vehicle_id, context, contact_nam
         if vehicle.current_branch_id != branch.pk:
             raise DomainConflict("Vehicle Branch changed. Reload and try again.", code="GARAGE_VEHICLE_BRANCH_CHANGED")
         if context == GarageJob.Context.STOCK:
-            if not VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle).exists():
+            if not VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True).exists():
                 raise DomainConflict(
                     "Only a recorded Stock Vehicle Purchase can have a Stock Garage Job.",
                     code="GARAGE_STOCK_VEHICLE_PURCHASE_REQUIRED",
                 )
-            review_flags = _vehicle_financial_review_flags(company=company, vehicle=vehicle)
-            if review_flags["is_sold"] or review_flags["restatement_review_triggered"]:
+            if _stock_job_vehicle_closed(company=company, vehicle=vehicle):
                 raise DomainConflict(
-                    "Cannot open a Stock Garage Job after the Vehicle is sold or its financial result is confirmed.",
+                    "Cannot open a Stock Garage Job after the Vehicle is handed over or its financial result is confirmed.",
                     code="GARAGE_STOCK_JOB_VEHICLE_CLOSED",
                 )
         if context == GarageJob.Context.EXTERNAL_CUSTOMER and _vehicle_has_active_investor_responsibility(company=company, vehicle=vehicle):
@@ -2180,15 +2203,14 @@ def change_status(*, actor, company_id, job_id, status, expected_version, key, p
                     code="GARAGE_VEHICLE_BRANCH_CHANGED",
                 )
             if job.context == GarageJob.Context.STOCK:
-                if not VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle).exists():
+                if not VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True).exists():
                     raise DomainConflict(
                         "Only a recorded Stock Vehicle Purchase can have a Stock Garage Job.",
                         code="GARAGE_STOCK_VEHICLE_PURCHASE_REQUIRED",
                     )
-                review_flags = _vehicle_financial_review_flags(company=company, vehicle=vehicle)
-                if review_flags["is_sold"] or review_flags["restatement_review_triggered"]:
+                if _stock_job_vehicle_closed(company=company, vehicle=vehicle):
                     raise DomainConflict(
-                        "Cannot reopen a Stock Garage Job after the Vehicle is sold or its financial result is confirmed.",
+                        "Cannot reopen a Stock Garage Job after the Vehicle is handed over or its financial result is confirmed.",
                         code="GARAGE_STOCK_JOB_VEHICLE_CLOSED",
                     )
             if job.context == GarageJob.Context.EXTERNAL_CUSTOMER:

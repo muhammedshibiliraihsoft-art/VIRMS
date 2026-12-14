@@ -193,6 +193,7 @@ class AccountingEvent(TimestampedUUIDModel):
         INVESTOR_INTERIM_PAYMENT = "INVESTOR_INTERIM_PAYMENT", "Investor Monthly Interim Payment"
         INVESTOR_PROFIT_RECOVERY = "INVESTOR_PROFIT_RECOVERY", "Investor Profit Recovery Receipt"
         INVESTOR_EXIT_LOSS_RECOVERY = "INVESTOR_EXIT_LOSS_RECOVERY", "Investor Exit Loss Recovery Receipt"
+        INVESTOR_EXIT_OVERDRAFT_RECOVERY = "INVESTOR_EXIT_OVERDRAFT_RECOVERY", "Investor Exit Overdraft Recovery Receipt"
         INVESTOR_EXIT_PROFIT_PAYMENT = "INVESTOR_EXIT_PROFIT_PAYMENT", "Investor Exit Profit Payment"
         GARAGE_RECEIPT = "GARAGE_RECEIPT", "Garage Receipt"
         GARAGE_COST_PAYMENT = "GARAGE_COST_PAYMENT", "Garage Cost Payment"
@@ -282,6 +283,7 @@ class AccountingEvent(TimestampedUUIDModel):
                         "INVESTOR_INTERIM_PAYMENT",
                         "INVESTOR_PROFIT_RECOVERY",
                         "INVESTOR_EXIT_LOSS_RECOVERY",
+                        "INVESTOR_EXIT_OVERDRAFT_RECOVERY",
                         "INVESTOR_EXIT_PROFIT_PAYMENT",
                         "GARAGE_RECEIPT",
                         "GARAGE_COST_PAYMENT",
@@ -337,6 +339,7 @@ class AccountingEvent(TimestampedUUIDModel):
                             "INVESTOR_INTERIM_PAYMENT",
                             "INVESTOR_PROFIT_RECOVERY",
                             "INVESTOR_EXIT_LOSS_RECOVERY",
+                            "INVESTOR_EXIT_OVERDRAFT_RECOVERY",
                             "INVESTOR_EXIT_PROFIT_PAYMENT",
                             "GARAGE_RECEIPT",
                             "GARAGE_COST_PAYMENT",
@@ -414,6 +417,33 @@ class FundCreditReferenceKey(models.Model):
     class Meta:
         db_table = "accounting_fund_credit_reference_key"
         constraints = [models.UniqueConstraint(fields=("tenant", "account", "normalized_reference"), name="fund_credit_reference_uq")]
+
+
+_SOURCE_LINK_FIELDS = (
+    "investor_fund_credit",
+    "investor_principal_return",
+    "vehicle_purchase_payment",
+    "vehicle_expense_payment",
+    "vehicle_expense_refund",
+    "vehicle_purchase_refund",
+    "vehicle_sale_receipt",
+    "vehicle_sale_refund",
+    "vehicle_result_confirmation",
+    "investor_vehicle_profit_payment",
+    "investor_interim_payment",
+    "investor_profit_recovery_receipt",
+    "investor_exit_loss_application",
+    "investor_exit_overdraft_settlement",
+    "investor_exit_profit_payment",
+    "reversed_vehicle_expense_payment",
+)
+
+
+def _source_link_exactly_one_q():
+    combined = Q()
+    for target in _SOURCE_LINK_FIELDS:
+        combined |= Q(**{f"{f}__isnull": (f != target) for f in _SOURCE_LINK_FIELDS})
+    return combined
 
 
 class AccountingSourceLink(TimestampedUUIDModel):
@@ -510,6 +540,10 @@ class AccountingSourceLink(TimestampedUUIDModel):
         "investment.InvestorExitLossApplication", null=True, blank=True,
         on_delete=models.PROTECT, related_name="accounting_source_link",
     )
+    investor_exit_overdraft_settlement = models.OneToOneField(
+        "investment.InvestorExitOverdraftSettlement", null=True, blank=True,
+        on_delete=models.PROTECT, related_name="accounting_source_link",
+    )
     investor_exit_profit_payment = models.OneToOneField(
         "investment.InvestorExitProfitPayment", null=True, blank=True,
         on_delete=models.PROTECT, related_name="accounting_source_link",
@@ -522,263 +556,7 @@ class AccountingSourceLink(TimestampedUUIDModel):
     class Meta:
         constraints = [
             models.CheckConstraint(
-                condition=(
-                    Q(
-                        investor_fund_credit__isnull=False,
-                        investor_principal_return__isnull=True,
-                        vehicle_purchase_payment__isnull=True,
-                        vehicle_expense_payment__isnull=True,
-                        vehicle_expense_refund__isnull=True,
-                        vehicle_purchase_refund__isnull=True,
-                        vehicle_sale_receipt__isnull=True,
-                        vehicle_sale_refund__isnull=True,
-                        vehicle_result_confirmation__isnull=True,
-                        investor_vehicle_profit_payment__isnull=True,
-                        investor_interim_payment__isnull=True,
-                        investor_profit_recovery_receipt__isnull=True,
-                        investor_exit_loss_application__isnull=True,
-                        investor_exit_profit_payment__isnull=True,
-                        reversed_vehicle_expense_payment__isnull=True,
-                    )
-                    | Q(
-                        investor_fund_credit__isnull=True,
-                        investor_principal_return__isnull=False,
-                        vehicle_purchase_payment__isnull=True,
-                        vehicle_expense_payment__isnull=True,
-                        vehicle_expense_refund__isnull=True,
-                        vehicle_purchase_refund__isnull=True,
-                        vehicle_sale_receipt__isnull=True,
-                        vehicle_sale_refund__isnull=True,
-                        vehicle_result_confirmation__isnull=True,
-                        investor_vehicle_profit_payment__isnull=True,
-                        investor_interim_payment__isnull=True,
-                        investor_profit_recovery_receipt__isnull=True,
-                        investor_exit_loss_application__isnull=True,
-                        investor_exit_profit_payment__isnull=True,
-                        reversed_vehicle_expense_payment__isnull=True,
-                    )
-                    | Q(
-                        investor_fund_credit__isnull=True,
-                        investor_principal_return__isnull=True,
-                        vehicle_purchase_payment__isnull=False,
-                        vehicle_expense_payment__isnull=True,
-                        vehicle_expense_refund__isnull=True,
-                        vehicle_purchase_refund__isnull=True,
-                        vehicle_sale_receipt__isnull=True,
-                        vehicle_sale_refund__isnull=True,
-                        vehicle_result_confirmation__isnull=True,
-                        investor_vehicle_profit_payment__isnull=True,
-                        investor_interim_payment__isnull=True,
-                        investor_profit_recovery_receipt__isnull=True,
-                        investor_exit_loss_application__isnull=True,
-                        investor_exit_profit_payment__isnull=True,
-                        reversed_vehicle_expense_payment__isnull=True,
-                    )
-                    | Q(
-                        investor_fund_credit__isnull=True,
-                        investor_principal_return__isnull=True,
-                        vehicle_purchase_payment__isnull=True,
-                        vehicle_expense_payment__isnull=False,
-                        vehicle_expense_refund__isnull=True,
-                        vehicle_purchase_refund__isnull=True,
-                        vehicle_sale_receipt__isnull=True,
-                        vehicle_sale_refund__isnull=True,
-                        vehicle_result_confirmation__isnull=True,
-                        investor_vehicle_profit_payment__isnull=True,
-                        investor_interim_payment__isnull=True,
-                        investor_profit_recovery_receipt__isnull=True,
-                        investor_exit_loss_application__isnull=True,
-                        investor_exit_profit_payment__isnull=True,
-                        reversed_vehicle_expense_payment__isnull=True,
-                    )
-                    | Q(
-                        investor_fund_credit__isnull=True,
-                        investor_principal_return__isnull=True,
-                        vehicle_purchase_payment__isnull=True,
-                        vehicle_expense_payment__isnull=True,
-                        vehicle_expense_refund__isnull=False,
-                        vehicle_purchase_refund__isnull=True,
-                        vehicle_sale_receipt__isnull=True,
-                        vehicle_sale_refund__isnull=True,
-                        vehicle_result_confirmation__isnull=True,
-                        investor_vehicle_profit_payment__isnull=True,
-                        investor_interim_payment__isnull=True,
-                        investor_profit_recovery_receipt__isnull=True,
-                        investor_exit_loss_application__isnull=True,
-                        investor_exit_profit_payment__isnull=True,
-                        reversed_vehicle_expense_payment__isnull=True,
-                    )
-                    | Q(
-                        investor_fund_credit__isnull=True,
-                        investor_principal_return__isnull=True,
-                        vehicle_purchase_payment__isnull=True,
-                        vehicle_expense_payment__isnull=True,
-                        vehicle_expense_refund__isnull=True,
-                        vehicle_purchase_refund__isnull=False,
-                        vehicle_sale_receipt__isnull=True,
-                        vehicle_sale_refund__isnull=True,
-                        vehicle_result_confirmation__isnull=True,
-                        investor_vehicle_profit_payment__isnull=True,
-                        investor_interim_payment__isnull=True,
-                        investor_profit_recovery_receipt__isnull=True,
-                        investor_exit_loss_application__isnull=True,
-                        investor_exit_profit_payment__isnull=True,
-                        reversed_vehicle_expense_payment__isnull=True,
-                    )
-                    | Q(
-                        investor_fund_credit__isnull=True,
-                        investor_principal_return__isnull=True,
-                        vehicle_purchase_payment__isnull=True,
-                        vehicle_expense_payment__isnull=True,
-                        vehicle_expense_refund__isnull=True,
-                        vehicle_purchase_refund__isnull=True,
-                        vehicle_sale_receipt__isnull=False,
-                        vehicle_sale_refund__isnull=True,
-                        vehicle_result_confirmation__isnull=True,
-                        investor_vehicle_profit_payment__isnull=True,
-                        investor_interim_payment__isnull=True,
-                        investor_profit_recovery_receipt__isnull=True,
-                        investor_exit_loss_application__isnull=True,
-                        investor_exit_profit_payment__isnull=True,
-                        reversed_vehicle_expense_payment__isnull=True,
-                    )
-                    | Q(
-                        investor_fund_credit__isnull=True,
-                        investor_principal_return__isnull=True,
-                        vehicle_purchase_payment__isnull=True,
-                        vehicle_expense_payment__isnull=True,
-                        vehicle_expense_refund__isnull=True,
-                        vehicle_purchase_refund__isnull=True,
-                        vehicle_sale_receipt__isnull=True,
-                        vehicle_sale_refund__isnull=False,
-                        vehicle_result_confirmation__isnull=True,
-                        investor_vehicle_profit_payment__isnull=True,
-                        investor_interim_payment__isnull=True,
-                        investor_profit_recovery_receipt__isnull=True,
-                        investor_exit_loss_application__isnull=True,
-                        investor_exit_profit_payment__isnull=True,
-                        reversed_vehicle_expense_payment__isnull=True,
-                    )
-                    | Q(
-                        investor_fund_credit__isnull=True,
-                        investor_principal_return__isnull=True,
-                        vehicle_purchase_payment__isnull=True,
-                        vehicle_expense_payment__isnull=True,
-                        vehicle_expense_refund__isnull=True,
-                        vehicle_purchase_refund__isnull=True,
-                        vehicle_sale_receipt__isnull=True,
-                        vehicle_sale_refund__isnull=True,
-                        vehicle_result_confirmation__isnull=False,
-                        investor_vehicle_profit_payment__isnull=True,
-                        investor_interim_payment__isnull=True,
-                        investor_profit_recovery_receipt__isnull=True,
-                        investor_exit_loss_application__isnull=True,
-                        investor_exit_profit_payment__isnull=True,
-                        reversed_vehicle_expense_payment__isnull=True,
-                    )
-                    | Q(
-                        investor_fund_credit__isnull=True,
-                        investor_principal_return__isnull=True,
-                        vehicle_purchase_payment__isnull=True,
-                        vehicle_expense_payment__isnull=True,
-                        vehicle_expense_refund__isnull=True,
-                        vehicle_purchase_refund__isnull=True,
-                        vehicle_sale_receipt__isnull=True,
-                        vehicle_sale_refund__isnull=True,
-                        vehicle_result_confirmation__isnull=True,
-                        investor_vehicle_profit_payment__isnull=False,
-                        investor_interim_payment__isnull=True,
-                        investor_profit_recovery_receipt__isnull=True,
-                        investor_exit_loss_application__isnull=True,
-                        investor_exit_profit_payment__isnull=True,
-                        reversed_vehicle_expense_payment__isnull=True,
-                    )
-                    | Q(
-                        investor_fund_credit__isnull=True,
-                        investor_principal_return__isnull=True,
-                        vehicle_purchase_payment__isnull=True,
-                        vehicle_expense_payment__isnull=True,
-                        vehicle_expense_refund__isnull=True,
-                        vehicle_purchase_refund__isnull=True,
-                        vehicle_sale_receipt__isnull=True,
-                        vehicle_sale_refund__isnull=True,
-                        vehicle_result_confirmation__isnull=True,
-                        investor_vehicle_profit_payment__isnull=True,
-                        investor_interim_payment__isnull=False,
-                        investor_profit_recovery_receipt__isnull=True,
-                        investor_exit_loss_application__isnull=True,
-                        investor_exit_profit_payment__isnull=True,
-                        reversed_vehicle_expense_payment__isnull=True,
-                    )
-                    | Q(
-                        investor_fund_credit__isnull=True,
-                        investor_principal_return__isnull=True,
-                        vehicle_purchase_payment__isnull=True,
-                        vehicle_expense_payment__isnull=True,
-                        vehicle_expense_refund__isnull=True,
-                        vehicle_purchase_refund__isnull=True,
-                        vehicle_sale_receipt__isnull=True,
-                        vehicle_sale_refund__isnull=True,
-                        vehicle_result_confirmation__isnull=True,
-                        investor_vehicle_profit_payment__isnull=True,
-                        investor_interim_payment__isnull=True,
-                        investor_profit_recovery_receipt__isnull=False,
-                        investor_exit_loss_application__isnull=True,
-                        investor_exit_profit_payment__isnull=True,
-                        reversed_vehicle_expense_payment__isnull=True,
-                    )
-                    | Q(
-                        investor_fund_credit__isnull=True,
-                        investor_principal_return__isnull=True,
-                        vehicle_purchase_payment__isnull=True,
-                        vehicle_expense_payment__isnull=True,
-                        vehicle_expense_refund__isnull=True,
-                        vehicle_purchase_refund__isnull=True,
-                        vehicle_sale_receipt__isnull=True,
-                        vehicle_sale_refund__isnull=True,
-                        vehicle_result_confirmation__isnull=True,
-                        investor_vehicle_profit_payment__isnull=True,
-                        investor_interim_payment__isnull=True,
-                        investor_profit_recovery_receipt__isnull=True,
-                        investor_exit_loss_application__isnull=False,
-                        investor_exit_profit_payment__isnull=True,
-                        reversed_vehicle_expense_payment__isnull=True,
-                    )
-                    | Q(
-                        investor_fund_credit__isnull=True,
-                        investor_principal_return__isnull=True,
-                        vehicle_purchase_payment__isnull=True,
-                        vehicle_expense_payment__isnull=True,
-                        vehicle_expense_refund__isnull=True,
-                        vehicle_purchase_refund__isnull=True,
-                        vehicle_sale_receipt__isnull=True,
-                        vehicle_sale_refund__isnull=True,
-                        vehicle_result_confirmation__isnull=True,
-                        investor_vehicle_profit_payment__isnull=True,
-                        investor_interim_payment__isnull=True,
-                        investor_profit_recovery_receipt__isnull=True,
-                        investor_exit_loss_application__isnull=True,
-                        investor_exit_profit_payment__isnull=False,
-                        reversed_vehicle_expense_payment__isnull=True,
-                    )
-                    | Q(
-                        investor_fund_credit__isnull=True,
-                        investor_principal_return__isnull=True,
-                        vehicle_purchase_payment__isnull=True,
-                        vehicle_expense_payment__isnull=True,
-                        vehicle_expense_refund__isnull=True,
-                        vehicle_purchase_refund__isnull=True,
-                        vehicle_sale_receipt__isnull=True,
-                        vehicle_sale_refund__isnull=True,
-                        vehicle_result_confirmation__isnull=True,
-                        investor_vehicle_profit_payment__isnull=True,
-                        investor_interim_payment__isnull=True,
-                        investor_profit_recovery_receipt__isnull=True,
-                        investor_exit_loss_application__isnull=True,
-                        investor_exit_profit_payment__isnull=True,
-                        reversed_vehicle_expense_payment__isnull=False,
-                    )
-                ),
+                condition=_source_link_exactly_one_q(),
                 name="acct_source_exactly_one_ck",
             )
         ]

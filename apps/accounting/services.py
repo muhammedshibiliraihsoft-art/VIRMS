@@ -420,6 +420,33 @@ def record_investor_exit_loss_recovery(*, tenant, application, actor, accounting
     return event, movement
 
 
+def record_investor_exit_overdraft_recovery(*, tenant, settlement, actor, accounting_revision):
+    """Receive a direct Cash/Bank repayment of negative Exit Fund overdraft without Company Income."""
+    if not connection.in_atomic_block:
+        raise RuntimeError("Exit Overdraft receipts require an outer transaction.")
+    if (settlement.tenant_id != tenant.pk or settlement.actor_id != actor.pk
+        or settlement.source != "DIRECT_RECEIPT" or settlement.account is None
+        or settlement.branch.tenant_id != tenant.pk or settlement.account.tenant_id != tenant.pk
+        or not settlement.account.is_active or settlement.accounting_revision_id != accounting_revision.pk
+        or accounting_revision.tenant_id != tenant.pk or accounting_revision.module_code != CompanyModuleCode.ACCOUNTING
+        or accounting_revision.state != CompanyModuleState.State.ENABLED):
+        raise ValidationError("Exit Overdraft receipt and Accounting scope do not match.")
+    event = _event_row(
+        tenant=tenant, branch=settlement.branch,
+        event_type=AccountingEvent.EventType.INVESTOR_EXIT_OVERDRAFT_RECOVERY,
+        amount=settlement.amount, actor=actor, revision=accounting_revision,
+        description=settlement.reason,
+        source_reference=f"INVESTOR-EXIT-OD-{settlement.pk}", effective_at=settlement.effective_at,
+    )
+    movement = AccountMovement.objects.create(
+        tenant=tenant, event=event, account=settlement.account, delta=settlement.amount,
+    )
+    AccountingSourceLink.objects.create(
+        tenant=tenant, event=event, investor_exit_overdraft_settlement=settlement,
+    )
+    return event, movement
+
+
 def record_investor_exit_profit_payment(*, tenant, payment, actor, accounting_revision):
     """Pay confirmed Exit Profit once as a typed Cash/Bank outflow."""
     if not connection.in_atomic_block:

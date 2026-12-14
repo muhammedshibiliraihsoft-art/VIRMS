@@ -739,12 +739,91 @@ class VehicleExpenseReversal(TimestampedUUIDModel):
         raise ValidationError("Vehicle Expense reversals are retained.")
 
 
+class VehiclePurchaseReversal(TimestampedUUIDModel):
+    """Append-only void/reversal of an unsold, expense-free mistaken Vehicle Purchase."""
+
+    tenant = models.ForeignKey(
+        "tenants.Tenant", on_delete=models.PROTECT, related_name="vehicle_purchase_reversals"
+    )
+    purchase = models.OneToOneField(
+        VehiclePurchase, on_delete=models.PROTECT, related_name="reversal"
+    )
+    vehicle = models.ForeignKey(
+        Vehicle, on_delete=models.PROTECT, related_name="purchase_reversals"
+    )
+    branch = models.ForeignKey(
+        "tenants.Branch", on_delete=models.PROTECT, related_name="vehicle_purchase_reversals"
+    )
+    reversed_purchase_cost = models.DecimalField(max_digits=38, decimal_places=2)
+    reversed_paid_amount = models.DecimalField(max_digits=38, decimal_places=2)
+    reason = models.CharField(max_length=500)
+    effective_at = models.DateTimeField()
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="vehicle_purchase_reversals_recorded",
+    )
+    vehicle_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState",
+        on_delete=models.PROTECT,
+        related_name="vehicle_purchase_reversals",
+    )
+    accounting_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="vehicle_purchase_reversal_accounting_revisions",
+    )
+    investment_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="vehicle_purchase_reversal_investment_revisions",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(reversed_purchase_cost__gt=0) & Q(reversed_paid_amount__gte=0),
+                name="vehicle_purchase_rev_amt_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(reason__gt=""),
+                name="vehicle_purchase_rev_reason_ck",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("tenant", "purchase", "effective_at", "id"),
+                name="vehicle_purchase_rev_idx",
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        self.reason = (self.reason or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Vehicle Purchase reversals are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Vehicle Purchase reversals are retained.")
+
+
 class VehiclePurchaseRefund(TimestampedUUIDModel):
     tenant = models.ForeignKey(
         "tenants.Tenant", on_delete=models.PROTECT, related_name="vehicle_purchase_refunds"
     )
     purchase = models.ForeignKey(
         VehiclePurchase, on_delete=models.PROTECT, related_name="refunds"
+    )
+    purchase_reversal = models.OneToOneField(
+        VehiclePurchaseReversal,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="refund_record",
     )
     branch = models.ForeignKey(
         "tenants.Branch", on_delete=models.PROTECT, related_name="vehicle_purchase_refunds"
@@ -962,6 +1041,23 @@ class VehicleSaleReversal(TimestampedUUIDModel):
     branch = models.ForeignKey("tenants.Branch", on_delete=models.PROTECT, related_name="vehicle_sale_reversals")
     reversed_sale_price = models.DecimalField(max_digits=38, decimal_places=2)
     reversed_received_amount = models.DecimalField(max_digits=38, decimal_places=2)
+    cancellation_fee = models.DecimalField(
+        max_digits=38, decimal_places=2, default=Decimal("0.00")
+    )
+    cancellation_income_category = models.ForeignKey(
+        "accounting.AccountingCategory",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="sale_reversal_forfeitures",
+    )
+    cancellation_income_event = models.OneToOneField(
+        "accounting.AccountingEvent",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="sale_reversal_forfeiture",
+    )
     reason = models.CharField(max_length=500)
     effective_at = models.DateTimeField()
     actor = models.ForeignKey(
@@ -988,7 +1084,22 @@ class VehicleSaleReversal(TimestampedUUIDModel):
     class Meta:
         constraints = [
             models.CheckConstraint(
-                condition=Q(reversed_sale_price__gt=0) & Q(reversed_received_amount__gte=0),
+                condition=Q(reversed_sale_price__gt=0)
+                & Q(reversed_received_amount__gte=0)
+                & Q(cancellation_fee__gte=0)
+                & Q(cancellation_fee__lte=F("reversed_received_amount"))
+                & (
+                    Q(
+                        cancellation_fee=Decimal("0.00"),
+                        cancellation_income_category__isnull=True,
+                        cancellation_income_event__isnull=True,
+                    )
+                    | Q(
+                        cancellation_fee__gt=Decimal("0.00"),
+                        cancellation_income_category__isnull=False,
+                        cancellation_income_event__isnull=False,
+                    )
+                ),
                 name="vehicle_sale_reversal_amounts_ck",
             ),
             models.CheckConstraint(condition=Q(reason__gt=""), name="vehicle_sale_reversal_reason_ck"),
@@ -1040,6 +1151,14 @@ class VehicleSaleCorrection(TimestampedUUIDModel):
     version = models.PositiveIntegerField()
     previous_sale_price = models.DecimalField(max_digits=38, decimal_places=2)
     sale_price = models.DecimalField(max_digits=38, decimal_places=2)
+    has_buyer_override = models.BooleanField(default=False)
+    buyer_name = models.CharField(max_length=160, blank=True, default="")
+    buyer_phone = models.CharField(max_length=40, blank=True, default="")
+    has_sold_at_override = models.BooleanField(default=False)
+    new_sold_at = models.DateTimeField(null=True, blank=True)
+    has_handover_override = models.BooleanField(default=False)
+    new_is_handed_over = models.BooleanField(null=True, blank=True)
+    new_handover_at = models.DateTimeField(null=True, blank=True)
     reason = models.CharField(max_length=500)
     effective_at = models.DateTimeField()
     actor = models.ForeignKey(
@@ -1056,12 +1175,36 @@ class VehicleSaleCorrection(TimestampedUUIDModel):
         constraints = [
             models.CheckConstraint(condition=Q(version__gt=0), name="vehicle_sale_correction_version_ck"),
             models.CheckConstraint(condition=Q(previous_sale_price__gt=0) & Q(sale_price__gt=0), name="vehicle_sale_correction_price_ck"),
+            models.CheckConstraint(
+                condition=(
+                    Q(has_buyer_override=False, buyer_name="", buyer_phone="")
+                    | Q(has_buyer_override=True, buyer_name__gt="", buyer_phone__gt="")
+                ),
+                name="vehicle_sale_corr_buyer_ck",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(has_sold_at_override=False, new_sold_at__isnull=True)
+                    | Q(has_sold_at_override=True, new_sold_at__isnull=False)
+                ),
+                name="vehicle_sale_corr_sold_at_ck",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(has_handover_override=False, new_is_handed_over__isnull=True, new_handover_at__isnull=True)
+                    | Q(has_handover_override=True, new_is_handed_over=False, new_handover_at__isnull=True)
+                    | Q(has_handover_override=True, new_is_handed_over=True)
+                ),
+                name="vehicle_sale_corr_handover_ck",
+            ),
             models.CheckConstraint(condition=Q(reason__gt=""), name="vehicle_sale_correction_reason_ck"),
             models.UniqueConstraint(fields=("sale", "version"), name="vehicle_sale_correction_version_uq"),
         ]
 
     def save(self, *args, **kwargs):
         self.reason = (self.reason or "").strip()
+        self.buyer_name = (self.buyer_name or "").strip()
+        self.buyer_phone = (self.buyer_phone or "").strip()
         if not self._state.adding:
             raise ValidationError("Vehicle Sale corrections are append-only.")
         return super().save(*args, **kwargs)
@@ -1274,7 +1417,14 @@ class VehicleInvestorResponsibility(TimestampedUUIDModel):
         self.end_reason = (self.end_reason or "").strip()
         if not self._state.adding:
             previous = type(self).objects.get(pk=self.pk)
-            if previous.status in (self.Status.ENDED, self.Status.SUPERSEDED):
+            allow_supersede_from_ended = bool(
+                getattr(self, "_allow_supersede_from_ended", False)
+                and previous.status == self.Status.ENDED
+                and self.status == self.Status.SUPERSEDED
+            )
+            if previous.status == self.Status.SUPERSEDED or (
+                previous.status == self.Status.ENDED and not allow_supersede_from_ended
+            ):
                 raise ValidationError("Ended or superseded Vehicle Investor responsibility is immutable.")
             if (
                 previous.tenant_id != self.tenant_id
@@ -1284,6 +1434,12 @@ class VehicleInvestorResponsibility(TimestampedUUIDModel):
                 or previous.started_by_id != self.started_by_id
             ):
                 raise ValidationError("Vehicle Investor responsibility identity fields cannot be changed.")
+            if allow_supersede_from_ended and (
+                previous.ended_at != self.ended_at
+                or previous.ended_by_id != self.ended_by_id
+                or previous.end_reason != self.end_reason
+            ):
+                raise ValidationError("Superseded responsibility must preserve original end history.")
         return super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):

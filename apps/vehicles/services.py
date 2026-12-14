@@ -72,6 +72,7 @@ from apps.vehicles.models import (
     VehiclePurchaseCorrection,
     VehiclePurchasePayment,
     VehiclePurchaseRefund,
+    VehiclePurchaseReversal,
     VehicleSale,
     VehicleSaleCorrection,
     VehicleSaleHandover,
@@ -215,7 +216,7 @@ def _purchase_payable(purchase, *, paid=None, refunded=None):
 def _vehicle_investor_ids(*, company, vehicle):
     ids = set()
     purchase = (
-        VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle)
+        VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True)
         .select_related("investor", "investor_share_agreement")
         .prefetch_related("corrections", "corrections__investor", "corrections__investor_share_agreement")
         .first()
@@ -325,15 +326,19 @@ def _vehicle_investor_responsibility_data(*, company, vehicle):
     }
 
 
-def _ensure_expense_garage_job_open(expense):
+def _ensure_expense_garage_job_open(expense, *, allow_completed_override=False, locked_actor=None, company=None):
     from apps.garage.models import GarageJob, GarageStockCostLink
 
     link = GarageStockCostLink.objects.select_related("job").filter(expense=expense).first()
     if link is not None and link.job.status == GarageJob.Status.COMPLETED:
+        if allow_completed_override and locked_actor is not None and company is not None:
+            require_action(locked_actor, "garage.job.post_completion_correction", company=company)
+            return link.job
         raise DomainConflict(
             "Reopen the linked Garage Job before modifying its Stock cost.",
             code="GARAGE_JOB_COMPLETED",
         )
+    return None
 
 
 def _is_expense_stock_returned(expense):
@@ -380,11 +385,9 @@ def _as_aware_datetime(value):
 
 
 def _vehicle_uses_investor_fund(vehicle):
-    purchase = getattr(vehicle, "purchase", None)
-    if purchase is None:
-        purchase = VehiclePurchase.objects.filter(
-            tenant_id=vehicle.tenant_id, vehicle_id=vehicle.pk
-        ).first()
+    purchase = VehiclePurchase.objects.filter(
+        tenant_id=vehicle.tenant_id, vehicle_id=vehicle.pk, reversal__isnull=True
+    ).first()
     if purchase and _purchase_source_values(purchase)[1] > 0:
         return True
 
@@ -411,11 +414,19 @@ def _vehicle_uses_investor_fund(vehicle):
     ).filter(current_fund_amount__gt=0).exists()
 
 
+def _purchase_reversal(purchase):
+    try:
+        return purchase.reversal
+    except (ObjectDoesNotExist, AttributeError):
+        return None
+
+
 def _purchase_data(purchase):
     paid = purchase.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
     refunded = purchase.refunds.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
     state = _purchase_effective_state(purchase)
     correction = state["correction"]
+    reversal = _purchase_reversal(purchase)
     cost = state["purchase_cost"]
     investor_fund_amount = state["investor_fund_amount"]
     running_capital_amount = state["running_capital_amount"]
@@ -471,6 +482,19 @@ def _purchase_data(purchase):
         ],
         "correction_version": correction.version if correction else 0,
         "corrected_at": correction.created_at.isoformat() if correction else None,
+        "is_reversed": reversal is not None,
+        "reversal": (
+            {
+                "id": str(reversal.pk),
+                "reversed_purchase_cost": format(reversal.reversed_purchase_cost, ".2f"),
+                "reversed_paid_amount": format(reversal.reversed_paid_amount, ".2f"),
+                "reason": reversal.reason,
+                "effective_at": reversal.effective_at.isoformat(),
+                "recorded_at": reversal.created_at.isoformat(),
+            }
+            if reversal is not None
+            else None
+        ),
     }
     return payload
 
@@ -478,7 +502,7 @@ def _purchase_data(purchase):
 def _expense_reversal(expense):
     try:
         return expense.reversal
-    except ObjectDoesNotExist:
+    except (ObjectDoesNotExist, AttributeError):
         return None
 
 
@@ -497,14 +521,14 @@ def _expense_effective_state(expense):
     reversal = _expense_reversal(expense)
     return {
         "amount": latest.amount if latest else expense.amount,
-        "investor_fund_amount": latest.investor_fund_amount if latest else expense.investor_fund_amount,
-        "running_capital_amount": latest.running_capital_amount if latest else expense.running_capital_amount,
+        "investor_fund_amount": latest.investor_fund_amount if latest else getattr(expense, "investor_fund_amount", Decimal("0.00")),
+        "running_capital_amount": latest.running_capital_amount if latest else getattr(expense, "running_capital_amount", Decimal("0.00")),
         "category": cat_override.category if cat_override else getattr(expense, "category", None),
-        "category_id": cat_override.category_id if cat_override else expense.category_id,
-        "description": desc_override.description if desc_override else expense.description,
-        "effective_at": date_override.new_effective_at if date_override else expense.effective_at,
+        "category_id": cat_override.category_id if cat_override else getattr(expense, "category_id", None),
+        "description": desc_override.description if desc_override else getattr(expense, "description", ""),
+        "effective_at": date_override.new_effective_at if date_override else getattr(expense, "effective_at", None),
         "investor": inv_override.investor if inv_override else getattr(expense, "investor", None),
-        "investor_id": inv_override.investor_id if inv_override else expense.investor_id,
+        "investor_id": inv_override.investor_id if inv_override else getattr(expense, "investor_id", None),
         "correction": latest,
         "reversal": reversal,
         "is_reversed": reversal is not None,
@@ -670,18 +694,53 @@ def _expense_data(expense):
     }
 
 
-def _sale_handover_state(sale):
+def _sale_effective_state(sale):
     if sale is None:
-        return {"is_handed_over": False, "handover_at": None}
+        return None
+    corr_mgr = getattr(sale, "corrections", None)
+    corrections = sorted(corr_mgr.all(), key=lambda row: (row.version, str(row.pk))) if corr_mgr is not None else []
+    latest = corrections[-1] if corrections else None
+    buyer_corr = next((row for row in reversed(corrections) if getattr(row, "has_buyer_override", False)), None)
+    sold_at_corr = next((row for row in reversed(corrections) if getattr(row, "has_sold_at_override", False)), None)
+    handover_corr = next((row for row in reversed(corrections) if getattr(row, "has_handover_override", False)), None)
+
     try:
         handover_record = sale.handover_record
-    except ObjectDoesNotExist:
+    except (ObjectDoesNotExist, AttributeError):
         handover_record = None
-    if handover_record is not None:
-        return {"is_handed_over": True, "handover_at": handover_record.handover_at}
-    if sale.is_handed_over:
-        return {"is_handed_over": True, "handover_at": sale.handover_at or sale.sold_at}
-    return {"is_handed_over": False, "handover_at": None}
+
+    if handover_corr is not None and (
+        handover_record is None or handover_corr.created_at >= handover_record.created_at
+    ):
+        is_handed_over = bool(handover_corr.new_is_handed_over)
+        handover_at = (handover_corr.new_handover_at or (sold_at_corr.new_sold_at if sold_at_corr else sale.sold_at)) if is_handed_over else None
+    elif handover_record is not None:
+        is_handed_over = True
+        handover_at = handover_record.handover_at
+    elif getattr(sale, "is_handed_over", False):
+        is_handed_over = True
+        handover_at = getattr(sale, "handover_at", None) or (sold_at_corr.new_sold_at if sold_at_corr else sale.sold_at)
+    else:
+        is_handed_over = False
+        handover_at = None
+
+    return {
+        "correction": latest,
+        "correction_version": latest.version if latest else 0,
+        "sale_price": Decimal(latest.sale_price if latest else getattr(sale, "sale_price", Decimal("0.00"))),
+        "buyer_name": buyer_corr.buyer_name if buyer_corr else getattr(sale, "buyer_name", ""),
+        "buyer_phone": buyer_corr.buyer_phone if buyer_corr else getattr(sale, "buyer_phone", ""),
+        "sold_at": sold_at_corr.new_sold_at if sold_at_corr else getattr(sale, "sold_at", None),
+        "is_handed_over": is_handed_over,
+        "handover_at": handover_at,
+    }
+
+
+def _sale_handover_state(sale):
+    state = _sale_effective_state(sale)
+    if state is None:
+        return {"is_handed_over": False, "handover_at": None}
+    return {"is_handed_over": state["is_handed_over"], "handover_at": state["handover_at"]}
 
 
 def _record_purchase_payment(*, company, branch, purchase, actor, account_id, amount, effective_at, reference, accounting_revision, payment_kind=None):
@@ -880,39 +939,55 @@ def _sale_reversal(sale):
         return None
     try:
         return sale.reversal
-    except ObjectDoesNotExist:
+    except (ObjectDoesNotExist, AttributeError):
         return None
 
 
 def _sale_data(sale):
-    from apps.investment.models import VehicleCapitalRecovery, VehicleResultConfirmation
+    from apps.investment.models import (
+        VehicleCapitalRecovery,
+        VehiclePrincipalRefundDebit,
+        VehicleResultConfirmation,
+    )
 
+    state = _sale_effective_state(sale)
     corrections = sorted(sale.corrections.all(), key=lambda row: (row.version, str(row.pk)))
-    correction = max(corrections, key=lambda row: (row.version, str(row.pk)), default=None)
     receipts = sorted(sale.receipts.all(), key=lambda row: (row.effective_at, str(row.pk)))
     refunds = sorted(sale.refunds.all(), key=lambda row: (row.effective_at, str(row.pk)))
-    handover = _sale_handover_state(sale)
     reversal = _sale_reversal(sale)
     cache = getattr(sale, "_prefetched_objects_cache", {})
-    if "result_confirmations" in cache:
-        has_confirmed_result = bool(cache["result_confirmations"])
-    else:
-        has_confirmed_result = VehicleResultConfirmation.objects.filter(
-            tenant_id=sale.tenant_id, sale_id=sale.pk,
-        ).exists()
-    recovery_rows = list(
-        VehicleCapitalRecovery.objects.filter(
-            tenant_id=sale.tenant_id, sale_id=sale.pk, reversal__isnull=True,
+    if isinstance(sale, VehicleSale):
+        if "result_confirmations" in cache:
+            has_confirmed_result = bool(cache["result_confirmations"])
+        else:
+            has_confirmed_result = VehicleResultConfirmation.objects.filter(
+                tenant_id=sale.tenant_id, sale_id=sale.pk,
+            ).exists()
+        recovery_rows = list(
+            VehicleCapitalRecovery.objects.filter(
+                tenant_id=sale.tenant_id, sale_id=sale.pk, reversal__isnull=True,
+            )
         )
-    )
-    has_capital_recovery = bool(recovery_rows)
+        has_capital_recovery = bool(recovery_rows)
+        refund_debited = (
+            VehiclePrincipalRefundDebit.objects.filter(
+                tenant_id=sale.tenant_id, refund__sale_id=sale.pk,
+            ).aggregate(total=Sum("amount"))["total"]
+            or Decimal("0.00")
+        )
+    else:
+        has_confirmed_result = False
+        recovery_rows = []
+        has_capital_recovery = False
+        refund_debited = Decimal("0.00")
     with localcontext() as context:
         context.prec = 80
-        recovered_investor_principal = sum(
+        gross_recovered_investor = sum(
             (Decimal(row.investor_principal) for row in recovery_rows),
             Decimal("0.00"),
         )
-        price = Decimal(correction.sale_price if correction else sale.sale_price)
+        recovered_investor_principal = max(Decimal("0.00"), gross_recovered_investor - Decimal(refund_debited))
+        price = Decimal(state["sale_price"])
         received = sum((Decimal(row.amount) for row in receipts), Decimal("0.00"))
         refunded = sum((Decimal(row.amount) for row in refunds), Decimal("0.00"))
         net_received = received - refunded
@@ -929,11 +1004,11 @@ def _sale_data(sale):
         "branch_name": sale.branch.name,
         "sale_price": format(price, ".2f"),
         "investor_funded": _vehicle_uses_investor_fund(sale.vehicle),
-        "buyer_name": sale.buyer_name,
-        "buyer_phone": sale.buyer_phone,
-        "sold_at": sale.sold_at.isoformat(),
-        "is_handed_over": handover["is_handed_over"],
-        "handover_at": handover["handover_at"].isoformat() if handover["handover_at"] else None,
+        "buyer_name": state["buyer_name"],
+        "buyer_phone": state["buyer_phone"],
+        "sold_at": state["sold_at"].isoformat(),
+        "is_handed_over": state["is_handed_over"],
+        "handover_at": state["handover_at"].isoformat() if state["handover_at"] else None,
         "sale_payment_status": _sale_payment_status(sale),
         "received_total": format(received, ".2f"),
         "refunded_total": format(refunded, ".2f"),
@@ -943,13 +1018,18 @@ def _sale_data(sale):
         # Keep the legacy field while correcting its meaning to the actual
         # Buyer refund liability, rather than all net money received.
         "refund_available": format(refund_payable, ".2f"),
-        "correction_version": correction.version if correction else 0,
+        "correction_version": state["correction_version"],
         "is_reversed": reversal is not None,
         "reversal": (
             {
                 "id": str(reversal.pk),
                 "reversed_sale_price": format(reversal.reversed_sale_price, ".2f"),
                 "reversed_received_amount": format(reversal.reversed_received_amount, ".2f"),
+                "cancellation_fee": format(reversal.cancellation_fee, ".2f"),
+                "refund_amount": format(Decimal(reversal.reversed_received_amount) - Decimal(reversal.cancellation_fee), ".2f"),
+                "cancellation_income_event_id": (
+                    str(reversal.cancellation_income_event_id) if reversal.cancellation_income_event_id else None
+                ),
                 "reason": reversal.reason,
                 "effective_at": reversal.effective_at.isoformat(),
                 "recorded_at": reversal.created_at.isoformat(),
@@ -960,6 +1040,8 @@ def _sale_data(sale):
         "has_confirmed_result": has_confirmed_result,
         "has_capital_recovery": has_capital_recovery,
         "recovered_investor_principal": format(recovered_investor_principal, ".2f"),
+        "gross_recovered_investor_principal": format(gross_recovered_investor, ".2f"),
+        "principal_refund_debited": format(refund_debited, ".2f"),
         "created_at": sale.created_at.isoformat(),
         "corrections": [
             {
@@ -1023,7 +1105,7 @@ def _effective_purchase_investor_ids_qs(investor_id):
         purchase_id=OuterRef("pk"),
         has_investor_override=True,
     ).order_by("-version", "-id")
-    return VehiclePurchase.objects.annotate(
+    return VehiclePurchase.objects.filter(reversal__isnull=True).annotate(
         effective_investor_id=Case(
             When(Exists(latest_override), then=Subquery(latest_override.values("investor_id")[:1])),
             default=F("investor_id"),
@@ -1130,7 +1212,7 @@ def vehicle_register_projection(
         sale_id=OuterRef("confirmed_sale_id")
     ).order_by().values("sale_id").annotate(total=Sum("amount")).values("total")[:1]
 
-    purchases = VehiclePurchase.objects.filter(tenant=company)
+    purchases = VehiclePurchase.objects.filter(tenant=company, reversal__isnull=True)
     jobs = GarageJob.objects.filter(tenant=company)
     if not scope.is_company_reader:
         allowed_branch_ids = scope.allowed_branch_ids
@@ -1355,7 +1437,7 @@ def vehicle_register_projection(
         inaccessible_stock_cost_vehicles = set()
     else:
         inaccessible_cost_vehicles = set(VehiclePurchase.objects.filter(
-            tenant=company, vehicle_id__in=all_summary_vehicle_ids,
+            tenant=company, vehicle_id__in=all_summary_vehicle_ids, reversal__isnull=True,
         ).exclude(branch_id__in=scope.allowed_branch_ids).values_list("vehicle_id", flat=True))
         inaccessible_cost_vehicles.update(VehicleExpense.objects.filter(
             tenant=company, vehicle_id__in=all_summary_vehicle_ids, reversal__isnull=True,
@@ -1395,7 +1477,7 @@ def vehicle_register_projection(
     rows = list(page_obj.object_list)
     vehicle_ids = [row.pk for row in rows]
     purchase_rows = VehiclePurchase.objects.filter(
-        tenant=company, vehicle_id__in=vehicle_ids,
+        tenant=company, vehicle_id__in=vehicle_ids, reversal__isnull=True,
     ).select_related("investor", "branch").prefetch_related(
         "corrections", "corrections__investor", "corrections__investor_share_agreement"
     )
@@ -1765,7 +1847,11 @@ def _build_vehicle_financial_source_payload(*, company, vehicle, purchase, expen
             else "AVAILABLE" if purchase_state else "NOT_PURCHASED"
         ),
         "sale_id": str(sale.pk) if sale else None,
-        "sale_effective_date": timezone.localdate(sale.sold_at, VEHICLE_FINANCIAL_TIME_ZONE).isoformat() if sale else None,
+        "sale_effective_date": (
+            timezone.localdate(_sale_effective_state(sale)["sold_at"], VEHICLE_FINANCIAL_TIME_ZONE).isoformat()
+            if sale
+            else None
+        ),
         "purchase_cost": format(purchase_cost, ".2f"),
         "vehicle_expense_cost": format(expense_cost, ".2f"),
         "total_vehicle_cost": format(total_cost, ".2f"),
@@ -1960,7 +2046,7 @@ def get_vehicle_financial_position(*, actor, company_id, vehicle_id, authorized_
     if vehicle is None:
         raise NotFound("Vehicle not found.")
 
-    purchase = VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle).select_related(
+    purchase = VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True).select_related(
         "branch", "investor", "investor_share_agreement"
     ).prefetch_related("corrections", "corrections__investor", "corrections__investor_share_agreement").first()
     expenses = list(VehicleExpense.objects.filter(tenant=company, vehicle=vehicle).select_related(
@@ -2051,9 +2137,13 @@ def get_vehicle_financial_position(*, actor, company_id, vehicle_id, authorized_
             "company_loss": format(suggested.company_share.copy_abs(), ".2f"),
         }
     from apps.investment.models import VehicleResultConfirmation
-    latest_result = VehicleResultConfirmation.objects.filter(
-        tenant=company, vehicle=vehicle,
-    ).order_by("-version", "-id").first()
+    latest_result = (
+        VehicleResultConfirmation.objects.filter(
+            tenant=company, sale=sale,
+        ).order_by("-version", "-id").first()
+        if sale is not None
+        else None
+    )
     payload["confirmed_result"] = None
     if latest_result is not None:
         paid_total = Decimal("0.00")
@@ -2117,11 +2207,37 @@ def get_vehicle_financial_position(*, actor, company_id, vehicle_id, authorized_
             "confirmed_at": latest_result.confirmed_at.isoformat(),
             "reason": latest_result.reason,
         }
-    from apps.investment.models import VehicleCapitalRecovery
+    from apps.investment.models import (
+        VehicleCapitalRecovery,
+        VehicleCompanyLossFundAllocation,
+        VehiclePrincipalRefundDebit,
+    )
     recovery_rows = VehicleCapitalRecovery.objects.filter(
         tenant_id=company_id, sale_id=payload["sale_id"], reversal__isnull=True,
     )
     recovered = recovery_rows.aggregate(principal=Sum("investor_principal"), capital=Sum("running_capital"))
+    principal_refund_debited = (
+        VehiclePrincipalRefundDebit.objects.filter(
+            tenant_id=company_id, refund__sale_id=payload["sale_id"],
+        ).aggregate(total=Sum("amount"))["total"]
+        or Decimal("0.00")
+    )
+    gross_investor_principal = Decimal(recovered["principal"] or Decimal("0.00"))
+    net_investor_principal = max(
+        Decimal("0.00"),
+        gross_investor_principal - Decimal(principal_refund_debited),
+    )
+    company_loss_principal = (
+        VehicleCompanyLossFundAllocation.objects.filter(
+            tenant_id=company_id,
+            recovery__sale_id=payload["sale_id"],
+            recovery__reversal__isnull=True,
+            result_confirmation=latest_result,
+        ).aggregate(total=Sum("amount"))["total"]
+        or Decimal("0.00")
+        if latest_result is not None
+        else Decimal("0.00")
+    )
     recovery_current = recovery_rows.filter(
         Q(source_version=payload["source_version"]) | Q(reviews__source_version=payload["source_version"]),
     ).exists()
@@ -2144,14 +2260,31 @@ def get_vehicle_financial_position(*, actor, company_id, vehicle_id, authorized_
             )
             for rec in recovery_rows.prefetch_related("reviews")
         )
+    loss_fully_recovered = bool(
+        latest_result is not None
+        and latest_result.result_kind == "LOSS"
+        and recovery_rows.exists()
+        and recovery_current
+        and (
+            gross_investor_principal + Decimal(recovered["capital"] or Decimal("0"))
+            == min(Decimal(payload["actual_net_collection"]), investor_fund_cost + running_capital_cost)
+        )
+    )
     payload["capital_recovery"] = {
-        "investor_principal": format(recovered["principal"] or Decimal("0"), ".2f"),
+        "investor_principal": format(net_investor_principal, ".2f"),
+        "gross_investor_principal": format(gross_investor_principal, ".2f"),
+        "principal_refund_debited": format(principal_refund_debited, ".2f"),
+        "net_investor_principal": format(net_investor_principal, ".2f"),
+        "company_loss_principal": format(company_loss_principal, ".2f"),
         "running_capital": format(recovered["capital"] or Decimal("0"), ".2f"),
         "is_current": recovery_current,
         "is_complete": (
-            recovery_current
-            and (recovered["principal"] or Decimal("0")) == investor_fund_cost
-            and (recovered["capital"] or Decimal("0")) == running_capital_cost
+            (
+                recovery_current
+                and net_investor_principal == investor_fund_cost
+                and (recovered["capital"] or Decimal("0")) == running_capital_cost
+            )
+            or loss_fully_recovered
         ),
     }
     confirmed_result = payload["confirmed_result"]
@@ -2323,7 +2456,9 @@ def _vehicle_financial_review_flags(*, company, vehicle):
     from apps.investment.models import VehicleCapitalRecovery, VehicleResultConfirmation
 
     has_sale = VehicleSale.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True).exists()
-    has_confirmed_result = VehicleResultConfirmation.objects.filter(tenant=company, vehicle=vehicle).exists()
+    has_confirmed_result = VehicleResultConfirmation.objects.filter(
+        tenant=company, vehicle=vehicle, sale__reversal__isnull=True,
+    ).exists()
     has_capital_recovery = VehicleCapitalRecovery.objects.filter(
         tenant=company, sale__vehicle=vehicle, reversal__isnull=True,
     ).exists()
@@ -2481,11 +2616,21 @@ def move_vehicle(*, actor, company_id, vehicle_id, key, path, to_branch_id, reas
             )
         if vehicle.current_branch_id == to_branch.pk:
             raise ValidationError({"to_branch_id": "Vehicle is already assigned to this Branch."})
-        if VehicleSale.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True).exists():
-            raise DomainConflict(
-                "A Vehicle with a confirmed Sale cannot be moved between Branches.",
-                code="VEHICLE_SOLD_MOVE_BLOCKED",
-            )
+        active_sale = (
+            VehicleSale.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True)
+            .select_related("handover_record")
+            .prefetch_related("corrections", "receipts", "refunds")
+            .first()
+        )
+        if active_sale is not None:
+            handover = _sale_handover_state(active_sale)
+            payment_status = _sale_payment_status(active_sale)
+            if handover["is_handed_over"] and payment_status == "PAID":
+                raise DomainConflict(
+                    "A handed-over, fully paid Vehicle Sale cannot be moved between Branches.",
+                    code="VEHICLE_SOLD_MOVE_BLOCKED",
+                )
+            require_action(locked_actor, "vehicle.branch.move", company=company)
         if GarageJob.objects.filter(
             tenant=company, vehicle=vehicle, status=GarageJob.Status.OPEN,
         ).exists():
@@ -2592,7 +2737,7 @@ def deactivate_vehicle(*, actor, company_id, vehicle_id, key, path, reason=""):
                 code="VEHICLE_INVESTOR_RESPONSIBILITY_ACTIVE",
             )
         purchase = (
-            VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle)
+            VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True)
             .prefetch_related("corrections", "payments", "refunds")
             .first()
         )
@@ -2676,7 +2821,7 @@ def deactivate_vehicle(*, actor, company_id, vehicle_id, key, path, reason=""):
     )
 
 
-def list_purchases(*, actor, company_id, branch_id=None, vehicle_id=None):
+def list_purchases(*, actor, company_id, branch_id=None, vehicle_id=None, include_reversed=False):
     company, scope, branch = read_scope(
         actor=actor,
         company_id=company_id,
@@ -2684,8 +2829,10 @@ def list_purchases(*, actor, company_id, branch_id=None, vehicle_id=None):
         branch_id=branch_id,
     )
     queryset = VehiclePurchase.objects.filter(tenant=company).select_related(
-        "vehicle", "branch", "investor"
+        "vehicle", "branch", "investor", "reversal"
     )
+    if not include_reversed:
+        queryset = queryset.filter(reversal__isnull=True)
     if vehicle_id is not None:
         queryset = queryset.filter(vehicle_id=vehicle_id)
     if branch is not None:
@@ -3240,12 +3387,14 @@ def create_purchase_installment(
         purchase = (
             VehiclePurchase.objects.select_for_update(of=("self",))
             .filter(tenant=company, pk=purchase_id)
-            .select_related("branch", "investor", "vehicle")
+            .select_related("branch", "investor", "vehicle", "reversal")
             .prefetch_related("corrections", "corrections__investor", "corrections__investor_share_agreement")
             .first()
         )
         if purchase is None:
             raise NotFound("Vehicle Purchase not found.")
+        if _purchase_reversal(purchase) is not None:
+            raise DomainConflict("Cannot modify a reversed Vehicle Purchase.", code="PURCHASE_ALREADY_REVERSED")
         # Purchase Branch, not the Vehicle's current Branch, owns the payable.
         require_action(
             locked_actor,
@@ -3583,7 +3732,7 @@ def _vehicle_has_recovery_or_confirmation(*, company_id, vehicle_id):
             tenant_id=company_id, sale__vehicle_id=vehicle_id, reversal__isnull=True,
         ).exists()
         or VehicleResultConfirmation.objects.filter(
-            tenant_id=company_id, vehicle_id=vehicle_id,
+            tenant_id=company_id, vehicle_id=vehicle_id, sale__reversal__isnull=True,
         ).exists()
     )
 
@@ -4118,7 +4267,6 @@ def create_expense_installment(
             locked_actor, "accounting.payment.create", company=company,
             branch=expense.branch, resource=expense,
         )
-        _ensure_expense_garage_job_open(expense)
         _ensure_expense_inventory_not_returned(expense, action_label="pay")
         _ensure_expense_not_reversed(expense, action_label="paid")
         if not reference:
@@ -4234,7 +4382,7 @@ def create_expense_refund(
         prefetch_related=("corrections", "corrections__investor"),
     )
     modules = [CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING]
-    if _expense_preview_requires_investment_module(company_id=company_id, expense=preview):
+    if preview.inventory_product_id and _expense_preview_requires_investment_module(company_id=company_id, expense=preview):
         modules.append(CompanyModuleCode.INVESTMENT)
     body = {
         "expense_id": str(expense_id),
@@ -4261,12 +4409,11 @@ def create_expense_refund(
         )
         exp_state = _expense_effective_state(expense)
         has_investor = exp_state["investor_id"] is not None or exp_state["investor_fund_amount"] > 0
-        if has_investor and CompanyModuleCode.INVESTMENT not in revisions:
+        if has_investor and expense.inventory_product_id and CompanyModuleCode.INVESTMENT not in revisions:
             raise DomainConflict(
                 "Expense funding changed; reload before recording the refund.",
                 code="VEHICLE_EXPENSE_SOURCE_CHANGED",
             )
-        _ensure_expense_garage_job_open(expense)
         _ensure_expense_inventory_not_returned(expense, action_label="refund")
         _ensure_expense_not_reversed(expense, action_label="refunded")
         when = effective_at_value or timezone.now()
@@ -4362,7 +4509,11 @@ def create_expense_refund(
             actor=locked_actor,
             accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
             vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
-            investment_module_revision=revisions.get(CompanyModuleCode.INVESTMENT) if has_investor else None,
+            investment_module_revision=(
+                revisions.get(CompanyModuleCode.INVESTMENT)
+                if (has_investor and CompanyModuleCode.INVESTMENT in revisions)
+                else None
+            ),
         )
         event = _event_row(
             tenant=company,
@@ -4525,7 +4676,7 @@ def _source_fund_usage(*, purchase=None, expense=None, credit=None):
 def _release_source_fund_credits(
     *, company, credits, amount, purchase=None, expense=None,
     purchase_correction=None, expense_correction=None, expense_reversal=None,
-    expense_refund=None, actor, investment_revision, effective_at, reason,
+    expense_refund=None, purchase_reversal=None, actor, investment_revision, effective_at, reason,
 ):
     with localcontext() as context:
         context.prec = 80
@@ -4546,6 +4697,7 @@ def _release_source_fund_credits(
                     expense_correction=expense_correction,
                     expense_reversal=expense_reversal,
                     expense_refund=expense_refund,
+                    purchase_reversal=purchase_reversal,
                     amount_delta=-part,
                     actor=actor,
                     module_revision=investment_revision,
@@ -4682,9 +4834,11 @@ def create_purchase_refund(
     def operation(company, _branch, revisions, locked_actor):
         purchase = VehiclePurchase.objects.select_for_update().filter(
             tenant=company, pk=purchase_id
-        ).select_related("branch").first()
+        ).select_related("branch", "reversal").first()
         if purchase is None:
             raise NotFound("Vehicle Purchase not found.")
+        if _purchase_reversal(purchase) is not None:
+            raise DomainConflict("Cannot modify a reversed Vehicle Purchase.", code="PURCHASE_ALREADY_REVERSED")
         require_action(
             locked_actor, "vehicle.purchase.refund", company=company,
             branch=purchase.branch, resource=purchase,
@@ -4815,12 +4969,14 @@ def correct_purchase(
         purchase = (
             VehiclePurchase.objects.select_for_update(of=("self",))
             .filter(tenant=company, pk=purchase_id)
-            .select_related("branch", "investor", "vehicle")
+            .select_related("branch", "investor", "vehicle", "reversal")
             .prefetch_related("corrections", "corrections__investor", "corrections__investor_share_agreement")
             .first()
         )
         if purchase is None:
             raise NotFound("Vehicle Purchase not found.")
+        if _purchase_reversal(purchase) is not None:
+            raise DomainConflict("Cannot modify a reversed Vehicle Purchase.", code="PURCHASE_ALREADY_REVERSED")
         require_action(
             locked_actor, "vehicle.purchase.correct", company=company,
             branch=purchase.branch, resource=purchase,
@@ -5196,7 +5352,7 @@ def _expense_preview_requires_investment_module(*, company_id, expense, extra_in
             tenant_id=company_id, sale__vehicle_id=expense.vehicle_id, reversal__isnull=True,
         ).exists()
         or VehicleResultConfirmation.objects.filter(
-            tenant_id=company_id, vehicle_id=expense.vehicle_id,
+            tenant_id=company_id, vehicle_id=expense.vehicle_id, sale__reversal__isnull=True,
         ).exists()
     )
 
@@ -5234,8 +5390,8 @@ def _prepare_post_recovery_expense_mutation(
         else []
     )
     confirmed_result = (
-        VehicleResultConfirmation.objects.select_for_update()
-        .filter(tenant=company, vehicle=vehicle)
+        VehicleResultConfirmation.objects.select_for_update(of=("self",))
+        .filter(tenant=company, vehicle=vehicle, sale__reversal__isnull=True)
         .order_by("-version", "-id")
         .first()
     )
@@ -5262,6 +5418,7 @@ def _prepare_post_recovery_expense_mutation(
         if InvestorProfitLossOffset.objects.filter(
             Q(profit_result__sale=sale) | Q(loss_result__sale=sale),
             tenant=company,
+            reversal__isnull=True,
         ).exists():
             raise DomainConflict(
                 "Cannot edit or reverse an expense after a Profit/Loss offset has been recorded.",
@@ -5296,7 +5453,7 @@ def _prepare_post_recovery_expense_mutation(
             check_investor_ids.add(rec.investor_id)
     if confirmed_result is not None and confirmed_result.investor_id is not None:
         check_investor_ids.add(confirmed_result.investor_id)
-    purchase = VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle).prefetch_related("corrections").first()
+    purchase = VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True).prefetch_related("corrections").first()
     if purchase is not None:
         purch_inv = _purchase_effective_state(purchase)["investor_id"]
         if purch_inv is not None:
@@ -5377,7 +5534,7 @@ def _reconcile_post_recovery_vehicle_state(
     purchase = (
         VehiclePurchase.objects.select_related("investor", "investor_share_agreement")
         .prefetch_related("corrections", "corrections__investor", "corrections__investor_share_agreement")
-        .filter(tenant=company, vehicle=vehicle)
+        .filter(tenant=company, vehicle=vehicle, reversal__isnull=True)
         .first()
     )
     purchase_state = _purchase_effective_state(purchase) if purchase else None
@@ -5512,7 +5669,7 @@ def _reconcile_expense_investor_responsibility(
         ).exclude(pk=exclude_expense_id).filter(~Exists(returned_expense_qs)).prefetch_related("corrections", "corrections__investor")
         if (eff_id := _expense_effective_state(exp)["investor_id"]) is not None
     }
-    purchase = VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle).prefetch_related("corrections").first()
+    purchase = VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True).prefetch_related("corrections").first()
     if purchase is not None:
         purchase_inv_id = _purchase_effective_state(purchase)["investor_id"]
         if purchase_inv_id is not None:
@@ -5566,7 +5723,7 @@ def _reconcile_expense_investor_responsibility(
 def _ensure_expense_single_investor_compatible(*, company, expense, target_investor_id):
     if target_investor_id is None:
         return
-    purchase = VehiclePurchase.objects.filter(tenant=company, vehicle=expense.vehicle).prefetch_related("corrections").first()
+    purchase = VehiclePurchase.objects.filter(tenant=company, vehicle=expense.vehicle, reversal__isnull=True).prefetch_related("corrections").first()
     if purchase is not None:
         purchase_inv_id = _purchase_effective_state(purchase)["investor_id"]
         if purchase_inv_id is not None and purchase_inv_id != target_investor_id:
@@ -5598,6 +5755,7 @@ def correct_vehicle_expense(
     *, actor, company_id, expense_id, key, path, reason,
     amount=_UNSET, category_id=_UNSET, description=_UNSET,
     effective_at=_UNSET, investor_id=_UNSET, company_only=_UNSET,
+    allow_completed_garage_override=False,
 ):
     reason = (reason or "").strip()
     if company_only is True and investor_id not in (_UNSET, None):
@@ -5617,6 +5775,8 @@ def correct_vehicle_expense(
     ):
         modules.append(CompanyModuleCode.INVESTMENT)
     body = {"expense_id": str(expense_id), "reason": reason}
+    if allow_completed_garage_override:
+        body["allow_completed_garage_override"] = True
     if amount is not _UNSET:
         body["amount"] = format(_money(amount), ".2f") if amount is not None else None
     if category_id is not _UNSET:
@@ -5645,7 +5805,12 @@ def correct_vehicle_expense(
             locked_actor, "vehicle.expense.correct", company=company,
             branch=expense.branch, resource=expense,
         )
-        _ensure_expense_garage_job_open(expense)
+        overridden_garage_job = _ensure_expense_garage_job_open(
+            expense,
+            allow_completed_override=allow_completed_garage_override,
+            locked_actor=locked_actor,
+            company=company,
+        )
         _ensure_expense_inventory_not_returned(expense, action_label="correct")
         _ensure_expense_not_reversed(expense, action_label="corrected")
         if not reason:
@@ -5908,6 +6073,22 @@ def correct_vehicle_expense(
                       "running_capital_amount": format(new_running, ".2f"),
                       "effective_at": correction_effective_at.isoformat()},
         )
+        if overridden_garage_job is not None:
+            record_event(
+                action="garage.job.post_completion_correction",
+                actor=locked_actor,
+                subject=locked_actor,
+                company=company,
+                branch=expense.branch,
+                resource=overridden_garage_job,
+                reason=reason,
+                metadata={
+                    "job_id": str(overridden_garage_job.pk),
+                    "expense_id": str(expense.pk),
+                    "correction_id": str(correction.pk),
+                    "operation": "correct",
+                },
+            )
         refreshed = VehicleExpense.objects.filter(tenant=company, pk=expense.pk).select_related(
             "branch", "vehicle", "investor", "category", "inventory_product", "garage_cost_link__job", "reversal",
         ).prefetch_related("payments", "refunds", "stock_movements", "corrections", "corrections__category", "corrections__investor").first()
@@ -5927,7 +6108,7 @@ def correct_vehicle_expense(
     )
 
 
-def reverse_vehicle_expense(*, actor, company_id, expense_id, reason, effective_at=None, key, path):
+def reverse_vehicle_expense(*, actor, company_id, expense_id, reason, effective_at=None, allow_completed_garage_override=False, key, path):
     reason = (reason or "").strip()
     preview = _preview_scoped_expense(
         actor=actor,
@@ -5946,6 +6127,8 @@ def reverse_vehicle_expense(*, actor, company_id, expense_id, reason, effective_
         "reason": reason,
         "effective_at": parsed_when.isoformat() if parsed_when else None,
     }
+    if allow_completed_garage_override:
+        body["allow_completed_garage_override"] = True
 
     def operation(company, _branch, revisions, locked_actor):
         expense = (
@@ -5962,7 +6145,12 @@ def reverse_vehicle_expense(*, actor, company_id, expense_id, reason, effective_
             branch=expense.branch, resource=expense,
         )
         _ensure_expense_not_reversed(expense, action_label="reversed again")
-        _ensure_expense_garage_job_open(expense)
+        overridden_garage_job = _ensure_expense_garage_job_open(
+            expense,
+            allow_completed_override=allow_completed_garage_override,
+            locked_actor=locked_actor,
+            company=company,
+        )
         _ensure_expense_inventory_not_returned(expense, action_label="reverse")
         if expense.inventory_product_id:
             raise DomainConflict(
@@ -6109,6 +6297,22 @@ def reverse_vehicle_expense(*, actor, company_id, expense_id, reason, effective_
                 "payment_reversal_event_count": len(payment_reversal_events),
             },
         )
+        if overridden_garage_job is not None:
+            record_event(
+                action="garage.job.post_completion_correction",
+                actor=locked_actor,
+                subject=locked_actor,
+                company=company,
+                branch=expense.branch,
+                resource=overridden_garage_job,
+                reason=reason,
+                metadata={
+                    "job_id": str(overridden_garage_job.pk),
+                    "expense_id": str(expense.pk),
+                    "reversal_id": str(reversal.pk),
+                    "operation": "reverse",
+                },
+            )
         refreshed = VehicleExpense.objects.filter(tenant=company, pk=expense.pk).select_related(
             "branch", "vehicle", "investor", "category", "inventory_product", "garage_cost_link__job", "reversal",
         ).prefetch_related("payments", "refunds", "stock_movements", "corrections", "corrections__category", "corrections__investor").first()
@@ -6241,7 +6445,7 @@ def operational_summary(*, actor, company_id, branch_id=None):
         context.prec = 80
         net_receipts = receipt_amount - refund_amount
     stock_vehicle_ids = vehicles.filter(purchase__isnull=False).order_by().values("id")
-    purchases = VehiclePurchase.objects.filter(tenant=company, vehicle_id__in=Subquery(stock_vehicle_ids))
+    purchases = VehiclePurchase.objects.filter(tenant=company, vehicle_id__in=Subquery(stock_vehicle_ids), reversal__isnull=True)
     expenses = VehicleExpense.objects.filter(
         tenant=company, vehicle_id__in=Subquery(stock_vehicle_ids), reversal__isnull=True,
         is_post_settlement=False,
@@ -6303,10 +6507,12 @@ def operational_summary(*, actor, company_id, branch_id=None):
                 .select_related(
                     "current_branch",
                     "purchase",
+                    "purchase__reversal",
                     "purchase__branch",
                     "purchase__investor",
                     "purchase__investor_share_agreement",
                     "confirmed_sale",
+                    "confirmed_sale__handover_record",
                     "confirmed_sale__branch",
                     "confirmed_sale__vehicle",
                 )
@@ -6440,7 +6646,7 @@ def create_sale(*, actor, company_id, key, path, vehicle_id, branch_id, sale_pri
         "buyer_phone": buyer_phone,
         "sold_at": sold_at.isoformat() if sold_at_was_supplied else None,
         "is_handed_over": is_handed_over,
-        "handover_at": effective_handover_at.isoformat() if effective_handover_at is not None else None,
+        "handover_at": handover_at.isoformat() if handover_at is not None else None,
         "initial_receipt_amount": format(initial_receipt_amount, ".2f"),
         "initial_receipt_account_id": str(initial_receipt_account_id) if initial_receipt_account_id else None,
         "initial_receipt_reference": initial_receipt_reference,
@@ -6581,13 +6787,10 @@ def create_sale_receipt(*, actor, company_id, sale_id, key, path, account_id, am
         action="vehicle.sale.receipt",
         select_related=("branch", "vehicle__purchase"),
     )
-    investor_funded = _vehicle_uses_investor_fund(preview.vehicle)
     body = {"sale_id": str(sale_id), "account_id": str(account_id), "amount": format(amount, ".2f"),
             "reference": reference,
             "effective_at": effective_at.isoformat() if effective_at_was_supplied else None}
     modules = [CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING]
-    if investor_funded:
-        modules.append(CompanyModuleCode.INVESTMENT)
 
     def operation(company, _branch, revisions, locked_actor):
         sale = VehicleSale.objects.select_for_update(of=("self",)).filter(tenant=company, pk=sale_id).select_related(
@@ -6601,9 +6804,6 @@ def create_sale_receipt(*, actor, company_id, sale_id, key, path, account_id, am
                        branch=sale.branch, resource=sale)
         require_action(locked_actor, "accounting.receipt.create", company=company,
                        branch=sale.branch, resource=sale)
-        current_investor_funded = _vehicle_uses_investor_fund(sale.vehicle)
-        if current_investor_funded != investor_funded:
-            raise DomainConflict("Sale funding changed; reload before recording the Buyer Receipt.", code="SALE_SOURCE_CHANGED")
         if not reference or effective_at > timezone.now():
             raise ValidationError({"reference": "A required reference and actual past/equal receipt date are needed."})
         current_price = sale.corrections.order_by("-version", "-id").values_list("sale_price", flat=True).first() or sale.sale_price
@@ -6622,9 +6822,7 @@ def create_sale_receipt(*, actor, company_id, sale_id, key, path, account_id, am
             reference=reference, effective_at=effective_at, actor=locked_actor,
             vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
             accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
-            investment_module_revision=(
-                revisions[CompanyModuleCode.INVESTMENT] if current_investor_funded else None
-            ),
+            investment_module_revision=None,
         )
         event = _save_sale_cash_event(
             company=company, branch=sale.branch, actor=locked_actor, account=account,
@@ -6753,7 +6951,11 @@ def create_sale_refund(*, actor, company_id, sale_id, key, path, account_id, amo
     )
 
 
-def correct_sale(*, actor, company_id, sale_id, key, path, sale_price, reason):
+def correct_sale(
+    *, actor, company_id, sale_id, key, path, reason,
+    sale_price=None, buyer_name=None, buyer_phone=None,
+    sold_at=None, is_handed_over=None, handover_at=None,
+):
     from apps.investment.models import (
         InvestorExitRequest,
         InvestorExitSettlementClosure,
@@ -6761,14 +6963,18 @@ def correct_sale(*, actor, company_id, sale_id, key, path, sale_price, reason):
         VehicleResultConfirmation,
     )
 
-    sale_price = _money(sale_price)
+    parsed_price = _money(sale_price) if sale_price is not None else None
+    cleaned_buyer_name = buyer_name.strip() if buyer_name is not None else None
+    cleaned_buyer_phone = buyer_phone.strip() if buyer_phone is not None else None
+    parsed_sold_at = _as_aware_datetime(sold_at) if sold_at is not None else None
+    parsed_handover_at = _as_aware_datetime(handover_at) if handover_at is not None else None
     reason = (reason or "").strip()
     preview = _preview_scoped_sale(
         actor=actor,
         company_id=company_id,
         sale_id=sale_id,
         action="vehicle.sale.correct",
-        select_related=("branch", "vehicle__purchase", "reversal"),
+        select_related=("branch", "vehicle__purchase", "reversal", "handover_record"),
     )
     preview_investor_funded = (
         _vehicle_uses_investor_fund(preview.vehicle)
@@ -6783,10 +6989,28 @@ def correct_sale(*, actor, company_id, sale_id, key, path, sale_price, reason):
     modules = [CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING]
     if preview_investor_funded:
         modules.append(CompanyModuleCode.INVESTMENT)
-    body = {"sale_id": str(sale_id), "sale_price": format(sale_price, ".2f"), "reason": reason}
+    body = {"sale_id": str(sale_id), "reason": reason}
+    if parsed_price is not None:
+        body["sale_price"] = format(parsed_price, ".2f")
+    if cleaned_buyer_name is not None:
+        body["buyer_name"] = cleaned_buyer_name
+    if cleaned_buyer_phone is not None:
+        body["buyer_phone"] = cleaned_buyer_phone
+    if parsed_sold_at is not None:
+        body["sold_at"] = parsed_sold_at.isoformat()
+    if is_handed_over is not None:
+        body["is_handed_over"] = bool(is_handed_over)
+    if parsed_handover_at is not None:
+        body["handover_at"] = parsed_handover_at.isoformat()
 
     def operation(company, _branch, revisions, locked_actor):
-        sale = VehicleSale.objects.select_for_update(of=("self",)).filter(tenant=company, pk=sale_id).select_related("branch", "vehicle", "reversal").first()
+        sale = (
+            VehicleSale.objects.select_for_update(of=("self",))
+            .filter(tenant=company, pk=sale_id)
+            .select_related("branch", "vehicle", "reversal", "handover_record")
+            .prefetch_related("corrections")
+            .first()
+        )
         if sale is None:
             raise NotFound("Vehicle Sale not found.")
         if getattr(sale, "reversal", None) is not None:
@@ -6834,14 +7058,83 @@ def correct_sale(*, actor, company_id, sale_id, key, path, sale_price, reason):
                 code="INVESTOR_EXIT_SETTLED",
             )
         require_action(locked_actor, "vehicle.sale.correct", company=company, branch=sale.branch, resource=sale)
-        prior = sale.corrections.order_by("-version", "-id").first()
-        old_price = prior.sale_price if prior else sale.sale_price
-        if sale_price <= 0 or not reason or sale_price == old_price:
-            raise ValidationError({"sale_price": "A different positive Sale price and correction reason are required."})
+        if not reason:
+            raise ValidationError({"reason": "A Sale correction reason is required."})
+        effective = _sale_effective_state(sale)
+        prior = effective["correction"]
+        old_price = effective["sale_price"]
+        target_price = parsed_price if parsed_price is not None else old_price
+        if target_price <= 0:
+            raise ValidationError({"sale_price": "Sale price must be greater than zero."})
+        price_changed = target_price != old_price
+
+        final_buyer_name = cleaned_buyer_name if cleaned_buyer_name is not None else effective["buyer_name"]
+        final_buyer_phone = cleaned_buyer_phone if cleaned_buyer_phone is not None else effective["buyer_phone"]
+        buyer_changed = (
+            final_buyer_name != effective["buyer_name"]
+            or final_buyer_phone != effective["buyer_phone"]
+        )
+        if buyer_changed and (not final_buyer_name or not final_buyer_phone):
+            raise ValidationError({"buyer_name": "Buyer name and phone cannot be blank."})
+
+        final_sold_at = parsed_sold_at if parsed_sold_at is not None else effective["sold_at"]
+        sold_at_changed = final_sold_at != effective["sold_at"]
+        if sold_at_changed:
+            if final_sold_at > timezone.now():
+                raise ValidationError({"sold_at": "Sale date cannot be in the future."})
+            active_purchase = VehiclePurchase.objects.filter(
+                tenant=company, vehicle=sale.vehicle, reversal__isnull=True,
+            ).prefetch_related("corrections").first()
+            if active_purchase is not None:
+                eff_purchased_at = _purchase_effective_state(active_purchase)["purchased_at"]
+                if eff_purchased_at and final_sold_at < eff_purchased_at:
+                    raise DomainConflict(
+                        "Sale date cannot be earlier than the effective Purchase date.",
+                        code="SALE_SOLD_BEFORE_PURCHASE",
+                    )
+
+        has_handover_override = False
+        final_handover_bool = None
+        final_handover_at = None
+        if is_handed_over is not None:
+            target_handover = bool(is_handed_over)
+            target_handover_dt = (parsed_handover_at or effective["handover_at"] or timezone.now()) if target_handover else None
+            if target_handover and target_handover_dt > timezone.now():
+                raise ValidationError({"handover_at": "Handover date cannot be in the future."})
+            if target_handover and target_handover_dt < final_sold_at:
+                raise ValidationError({"handover_at": "Handover date cannot be earlier than Sale date."})
+            if target_handover != effective["is_handed_over"] or (
+                target_handover and target_handover_dt != effective["handover_at"]
+            ):
+                has_handover_override = True
+                final_handover_bool = target_handover
+                final_handover_at = target_handover_dt
+        elif parsed_handover_at is not None:
+            if not effective["is_handed_over"]:
+                raise ValidationError({"handover_at": "Set is_handed_over=true before specifying handover_at."})
+            if parsed_handover_at > timezone.now() or parsed_handover_at < final_sold_at:
+                raise ValidationError({"handover_at": "Handover date must be on or after Sale date and not in the future."})
+            if parsed_handover_at != effective["handover_at"]:
+                has_handover_override = True
+                final_handover_bool = True
+                final_handover_at = parsed_handover_at
+
+        if not (price_changed or buyer_changed or sold_at_changed or has_handover_override):
+            raise ValidationError({"sale_price": "Change the Sale price or Sale details before saving."})
+
         correction = VehicleSaleCorrection.objects.create(
             tenant=company, sale=sale, branch=sale.branch,
             version=(prior.version + 1 if prior else 1), previous_sale_price=old_price,
-            sale_price=sale_price, reason=reason, effective_at=sale.sold_at,
+            sale_price=target_price,
+            has_buyer_override=buyer_changed,
+            buyer_name=final_buyer_name if buyer_changed else "",
+            buyer_phone=final_buyer_phone if buyer_changed else "",
+            has_sold_at_override=sold_at_changed,
+            new_sold_at=final_sold_at if sold_at_changed else None,
+            has_handover_override=has_handover_override,
+            new_is_handed_over=final_handover_bool if has_handover_override else None,
+            new_handover_at=final_handover_at if has_handover_override else None,
+            reason=reason, effective_at=final_sold_at,
             actor=locked_actor,
             vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
             accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
@@ -6850,8 +7143,14 @@ def correct_sale(*, actor, company_id, sale_id, key, path, sale_price, reason):
                      company=company, branch=sale.branch, resource=sale,
                      metadata={"sale_id": str(sale.pk), "correction_id": str(correction.pk),
                                "previous_price": format(old_price, ".2f"),
-                               "sale_price": format(sale_price, ".2f")})
-        return DomainMutationResult(201, {**_sale_data(sale), "correction_id": str(correction.pk),
+                               "sale_price": format(target_price, ".2f"),
+                               "buyer_updated": bool(buyer_changed),
+                               "sold_at_updated": bool(sold_at_changed),
+                               "handover_updated": bool(has_handover_override)})
+        refreshed = VehicleSale.objects.filter(tenant=company, pk=sale.pk).select_related(
+            "branch", "vehicle", "reversal", "handover_record",
+        ).prefetch_related("corrections", "receipts", "refunds").first()
+        return DomainMutationResult(201, {**_sale_data(refreshed), "correction_id": str(correction.pk),
                                           "correction_version": correction.version})
 
     return execute_domain_mutation(
@@ -6935,26 +7234,34 @@ def record_sale_handover(*, actor, company_id, sale_id, key, path, handover_at=N
 
 
 def reverse_vehicle_sale(
-    *, actor, company_id, sale_id, reason, account_id=None, effective_at=None, key, path,
+    *, actor, company_id, sale_id, reason, account_id=None, effective_at=None,
+    cancellation_fee=Decimal("0.00"), cancellation_income_category_id=None,
+    key, path,
 ):
+    from apps.accounting.services import _event_row
     from apps.investment.fund_position import FundPositionReviewRequired, investor_fund_position
     from apps.investment.models import (
+        InvestorExitLossApplication,
         InvestorExitRequest,
         InvestorExitSettlementClosure,
+        InvestorProfitFutureAdjustment,
         InvestorProfitLossOffset,
+        InvestorProfitOverdraftRefill,
         InvestorVehicleProfitPayment,
         VehicleCapitalRecovery,
         VehicleCapitalRecoveryCreditAllocation,
         VehicleCapitalRecoveryReversal,
         VehicleCapitalRecoveryReview,
         VehiclePrincipalRefundDebit,
-        VehiclePrincipalRefundReview,
         VehicleResultConfirmation,
     )
 
     reason = (reason or "").strip()
     if len(reason) < 3:
         raise ValidationError({"reason": "A reversal reason of at least 3 characters is required."})
+    cancellation_fee = _money(cancellation_fee or Decimal("0.00"))
+    if cancellation_fee < 0:
+        raise ValidationError({"cancellation_fee": "Cancellation fee cannot be negative."})
     when_supplied = effective_at is not None
     when = effective_at or timezone.now()
     if when > timezone.now():
@@ -6973,12 +7280,15 @@ def reverse_vehicle_sale(
     preview_has_recovery = VehicleCapitalRecovery.objects.filter(
         tenant_id=company_id, sale_id=sale_id, reversal__isnull=True,
     ).exists()
+    preview_has_result = VehicleResultConfirmation.objects.filter(
+        tenant_id=company_id, sale_id=sale_id,
+    ).exists()
     preview_investor_funded = _vehicle_uses_investor_fund(preview.vehicle)
 
     modules = [CompanyModuleCode.VEHICLE_MANAGEMENT]
-    if preview_net_received > 0 or preview_has_recovery:
+    if preview_net_received > 0 or preview_has_recovery or preview_has_result or cancellation_fee > 0:
         modules.append(CompanyModuleCode.ACCOUNTING)
-    if preview_has_recovery or preview_investor_funded:
+    if preview_has_recovery or preview_investor_funded or preview_has_result:
         modules.append(CompanyModuleCode.INVESTMENT)
 
     body = {
@@ -6986,13 +7296,20 @@ def reverse_vehicle_sale(
         "reason": reason,
         "account_id": str(account_id) if account_id else None,
         "effective_at": when.isoformat() if when_supplied else None,
+        "cancellation_fee": format(cancellation_fee, ".2f"),
+        "cancellation_income_category_id": (
+            str(cancellation_income_category_id) if cancellation_income_category_id else None
+        ),
     }
 
     def operation(company, _branch, revisions, locked_actor):
+        from uuid import uuid4
+
         sale = (
             VehicleSale.objects.select_for_update(of=("self",))
             .filter(tenant=company, pk=sale_id)
             .select_related("branch", "vehicle", "reversal")
+            .prefetch_related("corrections", "receipts", "refunds")
             .first()
         )
         if sale is None:
@@ -7002,17 +7319,31 @@ def reverse_vehicle_sale(
             raise DomainConflict("This Vehicle Sale has already been reversed.", code="SALE_ALREADY_REVERSED")
         require_action(locked_actor, "vehicle.sale.reverse", company=company, branch=sale.branch, resource=sale)
 
-        latest_corr = sale.corrections.order_by("-version", "-id").values_list("sale_price", flat=True).first()
-        current_price = _money(latest_corr or sale.sale_price)
+        sale_state = _sale_effective_state(sale)
+        current_price = _money(sale_state["sale_price"])
         received = sale.receipts.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
         refunded = sale.refunds.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
         net_received = _money(received - refunded)
-        if when < sale.sold_at:
+        if when < sale_state["sold_at"]:
             raise ValidationError({"effective_at": "Reversal date cannot precede the Sale date."})
         if net_received > 0:
             latest_receipt = sale.receipts.order_by("-effective_at", "-id").first()
             if latest_receipt is not None and when < latest_receipt.effective_at:
                 raise ValidationError({"effective_at": "Reversal date cannot precede the latest Buyer Receipt."})
+
+        if cancellation_fee > net_received:
+            raise ValidationError({
+                "cancellation_fee": "Cancellation / forfeiture fee cannot exceed net collected Buyer receipts."
+            })
+        if cancellation_fee > 0 and not cancellation_income_category_id:
+            raise ValidationError({
+                "cancellation_income_category_id": "Select a Company Income category for the cancellation fee."
+            })
+        if cancellation_fee == 0 and cancellation_income_category_id:
+            raise ValidationError({
+                "cancellation_income_category_id": "An Income category applies only when cancellation fee is positive."
+            })
+        refund_amount = _money_diff(net_received, cancellation_fee)
 
         active_recoveries = list(
             VehicleCapitalRecovery.objects.select_for_update(of=("self",))
@@ -7021,30 +7352,43 @@ def reverse_vehicle_sale(
             .order_by("created_at", "id")
         )
         has_recovery = bool(active_recoveries)
+        has_result = VehicleResultConfirmation.objects.select_for_update().filter(
+            tenant=company, sale=sale,
+        ).exists()
         investor_funded = _vehicle_uses_investor_fund(vehicle)
         if (
-            (net_received > 0 or has_recovery) and CompanyModuleCode.ACCOUNTING not in revisions
+            (net_received > 0 or has_recovery or has_result or cancellation_fee > 0)
+            and CompanyModuleCode.ACCOUNTING not in revisions
         ) or (
-            (has_recovery or investor_funded) and CompanyModuleCode.INVESTMENT not in revisions
+            (has_recovery or investor_funded or has_result)
+            and CompanyModuleCode.INVESTMENT not in revisions
         ):
             raise DomainConflict("Sale funding or payment state changed; reload before reversing the Sale.", code="SALE_SOURCE_CHANGED")
 
-        if VehicleResultConfirmation.objects.select_for_update().filter(tenant=company, sale=sale).exists():
-            raise DomainConflict(
-                "Cannot reverse a Sale after a Vehicle Profit/Loss result has been confirmed.",
-                code="SALE_REVERSAL_BLOCKED_RESULT_CONFIRMED",
-            )
         if InvestorVehicleProfitPayment.objects.filter(tenant=company, result_confirmation__sale=sale).exists():
             raise DomainConflict(
                 "Cannot reverse a Sale after Investor Profit has been paid.",
                 code="SALE_REVERSAL_BLOCKED_PROFIT_PAID",
             )
+        if InvestorProfitOverdraftRefill.objects.filter(tenant=company, sale=sale).exists():
+            raise DomainConflict(
+                "Cannot reverse a Sale after Investor Profit has refilled Fund overdraft.",
+                code="SALE_REVERSAL_BLOCKED_PROFIT_PAID",
+            )
+        if InvestorProfitFutureAdjustment.objects.filter(tenant=company, profit_result__sale=sale).exists():
+            raise DomainConflict(
+                "Cannot reverse a Sale after a future Profit adjustment has been applied.",
+                code="SALE_REVERSAL_BLOCKED_PROFIT_PAID",
+            )
         if InvestorProfitLossOffset.objects.filter(
             Q(profit_result__sale=sale) | Q(loss_result__sale=sale),
             tenant=company,
+            reversal__isnull=True,
+        ).exists() or InvestorExitLossApplication.objects.filter(
+            tenant=company, loss_result__sale=sale,
         ).exists():
             raise DomainConflict(
-                "Cannot reverse a Sale after a Profit/Loss offset has been recorded.",
+                "Cannot reverse a Sale after an active Profit/Loss offset or Exit Loss application has been recorded.",
                 code="SALE_REVERSAL_BLOCKED_LOSS_OFFSET",
             )
         if VehiclePrincipalRefundDebit.objects.filter(
@@ -7064,7 +7408,7 @@ def reverse_vehicle_sale(
             )
 
         check_investor_ids = set()
-        purchase = VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle).prefetch_related("corrections").first()
+        purchase = VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True).prefetch_related("corrections").first()
         if purchase is not None:
             purch_inv = _purchase_effective_state(purchase)["investor_id"]
             if purch_inv is not None:
@@ -7098,6 +7442,41 @@ def reverse_vehicle_sale(
                     code="INVESTOR_EXIT_ACTIVE_OR_SETTLED",
                 )
 
+        reversed_company_share_event_ids = []
+        if has_result:
+            open_share_events = list(
+                AccountingEvent.objects.filter(
+                    tenant=company,
+                    event_type__in=(
+                        AccountingEvent.EventType.VEHICLE_COMPANY_SHARE,
+                        AccountingEvent.EventType.VEHICLE_COMPANY_LOSS,
+                    ),
+                    effect_sign=1,
+                    reversal_of__isnull=True,
+                    source_link__vehicle_result_confirmation__sale=sale,
+                )
+                .annotate(_has_reversal=Exists(AccountingEvent.objects.filter(reversal_of_id=OuterRef("pk"))))
+                .filter(_has_reversal=False)
+                .select_related("branch")
+                .order_by("effective_at", "id")
+            )
+            for prior in open_share_events:
+                rev_ev = _event_row(
+                    tenant=company,
+                    branch=prior.branch,
+                    event_type=prior.event_type,
+                    amount=prior.amount,
+                    actor=locked_actor,
+                    revision=revisions[CompanyModuleCode.ACCOUNTING],
+                    description=prior.description,
+                    source_reference=prior.source_reference,
+                    effective_at=prior.effective_at,
+                    effect_sign=-1,
+                    reversal_of=prior,
+                    correction_reason=f"Auto-reversed for Vehicle Sale reversal: {reason}",
+                )
+                reversed_company_share_event_ids.append(str(rev_ev.pk))
+
         reversed_recovery_ids = []
         if active_recoveries:
             require_action(
@@ -7109,27 +7488,15 @@ def reverse_vehicle_sale(
                 .filter(tenant=company, recovery__in=active_recoveries)
                 .select_related("recovery")
             )
-            needed_by_investor_credit = {}
-            for alloc in allocs:
-                inv_id = alloc.recovery.investor_id
-                if inv_id is None:
-                    continue
-                credit_map = needed_by_investor_credit.setdefault(inv_id, {})
-                credit_map[alloc.credit_id] = credit_map.get(alloc.credit_id, Decimal("0.00")) + Decimal(alloc.amount)
-            for inv_id, credit_map in needed_by_investor_credit.items():
+            involved_inv_ids = {alloc.recovery.investor_id for alloc in allocs if alloc.recovery.investor_id is not None}
+            for inv_id in involved_inv_ids:
                 inv = Investor.objects.select_for_update().get(tenant=company, pk=inv_id)
                 try:
-                    position = investor_fund_position(
+                    investor_fund_position(
                         company=company, investor=inv, exclude_sale_ids=(sale.pk,),
                     )
                 except FundPositionReviewRequired as exc:
                     raise DomainConflict(str(exc), code="RECOVERY_REFUND_REVIEW_REQUIRED") from exc
-                for credit_id, needed_amt in credit_map.items():
-                    if position.lot_available.get(credit_id, Decimal("0.00")) < needed_amt:
-                        raise DomainConflict(
-                            "Cannot reverse Sale because recovered Investor principal has already been redeployed or withdrawn.",
-                            code="SALE_REVERSAL_RECOVERED_FUNDS_USED",
-                        )
 
             for rec in active_recoveries:
                 cap_reversal = VehicleCapitalRecoveryReversal.objects.create(
@@ -7158,10 +7525,37 @@ def reverse_vehicle_sale(
                     },
                 )
 
+        forfeiture_category = None
+        forfeiture_income_event = None
+        sale_reversal_id = uuid4()
+        if cancellation_fee > 0:
+            require_action(
+                locked_actor, "accounting.income.create",
+                company=company, branch=sale.branch, resource=sale,
+            )
+            forfeiture_category = AccountingCategory.objects.filter(
+                tenant=company, pk=cancellation_income_category_id,
+                kind=AccountingCategory.Kind.INCOME, is_active=True,
+            ).first()
+            if forfeiture_category is None:
+                raise NotFound("Active Company Income category not found.")
+            forfeiture_income_event = _event_row(
+                tenant=company,
+                branch=sale.branch,
+                event_type=AccountingEvent.EventType.INCOME,
+                amount=cancellation_fee,
+                actor=locked_actor,
+                revision=revisions[CompanyModuleCode.ACCOUNTING],
+                category=forfeiture_category,
+                description=f"Sale cancellation / forfeiture fee: {sale_state['buyer_name']} ({reason})",
+                source_reference=f"SALE-FORFEIT-{sale_reversal_id}",
+                effective_at=when,
+            )
+
         refund_row = None
         refund_event = None
         account = None
-        if net_received > 0:
+        if refund_amount > 0:
             require_action(locked_actor, "vehicle.sale.refund", company=company, branch=sale.branch, resource=sale)
             require_action(locked_actor, "accounting.payment.create", company=company, branch=sale.branch, resource=sale)
             if not account_id:
@@ -7173,11 +7567,15 @@ def reverse_vehicle_sale(
                 raise NotFound("Cash/Bank account not found.")
 
         sale_reversal = VehicleSaleReversal.objects.create(
+            id=sale_reversal_id,
             tenant=company,
             sale=sale,
             branch=sale.branch,
             reversed_sale_price=current_price,
             reversed_received_amount=net_received,
+            cancellation_fee=cancellation_fee,
+            cancellation_income_category=forfeiture_category,
+            cancellation_income_event=forfeiture_income_event,
             reason=reason,
             effective_at=when,
             actor=locked_actor,
@@ -7186,13 +7584,13 @@ def reverse_vehicle_sale(
             investment_module_revision=revisions.get(CompanyModuleCode.INVESTMENT),
         )
 
-        if net_received > 0:
+        if refund_amount > 0:
             refund_row = VehicleSaleRefund.objects.create(
                 tenant=company,
                 sale=sale,
                 sale_reversal=sale_reversal,
                 branch=sale.branch,
-                amount=net_received,
+                amount=refund_amount,
                 account=account,
                 effective_at=when,
                 actor=locked_actor,
@@ -7204,11 +7602,11 @@ def reverse_vehicle_sale(
                 branch=sale.branch,
                 actor=locked_actor,
                 account=account,
-                amount=net_received,
+                amount=refund_amount,
                 effective_at=when,
                 accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
                 event_type=AccountingEvent.EventType.VEHICLE_SALE_REFUND,
-                description=f"Vehicle Sale reversal refund: {sale.buyer_name}",
+                description=f"Vehicle Sale reversal refund: {sale_state['buyer_name']}",
                 source_reference=f"SALE-REV-{refund_row.pk}",
                 source_field="vehicle_sale_refund",
                 source=refund_row,
@@ -7225,7 +7623,7 @@ def reverse_vehicle_sale(
                     "sale_id": str(sale.pk),
                     "refund_id": str(refund_row.pk),
                     "accounting_event_id": str(refund_event.pk),
-                    "amount": format(net_received, ".2f"),
+                    "amount": format(refund_amount, ".2f"),
                     "sale_reversal_id": str(sale_reversal.pk),
                 },
             )
@@ -7233,6 +7631,24 @@ def reverse_vehicle_sale(
         vehicle.confirmed_sale = None
         vehicle.updated_by = locked_actor
         vehicle.save(update_fields=("confirmed_sale", "updated_by", "updated_at"))
+
+        ended_resp = (
+            VehicleInvestorResponsibility.objects.select_for_update()
+            .filter(tenant=company, vehicle=vehicle, status=VehicleInvestorResponsibility.Status.ENDED)
+            .first()
+        )
+        if ended_resp is not None and _vehicle_investor_ids(company=company, vehicle=vehicle):
+            ended_resp._allow_supersede_from_ended = True
+            ended_resp.status = VehicleInvestorResponsibility.Status.SUPERSEDED
+            ended_resp.save(update_fields=("status", "updated_at"))
+            _ensure_vehicle_investor_responsibility(
+                company=company,
+                vehicle=vehicle,
+                investor=ended_resp.investor,
+                actor=locked_actor,
+                revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                started_at=when,
+            )
 
         record_event(
             action="vehicle.sale.reverse",
@@ -7248,6 +7664,11 @@ def reverse_vehicle_sale(
                 "sale_reversal_id": str(sale_reversal.pk),
                 "reversed_sale_price": format(current_price, ".2f"),
                 "reversed_received_amount": format(net_received, ".2f"),
+                "cancellation_fee": format(cancellation_fee, ".2f"),
+                "refund_amount": format(refund_amount, ".2f"),
+                "cancellation_income_event_id": (
+                    str(forfeiture_income_event.pk) if forfeiture_income_event else None
+                ),
                 "refund_id": str(refund_row.pk) if refund_row else None,
                 "accounting_event_id": str(refund_event.pk) if refund_event else None,
             },
@@ -7260,9 +7681,15 @@ def reverse_vehicle_sale(
                 "sale_reversal_id": str(sale_reversal.pk),
                 "reversed_sale_price": format(current_price, ".2f"),
                 "reversed_received_amount": format(net_received, ".2f"),
+                "cancellation_fee": format(cancellation_fee, ".2f"),
+                "refund_amount": format(refund_amount, ".2f"),
+                "cancellation_income_event_id": (
+                    str(forfeiture_income_event.pk) if forfeiture_income_event else None
+                ),
                 "refund_id": str(refund_row.pk) if refund_row else None,
                 "accounting_event_id": str(refund_event.pk) if refund_event else None,
                 "reversed_recovery_ids": reversed_recovery_ids,
+                "reversed_company_share_accounting_event_ids": reversed_company_share_event_ids,
             },
         )
 
@@ -7363,7 +7790,7 @@ def end_vehicle_investor_responsibility(*, actor, company_id, vehicle_id, reason
         now = timezone.now()
         if resp is None:
             investor = Investor.objects.filter(tenant=company, pk=next(iter(existing_investors))).first()
-            purchase = VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle).first()
+            purchase = VehiclePurchase.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True).first()
             resp = VehicleInvestorResponsibility.objects.create(
                 tenant=company,
                 vehicle=vehicle,
@@ -7413,6 +7840,704 @@ def end_vehicle_investor_responsibility(*, actor, company_id, vehicle_id, reason
         body=body,
         action="investment.vehicle_result.confirm",
         module_codes=(CompanyModuleCode.VEHICLE_MANAGEMENT,),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+        branch_id=preview.current_branch_id,
+    )
+
+
+def reverse_vehicle_purchase(
+    *, actor, company_id, purchase_id, reason, key, path,
+    account_id=None, effective_at=None, deactivate_vehicle=True,
+):
+    """Reverse an unsold, expense-free mistaken Vehicle Purchase and optionally deactivate the Vehicle."""
+    from apps.garage.models import GarageJob
+    from apps.investment.models import InvestorExitRequest, InvestorExitSettlementClosure
+
+    reason = (reason or "").strip()
+    if len(reason) < 3:
+        raise ValidationError({"reason": "A reversal reason of at least 3 characters is required."})
+    parsed_when = _as_aware_datetime(effective_at)
+    preview = _preview_scoped_purchase(
+        actor=actor,
+        company_id=company_id,
+        purchase_id=purchase_id,
+        action="vehicle.purchase.reverse",
+        select_related=("branch", "investor", "reversal"),
+        prefetch_related=("corrections",),
+    )
+    eff_preview = _purchase_effective_state(preview)
+    has_inv_preview = eff_preview["investor_id"] is not None or eff_preview["investor_fund_amount"] > 0
+    modules = [CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING]
+    if has_inv_preview:
+        modules.append(CompanyModuleCode.INVESTMENT)
+    body = {
+        "purchase_id": str(purchase_id),
+        "reason": reason,
+        "account_id": str(account_id) if account_id else None,
+        "effective_at": parsed_when.isoformat() if parsed_when else None,
+        "deactivate_vehicle": bool(deactivate_vehicle),
+    }
+
+    def operation(company, _branch, revisions, locked_actor):
+        purchase = (
+            VehiclePurchase.objects.select_for_update(of=("self",))
+            .filter(tenant=company, pk=purchase_id)
+            .select_related("branch", "vehicle", "investor", "reversal")
+            .prefetch_related("corrections", "corrections__investor")
+            .first()
+        )
+        if purchase is None:
+            raise NotFound("Vehicle Purchase not found.")
+        if _purchase_reversal(purchase) is not None:
+            raise DomainConflict("This Vehicle Purchase has already been reversed.", code="PURCHASE_ALREADY_REVERSED")
+        require_action(
+            locked_actor, "vehicle.purchase.reverse", company=company,
+            branch=purchase.branch, resource=purchase,
+        )
+        vehicle = Vehicle.objects.select_for_update().filter(tenant=company, pk=purchase.vehicle_id).first()
+        if VehicleSale.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True).exists():
+            raise DomainConflict("Reverse the active Vehicle Sale before reversing its Purchase.", code="PURCHASE_HAS_ACTIVE_SALE")
+        if VehicleExpense.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True).exists():
+            raise DomainConflict("Reverse or return active Vehicle Expenses before reversing the Purchase.", code="PURCHASE_HAS_ACTIVE_EXPENSES")
+        if GarageJob.objects.filter(tenant=company, vehicle=vehicle, status=GarageJob.Status.OPEN).exists():
+            raise DomainConflict("Complete or cancel open Garage Jobs before reversing the Purchase.", code="VEHICLE_OPEN_GARAGE_JOBS")
+
+        state = _purchase_effective_state(purchase)
+        rev_cost = Decimal(state["purchase_cost"])
+        rev_fund = Decimal(state["investor_fund_amount"])
+        eff_investor = state["investor"]
+        eff_investor_id = state["investor_id"]
+        has_investor = eff_investor_id is not None or rev_fund > 0
+        if has_investor and CompanyModuleCode.INVESTMENT not in revisions:
+            raise DomainConflict("Purchase funding changed; reload before reversing.", code="PURCHASE_SOURCE_CHANGED")
+        if eff_investor_id is not None and (
+            InvestorExitRequest.objects.filter(
+                tenant=company,
+                investor_id=eff_investor_id,
+                status__in=(InvestorExitRequest.Status.REQUESTED, InvestorExitRequest.Status.CANCELLATION_PENDING, InvestorExitRequest.Status.SETTLED),
+            ).exists()
+            or InvestorExitSettlementClosure.objects.filter(
+                tenant=company, exit_request__investor_id=eff_investor_id,
+            ).exists()
+        ):
+            raise DomainConflict(
+                "Purchase reversal is blocked while the involved Investor has an active or settled Exit.",
+                code="INVESTOR_EXIT_OPEN",
+            )
+
+        paid = purchase.payments.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        refunded = purchase.refunds.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        net_paid = _money_diff(paid, refunded)
+        when = parsed_when or timezone.now()
+        if when > timezone.now() or when < state["purchased_at"]:
+            raise ValidationError({"effective_at": "Purchase reversal timestamp must be between purchase date and now."})
+
+        account = None
+        if net_paid > 0:
+            if not account_id:
+                raise ValidationError({"account_id": "Select the Cash/Bank account receiving the Seller refund."})
+            require_action(
+                locked_actor, "accounting.receipt.create", company=company,
+                branch=purchase.branch, resource=purchase,
+            )
+            account = AccountingAccount.objects.select_for_update().filter(
+                tenant=company, pk=account_id, is_active=True,
+            ).first()
+            if account is None:
+                raise NotFound("Cash/Bank account not found.")
+
+        investment_revision = revisions.get(CompanyModuleCode.INVESTMENT) if has_investor else None
+        reversal = VehiclePurchaseReversal.objects.create(
+            tenant=company,
+            purchase=purchase,
+            vehicle=vehicle,
+            branch=purchase.branch,
+            reversed_purchase_cost=rev_cost,
+            reversed_paid_amount=net_paid,
+            reason=reason,
+            effective_at=when,
+            actor=locked_actor,
+            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            investment_module_revision=investment_revision,
+        )
+        if rev_fund > 0 and eff_investor is not None:
+            credits = list(
+                with_fund_credit_available(with_effective_fund_credit_state(
+                    exclude_reversed_fund_credits(
+                        InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+                    )
+                ))
+                .filter(current_investor_id=eff_investor.pk)
+                .order_by("effective_effective_at", "id")
+            )
+            _release_source_fund_credits(
+                company=company,
+                credits=credits,
+                amount=rev_fund,
+                purchase=purchase,
+                purchase_reversal=reversal,
+                actor=locked_actor,
+                investment_revision=investment_revision,
+                effective_at=when,
+                reason=reason,
+            )
+        existing_resp = (
+            VehicleInvestorResponsibility.objects.select_for_update()
+            .filter(tenant=company, vehicle=vehicle)
+            .exclude(status=VehicleInvestorResponsibility.Status.SUPERSEDED)
+            .first()
+        )
+        if existing_resp is not None and existing_resp.status == VehicleInvestorResponsibility.Status.ACTIVE:
+            existing_resp.status = VehicleInvestorResponsibility.Status.SUPERSEDED
+            existing_resp.ended_at = when
+            existing_resp.ended_by = locked_actor
+            existing_resp.end_reason = reason
+            existing_resp.end_module_revision = revisions[CompanyModuleCode.VEHICLE_MANAGEMENT]
+            existing_resp.save()
+
+        refund_row = None
+        refund_event = None
+        if net_paid > 0:
+            refund_row = VehiclePurchaseRefund.objects.create(
+                tenant=company,
+                purchase=purchase,
+                purchase_reversal=reversal,
+                branch=purchase.branch,
+                amount=net_paid,
+                account=account,
+                effective_at=when,
+                actor=locked_actor,
+                accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+                vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            )
+            refund_event = _event_row(
+                tenant=company,
+                branch=purchase.branch,
+                event_type=AccountingEvent.EventType.PURCHASE_REFUND_IN,
+                amount=net_paid,
+                actor=locked_actor,
+                revision=revisions[CompanyModuleCode.ACCOUNTING],
+                description=f"Vehicle Purchase reversal refund: {state['seller_name']}",
+                source_reference=f"PURCHASE-REV-{refund_row.pk}",
+                effective_at=when,
+            )
+            AccountMovement.objects.create(
+                tenant=company, event=refund_event, account=account, delta=net_paid,
+            )
+            AccountingSourceLink.objects.create(
+                tenant=company, event=refund_event, vehicle_purchase_refund=refund_row,
+            )
+
+        deactivated = False
+        if deactivate_vehicle and vehicle.is_active:
+            vehicle.is_active = False
+            vehicle.updated_by = locked_actor
+            vehicle.save(update_fields=("is_active", "updated_by", "updated_at"))
+            deactivated = True
+
+        record_event(
+            action="vehicle.purchase.reverse",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=purchase.branch,
+            resource=reversal,
+            reason=reason,
+            metadata={
+                "purchase_id": str(purchase.pk),
+                "vehicle_id": str(vehicle.pk),
+                "reversal_id": str(reversal.pk),
+                "reversed_purchase_cost": format(rev_cost, ".2f"),
+                "reversed_paid_amount": format(net_paid, ".2f"),
+                "deactivated_vehicle": deactivated,
+                "accounting_event_id": str(refund_event.pk) if refund_event else None,
+            },
+        )
+        return DomainMutationResult(
+            201,
+            {
+                **_purchase_data(purchase),
+                "reversal_id": str(reversal.pk),
+                "vehicle_deactivated": deactivated,
+                "accounting_event_id": str(refund_event.pk) if refund_event else None,
+            },
+        )
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="vehicle.purchase.reverse",
+        module_codes=tuple(modules),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+        branch_id=preview.branch_id,
+    )
+
+
+def attach_purchase_share_agreement(
+    *, actor, company_id, purchase_id, agreement_id, reason, key, path,
+):
+    """Attach an active InvestorProfitShareAgreement snapshot to a Purchase missing a snapshot."""
+    reason = (reason or "").strip()
+    if len(reason) < 3:
+        raise ValidationError({"reason": "A reason of at least 3 characters is required."})
+    preview = _preview_scoped_purchase(
+        actor=actor,
+        company_id=company_id,
+        purchase_id=purchase_id,
+        action="vehicle.purchase.agreement.attach",
+        select_related=("branch", "investor", "reversal"),
+        prefetch_related=("corrections",),
+    )
+    body = {
+        "purchase_id": str(purchase_id),
+        "agreement_id": str(agreement_id),
+        "reason": reason,
+    }
+
+    def operation(company, _branch, revisions, locked_actor):
+        purchase = (
+            VehiclePurchase.objects.select_for_update(of=("self",))
+            .filter(tenant=company, pk=purchase_id)
+            .select_related("branch", "vehicle", "investor", "reversal")
+            .prefetch_related("corrections", "corrections__investor", "corrections__investor_share_agreement")
+            .first()
+        )
+        if purchase is None:
+            raise NotFound("Vehicle Purchase not found.")
+        if _purchase_reversal(purchase) is not None:
+            raise DomainConflict("Cannot modify a reversed Vehicle Purchase.", code="PURCHASE_ALREADY_REVERSED")
+        require_action(locked_actor, "vehicle.purchase.agreement.attach", company=company)
+        effective = _purchase_effective_state(purchase)
+        eff_investor = effective["investor"]
+        if eff_investor is None:
+            raise DomainConflict("Assign an Investor to this Purchase before attaching a share agreement.", code="INVESTOR_NOT_ASSIGNED")
+        agreement = InvestorProfitShareAgreement.objects.filter(
+            tenant=company, pk=agreement_id, investor=eff_investor,
+        ).first()
+        if agreement is None:
+            raise NotFound("Investor Profit Share Agreement not found for this Investor.")
+        if effective["investor_share_agreement_id"] == agreement.pk:
+            return DomainMutationResult(200, _purchase_data(purchase))
+
+        reconciliation = _prepare_post_recovery_expense_mutation(
+            company=company,
+            vehicle=purchase.vehicle,
+            revisions=revisions,
+            locked_actor=locked_actor,
+            reason=reason,
+            involved_investor_ids=(eff_investor.pk,),
+        )
+        is_post_recovery = bool(reconciliation["had_recovery"] or reconciliation["had_confirmation"]) or True
+        prior = effective["correction"]
+        correction = VehiclePurchaseCorrection.objects.create(
+            tenant=company,
+            purchase=purchase,
+            branch=purchase.branch,
+            version=(prior.version + 1 if prior else 1),
+            previous_purchase_cost=effective["purchase_cost"],
+            purchase_cost=effective["purchase_cost"],
+            previous_investor_fund_amount=effective["investor_fund_amount"],
+            investor_fund_amount=effective["investor_fund_amount"],
+            previous_running_capital_amount=effective["running_capital_amount"],
+            running_capital_amount=effective["running_capital_amount"],
+            investor=eff_investor,
+            has_investor_override=True,
+            investor_share_agreement=agreement,
+            investor_share_percentage_snapshot=agreement.share_percentage,
+            is_post_recovery_reconciled=is_post_recovery,
+            reason=reason,
+            effective_at=effective["purchased_at"],
+            actor=locked_actor,
+            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            investment_module_revision=revisions[CompanyModuleCode.INVESTMENT],
+            accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+        )
+        _ensure_vehicle_investor_responsibility(
+            company=company,
+            vehicle=purchase.vehicle,
+            investor=eff_investor,
+            actor=locked_actor,
+            revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            started_at=effective["purchased_at"],
+        )
+        _reconcile_post_recovery_vehicle_state(
+            company=company,
+            vehicle=purchase.vehicle,
+            reconciliation=reconciliation,
+            revisions=revisions,
+            locked_actor=locked_actor,
+            reason=reason,
+        )
+        record_event(
+            action="vehicle.purchase.agreement.attach",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=purchase.branch,
+            resource=purchase,
+            reason=reason,
+            metadata={
+                "purchase_id": str(purchase.pk),
+                "correction_id": str(correction.pk),
+                "investor_id": str(eff_investor.pk),
+                "agreement_id": str(agreement.pk),
+                "share_percentage": format(agreement.share_percentage, ".4f"),
+            },
+        )
+        refreshed = (
+            VehiclePurchase.objects.filter(tenant=company, pk=purchase.pk)
+            .select_related("branch", "vehicle", "investor", "reversal")
+            .prefetch_related("corrections", "corrections__investor", "corrections__investor_share_agreement")
+            .first()
+        )
+        return DomainMutationResult(201, _purchase_data(refreshed))
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="vehicle.purchase.agreement.attach",
+        module_codes=(
+            CompanyModuleCode.VEHICLE_MANAGEMENT,
+            CompanyModuleCode.INVESTMENT,
+            CompanyModuleCode.ACCOUNTING,
+        ),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+        branch_id=preview.branch_id,
+    )
+
+
+def reassign_vehicle_investor(
+    *, actor, company_id, vehicle_id, target_investor_id=None, reason, key, path,
+):
+    """Atomically switch Purchase + active Expenses + InvestorResponsibility together to a new Investor or Company-only."""
+    from apps.garage.models import GarageJob
+    from apps.investment.models import (
+        InvestorExitRequest,
+        InvestorExitSettlementClosure,
+        VehicleCapitalRecovery,
+        VehicleResultConfirmation,
+    )
+    from apps.investment.services import assert_investor_accepts_new_funding
+
+    reason = (reason or "").strip()
+    if len(reason) < 3:
+        raise ValidationError({"reason": "A reason of at least 3 characters is required."})
+    preview = _preview_scoped_vehicle(
+        actor=actor,
+        company_id=company_id,
+        vehicle_id=vehicle_id,
+        action="vehicle.investor.reassign",
+        select_related=("current_branch",),
+    )
+    body = {
+        "vehicle_id": str(vehicle_id),
+        "target_investor_id": str(target_investor_id) if target_investor_id else None,
+        "reason": reason,
+    }
+
+    def operation(company, _branch, revisions, locked_actor):
+        vehicle = Vehicle.objects.select_for_update().filter(
+            tenant=company, pk=vehicle_id, is_active=True,
+        ).select_related("current_branch").first()
+        if vehicle is None:
+            raise NotFound("Vehicle not found.")
+        require_action(locked_actor, "vehicle.investor.reassign", company=company)
+        purchase = (
+            VehiclePurchase.objects.select_for_update(of=("self",))
+            .filter(tenant=company, vehicle=vehicle, reversal__isnull=True)
+            .select_related("branch", "investor", "investor_share_agreement")
+            .prefetch_related("corrections", "corrections__investor", "corrections__investor_share_agreement")
+            .first()
+        )
+        if purchase is None:
+            raise DomainConflict("An active Vehicle Purchase is required.", code="VEHICLE_PURCHASE_REQUIRED")
+        if (
+            VehicleCapitalRecovery.objects.filter(
+                tenant=company, sale__vehicle=vehicle, reversal__isnull=True,
+            ).exists()
+            or VehicleResultConfirmation.objects.filter(
+                tenant=company, vehicle=vehicle, sale__reversal__isnull=True,
+            ).exists()
+        ):
+            raise DomainConflict(
+                "Reverse capital recovery or result confirmation before reassigning the Vehicle Investor.",
+                code="VEHICLE_INVESTOR_CHANGE_BLOCKED_AFTER_CONFIRMATION",
+            )
+        existing_resp = (
+            VehicleInvestorResponsibility.objects.select_for_update()
+            .filter(tenant=company, vehicle=vehicle)
+            .exclude(status=VehicleInvestorResponsibility.Status.SUPERSEDED)
+            .first()
+        )
+        if existing_resp is not None and existing_resp.status == VehicleInvestorResponsibility.Status.ENDED:
+            raise DomainConflict(
+                "Investor responsibility for this Vehicle has already ended.",
+                code="INVESTOR_RESPONSIBILITY_ENDED",
+            )
+
+        target_investor = None
+        if target_investor_id is not None:
+            target_investor = Investor.objects.select_for_update().filter(
+                tenant=company, pk=target_investor_id, is_active=True,
+            ).first()
+            if target_investor is None:
+                raise NotFound("Active Investor not found.")
+            assert_investor_accepts_new_funding(company=company, investor=target_investor)
+            if GarageJob.objects.filter(
+                tenant=company,
+                vehicle=vehicle,
+                context=GarageJob.Context.EXTERNAL_CUSTOMER,
+                status=GarageJob.Status.OPEN,
+            ).exists():
+                raise DomainConflict(
+                    "Complete or cancel open external Garage Jobs before assigning an Investor to this Vehicle.",
+                    code="GARAGE_EXTERNAL_JOB_OPEN",
+                )
+
+        old_investor_ids = _vehicle_investor_ids(company=company, vehicle=vehicle)
+        if old_investor_ids and (
+            InvestorExitRequest.objects.filter(
+                tenant=company,
+                investor_id__in=old_investor_ids,
+                status=InvestorExitRequest.Status.SETTLED,
+            ).exists()
+            or InvestorExitSettlementClosure.objects.filter(
+                tenant=company, exit_request__investor_id__in=old_investor_ids,
+            ).exists()
+        ):
+            raise DomainConflict(
+                "Cannot reassign an Investor whose Exit is settled.",
+                code="INVESTOR_EXIT_SETTLED",
+            )
+
+        purchase_eff = _purchase_effective_state(purchase)
+        purchase_inv = purchase_eff["investor"]
+        old_p_fund = Decimal(purchase_eff["investor_fund_amount"])
+        old_p_running = Decimal(purchase_eff["running_capital_amount"])
+        p_cost = Decimal(purchase_eff["purchase_cost"])
+        if target_investor is not None:
+            new_p_fund = old_p_fund
+            new_p_running = old_p_running
+            agreement = InvestorProfitShareAgreement.objects.filter(
+                tenant=company, investor=target_investor, effective_at__lte=purchase_eff["purchased_at"],
+            ).order_by("-effective_at", "-id").first()
+            snapshot = agreement.share_percentage if agreement else None
+        else:
+            new_p_fund = Decimal("0.00")
+            new_p_running = old_p_running + old_p_fund
+            agreement = None
+            snapshot = None
+
+        purchase_changed = (
+            purchase_eff["investor_id"] != (target_investor.pk if target_investor else None)
+            or new_p_fund != old_p_fund
+        )
+        if purchase_changed:
+            prior_p = purchase_eff["correction"]
+            p_corr = VehiclePurchaseCorrection.objects.create(
+                tenant=company,
+                purchase=purchase,
+                branch=purchase.branch,
+                version=(prior_p.version + 1 if prior_p else 1),
+                previous_purchase_cost=p_cost,
+                purchase_cost=p_cost,
+                previous_investor_fund_amount=old_p_fund,
+                investor_fund_amount=new_p_fund,
+                previous_running_capital_amount=old_p_running,
+                running_capital_amount=new_p_running,
+                investor=target_investor,
+                has_investor_override=True,
+                investor_share_agreement=agreement,
+                investor_share_percentage_snapshot=snapshot,
+                is_post_recovery_reconciled=True,
+                reason=reason,
+                effective_at=purchase_eff["purchased_at"],
+                actor=locked_actor,
+                vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                investment_module_revision=revisions[CompanyModuleCode.INVESTMENT],
+                accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            )
+            if purchase_inv is not None and old_p_fund > 0:
+                _apply_fund_use_correction(
+                    company=company, correction=p_corr, purchase=purchase,
+                    investor=purchase_inv, old_amount=old_p_fund, new_amount=Decimal("0.00"),
+                    actor=locked_actor, investment_revision=revisions[CompanyModuleCode.INVESTMENT],
+                    effective_at=purchase_eff["purchased_at"],
+                )
+            if target_investor is not None and new_p_fund > 0:
+                _apply_fund_use_correction(
+                    company=company, correction=p_corr, purchase=purchase,
+                    investor=target_investor, old_amount=Decimal("0.00"), new_amount=new_p_fund,
+                    actor=locked_actor, investment_revision=revisions[CompanyModuleCode.INVESTMENT],
+                    effective_at=purchase_eff["purchased_at"],
+                )
+            record_event(
+                action="vehicle.purchase.correct",
+                actor=locked_actor,
+                subject=locked_actor,
+                company=company,
+                branch=purchase.branch,
+                resource=purchase,
+                reason=reason,
+                metadata={
+                    "purchase_id": str(purchase.pk),
+                    "correction_id": str(p_corr.pk),
+                    "investor_id": str(target_investor.pk) if target_investor else None,
+                    "investor_fund_amount": format(new_p_fund, ".2f"),
+                    "running_capital_amount": format(new_p_running, ".2f"),
+                },
+            )
+
+        from apps.inventory.models import StockMovement
+
+        returned_qs = StockMovement.objects.filter(
+            vehicle_expense_id=OuterRef("pk"),
+            movement_type=StockMovement.MovementType.RETURN_IN,
+        )
+        expenses = list(
+            VehicleExpense.objects.select_for_update(of=("self",))
+            .filter(tenant=company, vehicle=vehicle, reversal__isnull=True, is_post_settlement=False)
+            .filter(~Exists(returned_qs))
+            .select_related("branch", "investor")
+            .prefetch_related("corrections", "corrections__investor")
+            .order_by("effective_at", "id")
+        )
+        updated_expense_count = 0
+        for exp in expenses:
+            e_state = _expense_effective_state(exp)
+            old_e_inv = e_state["investor"]
+            old_e_inv_id = e_state["investor_id"]
+            old_e_fund = Decimal(e_state["investor_fund_amount"])
+            old_e_running = Decimal(e_state["running_capital_amount"])
+            e_amt = Decimal(e_state["amount"])
+            if old_e_inv_id is None and old_e_fund == 0:
+                continue
+            if old_e_inv_id == (target_investor.pk if target_investor else None):
+                continue
+            new_e_fund = old_e_fund if target_investor is not None else Decimal("0.00")
+            new_e_running = old_e_running if target_investor is not None else e_amt
+            prior_e = e_state["correction"]
+            e_corr = VehicleExpenseCorrection.objects.create(
+                tenant=company,
+                expense=exp,
+                branch=exp.branch,
+                version=(prior_e.version + 1 if prior_e else 1),
+                previous_amount=e_amt,
+                amount=e_amt,
+                previous_investor_fund_amount=old_e_fund,
+                investor_fund_amount=new_e_fund,
+                previous_running_capital_amount=old_e_running,
+                running_capital_amount=new_e_running,
+                investor=target_investor,
+                has_investor_override=True,
+                is_post_recovery_reconciled=True,
+                reason=reason,
+                effective_at=e_state["effective_at"],
+                actor=locked_actor,
+                vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                investment_module_revision=revisions[CompanyModuleCode.INVESTMENT],
+                accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            )
+            if old_e_inv is not None and old_e_fund > 0:
+                _apply_fund_use_correction(
+                    company=company, correction=e_corr, expense=exp,
+                    investor=old_e_inv, old_amount=old_e_fund, new_amount=Decimal("0.00"),
+                    actor=locked_actor, investment_revision=revisions[CompanyModuleCode.INVESTMENT],
+                    effective_at=e_state["effective_at"],
+                )
+            if target_investor is not None and new_e_fund > 0:
+                _apply_fund_use_correction(
+                    company=company, correction=e_corr, expense=exp,
+                    investor=target_investor, old_amount=Decimal("0.00"), new_amount=new_e_fund,
+                    actor=locked_actor, investment_revision=revisions[CompanyModuleCode.INVESTMENT],
+                    effective_at=e_state["effective_at"],
+                )
+            record_event(
+                action="vehicle.expense.correct",
+                actor=locked_actor,
+                subject=locked_actor,
+                company=company,
+                branch=exp.branch,
+                resource=exp,
+                reason=reason,
+                metadata={
+                    "expense_id": str(exp.pk),
+                    "correction_id": str(e_corr.pk),
+                    "investor_id": str(target_investor.pk) if target_investor else None,
+                    "investor_fund_amount": format(new_e_fund, ".2f"),
+                    "running_capital_amount": format(new_e_running, ".2f"),
+                },
+            )
+            updated_expense_count += 1
+
+        final_investors = _vehicle_investor_ids(company=company, vehicle=vehicle)
+        if existing_resp is not None and (
+            existing_resp.investor_id not in final_investors
+            or target_investor is None
+        ):
+            existing_resp.status = VehicleInvestorResponsibility.Status.SUPERSEDED
+            existing_resp.ended_at = timezone.now()
+            existing_resp.ended_by = locked_actor
+            existing_resp.end_reason = reason
+            existing_resp.end_module_revision = revisions[CompanyModuleCode.VEHICLE_MANAGEMENT]
+            existing_resp.save()
+        if target_investor is not None and target_investor.pk in final_investors:
+            _ensure_vehicle_investor_responsibility(
+                company=company,
+                vehicle=vehicle,
+                investor=target_investor,
+                actor=locked_actor,
+                revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                started_at=purchase_eff["purchased_at"],
+            )
+
+        record_event(
+            action="vehicle.investor.reassign",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=vehicle.current_branch,
+            resource=vehicle,
+            reason=reason,
+            metadata={
+                "vehicle_id": str(vehicle.pk),
+                "purchase_id": str(purchase.pk),
+                "target_investor_id": str(target_investor.pk) if target_investor else None,
+                "updated_expense_count": updated_expense_count,
+            },
+        )
+        return DomainMutationResult(
+            200,
+            get_vehicle_financial_position(
+                actor=locked_actor, company_id=company.pk, vehicle_id=vehicle.pk,
+            ),
+        )
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="vehicle.investor.reassign",
+        module_codes=(
+            CompanyModuleCode.VEHICLE_MANAGEMENT,
+            CompanyModuleCode.INVESTMENT,
+            CompanyModuleCode.ACCOUNTING,
+        ),
         idempotency_model=VehicleIdempotencyRecord,
         operation=operation,
         branch_id=preview.current_branch_id,

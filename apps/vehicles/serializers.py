@@ -137,8 +137,6 @@ class VehiclePurchaseWriteSerializer(serializers.Serializer):
     seller_name = serializers.CharField(max_length=160, trim_whitespace=True)
     seller_phone = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
     investor_id = serializers.UUIDField(required=False, allow_null=True, default=None)
-    company_only = serializers.BooleanField(required=False, default=False)
-    post_settlement = serializers.BooleanField(required=False, default=False)
     investor_fund_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00")
     )
@@ -181,8 +179,6 @@ class StockVehiclePurchaseWriteSerializer(serializers.Serializer):
     seller_name = serializers.CharField(max_length=160, trim_whitespace=True)
     seller_phone = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
     investor_id = serializers.UUIDField(required=False, allow_null=True, default=None)
-    company_only = serializers.BooleanField(required=False, default=False)
-    post_settlement = serializers.BooleanField(required=False, default=False)
     investor_fund_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00")
     )
@@ -271,14 +267,14 @@ class VehicleExpenseWriteSerializer(serializers.Serializer):
         default=Decimal("0.00"),
     )
     investor_id = serializers.UUIDField(required=False, allow_null=True, default=None)
-    company_only = serializers.BooleanField(required=False, default=False)
-    post_settlement = serializers.BooleanField(required=False, default=False)
     investor_fund_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False
     )
     running_capital_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, allow_null=True
     )
+    company_only = serializers.BooleanField(required=False, default=False)
+    post_settlement = serializers.BooleanField(required=False, default=False)
     effective_at = serializers.DateTimeField(required=False)
 
     def validate(self, attrs):
@@ -457,7 +453,14 @@ class VehicleSaleRefundSerializer(serializers.Serializer):
 
 
 class VehicleSaleCorrectionSerializer(serializers.Serializer):
-    sale_price = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
+    sale_price = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True, default=None,
+    )
+    buyer_name = serializers.CharField(max_length=160, required=False, allow_blank=False, trim_whitespace=True, default=None)
+    buyer_phone = serializers.CharField(max_length=40, required=False, allow_blank=False, trim_whitespace=True, default=None)
+    sold_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
+    is_handed_over = serializers.BooleanField(required=False, allow_null=True, default=None)
+    handover_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
 
     def validate_reason(self, value):
@@ -465,11 +468,56 @@ class VehicleSaleCorrectionSerializer(serializers.Serializer):
             raise serializers.ValidationError("A correction reason is required.")
         return value.strip()
 
+    def validate(self, attrs):
+        editable = ("sale_price", "buyer_name", "buyer_phone", "sold_at", "is_handed_over", "handover_at")
+        if not any(attrs.get(field) is not None for field in editable):
+            raise serializers.ValidationError({"reason": "Specify at least one Sale field to update."})
+        return attrs
+
+
+class VehiclePurchaseReversalSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=500, trim_whitespace=True)
+    account_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    effective_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
+    deactivate_vehicle = serializers.BooleanField(required=False, default=True)
+
+    def validate_reason(self, value):
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise serializers.ValidationError("A reversal reason of at least 3 characters is required.")
+        return cleaned
+
+
+class VehiclePurchaseShareAgreementAttachSerializer(serializers.Serializer):
+    agreement_id = serializers.UUIDField()
+    reason = serializers.CharField(max_length=500, trim_whitespace=True)
+
+    def validate_reason(self, value):
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise serializers.ValidationError("A reason of at least 3 characters is required.")
+        return cleaned
+
+
+class VehicleInvestorReassignSerializer(serializers.Serializer):
+    target_investor_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    reason = serializers.CharField(max_length=500, trim_whitespace=True)
+
+    def validate_reason(self, value):
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise serializers.ValidationError("A reason of at least 3 characters is required.")
+        return cleaned
+
 
 class VehicleSaleReversalSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
     account_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     effective_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
+    cancellation_fee = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00"),
+    )
+    cancellation_income_category_id = serializers.UUIDField(required=False, allow_null=True, default=None)
 
     def validate_reason(self, value):
         cleaned = value.strip()
@@ -485,6 +533,7 @@ class VehicleExpenseCorrectionSerializer(serializers.Serializer):
     effective_at = serializers.DateTimeField(required=False, allow_null=True)
     investor_id = serializers.UUIDField(required=False, allow_null=True)
     company_only = serializers.BooleanField(required=False)
+    allow_completed_garage_override = serializers.BooleanField(required=False, default=False)
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
 
     def validate_reason(self, value):
@@ -508,6 +557,7 @@ class VehicleExpenseCorrectionSerializer(serializers.Serializer):
 class VehicleExpenseReversalSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
     effective_at = serializers.DateTimeField(required=False, allow_null=True)
+    allow_completed_garage_override = serializers.BooleanField(required=False, default=False)
 
     def validate_reason(self, value):
         cleaned = value.strip()

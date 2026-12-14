@@ -14,6 +14,7 @@ from apps.tenants.models import Branch
 
 from .serializers import (
     FundCreditCorrectionCreateSerializer,
+    FundCreditCorrectionReconcileSerializer,
     FundCreditEditSerializer,
     FundLedgerQuerySerializer,
     FundMovementCreateSerializer,
@@ -29,19 +30,24 @@ from .serializers import (
     InvestorExitLossApplicationSerializer,
     InvestorExitProfitPaymentSerializer,
     InvestorExitSettlementCloseSerializer,
+    InvestorExitOverdraftSettlementSerializer,
+    InvestorExitVehicleBuyoutSerializer,
     InvestorExitOverpaymentDispositionSerializer,
     InvestorExitOverpaymentRepaymentSerializer,
     InvestorExitOverpaymentRepaymentEditSerializer,
     InvestorExitOverpaymentExcessChoiceSerializer,
     InvestorExitOverpaymentRefundSerializer,
     InvestorExitRequestSerializer,
+    InvestorNewCycleSerializer,
     InvestorPortalBindingSerializer,
+    InvestorPortalBindingReplaceSerializer,
     InvestorPortalBindingRevokeSerializer,
     InvestorProfitCalendarConfigurationSerializer,
     InvestorProfitOverdraftRefillSerializer,
     InvestorProfitPeriodReconciliationSerializer,
     InvestorVehicleProfitPaymentSerializer,
     InvestorProfitLossOffsetSerializer,
+    InvestorProfitLossOffsetReversalSerializer,
     InvestorProfitShareAgreementSerializer,
     InvestorWriteSerializer,
 )
@@ -68,6 +74,7 @@ def _config_data(row):
         "investor_id": str(row.investor_id),
         "amount": format(row.amount, ".2f"),
         "effective_date": row.effective_date.isoformat(),
+        "version": row.version,
         "cycle_day": row.cycle_day,
         "recorded_at": row.created_at.isoformat(),
         "actor_id": str(row.actor_id),
@@ -515,6 +522,72 @@ class InvestorDetailView(InvestmentAPIView):
         return Response(result.body, status=result.status)
 
 
+class InvestorNewCycleView(InvestmentAPIView):
+    def post(self, request, company_id, investor_id):
+        serializer = InvestorNewCycleSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.start_investor_new_cycle(
+            actor=request.user,
+            company_id=company_id,
+            investor_id=investor_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class InvestorPortalBindingReplaceView(InvestmentAPIView):
+    def post(self, request, company_id, investor_id):
+        serializer = InvestorPortalBindingReplaceSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = portal.replace_binding(
+            actor=request.user,
+            company_id=company_id,
+            investor_id=investor_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class InvestorExitOverdraftSettlementView(InvestmentAPIView):
+    def post(self, request, company_id, investor_id, exit_request_id):
+        serializer = InvestorExitOverdraftSettlementSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        from apps.investment.exit_settlement import record_exit_overdraft_repayment
+
+        result = record_exit_overdraft_repayment(
+            actor=request.user,
+            company_id=company_id,
+            investor_id=investor_id,
+            exit_request_id=exit_request_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class InvestorExitVehicleBuyoutView(InvestmentAPIView):
+    def post(self, request, company_id, investor_id, exit_request_id):
+        serializer = InvestorExitVehicleBuyoutSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        from apps.investment.exit_settlement import buyout_exit_vehicle_to_company
+
+        result = buyout_exit_vehicle_to_company(
+            actor=request.user,
+            company_id=company_id,
+            investor_id=investor_id,
+            exit_request_id=exit_request_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
 class InvestorInterimConfigurationView(InvestmentAPIView):
     def get(self, request, company_id, investor_id):
         _reject_unknown(request.query_params, {"page"})
@@ -805,6 +878,21 @@ class InvestorProfitLossOffsetView(InvestmentAPIView):
         return Response(result.body, status=result.status)
 
 
+class InvestorProfitLossOffsetReversalView(InvestmentAPIView):
+    def post(self, request, company_id, offset_id):
+        serializer = InvestorProfitLossOffsetReversalSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.reverse_profit_loss_offset(
+            actor=request.user,
+            company_id=company_id,
+            offset_id=offset_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
 class FundCreditListCreateView(InvestmentAPIView):
     def get(self, request, company_id):
         _reject_unknown(request.query_params, {"page", "branch_id", "investor_id"})
@@ -842,6 +930,21 @@ class FundCreditCorrectionCreateView(InvestmentAPIView):
         return Response(result.body, status=result.status)
 
 
+class FundCreditCorrectionReconcileView(InvestmentAPIView):
+    def post(self, request, company_id, correction_id):
+        serializer = FundCreditCorrectionReconcileSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.reconcile_credit_attribution_correction(
+            actor=request.user,
+            company_id=company_id,
+            correction_id=correction_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
 class FundCreditEditView(InvestmentAPIView):
     def post(self, request, company_id, credit_id):
         serializer = FundCreditEditSerializer(data=request.data)
@@ -850,6 +953,21 @@ class FundCreditEditView(InvestmentAPIView):
             actor=request.user,
             company_id=company_id,
             credit_id=credit_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class FundCreditCorrectionReconcileView(InvestmentAPIView):
+    def post(self, request, company_id, correction_id):
+        serializer = FundCreditCorrectionReconcileSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.reconcile_credit_attribution_correction(
+            actor=request.user,
+            company_id=company_id,
+            correction_id=correction_id,
             key=request.headers.get("Idempotency-Key"),
             path=request.path,
             **serializer.validated_data,

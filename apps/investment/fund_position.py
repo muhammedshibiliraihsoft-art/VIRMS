@@ -144,27 +144,94 @@ def investor_fund_position(*, company, investor, exclude_sale_ids=()):
         InvestorFundCredit.objects.filter(tenant=company, reversal__isnull=True)
     ).filter(current_investor_id=investor.pk).order_by("effective_effective_at", "id"))
     credit_ids = [row.pk for row in credits]
-    if InvestorFundCreditCorrection.objects.filter(tenant=company).filter(
+    from apps.investment.models import (
+        InvestorExitLossAllocation,
+        InvestorExitOverdraftAllocation,
+        InvestorFundCreditCorrectionReconciliation,
+        InvestorProfitOverdraftRefill,
+        VehicleCompanyLossFundAllocation,
+        VehicleResultConfirmation,
+    )
+    if InvestorFundCreditCorrection.objects.filter(
+        tenant=company, reconciliation__isnull=True,
+    ).filter(
         Q(from_investor=investor) | Q(to_investor=investor),
-    ).filter(Q(credit__use_allocations__isnull=False) | Q(credit__return_allocations__isnull=False)).exists():
+    ).filter(
+        Q(credit__use_allocations__isnull=False)
+        | Q(credit__return_allocations__isnull=False)
+        | Q(credit__capital_recovery_allocations__isnull=False)
+    ).exists():
         raise FundPositionReviewRequired("Fund attribution with historical allocations requires review.")
+    unreconciled_corrected_credits = set(
+        InvestorFundCreditCorrection.objects.filter(
+            tenant=company, reconciliation__isnull=True,
+        ).values_list("credit_id", flat=True)
+    )
+    reconciled_corrected_credits = set(
+        InvestorFundCreditCorrection.objects.filter(
+            tenant=company, reconciliation__isnull=False,
+        ).values_list("credit_id", flat=True)
+    ) - unreconciled_corrected_credits
     allocations = VehicleCapitalRecoveryCreditAllocation.objects.filter(
         tenant=company, recovery__reversal__isnull=True,
     )
-    if allocations.filter(recovery__investor=investor).exclude(credit_id__in=credit_ids).exists() or allocations.filter(
-        credit_id__in=credit_ids,
-    ).exclude(recovery__investor=investor).exists():
+    if (
+        allocations.filter(recovery__investor=investor)
+        .exclude(credit_id__in=credit_ids)
+        .exclude(credit_id__in=reconciled_corrected_credits)
+        .exists()
+        or allocations.filter(credit_id__in=credit_ids)
+        .exclude(recovery__investor=investor)
+        .exclude(credit_id__in=reconciled_corrected_credits)
+        .exists()
+    ):
         raise FundPositionReviewRequired("Recovered credit attribution requires review.")
 
     used = _totals(InvestorFundUseAllocation.objects.filter(tenant=company, credit_id__in=credit_ids), "credit_id", "amount")
     adjustments = _totals(InvestorFundUseAdjustment.objects.filter(tenant=company, credit_id__in=credit_ids), "credit_id", "amount_delta")
     returned = _totals(InvestorPrincipalReturnAllocation.objects.filter(tenant=company, credit_id__in=credit_ids), "credit_id", "amount")
     recovered = _totals(allocations.filter(credit_id__in=credit_ids), "credit_id", "amount")
-    from apps.investment.models import InvestorExitLossAllocation, InvestorProfitOverdraftRefill
+    newer_result_exists = VehicleResultConfirmation.objects.filter(
+        tenant=company,
+        vehicle_id=OuterRef("result_confirmation__vehicle_id"),
+    ).filter(
+        Q(version__gt=OuterRef("result_confirmation__version"))
+        | (
+            Q(version=OuterRef("result_confirmation__version"))
+            & Q(id__gt=OuterRef("result_confirmation_id"))
+        )
+    )
+    company_loss_restored = _totals(
+        VehicleCompanyLossFundAllocation.objects.filter(
+            tenant=company,
+            credit_id__in=credit_ids,
+            recovery__reversal__isnull=True,
+            result_confirmation__sale__reversal__isnull=True,
+        ).filter(~Exists(newer_result_exists)),
+        "credit_id",
+        "amount",
+    )
+    corr_recon_plus = _totals(
+        InvestorFundCreditCorrectionReconciliation.objects.filter(
+            tenant=company, credit_id__in=credit_ids,
+        ),
+        "credit_id",
+        "credit_adjustment_amount",
+    )
+    corr_recon_minus = _totals(
+        InvestorFundCreditCorrectionReconciliation.objects.filter(
+            tenant=company, compensating_credit_id__in=credit_ids,
+        ),
+        "compensating_credit_id",
+        "credit_adjustment_amount",
+    )
     exit_loss_debits = _totals(InvestorExitLossAllocation.objects.filter(
         tenant=company, credit_id__in=credit_ids,
     ), "credit_id", "amount")
     refills = _totals(InvestorProfitOverdraftRefill.objects.filter(
+        tenant=company, credit_id__in=credit_ids,
+    ), "credit_id", "amount")
+    exit_overdraft_credits = _totals(InvestorExitOverdraftAllocation.objects.filter(
         tenant=company, credit_id__in=credit_ids,
     ), "credit_id", "amount")
     debited = _totals(VehiclePrincipalRefundDebit.objects.filter(
@@ -178,11 +245,11 @@ def investor_fund_position(*, company, investor, exclude_sale_ids=()):
         recoveries_qs = recoveries_qs.exclude(sale_id__in=exclude_sale_ids)
     recoveries = list(recoveries_qs.select_related("sale").prefetch_related("sale__corrections").order_by("created_at", "id"))
     sale_ids = {row.sale_id for row in recoveries}
-    principal_reviews = {
-        row.sale_correction_id: row for row in VehiclePrincipalRefundReview.objects.filter(
-            tenant=company, recovery__sale_id__in=sale_ids, recovery__reversal__isnull=True,
-        )
-    }
+    principal_reviews = {}
+    for row in VehiclePrincipalRefundReview.objects.filter(
+        tenant=company, recovery__sale_id__in=sale_ids, recovery__reversal__isnull=True,
+    ).order_by("version", "id"):
+        principal_reviews[row.sale_correction_id] = row
     reviewed_sale_versions = set(VehicleCapitalRecoveryReview.objects.filter(
         tenant=company, recovery__sale_id__in=sale_ids, recovery__reversal__isnull=True,
     ).values_list("recovery__sale_id", "sale_correction_version"))
@@ -222,7 +289,9 @@ def investor_fund_position(*, company, investor, exclude_sale_ids=()):
         for credit in credits:
             balance = (credit.effective_amount - (used.get(credit.pk) or 0) - (adjustments.get(credit.pk) or 0)
                        - (returned.get(credit.pk) or 0) + (recovered.get(credit.pk) or 0)
-                       + (refills.get(credit.pk) or 0)
+                       + (company_loss_restored.get(credit.pk) or 0)
+                       + (corr_recon_plus.get(credit.pk) or 0) - (corr_recon_minus.get(credit.pk) or 0)
+                       + (refills.get(credit.pk) or 0) + (exit_overdraft_credits.get(credit.pk) or 0)
                        - (debited.get(credit.pk) or 0) - (exit_loss_debits.get(credit.pk) or 0))
             balances[credit.pk] = balance
         gross = sum(balances.values(), Decimal("0.00"))
@@ -284,7 +353,7 @@ def investor_fund_position(*, company, investor, exclude_sale_ids=()):
                 result = calculate_investor_only_refund_reserve(
                     recovered_principal=sum((row.investor_principal for row in group["rows"]), Decimal("0.00")),
                     principal_refunded=refund_debits.get(sale_id) or Decimal("0.00"),
-                    sale_applied=min(received - refunded, price), refund_payable=refund_due, fund_balance=gross,
+                    sale_applied=min(received - refunded, price), refund_payable=refund_due, fund_balance=max(Decimal("0.00"), gross),
                 )
                 principal_due += result.principal_refund_due
                 sale_principal_due[sale_id] = result.principal_refund_due

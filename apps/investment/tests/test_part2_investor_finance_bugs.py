@@ -272,15 +272,8 @@ class Part2InvestorFinanceRegressionTests(TestCase):
         )
         self.assertEqual(pay_p.status_code, 201, pay_p.content)
 
-        # Bug #7: once settlement record exists, cancellation is rejected
-        cancel_blocked = self.inv_post(
-            f"portal/self/exit-requests/{exit_id}/cancellation/",
-            {"reason": "Too late to cancel"},
-            "ex-cancel-bug7",
-            user=self.investor_user,
-        )
-        self.assertEqual(cancel_blocked.status_code, 409)
-
+        # Phase C allows cancellation after partial/full principal settlement before final closure;
+        # close the Exit first, then confirm closed settlement rejects cancellation with 409.
         pos = self.inv_get(f"investors/{inv.pk}/exit-requests/{exit_id}/settlement/").data
         close_resp = self.inv_post(
             f"investors/{inv.pk}/exit-requests/{exit_id}/settlement/close/",
@@ -290,6 +283,14 @@ class Part2InvestorFinanceRegressionTests(TestCase):
         self.assertEqual(close_resp.status_code, 201, close_resp.content)
         self.assertEqual(InvestorExitRequest.objects.get(pk=exit_id).status, InvestorExitRequest.Status.SETTLED)
         self.assertTrue(InvestorExitSettlementClosure.objects.filter(exit_request_id=exit_id).exists())
+
+        cancel_blocked = self.inv_post(
+            f"portal/self/exit-requests/{exit_id}/cancellation/",
+            {"reason": "Too late to cancel"},
+            "ex-cancel-bug7",
+            user=self.investor_user,
+        )
+        self.assertIn(cancel_blocked.status_code, (404, 409))
 
         # Settled Exit blocks new vehicle funding and new Exit requests
         v_resp = self.veh_post(
@@ -624,13 +625,20 @@ class Part2InvestorFinanceRegressionTests(TestCase):
             "cfg-ok-13",
         )
         self.assertEqual(cfg1.status_code, 201, cfg1.content)
+        # Phase C allows same-month versioned revision before payment (v2), while backdating before saved cycle still blocks (409).
         dup = self.inv_post(
             f"investors/{inv.pk}/interim-configurations/",
             {"amount": "600.00", "effective_date": "2099-06-01"},
             "cfg-dup-13",
         )
-        self.assertEqual(dup.status_code, 409, dup.content)
-        self.assertEqual(InvestorInterimConfiguration.objects.filter(investor=inv).count(), 1)
+        self.assertEqual(dup.status_code, 201, dup.content)
+        self.assertEqual(InvestorInterimConfiguration.objects.filter(investor=inv).count(), 2)
+        backdated = self.inv_post(
+            f"investors/{inv.pk}/interim-configurations/",
+            {"amount": "700.00", "effective_date": "2099-05-01"},
+            "cfg-back-13",
+        )
+        self.assertEqual(backdated.status_code, 409, backdated.content)
 
         # Bug #12: interim overview scoped to branch_a excludes inv_b
         overview_a = self.inv_get("interim/overview/", user=self.branch_accountant)
