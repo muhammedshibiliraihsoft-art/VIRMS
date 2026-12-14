@@ -626,120 +626,74 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                   return (
                     <div
                       key={veh.id}
-                      className="flex flex-col rounded-lg border border-[#e5ddd4] bg-white p-2 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700 group"
+                      className="flex h-full min-w-0 flex-col rounded-lg border border-[#e5ddd4] bg-white p-2 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700 group"
                     >
+                      {/* Top 4:3 Media / Image Slot */}
                       <button
                         type="button"
                         onClick={() => handleOpenDetail(veh.source)}
-                        className="flex flex-1 flex-col text-left cursor-pointer"
+                        className="flex min-w-0 flex-1 flex-col text-left cursor-pointer"
                       >
-                        {/* Top Badges Bar */}
-                        <div className="flex w-full flex-wrap items-center justify-between gap-1 pb-1.5">
-                          <div className="flex items-center gap-1">
-                            <span className="rounded-full border border-[#e5ddd4] bg-[#faf7f4] px-2 py-0.5 text-[9px] font-bold text-gray-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100">
+                        <VehicleImageSlot
+                          imageUrl={veh.source.image_url}
+                          alt={`${veh.number} ${veh.model}`}
+                          size="card"
+                          topLeftBadge={(
+                            <span className="rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-bold text-gray-800 shadow-xs dark:bg-zinc-900/95 dark:text-gray-100">
                               {veh.type === 'Stock / Investor' ? 'Stock' : veh.type}
                             </span>
-                            <span className="inline-flex max-w-[100px] items-center gap-0.5 rounded-full border border-[#e5ddd4] bg-[#faf7f4] px-2 py-0.5 text-[9px] font-semibold text-gray-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-300">
+                          )}
+                          topRightBadge={(
+                            <span className="inline-flex max-w-[110px] items-center gap-0.5 rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-semibold text-gray-600 shadow-xs dark:bg-zinc-900/95 dark:text-gray-300">
                               <MapPin className="h-2.5 w-2.5 shrink-0 text-gray-400" />
                               <span className="truncate">{veh.branchName}</span>
                             </span>
-                          </div>
-                          <div className="flex shrink-0 flex-wrap items-center gap-1">
-                            {(veh.status === 'Sold' || veh.status === 'Advanced') && salePaymentBadge(veh.source.sale_payment_status)}
-                            {handoverBadge(veh.source)}
+                          )}
+                        />
+
+                        {/* Primary Title + Single Primary Status Pill */}
+                        <div className="mt-2 flex min-h-[22px] items-center justify-between gap-1.5 px-0.5">
+                          <h2 className="truncate text-xs font-extrabold tracking-tight text-gray-950 dark:text-white">
+                            {veh.number}
+                          </h2>
+                          <div className="flex shrink-0 items-center gap-1">
                             {getStatusBadge(veh.status)}
                           </div>
                         </div>
 
-                        {/* Compact Header Row + Optional Right Thumbnail */}
-                        <div className="flex w-full items-center justify-between gap-2">
-                          <div className="min-w-0 flex-1">
-                            <h2 className="truncate text-xs font-extrabold tracking-tight text-gray-950 dark:text-white">
-                              {veh.number}
-                            </h2>
-                            <div className="mt-0.5 truncate text-[11px] font-semibold text-gray-700 dark:text-gray-300">
-                              {veh.model}
-                            </div>
-                            <div className="mt-0.5 flex items-center gap-1 text-[10px] text-gray-500 dark:text-gray-400">
-                              <User className="h-2.5 w-2.5 shrink-0 text-gray-400" />
-                              <span className="truncate">{veh.person}</span>
-                              <span className="opacity-60">·</span>
-                              <span className="shrink-0 opacity-75">{veh.personLabel}</span>
-                            </div>
-                          </div>
-                          {veh.source.image_url && (
-                            <VehicleImageSlot
-                              imageUrl={veh.source.image_url}
-                              alt={`${veh.number} ${veh.model}`}
-                              size="thumbnail"
-                              className="!w-16 sm:!w-20"
-                            />
-                          )}
+                        {/* Model + Handover Pill on fixed 1-line row */}
+                        <div className="mt-0.5 flex min-h-[18px] items-center justify-between gap-1.5 overflow-hidden px-0.5">
+                          <span className="truncate text-[11px] font-semibold text-gray-700 dark:text-gray-300">
+                            {veh.model}
+                          </span>
+                          <div className="shrink-0">{handoverBadge(veh.source)}</div>
                         </div>
-                        {/* Stock Financial Breakdown per Card Type */}
+
+                        {/* Person Subtitle */}
+                        <div className="mt-0.5 flex min-h-[16px] items-center gap-1 overflow-hidden px-0.5 text-[10px] text-gray-500 dark:text-gray-400">
+                          <User className="h-2.5 w-2.5 shrink-0 text-gray-400" />
+                          <span className="truncate">{veh.person}</span>
+                          <span className="opacity-60">·</span>
+                          <span className="shrink-0 opacity-75">{veh.personLabel}</span>
+                        </div>
+                        {/* Uniform Fixed-Height Stock Summary Box (extra details in modal on click) */}
                         {veh.type !== 'Customer' && veh.financialAvailable && (() => {
                           const acqCost = veh.source.acquisition_cost ?? veh.source.purchase_cost;
                           const expCost = veh.source.expenses_total ?? '0.00';
-                          const isSoldCard = veh.status === 'Sold';
-                          const isAdvCard = veh.status === 'Advanced';
-                          const pendingNum = Number(veh.source.pending_receivable ?? veh.source.sale_receivable ?? 0);
                           return (
                             <div className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-1 rounded-md border border-[#f2ebe4] bg-[#faf8f5] px-2 py-1.5 text-[10px] dark:border-zinc-800 dark:bg-zinc-900/70">
-                              <div>
+                              <div className="min-w-0">
                                 <div className="text-[8px] font-semibold uppercase tracking-wide text-gray-400">Acquisition</div>
-                                <div className="font-bold tabular-nums text-gray-900 dark:text-white">
+                                <div className="truncate font-bold tabular-nums text-gray-900 dark:text-white">
                                   {acqCost !== null ? formatApiMoney(acqCost) : '—'}
                                 </div>
                               </div>
-                              <div>
+                              <div className="min-w-0">
                                 <div className="text-[8px] font-semibold uppercase tracking-wide text-gray-400">Expenses</div>
-                                <div className="font-bold tabular-nums text-gray-900 dark:text-white">
+                                <div className="truncate font-bold tabular-nums text-gray-900 dark:text-white">
                                   {veh.source.expenses_total !== undefined ? (veh.source.expenses_total !== null ? formatApiMoney(veh.source.expenses_total) : '—') : formatApiMoney(expCost)}
                                 </div>
                               </div>
-                              {isSoldCard && veh.source.gross_profit !== undefined && veh.source.gross_profit !== null && (
-                                <div>
-                                  <div className="text-[8px] font-semibold uppercase tracking-wide text-gray-400">Gross Profit</div>
-                                  <div className={`font-extrabold tabular-nums ${signedProfitClass(veh.source.gross_profit)}`}>
-                                    {formatApiMoney(veh.source.gross_profit)}
-                                  </div>
-                                </div>
-                              )}
-                              {isSoldCard && veh.source.net_profit !== undefined && veh.source.net_profit !== null && (
-                                <div>
-                                  <div className="text-[8px] font-semibold uppercase tracking-wide text-gray-400">Net Profit</div>
-                                  <div className={`font-extrabold tabular-nums ${signedProfitClass(veh.source.net_profit)}`}>
-                                    {formatApiMoney(veh.source.net_profit)}
-                                  </div>
-                                </div>
-                              )}
-                              {isSoldCard && (
-                                <div>
-                                  <div className="text-[8px] font-semibold uppercase tracking-wide text-gray-400">Acq to Handover</div>
-                                  <div className="font-bold tabular-nums text-gray-900 dark:text-white">
-                                    {veh.source.days_to_handover !== null && veh.source.days_to_handover !== undefined
-                                      ? `${veh.source.days_to_handover}d`
-                                      : (veh.source.is_handed_over === false ? 'Not handed over' : '—')}
-                                  </div>
-                                </div>
-                              )}
-                              {(isSoldCard || isAdvCard) && (veh.source.collected_amount !== undefined || veh.source.sale_receivable) && (
-                                <div>
-                                  <div className="text-[8px] font-semibold uppercase tracking-wide text-gray-400">Collection</div>
-                                  <div className="flex flex-wrap items-center gap-1 text-[9px] font-extrabold tabular-nums">
-                                    {veh.source.collected_amount && (
-                                      <span className="text-emerald-700 dark:text-emerald-400">
-                                        {formatApiMoney(veh.source.collected_amount)}
-                                      </span>
-                                    )}
-                                    {pendingNum > 0 && (
-                                      <span className="text-red-600 dark:text-red-400">
-                                        · Due {formatApiMoney(veh.source.pending_receivable ?? veh.source.sale_receivable ?? '0.00')}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              )}
                             </div>
                           );
                         })()}
@@ -758,11 +712,6 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                                 ? formatApiMoney(veh.totalCost)
                                 : 'Unavailable'}
                           </div>
-                          {(veh.status === 'Sold' || veh.status === 'Advanced') && veh.source.sale_receivable && Number(veh.source.sale_receivable) > 0 && (
-                            <div className="mt-0.5 text-[10px] font-extrabold tabular-nums text-red-600 dark:text-red-400">
-                              Receivable {formatApiMoney(veh.source.sale_receivable)}
-                            </div>
-                          )}
                         </div>
 
                         <button
