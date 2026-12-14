@@ -90,6 +90,7 @@ export const SmartCategorySelect: React.FC<SmartCategorySelectProps> = ({
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [busy, setBusy] = useState(false);
+  const [optimisticLabel, setOptimisticLabel] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   const activeForKind = useMemo(
@@ -138,14 +139,15 @@ export const SmartCategorySelect: React.FC<SmartCategorySelectProps> = ({
     const onDocClick = (event: MouseEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
         setOpen(false);
+        setSearch('');
       }
     };
     document.addEventListener('mousedown', onDocClick);
     return () => document.removeEventListener('mousedown', onDocClick);
   }, [open]);
 
-  const invalidateCategoryCaches = async () => {
-    await Promise.all([
+  const invalidateCategoryCaches = () => {
+    void Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.accountingCategories(userId, companyId) }),
       queryClient.invalidateQueries({ queryKey: queryKeys.accountingBase(userId, companyId) }),
       queryClient.invalidateQueries({ queryKey: queryKeys.phase5.categories(userId, companyId) }),
@@ -160,11 +162,13 @@ export const SmartCategorySelect: React.FC<SmartCategorySelectProps> = ({
       (c) => normalizeCategoryLabel(c.label) === normalizeCategoryLabel(clean)
     );
     if (existing) {
+      setOptimisticLabel(null);
       onChange(existing.id, existing.label);
       setSearch('');
       setOpen(false);
       return;
     }
+    setOptimisticLabel(clean);
     setBusy(true);
     try {
       const created = await accountingMutation<AccountingCategory>(
@@ -174,11 +178,13 @@ export const SmartCategorySelect: React.FC<SmartCategorySelectProps> = ({
         'POST',
         { kind, label: clean }
       );
-      await invalidateCategoryCaches();
+      setOptimisticLabel(created.label);
       onChange(created.id, created.label);
       setSearch('');
       setOpen(false);
+      invalidateCategoryCaches();
     } catch (err) {
+      setOptimisticLabel(null);
       setActionError(err instanceof Error ? err.message : 'Could not add category.');
     } finally {
       setBusy(false);
@@ -201,10 +207,11 @@ export const SmartCategorySelect: React.FC<SmartCategorySelectProps> = ({
         'PATCH',
         { is_active: false }
       );
-      await invalidateCategoryCaches();
       if (value === category.id) {
+        setOptimisticLabel(null);
         onChange('', '');
       }
+      invalidateCategoryCaches();
     } catch (err) {
       setActionError(err instanceof Error ? err.message : 'Could not remove category.');
     } finally {
@@ -243,77 +250,115 @@ export const SmartCategorySelect: React.FC<SmartCategorySelectProps> = ({
         </label>
       ) : null}
       <div className="relative flex items-center">
-        <button
-          type="button"
+        <Search className="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-gray-400" />
+        <input
+          ref={inputRef}
+          type="text"
           disabled={disabled}
+          role="combobox"
+          aria-expanded={open}
+          aria-label={label ? undefined : placeholder}
+          value={open ? search : (selectedCategory?.label ?? (value ? optimisticLabel ?? '' : ''))}
+          placeholder={selectedCategory ? selectedCategory.label : placeholder}
+          onFocus={() => {
+            if (disabled) return;
+            setOpen(true);
+            setActionError(null);
+          }}
           onClick={() => {
             if (disabled) return;
-            setOpen((prev) => !prev);
+            setOpen(true);
             setActionError(null);
-            setTimeout(() => inputRef.current?.focus(), 0);
           }}
-          aria-expanded={open}
-          className="flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-left text-xs font-medium text-gray-900 transition hover:border-gray-400 disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white cursor-pointer"
-        >
-          <span className={`truncate ${selectedCategory ? 'text-gray-950 dark:text-white' : 'text-gray-400'}`}>
-            {selectedCategory ? selectedCategory.label : placeholder}
-          </span>
-          <span className="flex shrink-0 items-center gap-1">
-            {allowClear && selectedCategory && !required && !disabled && (
-              <span
-                role="button"
-                tabIndex={-1}
-                aria-label="Clear category"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onChange('', '');
-                }}
-                className="rounded p-0.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-zinc-800 dark:hover:text-gray-200"
-              >
-                <X className="h-3 w-3" />
-              </span>
-            )}
-            <ChevronDown className={`h-3.5 w-3.5 text-gray-400 transition-transform ${open ? 'rotate-180' : ''}`} />
-          </span>
-        </button>
+          onChange={(e) => {
+            if (!open) setOpen(true);
+            setSearch(e.target.value);
+            setActionError(null);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              const clean = search.trim();
+              if (!clean) {
+                if (filteredSaved.length === 1) {
+                  setOptimisticLabel(null);
+                  onChange(filteredSaved[0].id, filteredSaved[0].label);
+                  setSearch('');
+                  setOpen(false);
+                }
+                return;
+              }
+              const exact = activeForKind.find(
+                (c) => normalizeCategoryLabel(c.label) === normalizeCategoryLabel(clean)
+              );
+              if (exact) {
+                setOptimisticLabel(null);
+                onChange(exact.id, exact.label);
+                setSearch('');
+                setOpen(false);
+              } else if (canManage) {
+                void handleCreateCategory(clean);
+              } else if (filteredSaved.length === 1) {
+                setOptimisticLabel(null);
+                onChange(filteredSaved[0].id, filteredSaved[0].label);
+                setSearch('');
+                setOpen(false);
+              }
+            } else if (e.key === 'Escape') {
+              setOpen(false);
+              setSearch('');
+            }
+          }}
+          className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white pl-8 pr-12 text-xs font-medium text-gray-900 outline-none transition placeholder:text-gray-400 focus:border-[var(--theme-primary)] disabled:cursor-not-allowed disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+        />
+        <span className="absolute right-2 flex items-center gap-1">
+          {allowClear && (selectedCategory || value) && !required && !disabled && (
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label="Clear category"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={(e) => {
+                e.stopPropagation();
+                setOptimisticLabel(null);
+                setSearch('');
+                onChange('', '');
+                inputRef.current?.focus();
+              }}
+              className="rounded p-0.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 dark:hover:bg-zinc-800 dark:hover:text-gray-200"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label="Toggle category list"
+            disabled={disabled}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (disabled) return;
+              setOpen((prev) => {
+                const next = !prev;
+                if (next) inputRef.current?.focus();
+                else setSearch('');
+                return next;
+              });
+            }}
+            className="rounded p-0.5 text-gray-400 hover:text-gray-700 dark:hover:text-gray-200"
+          >
+            <ChevronDown className={`h-3.5 w-3.5 transition-transform ${open ? 'rotate-180' : ''}`} />
+          </button>
+        </span>
       </div>
 
       {open && (
         <div className="absolute left-0 right-0 top-full z-50 mt-1 overflow-hidden rounded-xl border border-[#e2d8ce] bg-white shadow-xl dark:border-zinc-700 dark:bg-zinc-900">
-          <div className="border-b border-[#efe7df] bg-[#fcfaf8] p-2 dark:border-zinc-800 dark:bg-zinc-950/60">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
-              <input
-                ref={inputRef}
-                type="text"
-                value={search}
-                disabled={busy}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setActionError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    if (search.trim() && canManage && !exactMatchExists) {
-                      void handleCreateCategory(search);
-                    } else if (filteredSaved.length === 1) {
-                      onChange(filteredSaved[0].id, filteredSaved[0].label);
-                      setSearch('');
-                      setOpen(false);
-                    }
-                  } else if (e.key === 'Escape') {
-                    setOpen(false);
-                  }
-                }}
-                placeholder={canManage ? 'Search or type & press Enter to add...' : 'Search category...'}
-                className="h-8 w-full rounded-lg border border-[#e2d8ce] bg-white pl-8 pr-2 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
-              />
-            </div>
-            {actionError && (
-              <p className="mt-1.5 text-[10px] font-semibold text-red-600 dark:text-red-400">{actionError}</p>
-            )}
-          </div>
+          {actionError && (
+            <p className="border-b border-[#efe7df] bg-red-50 px-2.5 py-1.5 text-[10px] font-semibold text-red-600 dark:border-zinc-800 dark:bg-red-950/30 dark:text-red-400">
+              {actionError}
+            </p>
+          )}
 
           <div className="max-h-56 overflow-y-auto p-1">
             {canManage && search.trim() && !exactMatchExists && (
