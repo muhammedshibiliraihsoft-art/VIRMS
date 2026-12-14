@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from apps.investment.finance import exact_money_difference, exact_money_sum
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import transaction
 from django.db.models import Count, DecimalField, Exists, F, Func, Max, OuterRef, Prefetch, Q, Sum
 from django.utils import timezone
@@ -43,6 +44,7 @@ from apps.investment.models import (
     InvestorFundCredit,
     InvestorFundCreditAmendment,
     InvestorFundCreditCorrection,
+    InvestorFundCreditCorrectionReconciliation,
     InvestorFundCreditReversal,
     InvestorFundUseAllocation,
     InvestorFundUseAdjustment,
@@ -53,6 +55,7 @@ from apps.investment.models import (
     InvestorProfitCalendarConfiguration,
     InvestorProfitFutureAdjustment,
     InvestorProfitLossOffset,
+    InvestorProfitLossOffsetReversal,
     InvestorProfitOverdraftRefill,
     InvestorProfitPeriodReconciliation,
     InvestorProfitRecoveryReceipt,
@@ -64,6 +67,7 @@ from apps.investment.models import (
     VehicleCapitalRecoveryCreditAllocation,
     VehicleCapitalRecoveryReceiptAllocation,
     VehicleCapitalRecoveryReview,
+    VehicleCompanyLossFundAllocation,
     VehiclePrincipalRefundDebit,
     VehiclePrincipalRefundReview,
     VehicleResultConfirmation,
@@ -105,6 +109,7 @@ def _vehicle_result_data(row):
 def confirm_vehicle_result(
     *, actor, company_id, vehicle_id, expected_source_version, reason, key, path,
     investor_loss_amount=None, company_loss_amount=None,
+    use_suggested_split=False, allow_open_seller_payable=False,
 ):
     from apps.investment.finance import VehicleShareAmounts, calculate_vehicle_shares
     from apps.vehicles.models import VehiclePurchase
@@ -135,6 +140,10 @@ def confirm_vehicle_result(
         body["investor_loss_amount"] = format(investor_loss_amount, ".2f")
     if company_loss_amount is not None:
         body["company_loss_amount"] = format(company_loss_amount, ".2f")
+    if use_suggested_split:
+        body["use_suggested_split"] = True
+    if allow_open_seller_payable:
+        body["allow_open_seller_payable"] = True
 
     def operation(company, _branch, revisions, locked_actor):
         position = get_vehicle_financial_position(
@@ -155,7 +164,8 @@ def confirm_vehicle_result(
                 "Vehicle result is not ready: collection, refund, or source checks remain open.",
                 code="VEHICLE_RESULT_NOT_READY",
             )
-        if Decimal(position.get("unfunded_purchase_cost") or "0.00") > 0:
+        unfunded = Decimal(position.get("unfunded_purchase_cost") or "0.00")
+        if unfunded > 0 and not allow_open_seller_payable:
             raise DomainConflict(
                 "Purchase has an unfunded seller payable balance. Fund and settle the Purchase allocation before confirming the final Vehicle result.",
                 code="PURCHASE_FUNDING_INCOMPLETE",
@@ -217,6 +227,11 @@ def confirm_vehicle_result(
             locked_actor=locked_actor,
             investor_loss_amount=investor_loss_amount,
             company_loss_amount=company_loss_amount,
+            use_suggested_split=use_suggested_split,
+            extra_metadata={
+                "allow_open_seller_payable": bool(allow_open_seller_payable),
+                "unfunded_purchase_cost": position.get("unfunded_purchase_cost"),
+            } if allow_open_seller_payable and Decimal(position.get("unfunded_purchase_cost") or "0.00") > 0 else None,
         )
         return DomainMutationResult(201, _vehicle_result_data(row))
 
@@ -228,10 +243,196 @@ def confirm_vehicle_result(
     )
 
 
+def _vehicle_investor_fund_cost_and_usage(*, company, vehicle_id):
+    usage_rows = (
+        InvestorFundUseAllocation.objects.filter(
+            Q(fund_use__purchase__vehicle_id=vehicle_id) | Q(fund_use__expense__vehicle_id=vehicle_id),
+            tenant=company,
+        )
+        .values("credit_id")
+        .annotate(total=Sum("amount"))
+    )
+    usage = {row["credit_id"]: Decimal(row["total"] or Decimal("0.00")) for row in usage_rows}
+    adj_rows = (
+        InvestorFundUseAdjustment.objects.filter(
+            Q(purchase_correction__purchase__vehicle_id=vehicle_id)
+            | Q(expense_correction__expense__vehicle_id=vehicle_id)
+            | Q(expense_reversal__expense__vehicle_id=vehicle_id)
+            | Q(purchase_reversal__purchase__vehicle_id=vehicle_id),
+            tenant=company,
+        )
+        .values("credit_id")
+        .annotate(total=Sum("amount_delta"))
+    )
+    for row in adj_rows:
+        credit_id = row["credit_id"]
+        usage[credit_id] = usage.get(credit_id, Decimal("0.00")) + Decimal(row["total"] or Decimal("0.00"))
+    with localcontext() as context:
+        context.prec = 80
+        total_cost = sum(usage.values(), Decimal("0.00"))
+    return total_cost, usage
+
+
+def _effective_offsetable_investor_loss(*, company, loss_result):
+    """Return (offsetable_loss, principal_loss_in_fund) without double-deducting Fund loss."""
+    raw_investor_loss = abs(Decimal(loss_result.investor_share_amount))
+    recoveries = VehicleCapitalRecovery.objects.filter(
+        tenant=company, sale_id=loss_result.sale_id, reversal__isnull=True,
+    )
+    if not recoveries.exists():
+        return raw_investor_loss, Decimal("0.00")
+    investor_fund_cost, _ = _vehicle_investor_fund_cost_and_usage(
+        company=company, vehicle_id=loss_result.vehicle_id,
+    )
+    recovered_investor = recoveries.aggregate(total=Sum("investor_principal"))["total"] or Decimal("0.00")
+    refund_debited = (
+        VehiclePrincipalRefundDebit.objects.filter(
+            tenant=company,
+            refund__sale_id=loss_result.sale_id,
+            recovery_allocation__recovery__reversal__isnull=True,
+        ).aggregate(total=Sum("amount"))["total"]
+        or Decimal("0.00")
+    )
+    company_loss_restored = (
+        VehicleCompanyLossFundAllocation.objects.filter(
+            tenant=company,
+            recovery__sale_id=loss_result.sale_id,
+            recovery__reversal__isnull=True,
+            result_confirmation=loss_result,
+        ).aggregate(total=Sum("amount"))["total"]
+        or Decimal("0.00")
+    )
+    with localcontext() as context:
+        context.prec = 80
+        net_fund_recovered = recovered_investor - refund_debited + company_loss_restored
+        principal_loss_in_fund = max(Decimal("0.00"), investor_fund_cost - net_fund_recovered)
+        offsetable = max(Decimal("0.00"), raw_investor_loss - principal_loss_in_fund)
+    return offsetable, principal_loss_in_fund
+
+
+def _reconcile_company_loss_fund_restoration(*, company, sale, result_confirmation, actor):
+    """Restore Company Loss share absorbed by unrecovered Investor Fund lots (non-cash)."""
+    if (
+        result_confirmation is None
+        or result_confirmation.result_kind != VehicleResultConfirmation.ResultKind.LOSS
+        or result_confirmation.investor_id is None
+        or abs(Decimal(result_confirmation.company_share_amount)) <= 0
+    ):
+        return []
+    recoveries = list(
+        VehicleCapitalRecovery.objects.filter(
+            tenant=company, sale=sale, reversal__isnull=True,
+        ).order_by("-created_at", "-id")
+    )
+    if not recoveries:
+        return []
+    investor_fund_cost, usage_by_credit = _vehicle_investor_fund_cost_and_usage(
+        company=company, vehicle_id=sale.vehicle_id,
+    )
+    recovered_investor = sum((Decimal(r.investor_principal) for r in recoveries), Decimal("0.00"))
+    refund_debited = (
+        VehiclePrincipalRefundDebit.objects.filter(
+            tenant=company,
+            refund__sale=sale,
+            recovery_allocation__recovery__reversal__isnull=True,
+        ).aggregate(total=Sum("amount"))["total"]
+        or Decimal("0.00")
+    )
+    already_restored_by_credit = {
+        row["credit_id"]: Decimal(row["total"] or Decimal("0.00"))
+        for row in VehicleCompanyLossFundAllocation.objects.filter(
+            tenant=company,
+            recovery__sale=sale,
+            recovery__reversal__isnull=True,
+            result_confirmation=result_confirmation,
+        ).values("credit_id").annotate(total=Sum("amount"))
+    }
+    with localcontext() as context:
+        context.prec = 80
+        already_restored = sum(already_restored_by_credit.values(), Decimal("0.00"))
+        principal_shortfall = max(
+            Decimal("0.00"), investor_fund_cost - (recovered_investor - refund_debited),
+        )
+        investor_loss = abs(Decimal(result_confirmation.investor_share_amount))
+        company_loss = abs(Decimal(result_confirmation.company_share_amount))
+        target_restoration = min(
+            company_loss, max(Decimal("0.00"), principal_shortfall - investor_loss),
+        )
+        remaining = target_restoration - already_restored
+    if remaining <= 0:
+        return []
+
+    recovered_by_credit = {
+        row["credit_id"]: Decimal(row["total"] or Decimal("0.00"))
+        for row in VehicleCapitalRecoveryCreditAllocation.objects.filter(
+            tenant=company, recovery__sale=sale, recovery__reversal__isnull=True,
+        ).values("credit_id").annotate(total=Sum("amount"))
+    }
+    debited_by_credit = {
+        row["fund_credit_id"]: Decimal(row["total"] or Decimal("0.00"))
+        for row in VehiclePrincipalRefundDebit.objects.filter(
+            tenant=company,
+            refund__sale=sale,
+            recovery_allocation__recovery__reversal__isnull=True,
+        ).values("fund_credit_id").annotate(total=Sum("amount"))
+    }
+    used_credit_ids = [cid for cid, amt in usage_by_credit.items() if amt > 0]
+    credits = list(
+        with_effective_fund_credit_state(
+            exclude_reversed_fund_credits(
+                InvestorFundCredit.objects.select_for_update().filter(
+                    tenant=company, pk__in=used_credit_ids,
+                )
+            )
+        ).order_by("effective_effective_at", "id")
+    )
+    created_rows = []
+    existing_pairs = set(
+        VehicleCompanyLossFundAllocation.objects.filter(
+            tenant=company, recovery__in=recoveries, result_confirmation=result_confirmation,
+        ).values_list("recovery_id", "credit_id")
+    )
+    with localcontext() as context:
+        context.prec = 80
+        for credit in credits:
+            if remaining <= 0:
+                break
+            lot_usage = usage_by_credit.get(credit.pk, Decimal("0.00"))
+            lot_net_rec = (
+                recovered_by_credit.get(credit.pk, Decimal("0.00"))
+                - debited_by_credit.get(credit.pk, Decimal("0.00"))
+                + already_restored_by_credit.get(credit.pk, Decimal("0.00"))
+            )
+            lot_shortfall = max(Decimal("0.00"), lot_usage - lot_net_rec)
+            part = min(lot_shortfall, remaining)
+            if part <= 0:
+                continue
+            target_recovery = next(
+                (rec for rec in recoveries if (rec.pk, credit.pk) not in existing_pairs),
+                None,
+            )
+            if target_recovery is None:
+                continue
+            created_rows.append(
+                VehicleCompanyLossFundAllocation.objects.create(
+                    tenant=company,
+                    recovery=target_recovery,
+                    result_confirmation=result_confirmation,
+                    credit=credit,
+                    amount=part,
+                    actor=actor,
+                )
+            )
+            existing_pairs.add((target_recovery.pk, credit.pk))
+            remaining -= part
+    return created_rows
+
+
 def _confirm_vehicle_result_locked(
     *, company, vehicle, purchase_row, sale_row, purchase_state, position,
     expected_source_version, reason, revisions, locked_actor,
-    investor_loss_amount=None, company_loss_amount=None, extra_metadata=None,
+    investor_loss_amount=None, company_loss_amount=None,
+    use_suggested_split=False, extra_metadata=None,
 ):
     from apps.investment.finance import VehicleShareAmounts, calculate_vehicle_shares
 
@@ -241,6 +442,9 @@ def _confirm_vehicle_result_locked(
     percentage = purchase_state["investor_share_percentage_snapshot"]
     suggested = calculate_vehicle_shares(result=result, investor_percentage=percentage) if result < 0 else None
     if result < 0:
+        if use_suggested_split and investor_loss_amount is None and company_loss_amount is None and suggested is not None:
+            investor_loss_amount = suggested.investor_share.copy_abs()
+            company_loss_amount = suggested.company_share.copy_abs()
         if investor_loss_amount is None or company_loss_amount is None:
             raise ValidationError({"loss_allocation": "Explicit Investor and Company Loss amounts are required."})
         with localcontext() as context:
@@ -288,6 +492,9 @@ def _confirm_vehicle_result_locked(
             accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
         )
     )
+    loss_restorations = _reconcile_company_loss_fund_restoration(
+        company=company, sale=sale_row, result_confirmation=row, actor=locked_actor,
+    )
     metadata = {
         "vehicle_id": str(vehicle.pk), "result_id": str(row.pk),
         "result_kind": kind, "result_amount": format(result, ".2f"),
@@ -303,6 +510,9 @@ def _confirm_vehicle_result_locked(
             reversed_company_share_event_ids[0]
             if reversed_company_share_event_ids else None
         ),
+        "company_loss_fund_restored": format(
+            sum((Decimal(item.amount) for item in loss_restorations), Decimal("0.00")), ".2f"
+        ) if loss_restorations else "0.00",
     }
     if extra_metadata:
         metadata.update(extra_metadata)
@@ -355,8 +565,15 @@ def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_sour
         company_amount = Decimal(position["running_capital_cost"])
         if investor_amount and company_amount and Decimal(position["buyer_receivable"] or "0") > 0:
             raise DomainConflict("Mixed-funded recovery requires full collection.", code="RECOVERY_FULL_COLLECTION_REQUIRED")
+        confirmed_dict = position.get("confirmed_result") or {}
         if Decimal(position["calculated_result"] or "0") < 0:
-            raise DomainConflict("A Vehicle Loss requires Accountant review.", code="RECOVERY_LOSS_REVIEW_REQUIRED")
+            if not (
+                confirmed_dict.get("is_current")
+                and confirmed_dict.get("result_kind") == VehicleResultConfirmation.ResultKind.LOSS
+                and Decimal(position["buyer_receivable"] or "0") == 0
+                and Decimal(position["buyer_refund_payable"] or "0") == 0
+            ):
+                raise DomainConflict("A Vehicle Loss requires Accountant review.", code="RECOVERY_LOSS_REVIEW_REQUIRED")
         investor = None
         if investor_amount:
             investor = Investor.objects.select_for_update().filter(
@@ -408,7 +625,7 @@ def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_sour
                 ).exists()
                 if (
                     funding_changed or not confirmed.get("is_current")
-                    or confirmed.get("result_kind") not in ("PROFIT", "BREAK_EVEN")
+                    or confirmed.get("result_kind") not in ("PROFIT", "BREAK_EVEN", "LOSS")
                     or Decimal(position["buyer_receivable"] or "0") != 0
                     or (totals["investor"] or Decimal("0")) != investor_amount
                     or (totals["running"] or Decimal("0")) != company_amount
@@ -444,6 +661,34 @@ def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_sour
             locked_actor=locked_actor,
             prior=prior,
         )
+        confirmed_obj = (
+            VehicleResultConfirmation.objects.filter(
+                tenant=company, pk=confirmed_dict["id"],
+            ).first()
+            if confirmed_dict.get("id") and confirmed_dict.get("is_current")
+            else None
+        )
+        if confirmed_obj and confirmed_obj.result_kind == VehicleResultConfirmation.ResultKind.LOSS:
+            _reconcile_company_loss_fund_restoration(
+                company=company, sale=sale, result_confirmation=confirmed_obj, actor=locked_actor,
+            )
+            offsetable_after, _ = _effective_offsetable_investor_loss(
+                company=company, loss_result=confirmed_obj,
+            )
+            existing_settled_loss = (
+                InvestorProfitLossOffset.objects.filter(
+                    tenant=company, loss_result__sale=sale, reversal__isnull=True,
+                ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+            ) + (
+                InvestorExitLossApplication.objects.filter(
+                    tenant=company, loss_result__sale=sale,
+                ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+            )
+            if existing_settled_loss > offsetable_after:
+                raise DomainConflict(
+                    "Existing Investor Loss settlements exceed remaining offsetable Loss after Capital Recovery and must be reversed first.",
+                    code="RECOVERY_LOSS_OFFSET_MUST_BE_REVERSED",
+                )
         return DomainMutationResult(201, {"id": str(recovery.pk), "investor_principal": format(recovery.investor_principal, ".2f"),
                                           "running_capital": format(recovery.running_capital, ".2f")})
 
@@ -728,6 +973,7 @@ def _investor_sale_profit_remaining(*, company, investor_id, result, sale):
         tenant=company,
         investor_id=investor_id,
         profit_result__sale_id=sale.pk,
+        reversal__isnull=True,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
     future_adjusted = InvestorProfitFutureAdjustment.objects.filter(
         tenant=company, profit_result__sale_id=sale.pk,
@@ -778,7 +1024,7 @@ def _investor_sale_profit_remaining(*, company, investor_id, result, sale):
                 tenant=company, investor_id=investor_id, result_confirmation__sale_id__in=all_sale_ids,
             ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
             period_offsets = InvestorProfitLossOffset.objects.filter(
-                tenant=company, investor_id=investor_id, profit_result__sale_id__in=all_sale_ids,
+                tenant=company, investor_id=investor_id, profit_result__sale_id__in=all_sale_ids, reversal__isnull=True,
             ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
         else:
             period_deal_paid = Decimal("0.00")
@@ -855,9 +1101,12 @@ def _investor_sale_profit_remaining(*, company, investor_id, result, sale):
 
 
 def _has_credit_attribution_review(*, company, investor_id=None, branch_id=None, allowed_branch_ids=None):
-    qs = InvestorFundCreditCorrection.objects.filter(tenant=company).filter(
+    qs = InvestorFundCreditCorrection.objects.filter(
+        tenant=company, reconciliation__isnull=True,
+    ).filter(
         Q(credit__use_allocations__isnull=False)
         | Q(credit__return_allocations__isnull=False)
+        | Q(credit__capital_recovery_allocations__isnull=False)
     )
     if investor_id is not None:
         qs = qs.filter(Q(from_investor_id=investor_id) | Q(to_investor_id=investor_id))
@@ -879,6 +1128,7 @@ def _assert_vehicle_profit_payment_lots_and_refunds_clear(*, company, investor, 
         Q(purchase_correction__purchase__vehicle_id=result.vehicle_id)
         | Q(expense_correction__expense__vehicle_id=result.vehicle_id)
         | Q(expense_reversal__expense__vehicle_id=result.vehicle_id)
+        | Q(purchase_reversal__purchase__vehicle_id=result.vehicle_id)
     )
     affected_credit_ids = (
         set(InvestorFundUseAllocation.objects.filter(vehicle_source, tenant=company).values_list("credit_id", flat=True))
@@ -888,13 +1138,30 @@ def _assert_vehicle_profit_payment_lots_and_refunds_clear(*, company, investor, 
         ).values_list("credit_id", flat=True))
     )
     if affected_credit_ids and InvestorFundCreditCorrection.objects.filter(
-        tenant=company, credit_id__in=affected_credit_ids,
-    ).filter(Q(credit__use_allocations__isnull=False) | Q(credit__return_allocations__isnull=False)).exists():
+        tenant=company, credit_id__in=affected_credit_ids, reconciliation__isnull=True,
+    ).filter(
+        Q(credit__use_allocations__isnull=False)
+        | Q(credit__return_allocations__isnull=False)
+        | Q(credit__capital_recovery_allocations__isnull=False)
+    ).exists():
         raise DomainConflict(
             "Fund attribution with historical allocations requires review.",
             code="RECOVERY_REFUND_REVIEW_REQUIRED",
         )
     if affected_credit_ids:
+        unreconciled_corrected_credits = set(
+            InvestorFundCreditCorrection.objects.filter(
+                tenant=company, credit_id__in=affected_credit_ids, reconciliation__isnull=True,
+            ).values_list("credit_id", flat=True)
+        )
+        reconciled_corrected_credits = (
+            set(
+                InvestorFundCreditCorrection.objects.filter(
+                    tenant=company, credit_id__in=affected_credit_ids, reconciliation__isnull=False,
+                ).values_list("credit_id", flat=True)
+            )
+            - unreconciled_corrected_credits
+        )
         owned_ids = set(
             with_current_fund_credit_owner(
                 InvestorFundCredit.objects.filter(tenant=company, pk__in=affected_credit_ids)
@@ -902,7 +1169,7 @@ def _assert_vehicle_profit_payment_lots_and_refunds_clear(*, company, investor, 
         )
         if VehicleCapitalRecoveryCreditAllocation.objects.filter(
             tenant=company, recovery__sale_id=result.sale_id, recovery__reversal__isnull=True,
-        ).exclude(credit_id__in=owned_ids).exists():
+        ).exclude(credit_id__in=owned_ids).exclude(credit_id__in=reconciled_corrected_credits).exists():
             raise DomainConflict(
                 "Recovered credit attribution requires review.",
                 code="RECOVERY_REFUND_REVIEW_REQUIRED",
@@ -1427,7 +1694,7 @@ def _assert_investor_offsets_current(*, actor, company, investor):
 
     offsets = list(
         InvestorProfitLossOffset.objects.filter(
-            tenant=company, investor=investor,
+            tenant=company, investor=investor, reversal__isnull=True,
         ).select_related("loss_result", "profit_result")
     )
     from apps.investment.models import InvestorExitLossApplication
@@ -1504,14 +1771,15 @@ def list_profit_loss_offset_targets(*, actor, company_id, loss_result_id):
     )
 
     loss_offset_total = InvestorProfitLossOffset.objects.filter(
-        tenant=company, investor=loss.investor, loss_result__sale_id=loss.sale_id,
+        tenant=company, investor=loss.investor, loss_result__sale_id=loss.sale_id, reversal__isnull=True,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
     exit_loss_total = InvestorExitLossApplication.objects.filter(
         tenant=company, loss_result__sale_id=loss.sale_id,
     ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+    offsetable_loss, _ = _effective_offsetable_investor_loss(company=company, loss_result=loss)
     loss_remaining = max(
         Decimal("0.00"),
-        exact_money_difference(abs(Decimal(loss.investor_share_amount)), loss_offset_total, exit_loss_total),
+        exact_money_difference(offsetable_loss, loss_offset_total, exit_loss_total),
     )
     target_options = []
     if (
@@ -1649,7 +1917,7 @@ def create_profit_loss_offset(
         if {row.pk for row in locked_vehicles} != set(vehicle_ids):
             raise NotFound("Vehicle not found.")
         results = {
-            row.pk: row
+            str(row.pk): row
             for row in VehicleResultConfirmation.objects.select_for_update(
                 of=("self",)
             ).filter(
@@ -1657,8 +1925,8 @@ def create_profit_loss_offset(
                 pk__in=(loss_result_id, profit_result_id),
             ).select_related("sale", "investor").order_by("id")
         }
-        loss = results.get(loss_result_id)
-        profit = results.get(profit_result_id)
+        loss = results.get(str(loss_result_id))
+        profit = results.get(str(profit_result_id))
         if loss is None or profit is None:
             raise NotFound("Investor Vehicle result not found.")
         if (
@@ -1706,13 +1974,14 @@ def create_profit_loss_offset(
             })
 
         loss_offset_total = InvestorProfitLossOffset.objects.filter(
-            tenant=company, investor=investor, loss_result__sale_id=loss.sale_id,
+            tenant=company, investor=investor, loss_result__sale_id=loss.sale_id, reversal__isnull=True,
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
         exit_loss_total = InvestorExitLossApplication.objects.filter(
             tenant=company, loss_result__sale_id=loss.sale_id,
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        offsetable_loss, _ = _effective_offsetable_investor_loss(company=company, loss_result=loss)
         loss_remaining = exact_money_difference(
-            abs(Decimal(loss.investor_share_amount)), loss_offset_total, exit_loss_total,
+            offsetable_loss, loss_offset_total, exit_loss_total,
         )
         profit_remaining, _, _, _, _, _ = _investor_sale_profit_remaining(
             company=company, investor_id=investor.pk, result=profit, sale=profit.sale,
@@ -1799,6 +2068,111 @@ def create_profit_loss_offset(
     )
 
 
+def reverse_profit_loss_offset(*, actor, company_id, offset_id, reason, key, path):
+    """Append an explicit reversal of an InvestorProfitLossOffset so modified deals can re-offset."""
+    from apps.vehicles.models import Vehicle
+
+    note = (reason or "").strip()
+    if len(note) < 3:
+        raise ValidationError({"reason": "A reason of at least 3 characters is required."})
+    offset_preview = InvestorProfitLossOffset.objects.filter(
+        tenant_id=company_id, pk=offset_id,
+    ).select_related("branch").first()
+    if offset_preview is None:
+        raise NotFound("Investor Profit/Loss offset not found.")
+    body = {"offset_id": str(offset_id), "reason": note}
+
+    def operation(company, branch, revisions, locked_actor):
+        offset = (
+            InvestorProfitLossOffset.objects.select_for_update(of=("self",))
+            .filter(tenant=company, pk=offset_id)
+            .select_related("loss_result", "profit_result", "investor", "branch")
+            .first()
+        )
+        if offset is None:
+            raise NotFound("Investor Profit/Loss offset not found.")
+        if InvestorProfitLossOffsetReversal.objects.filter(offset=offset).exists():
+            raise DomainConflict("This Profit/Loss offset has already been reversed.", code="OFFSET_ALREADY_REVERSED")
+        investor = Investor.objects.select_for_update().filter(
+            tenant=company, pk=offset.investor_id, is_active=True,
+        ).first()
+        if investor is None:
+            raise NotFound("Investor not found.")
+        if _investor_exit_block_state(company=company, investor=investor) == "SETTLED":
+            raise DomainConflict(
+                "Profit/Loss offset reversals are unavailable after Investor Exit settlement.",
+                code="INVESTOR_EXIT_SETTLED",
+            )
+        if InvestorExitProfitPayment.objects.filter(
+            tenant=company, exit_request__investor=investor,
+        ).exists():
+            raise DomainConflict(
+                "Profit/Loss offset reversals are blocked once an Exit Profit payment exists.",
+                code="INVESTOR_EXIT_PROFIT_EXISTS",
+            )
+        vehicle_ids = sorted({offset.loss_result.vehicle_id, offset.profit_result.vehicle_id}, key=str)
+        list(Vehicle.objects.select_for_update().filter(tenant=company, pk__in=vehicle_ids).order_by("id"))
+
+        reversal = InvestorProfitLossOffsetReversal.objects.create(
+            tenant=company,
+            offset=offset,
+            investor=investor,
+            branch=offset.branch,
+            amount=offset.amount,
+            effective_at=timezone.now(),
+            reason=note,
+            actor=locked_actor,
+            vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+            investment_module_revision=revisions[CompanyModuleCode.INVESTMENT],
+        )
+        record_event(
+            action="investment.profit.loss_offset.reverse",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=offset.branch,
+            resource=reversal,
+            resource_type="investment.loss_offset_rev",
+            reason=note,
+            metadata={
+                "offset_id": str(offset.pk),
+                "reversal_id": str(reversal.pk),
+                "investor_id": str(investor.pk),
+                "loss_result_id": str(offset.loss_result_id),
+                "profit_result_id": str(offset.profit_result_id),
+                "amount": format(offset.amount, ".2f"),
+                "cash_movement_created": False,
+            },
+        )
+        return DomainMutationResult(
+            201,
+            {
+                "id": str(reversal.pk),
+                "offset_id": str(offset.pk),
+                "investor_id": str(investor.pk),
+                "loss_result_id": str(offset.loss_result_id),
+                "profit_result_id": str(offset.profit_result_id),
+                "amount": format(reversal.amount, ".2f"),
+                "effective_at": reversal.effective_at.isoformat(),
+                "reason": reversal.reason,
+                "cash_movement_created": False,
+            },
+        )
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="investment.profit.loss_offset.reverse",
+        module_codes=(CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.INVESTMENT),
+        idempotency_model=InvestmentIdempotencyRecord,
+        operation=operation,
+    )
+
+
 def _date_value(value):
     if value is None:
         value = timezone.now()
@@ -1812,11 +2186,21 @@ def _date_value(value):
 
 
 def _investor_data(investor):
+    try:
+        next_cycle = investor.next_cycle_investor
+    except ObjectDoesNotExist:
+        next_cycle = None
     return {
         "id": str(investor.pk),
         "company_id": str(investor.tenant_id),
         "name": investor.name,
         "is_active": investor.is_active,
+        "cycle_number": getattr(investor, "cycle_number", 1),
+        "previous_cycle_investor_id": (
+            str(investor.previous_cycle_investor_id)
+            if getattr(investor, "previous_cycle_investor_id", None) else None
+        ),
+        "next_cycle_investor_id": str(next_cycle.pk) if next_cycle else None,
         "created_at": investor.created_at.isoformat(),
         "updated_at": investor.updated_at.isoformat(),
     }
@@ -1976,6 +2360,15 @@ def _credit_data(credit):
             tenant_id=credit.tenant_id, credit=credit
         ).exists()
     committed_amount, has_allocations = _credit_allocations_summary(credit)
+    manual_review_required = any(
+        getattr(row, "reconciliation", None) is None
+        and (
+            getattr(credit, "has_fund_use", None)
+            if getattr(credit, "has_fund_use", None) is not None
+            else has_allocations
+        )
+        for row in corrections
+    )
     return {
         "id": str(credit.pk),
         "investor_id": str(current_investor_id),
@@ -2014,9 +2407,7 @@ def _credit_data(credit):
         ),
         "correction_version": corrections[-1].version if corrections else 0,
         "amendment_version": latest_amendment.version if latest_amendment else 0,
-        "manual_review_required": bool(
-            corrections and (manual_review_required or has_principal_return)
-        ),
+        "manual_review_required": bool(manual_review_required),
         "attribution_corrections": [
             {
                 "id": str(row.pk),
@@ -2026,6 +2417,11 @@ def _credit_data(credit):
                 "effective_at": row.effective_at.isoformat(),
                 "recorded_at": row.created_at.isoformat(),
                 "reason": row.reason,
+                "is_reconciled": getattr(row, "reconciliation", None) is not None,
+                "reconciliation_id": (
+                    str(row.reconciliation.pk)
+                    if getattr(row, "reconciliation", None) is not None else None
+                ),
             }
             for row in corrections
         ],
@@ -2218,6 +2614,84 @@ def update_investor(*, actor, company_id, investor_id, key, path, values):
     )
 
 
+def start_investor_new_cycle(*, actor, company_id, investor_id, reason, key, path, name=None):
+    """Start a fresh post-Exit investment cycle linked immutably to a SETTLED Investor profile."""
+    note = (reason or "").strip()
+    if len(note) < 3:
+        raise ValidationError({"reason": "A reason of at least 3 characters is required."})
+    custom_name = name.strip() if name else None
+    body = {
+        "investor_id": str(investor_id),
+        "name": custom_name,
+        "reason": note,
+    }
+
+    def operation(company, _branch, revisions, locked_actor):
+        old_investor = Investor.objects.select_for_update().filter(
+            tenant=company, pk=investor_id, is_active=True,
+        ).first()
+        if old_investor is None:
+            raise NotFound("Investor not found.")
+        if _investor_exit_block_state(company=company, investor=old_investor) != "SETTLED":
+            raise DomainConflict(
+                "A new investment cycle can only start after the prior Exit settlement is closed.",
+                code="INVESTOR_EXIT_NOT_SETTLED",
+            )
+        if Investor.objects.filter(tenant=company, previous_cycle_investor=old_investor).exists():
+            raise DomainConflict(
+                "A new investment cycle has already been started for this Investor.",
+                code="INVESTOR_NEW_CYCLE_EXISTS",
+            )
+        next_cycle_num = getattr(old_investor, "cycle_number", 1) + 1
+        new_investor = Investor.objects.create(
+            tenant=company,
+            name=custom_name or old_investor.name,
+            cycle_number=next_cycle_num,
+            previous_cycle_investor=old_investor,
+            created_by=locked_actor,
+            updated_by=locked_actor,
+        )
+        record_event(
+            action="investor.profile.create",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            resource=new_investor,
+            reason=note,
+            metadata={
+                "investor_id": str(new_investor.pk),
+                "new_name": new_investor.name,
+            },
+        )
+        record_event(
+            action="investment.investor.cycle.start",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            resource=new_investor,
+            reason=note,
+            metadata={
+                "previous_investor_id": str(old_investor.pk),
+                "investor_id": str(new_investor.pk),
+                "cycle_number": next_cycle_num,
+            },
+        )
+        return DomainMutationResult(201, _investor_data(new_investor))
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="investment.investor.cycle.start",
+        module_codes=(CompanyModuleCode.INVESTMENT,),
+        idempotency_model=InvestmentIdempotencyRecord,
+        operation=operation,
+    )
+
+
 def _interim_cycle_due_date(period_month, cycle_day):
     if cycle_day is None:
         return None
@@ -2260,16 +2734,13 @@ def create_interim_configuration(
                 "Interim configuration is unavailable after Investor Exit settlement.",
                 code="INVESTOR_EXIT_SETTLED",
             )
-        if InvestorInterimConfiguration.objects.filter(
+        same_month_rows = InvestorInterimConfiguration.objects.filter(
             tenant=company, investor=investor, effective_date=effective_date,
-        ).exists():
-            raise DomainConflict(
-                "An Interim configuration already exists for this effective month.",
-                code="INTERIM_CONFIGURATION_DUPLICATE",
-            )
+        ).order_by("-version", "-id")
+        latest_same_month = same_month_rows.first()
         latest_cfg = InvestorInterimConfiguration.objects.filter(
             tenant=company, investor=investor,
-        ).order_by("-effective_date", "-id").first()
+        ).order_by("-effective_date", "-version", "-id").first()
         current_month_start = timezone.localdate(timezone.now(), INVESTOR_PROFIT_TIME_ZONE).replace(day=1)
         if latest_cfg is not None:
             if effective_date < latest_cfg.effective_date:
@@ -2277,7 +2748,7 @@ def create_interim_configuration(
                     "Cannot backdate an Interim configuration before an existing saved cycle.",
                     code="INTERIM_CONFIGURATION_BACKDATED",
                 )
-            if latest_cfg.effective_date <= current_month_start and effective_date <= current_month_start:
+            if latest_same_month is None and latest_cfg.effective_date <= current_month_start and effective_date <= current_month_start:
                 raise DomainConflict(
                     "Interim changes during an active cycle must start from the next month (no proration).",
                     code="INTERIM_NEXT_CYCLE_REQUIRED",
@@ -2289,11 +2760,13 @@ def create_interim_configuration(
                 "An Interim payment already exists for this or a later cycle.",
                 code="INTERIM_CYCLE_ALREADY_PAID",
             )
+        next_version = (latest_same_month.version + 1) if latest_same_month else 1
         config = InvestorInterimConfiguration.objects.create(
             tenant=company,
             investor=investor,
             amount=Decimal(amount),
             effective_date=effective_date,
+            version=next_version,
             cycle_day=cycle_day,
             actor=locked_actor,
             module_revision=revisions[CompanyModuleCode.INVESTMENT],
@@ -2384,11 +2857,19 @@ def list_interim_payments(
 
 def create_interim_payment(
     *, actor, company_id, investor_id, branch_id, account_id, amount,
-    effective_at, key, path,
+    effective_at, key, path, target_period_month=None,
 ):
     when = _date_value(effective_at)
     requested_amount = Decimal(amount)
-    period_month = timezone.localdate(when, INVESTOR_PROFIT_TIME_ZONE).replace(day=1)
+    cash_month = timezone.localdate(when, INVESTOR_PROFIT_TIME_ZONE).replace(day=1)
+    if target_period_month is not None:
+        if target_period_month.day != 1:
+            raise ValidationError({"target_period_month": "Target period month must be the first day of a month."})
+        if target_period_month > cash_month:
+            raise ValidationError({"target_period_month": "Target period month cannot be after the payment month."})
+        period_month = target_period_month
+    else:
+        period_month = cash_month
     body = {
         "investor_id": str(investor_id),
         "branch_id": str(branch_id),
@@ -2420,7 +2901,7 @@ def create_interim_payment(
             tenant=company,
             investor=investor,
             effective_date__lte=period_month,
-        ).order_by("-effective_date", "-id").first()
+        ).order_by("-effective_date", "-version", "-id").first()
         if configuration is None or configuration.amount <= 0:
             raise DomainConflict(
                 "No positive Monthly Interim amount is configured for this payment month.",
@@ -2694,7 +3175,7 @@ def _compute_investor_profit_period_projection(*, company, investor, actor, auth
 
     loss_offsets = []
     for offset in InvestorProfitLossOffset.objects.filter(
-        tenant=company, investor=investor,
+        tenant=company, investor=investor, reversal__isnull=True,
     ).select_related(
         "loss_result__sale", "profit_result__sale",
     ).order_by("effective_at", "id"):
@@ -2844,6 +3325,7 @@ def _compute_investor_profit_period_projection(*, company, investor, actor, auth
         })
     gross_periods.sort(key=lambda row: (row["period_start"], row["period_end"]))
     from apps.investment.models import (
+        InvestorExitOverdraftSettlement,
         InvestorExitProfitPayment,
         InvestorExitSettlementClosure,
         InvestorProfitFutureAdjustment,
@@ -2871,6 +3353,14 @@ def _compute_investor_profit_period_projection(*, company, investor, actor, auth
         ).values("position__reconciliation__period_start", "position__reconciliation__period_end").annotate(total=Sum("amount")):
             key = (row["position__reconciliation__period_start"].isoformat(), row["position__reconciliation__period_end"].isoformat())
             profit_paid_by_period[key] = profit_paid_by_period.get(key, Decimal("0.00")) + Decimal(row["total"])
+        exit_od_profit_offset_by_period = {}
+        for row in InvestorExitOverdraftSettlement.objects.filter(
+            tenant=company,
+            source=InvestorExitOverdraftSettlement.Source.PROFIT_OFFSET,
+            position__reconciliation__investor=investor,
+        ).values("position__reconciliation__period_start", "position__reconciliation__period_end").annotate(total=Sum("amount")):
+            key = (row["position__reconciliation__period_start"].isoformat(), row["position__reconciliation__period_end"].isoformat())
+            exit_od_profit_offset_by_period[key] = exit_od_profit_offset_by_period.get(key, Decimal("0.00")) + Decimal(row["total"])
         future_recovered, future_applied = {}, {}
         for adjustment in InvestorProfitFutureAdjustment.objects.filter(
             tenant=company, recoverable_position__reconciliation__investor=investor,
@@ -2899,13 +3389,18 @@ def _compute_investor_profit_period_projection(*, company, investor, actor, auth
             future_applied=future_applied.get((period["period_start"], period["period_end"]), Decimal("0")),
             exit_overpayment_settled=exit_overpayment_settled_by_period.get((period["period_start"], period["period_end"]), Decimal("0")),
             overdraft_refill_applied=Decimal(period.get("overdraft_refill_applied") or "0"),
+            exit_overdraft_profit_offset=exit_od_profit_offset_by_period.get((period["period_start"], period["period_end"]), Decimal("0")),
         ) if confirmed_position else None
         cp = period["confirmed_position"]
         if cp is not None:
             if cp["kind"] == "BALANCED":
                 period["paid_status"] = "PAID"
             elif cp["kind"] == "PAYABLE":
-                settled_after = Decimal(cp["profit_paid"]) + Decimal(cp["future_profit_applied"])
+                settled_after = (
+                    Decimal(cp["profit_paid"])
+                    + Decimal(cp["future_profit_applied"])
+                    + Decimal(cp.get("exit_overdraft_profit_offset") or "0")
+                )
                 prior_paid = (
                     Decimal(period["deal_profit_paid"])
                     + Decimal(period["interim_paid"])
@@ -2996,6 +3491,127 @@ def _profit_period_reconciliation_data(row):
     }
 
 
+def _period_has_blocking_source_issues(*, company, investor, actor, period_start, period_end):
+    """Return True only when stale, unconfirmed, or unassigned sources affect [period_start, period_end] or pre-calendar history."""
+    from apps.investment.finance import investor_profit_period_for_date
+    from apps.vehicles.models import VehiclePurchase
+    from apps.vehicles.services import (
+        _effective_expense_investor_ids_qs,
+        _expense_effective_state,
+        _is_expense_stock_returned,
+        _purchase_effective_state,
+        get_vehicle_financial_position,
+    )
+
+    credit_rows = with_effective_fund_credit_state(
+        InvestorFundCredit.objects.filter(tenant=company, reversal__isnull=True)
+    ).filter(current_investor_id=investor.pk)
+    first_credit_at = credit_rows.order_by("effective_effective_at", "id").values_list(
+        "effective_effective_at", flat=True
+    ).first()
+    configured = list(InvestorProfitCalendarConfiguration.objects.filter(
+        tenant=company, investor=investor,
+    ).order_by("effective_start", "version", "id"))
+    if configured:
+        calendar_versions = [
+            {"effective_start": row.effective_start.isoformat(),
+             "duration_months": row.duration_months, "version": row.version}
+            for row in configured
+        ]
+    elif first_credit_at:
+        first_credit_date = timezone.localdate(first_credit_at, INVESTOR_PROFIT_TIME_ZONE)
+        calendar_versions = [{
+            "effective_start": first_credit_date.isoformat(),
+            "duration_months": 6,
+            "version": 1,
+        }]
+    else:
+        return True
+
+    def _date_in_target_or_unmapped(d):
+        if d is None:
+            return True
+        if isinstance(d, str):
+            d = date.fromisoformat(d)
+        if period_start <= d <= period_end:
+            return True
+        return investor_profit_period_for_date(d, calendar_versions) is None
+
+    confirmed_vehicle_ids = set(
+        VehicleResultConfirmation.objects.filter(tenant=company, investor=investor).values_list("vehicle_id", flat=True)
+    )
+    purchases = VehiclePurchase.objects.filter(
+        Q(investor=investor)
+        | Q(corrections__has_investor_override=True, corrections__investor=investor)
+        | Q(vehicle__direct_expenses__pk__in=_effective_expense_investor_ids_qs(investor.pk))
+        | Q(vehicle__result_confirmations__investor=investor),
+        tenant=company,
+    ).select_related("vehicle").prefetch_related(
+        "corrections",
+        "vehicle__direct_expenses__reversal",
+        "vehicle__direct_expenses__corrections",
+        "vehicle__direct_expenses__corrections__investor",
+        "vehicle__direct_expenses__stock_movements",
+    ).distinct().order_by("purchased_at", "id")
+    seen_vehicles = set()
+    for purchase in purchases.iterator(chunk_size=100):
+        if purchase.vehicle_id in seen_vehicles:
+            continue
+        seen_vehicles.add(purchase.vehicle_id)
+        purchase_state = _purchase_effective_state(purchase)
+        owns_effective_purchase = bool(
+            purchase_state["investor_id"] == investor.pk
+            and Decimal(purchase_state["investor_fund_amount"] or "0") > 0
+        )
+        owns_active_expense = any(
+            not _is_expense_stock_returned(row)
+            and getattr(row, "reversal", None) is None
+            and _expense_effective_state(row)["investor_id"] == investor.pk
+            and Decimal(_expense_effective_state(row)["investor_fund_amount"] or "0") > 0
+            for row in purchase.vehicle.direct_expenses.all()
+        )
+        if not owns_effective_purchase and not owns_active_expense and purchase.vehicle_id not in confirmed_vehicle_ids:
+            continue
+        pos = get_vehicle_financial_position(
+            actor=actor, company_id=company.pk, vehicle_id=purchase.vehicle_id,
+        )
+        sale_date = pos["sale_effective_date"]
+        confirmed = pos["confirmed_result"]
+        if not sale_date:
+            continue
+        if (not confirmed or not confirmed["is_current"]) and _date_in_target_or_unmapped(sale_date):
+            return True
+
+    for offset in InvestorProfitLossOffset.objects.filter(
+        tenant=company, investor=investor, reversal__isnull=True,
+    ).select_related("loss_result__sale", "profit_result__sale"):
+        profit_date = timezone.localdate(offset.profit_result.sale.sold_at, INVESTOR_PROFIT_TIME_ZONE) if offset.profit_result.sale_id else None
+        loss_date = timezone.localdate(offset.loss_result.sale.sold_at, INVESTOR_PROFIT_TIME_ZONE) if offset.loss_result.sale_id else None
+        if _date_in_target_or_unmapped(profit_date) or _date_in_target_or_unmapped(loss_date):
+            profit_pos = get_vehicle_financial_position(
+                actor=actor, company_id=company.pk, vehicle_id=offset.profit_result.vehicle_id,
+            ).get("confirmed_result") or {}
+            loss_pos = get_vehicle_financial_position(
+                actor=actor, company_id=company.pk, vehicle_id=offset.loss_result.vehicle_id,
+            ).get("confirmed_result") or {}
+            if (
+                not profit_pos.get("is_current")
+                or profit_pos.get("id") != str(offset.profit_result_id)
+                or not loss_pos.get("is_current")
+                or loss_pos.get("id") != str(offset.loss_result_id)
+            ):
+                return True
+
+    for payment in InvestorInterimPayment.objects.filter(
+        tenant=company, investor=investor, reversal__isnull=True,
+    ):
+        paid_date = timezone.localdate(payment.effective_at, INVESTOR_PROFIT_TIME_ZONE)
+        if investor_profit_period_for_date(paid_date, calendar_versions) is None:
+            return True
+
+    return False
+
+
 def reconcile_investor_profit_period(
     *, actor, company_id, investor_id, period_start, expected_source_version,
     reason, key, path,
@@ -3019,11 +3635,6 @@ def reconcile_investor_profit_period(
         projection = list_investor_profit_period_projection(
             actor=locked_actor, company_id=company.pk, investor_id=investor.pk,
         )
-        if projection["unassigned_result_count"]:
-            raise DomainConflict(
-                "Review all unassigned or stale Investor results before confirming a period.",
-                code="INVESTOR_PERIOD_SOURCES_REVIEW_REQUIRED",
-            )
         period = next((
             row for row in projection["periods"]
             if row["period_start"] == period_start.isoformat()
@@ -3042,6 +3653,17 @@ def reconcile_investor_profit_period(
             )
 
         period_end = date.fromisoformat(period["period_end"])
+        if projection["unassigned_result_count"] and _period_has_blocking_source_issues(
+            company=company,
+            investor=investor,
+            actor=locked_actor,
+            period_start=period_start,
+            period_end=period_end,
+        ):
+            raise DomainConflict(
+                "Review all unassigned or stale Investor results before confirming a period.",
+                code="INVESTOR_PERIOD_SOURCES_REVIEW_REQUIRED",
+            )
         latest_same_start = InvestorProfitPeriodReconciliation.objects.filter(
             tenant=company, investor=investor, period_start=period_start,
         ).order_by("-version", "-id").first()
@@ -3145,7 +3767,7 @@ def configure_profit_calendar(
     }
 
     def operation(company, _branch, revisions, locked_actor):
-        from apps.investment.finance import investor_profit_period_for_date
+        from apps.investment.finance import _add_months, investor_profit_period_for_date
 
         investor = Investor.objects.select_for_update().filter(
             tenant=company, pk=investor_id, is_active=True,
@@ -3158,25 +3780,34 @@ def configure_profit_calendar(
             ).order_by("effective_start", "version", "id")
         )
         if rows:
+            today = timezone.localdate(timezone=INVESTOR_PROFIT_TIME_ZONE)
             versions = [
                 {"effective_start": row.effective_start,
                  "duration_months": row.duration_months, "version": row.version}
                 for row in rows
             ]
-            current_period = investor_profit_period_for_date(
-                timezone.localdate(timezone=INVESTOR_PROFIT_TIME_ZONE), versions,
-            )
-            if current_period is None:
-                raise DomainConflict(
-                    "The current Investor calendar is not active; review its scheduled start before changing it.",
-                    code="PROFIT_CALENDAR_NOT_ACTIVE",
-                )
-            expected_start = date.fromisoformat(current_period.start)
-            if effective_start != expected_start:
-                raise DomainConflict(
-                    f"A calendar change must begin at the current incomplete period boundary: {current_period.start}.",
-                    code="PROFIT_CALENDAR_BOUNDARY_REQUIRED",
-                )
+            current_period = investor_profit_period_for_date(today, versions)
+            if current_period is not None:
+                current_start = date.fromisoformat(current_period.start)
+                next_boundary = _add_months(current_start, current_period.duration_months)
+                if effective_start not in (current_start, next_boundary):
+                    raise DomainConflict(
+                        f"A calendar change must start at {current_period.start} or the next boundary {next_boundary.isoformat()}.",
+                        code="PROFIT_CALENDAR_BOUNDARY_REQUIRED",
+                    )
+                if InvestorProfitPeriodReconciliation.objects.filter(
+                    tenant=company, investor=investor, period_start__gte=effective_start,
+                ).exists():
+                    raise DomainConflict(
+                        "Cannot modify a period calendar boundary after Profit period reconciliations exist on or after it.",
+                        code="PROFIT_CALENDAR_RECONCILED_LOCKED",
+                    )
+            else:
+                if effective_start < today.replace(day=1):
+                    raise DomainConflict(
+                        "Scheduled calendar updates cannot start before the current month.",
+                        code="PROFIT_CALENDAR_BOUNDARY_REQUIRED",
+                    )
             same_boundary = [row for row in rows if row.effective_start == effective_start]
             latest = same_boundary[-1] if same_boundary else None
             if latest and latest.duration_months == duration_months:
@@ -3266,6 +3897,190 @@ def list_fund_credits(*, actor, company_id, investor_id=None, branch_id=None):
         queryset = queryset.filter(current_investor_id=investor_id)
     queryset = _filter_branch_records(queryset, scope=scope, branch_id=branch_id)
     return queryset.order_by("-effective_effective_at", "-id")
+
+
+def reconcile_credit_attribution_correction(
+    *, actor, company_id, correction_id, reason, key, path, compensating_credit_id=None,
+):
+    """Explicitly reconcile historical allocations on a re-attributed Fund Credit to clear portfolio freeze."""
+    note = (reason or "").strip()
+    if len(note) < 3:
+        raise ValidationError({"reason": "A reconciliation reason of at least 3 characters is required."})
+    correction_preview = InvestorFundCreditCorrection.objects.filter(
+        tenant_id=company_id, pk=correction_id,
+    ).select_related("credit").first()
+    if correction_preview is None:
+        raise NotFound("Fund credit attribution correction not found.")
+    body = {
+        "correction_id": str(correction_id),
+        "compensating_credit_id": str(compensating_credit_id) if compensating_credit_id else None,
+        "reason": note,
+    }
+
+    def operation(company, branch, revisions, locked_actor):
+        correction = (
+            InvestorFundCreditCorrection.objects.select_for_update(of=("self",))
+            .filter(tenant=company, pk=correction_id)
+            .select_related("credit", "from_investor", "to_investor")
+            .first()
+        )
+        if correction is None:
+            raise NotFound("Fund credit attribution correction not found.")
+        existing = InvestorFundCreditCorrectionReconciliation.objects.filter(
+            tenant=company, correction=correction,
+        ).first()
+        if existing is not None:
+            return DomainMutationResult(
+                200,
+                {
+                    "id": str(existing.pk),
+                    "correction_id": str(correction.pk),
+                    "credit_id": str(existing.credit_id),
+                    "compensating_credit_id": str(existing.compensating_credit_id) if existing.compensating_credit_id else None,
+                    "reconciled_use_amount": format(existing.reconciled_use_amount, ".2f"),
+                    "reconciled_return_amount": format(existing.reconciled_return_amount, ".2f"),
+                    "reconciled_recovery_amount": format(existing.reconciled_recovery_amount, ".2f"),
+                    "credit_adjustment_amount": format(existing.credit_adjustment_amount, ".2f"),
+                    "effective_at": existing.effective_at.isoformat(),
+                    "reason": existing.reason,
+                },
+            )
+        if InvestorFundCreditCorrection.objects.filter(
+            tenant=company,
+            credit=correction.credit,
+            version__lt=correction.version,
+            reconciliation__isnull=True,
+        ).exists():
+            raise DomainConflict(
+                "Reconcile earlier corrections on this Fund credit in chronological order.",
+                code="CREDIT_CORRECTION_RECONCILIATION_ORDER",
+            )
+        credit = InvestorFundCredit.objects.select_for_update().filter(
+            tenant=company, pk=correction.credit_id,
+        ).first()
+        from_inv = Investor.objects.select_for_update().filter(
+            tenant=company, pk=correction.from_investor_id,
+        ).first()
+        to_inv = Investor.objects.select_for_update().filter(
+            tenant=company, pk=correction.to_investor_id,
+        ).first()
+        for inv in (from_inv, to_inv):
+            if inv is not None and _investor_exit_block_state(company=company, investor=inv) == "SETTLED":
+                raise DomainConflict(
+                    "Credit correction reconciliation is unavailable after Investor Exit settlement.",
+                    code="INVESTOR_EXIT_SETTLED",
+                )
+        use_amt = (
+            (InvestorFundUseAllocation.objects.filter(tenant=company, credit=credit).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
+            + (InvestorFundUseAdjustment.objects.filter(tenant=company, credit=credit).aggregate(total=Sum("amount_delta"))["total"] or Decimal("0.00"))
+        )
+        return_amt = InvestorPrincipalReturnAllocation.objects.filter(
+            tenant=company, credit=credit,
+        ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
+        rec_amt = (
+            (VehicleCapitalRecoveryCreditAllocation.objects.filter(
+                tenant=company, credit=credit, recovery__reversal__isnull=True,
+            ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
+            - (VehiclePrincipalRefundDebit.objects.filter(
+                tenant=company, fund_credit=credit, recovery_allocation__recovery__reversal__isnull=True,
+            ).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
+        )
+        prior_adj = InvestorFundCreditCorrectionReconciliation.objects.filter(
+            tenant=company, credit=credit,
+        ).aggregate(total=Sum("credit_adjustment_amount"))["total"] or Decimal("0.00")
+        with localcontext() as context:
+            context.prec = 80
+            net_adjustment = Decimal(use_amt) + Decimal(return_amt) - Decimal(rec_amt) - Decimal(prior_adj)
+        comp_credit = None
+        if net_adjustment != 0:
+            if not compensating_credit_id:
+                raise ValidationError({
+                    "compensating_credit_id": "A compensating Fund credit is required to absorb historical allocations.",
+                })
+            comp_credit = (
+                with_effective_fund_credit_state(
+                    exclude_reversed_fund_credits(
+                        InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+                    )
+                )
+                .filter(pk=compensating_credit_id)
+                .first()
+            )
+            expected_comp_investor = correction.from_investor_id if net_adjustment > 0 else correction.to_investor_id
+            if comp_credit is None or comp_credit.pk == credit.pk or comp_credit.current_investor_id != expected_comp_investor:
+                raise ValidationError({
+                    "compensating_credit_id": "Choose an active unreversed Fund credit belonging to the originating Investor.",
+                })
+        elif compensating_credit_id:
+            comp_credit = (
+                exclude_reversed_fund_credits(
+                    InvestorFundCredit.objects.select_for_update().filter(tenant=company, pk=compensating_credit_id)
+                ).first()
+            )
+            if comp_credit is None or comp_credit.pk == credit.pk:
+                raise ValidationError({"compensating_credit_id": "Compensating Fund credit is invalid."})
+
+        recon = InvestorFundCreditCorrectionReconciliation.objects.create(
+            tenant=company,
+            correction=correction,
+            credit=credit,
+            compensating_credit=comp_credit,
+            reconciled_use_amount=use_amt,
+            reconciled_return_amount=return_amt,
+            reconciled_recovery_amount=rec_amt,
+            credit_adjustment_amount=net_adjustment,
+            reason=note,
+            effective_at=timezone.now(),
+            actor=locked_actor,
+            module_revision=revisions[CompanyModuleCode.INVESTMENT],
+        )
+        record_event(
+            action="investment.fund.credit.reconcile",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=credit.branch,
+            resource=recon,
+            resource_type="investment.credit_corr_recon",
+            reason=note,
+            metadata={
+                "correction_id": str(correction.pk),
+                "reconciliation_id": str(recon.pk),
+                "credit_id": str(credit.pk),
+                "compensating_credit_id": str(comp_credit.pk) if comp_credit else None,
+                "credit_adjustment_amount": format(net_adjustment, ".2f"),
+                "cash_movement_created": False,
+            },
+        )
+        return DomainMutationResult(
+            201,
+            {
+                "id": str(recon.pk),
+                "correction_id": str(correction.pk),
+                "credit_id": str(credit.pk),
+                "compensating_credit_id": str(comp_credit.pk) if comp_credit else None,
+                "reconciled_use_amount": format(use_amt, ".2f"),
+                "reconciled_return_amount": format(return_amt, ".2f"),
+                "reconciled_recovery_amount": format(rec_amt, ".2f"),
+                "credit_adjustment_amount": format(net_adjustment, ".2f"),
+                "effective_at": recon.effective_at.isoformat(),
+                "reason": recon.reason,
+                "cash_movement_created": False,
+            },
+        )
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="investment.fund.credit.reconcile",
+        module_codes=(CompanyModuleCode.INVESTMENT,),
+        idempotency_model=InvestmentIdempotencyRecord,
+        operation=operation,
+    )
 
 
 def correct_fund_credit_investor(
@@ -3436,12 +4251,11 @@ def edit_fund_credit(
         ).first()
         if investor is None:
             raise NotFound("Investor not found.")
-        _assert_investor_not_in_exit(
-            company=company,
-            investor=investor,
-            message_open="Fund credit edits are blocked while Investor Exit is open.",
-            message_settled="Fund credit edits are unavailable after Investor Exit settlement.",
-        )
+        if _investor_exit_block_state(company=company, investor=investor) == "SETTLED":
+            raise DomainConflict(
+                "Fund credit edits are unavailable after Investor Exit settlement.",
+                code="INVESTOR_EXIT_SETTLED",
+            )
 
         latest_amendment = credit.amendments.select_related("new_account").order_by(
             "-version", "-id"
@@ -3680,14 +4494,63 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
     credit_total = credit_totals["total"] or Decimal("0.00")
     return_total = returns.aggregate(total=Sum("amount"))["total"] or Decimal("0.00")
     use_credit_ids = credits.order_by().values("id")
-    from apps.investment.models import VehiclePrincipalRefundDebit
+    from apps.investment.models import (
+        InvestorExitLossAllocation,
+        InvestorExitOverdraftAllocation,
+        InvestorFundCreditCorrectionReconciliation,
+        VehicleCompanyLossFundAllocation,
+        VehiclePrincipalRefundDebit,
+    )
+    newer_loss_res = VehicleResultConfirmation.objects.filter(
+        tenant=company,
+        vehicle_id=OuterRef("result_confirmation__vehicle_id"),
+    ).filter(
+        Q(version__gt=OuterRef("result_confirmation__version"))
+        | (
+            Q(version=OuterRef("result_confirmation__version"))
+            & Q(id__gt=OuterRef("result_confirmation_id"))
+        )
+    )
+    loss_restored_total = (
+        VehicleCompanyLossFundAllocation.objects.filter(
+            tenant=company,
+            credit_id__in=use_credit_ids,
+            recovery__reversal__isnull=True,
+            result_confirmation__sale__reversal__isnull=True,
+        )
+        .filter(~Exists(newer_loss_res))
+        .aggregate(total=Sum("amount"))["total"]
+        or Decimal("0.00")
+    )
+    corr_recon_plus = (
+        InvestorFundCreditCorrectionReconciliation.objects.filter(
+            tenant=company, credit_id__in=use_credit_ids,
+        ).aggregate(total=Sum("credit_adjustment_amount"))["total"]
+        or Decimal("0.00")
+    )
+    corr_recon_minus = (
+        InvestorFundCreditCorrectionReconciliation.objects.filter(
+            tenant=company, compensating_credit_id__in=use_credit_ids,
+        ).aggregate(total=Sum("credit_adjustment_amount"))["total"]
+        or Decimal("0.00")
+    )
+    exit_od_recovered = (
+        InvestorExitOverdraftAllocation.objects.filter(
+            tenant=company, credit_id__in=use_credit_ids,
+        ).aggregate(total=Sum("amount"))["total"]
+        or Decimal("0.00")
+    )
     with localcontext() as context:
         context.prec = 80
         used_total = (
             (InvestorFundUseAllocation.objects.filter(credit_id__in=use_credit_ids).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
             + (InvestorFundUseAdjustment.objects.filter(credit_id__in=use_credit_ids).aggregate(total=Sum("amount_delta"))["total"] or Decimal("0.00"))
             - (VehicleCapitalRecoveryCreditAllocation.objects.filter(credit_id__in=use_credit_ids, recovery__reversal__isnull=True).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
+            - Decimal(loss_restored_total)
+            - Decimal(corr_recon_plus)
+            + Decimal(corr_recon_minus)
             - (InvestorProfitOverdraftRefill.objects.filter(credit_id__in=use_credit_ids).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
+            - Decimal(exit_od_recovered)
             + (VehiclePrincipalRefundDebit.objects.filter(fund_credit_id__in=use_credit_ids).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
             + (InvestorExitLossAllocation.objects.filter(tenant=company, credit_id__in=use_credit_ids).aggregate(total=Sum("amount"))["total"] or Decimal("0.00"))
         )
@@ -3748,7 +4611,7 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
         offset_by_sale = {
             row["profit_result__sale_id"]: Decimal(row["total"] or Decimal("0.00"))
             for row in InvestorProfitLossOffset.objects.filter(
-                tenant=company, profit_result__sale_id__in=all_sale_ids,
+                tenant=company, profit_result__sale_id__in=all_sale_ids, reversal__isnull=True,
             ).values("profit_result__sale_id").annotate(total=Sum("amount"))
         }
 
@@ -3778,21 +4641,28 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
     exit_profit_qs = InvestorExitProfitPayment.objects.filter(tenant=company)
     recovery_qs = InvestorProfitRecoveryReceipt.objects.filter(tenant=company)
     overdraft_refill_qs = InvestorProfitOverdraftRefill.objects.filter(tenant=company, sale__reversal__isnull=True)
+    from apps.investment.models import InvestorExitOverdraftSettlement
+    exit_od_offset_qs = InvestorExitOverdraftSettlement.objects.filter(
+        tenant=company, source=InvestorExitOverdraftSettlement.Source.PROFIT_OFFSET,
+    )
     if investor_id is not None:
         interim_qs = interim_qs.filter(investor_id=investor_id)
         exit_profit_qs = exit_profit_qs.filter(exit_request__investor_id=investor_id)
         recovery_qs = recovery_qs.filter(position__reconciliation__investor_id=investor_id)
         overdraft_refill_qs = overdraft_refill_qs.filter(investor_id=investor_id)
+        exit_od_offset_qs = exit_od_offset_qs.filter(exit_request__investor_id=investor_id)
     if branch_id is not None:
         interim_qs = interim_qs.filter(branch_id=branch_id)
         exit_profit_qs = exit_profit_qs.filter(branch_id=branch_id)
         recovery_qs = recovery_qs.filter(branch_id=branch_id)
         overdraft_refill_qs = overdraft_refill_qs.filter(sale__branch_id=branch_id)
+        exit_od_offset_qs = exit_od_offset_qs.filter(branch_id=branch_id)
     elif not scope.is_company_reader:
         interim_qs = interim_qs.filter(branch_id__in=scope.allowed_branch_ids)
         exit_profit_qs = exit_profit_qs.filter(branch_id__in=scope.allowed_branch_ids)
         recovery_qs = recovery_qs.filter(branch_id__in=scope.allowed_branch_ids)
         overdraft_refill_qs = overdraft_refill_qs.filter(sale__branch_id__in=scope.allowed_branch_ids)
+        exit_od_offset_qs = exit_od_offset_qs.filter(branch_id__in=scope.allowed_branch_ids)
 
     interim_by_investor = {
         row["investor_id"]: Decimal(row["total"] or Decimal("0.00"))
@@ -3810,6 +4680,10 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
         row["investor_id"]: Decimal(row["total"] or Decimal("0.00"))
         for row in overdraft_refill_qs.values("investor_id").annotate(total=Sum("amount"))
     }
+    exit_od_offset_by_investor = {
+        row["exit_request__investor_id"]: Decimal(row["total"] or Decimal("0.00"))
+        for row in exit_od_offset_qs.values("exit_request__investor_id").annotate(total=Sum("amount"))
+    }
 
     investor_ids_with_profit = (
         set(share_by_investor)
@@ -3819,6 +4693,7 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
         | set(exit_profit_by_investor)
         | set(recovery_by_investor)
         | set(overdraft_refill_by_investor)
+        | set(exit_od_offset_by_investor)
     )
     from apps.investment.period_positions import compute_exit_overpayment_settled_by_period
 
@@ -3839,6 +4714,7 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None):
                 - interim_by_investor.get(inv_id, Decimal("0.00"))
                 - exit_profit_by_investor.get(inv_id, Decimal("0.00"))
                 - overdraft_refill_by_investor.get(inv_id, Decimal("0.00"))
+                - exit_od_offset_by_investor.get(inv_id, Decimal("0.00"))
                 + recovery_by_investor.get(inv_id, Decimal("0.00"))
                 + exit_overpay_settled
             )
@@ -3911,6 +4787,9 @@ def create_fund_credit(
     }
 
     def operation(company, branch, revisions, locked_actor):
+        from apps.common.business_scope import business_scope
+
+        scope = business_scope(actor=locked_actor, company=company)
         investor = Investor.objects.select_for_update().filter(
             tenant=company, pk=investor_id, is_active=True
         ).first()
@@ -4005,6 +4884,9 @@ def create_principal_return(
     }
 
     def operation(company, branch, revisions, locked_actor):
+        from apps.common.business_scope import business_scope
+
+        scope = business_scope(actor=locked_actor, company=company)
         investor = Investor.objects.select_for_update().filter(
             tenant=company, pk=investor_id, is_active=True
         ).first()
@@ -4022,7 +4904,7 @@ def create_principal_return(
             with_fund_credit_available(with_effective_fund_credit_state(
                 exclude_reversed_fund_credits(
                     InvestorFundCredit.objects.select_for_update().filter(
-                        tenant=company, branch=branch
+                        **({"tenant": company} if scope.is_company_accountant else {"tenant": company, "branch": branch})
                     )
                 )
             ))
@@ -4031,7 +4913,7 @@ def create_principal_return(
         )
         if not credits:
             raise DomainConflict(
-                "No returnable Fund credit exists in this source Branch.",
+                "No returnable Fund credit exists for this Investor.",
                 code="FUND_AVAILABLE_INSUFFICIENT",
             )
         company_credits = list(
@@ -4055,12 +4937,18 @@ def create_principal_return(
             for credit in credits:
                 remaining = Decimal(_available_credit(credit))
                 remaining_by_credit[credit.pk] = remaining
-                available_total += remaining
+                if remaining > 0:
+                    available_total += remaining
         if amount <= 0 or amount > available_total or company_net_available <= 0 or amount > company_net_available:
             raise DomainConflict(
-                "Return exceeds the Investor's available Fund in this source Branch or overall net balance.",
+                "Return exceeds the Investor's available Fund or overall net balance.",
                 code="FUND_AVAILABLE_INSUFFICIENT",
             )
+        # Prefer credits in the payout Branch first for clean cashbook affinity, then cross-branch.
+        ordered_credits = sorted(
+            credits,
+            key=lambda c: (0 if c.branch_id == branch.pk else 1, c.effective_effective_at, str(c.pk)),
+        )
         principal_return = InvestorPrincipalReturn.objects.create(
             tenant=company,
             investor=investor,
@@ -4071,10 +4959,11 @@ def create_principal_return(
             actor=locked_actor,
             module_revision=revisions[CompanyModuleCode.INVESTMENT],
         )
+        source_branch_ids = set()
         with localcontext() as context:
             context.prec = 80
             unallocated = Decimal(amount)
-            for credit in credits:
+            for credit in ordered_credits:
                 available = remaining_by_credit[credit.pk]
                 if available <= 0:
                     continue
@@ -4087,6 +4976,7 @@ def create_principal_return(
                         amount=allocation_amount,
                         actor=locked_actor,
                     )
+                    source_branch_ids.add(str(credit.branch_id))
                     unallocated -= allocation_amount
                 if unallocated == 0:
                     break
@@ -4115,6 +5005,7 @@ def create_principal_return(
                 "amount": format(amount, ".2f"),
                 "accounting_event_id": str(event.pk),
                 "branch_id": str(branch.pk),
+                "source_branch_ids": ",".join(sorted(source_branch_ids)),
             },
         )
         return DomainMutationResult(201, _return_data(principal_return))
@@ -4172,7 +5063,7 @@ def interim_overview(*, actor, company_id, investor_id=None, branch_id=None):
     if investor_ids:
         for cfg in InvestorInterimConfiguration.objects.filter(
             tenant=company, investor_id__in=investor_ids,
-        ).order_by("investor_id", "effective_date", "id"):
+        ).order_by("investor_id", "effective_date", "version", "id"):
             configs_by_investor[cfg.investor_id].append(cfg)
 
     paid_map = {}
@@ -4434,6 +5325,9 @@ def reverse_interim_payment(
     }
 
     def operation(company, branch, revisions, locked_actor):
+        from apps.common.business_scope import business_scope
+
+        scope = business_scope(actor=locked_actor, company=company)
         investor = Investor.objects.select_for_update().filter(
             tenant=company, pk=investor_id, is_active=True
         ).first()

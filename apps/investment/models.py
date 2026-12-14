@@ -15,6 +15,14 @@ class Investor(TimestampedUUIDModel):
     )
     name = models.CharField(max_length=120)
     is_active = models.BooleanField(default=True)
+    cycle_number = models.PositiveIntegerField(default=1)
+    previous_cycle_investor = models.OneToOneField(
+        "self",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="next_cycle_investor",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -28,7 +36,8 @@ class Investor(TimestampedUUIDModel):
 
     class Meta:
         constraints = [
-            models.CheckConstraint(condition=Q(name__gt=""), name="investor_name_ck")
+            models.CheckConstraint(condition=Q(name__gt=""), name="investor_name_ck"),
+            models.CheckConstraint(condition=Q(cycle_number__gt=0), name="investor_cycle_number_ck"),
         ]
         indexes = [models.Index(fields=("tenant", "is_active", "name", "id"), name="investor_scope_idx")]
 
@@ -139,6 +148,7 @@ class InvestorInterimConfiguration(TimestampedUUIDModel):
     )
     amount = models.DecimalField(max_digits=16, decimal_places=2)
     effective_date = models.DateField()
+    version = models.PositiveIntegerField(default=1)
     cycle_day = models.PositiveSmallIntegerField(null=True, blank=True)
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -161,9 +171,13 @@ class InvestorInterimConfiguration(TimestampedUUIDModel):
                 condition=Q(cycle_day__isnull=True) | (Q(cycle_day__gte=1) & Q(cycle_day__lte=31)),
                 name="investor_interim_cycle_day_ck",
             ),
+            models.CheckConstraint(
+                condition=Q(version__gt=0),
+                name="investor_interim_version_ck",
+            ),
             models.UniqueConstraint(
-                fields=("investor", "effective_date"),
-                name="investor_interim_effective_uq",
+                fields=("investor", "effective_date", "version"),
+                name="investor_interim_eff_ver_uq",
             ),
         ]
         indexes = [
@@ -631,7 +645,8 @@ class VehiclePrincipalRefundReview(TimestampedUUIDModel):
 
     tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT, related_name="principal_refund_reviews")
     recovery = models.ForeignKey(VehicleCapitalRecovery, on_delete=models.PROTECT, related_name="principal_refund_reviews")
-    sale_correction = models.OneToOneField("vehicles.VehicleSaleCorrection", on_delete=models.PROTECT, related_name="principal_refund_review")
+    sale_correction = models.ForeignKey("vehicles.VehicleSaleCorrection", on_delete=models.PROTECT, related_name="principal_refund_reviews")
+    version = models.PositiveIntegerField(default=1)
     principal_amount = models.DecimalField(max_digits=38, decimal_places=2)
     principal_debited_before = models.DecimalField(max_digits=38, decimal_places=2)
     source_version = models.CharField(max_length=64)
@@ -640,8 +655,10 @@ class VehiclePrincipalRefundReview(TimestampedUUIDModel):
 
     class Meta:
         constraints = [
+            models.CheckConstraint(condition=Q(version__gt=0), name="principal_refund_review_version_ck"),
             models.CheckConstraint(condition=Q(principal_amount__gte=0, principal_debited_before__gte=0), name="principal_refund_review_amount_ck"),
             models.CheckConstraint(condition=Q(reason__gt=""), name="principal_refund_review_reason_ck"),
+            models.UniqueConstraint(fields=("sale_correction", "version"), name="principal_refund_review_corr_ver_uq"),
         ]
 
     def save(self, *args, **kwargs):
@@ -1159,6 +1176,13 @@ class InvestorFundUseAdjustment(TimestampedUUIDModel):
         on_delete=models.PROTECT,
         related_name="fund_use_adjustments",
     )
+    purchase_reversal = models.ForeignKey(
+        "vehicles.VehiclePurchaseReversal",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="fund_use_adjustments",
+    )
     amount_delta = models.DecimalField(max_digits=38, decimal_places=2)
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -1182,24 +1206,35 @@ class InvestorFundUseAdjustment(TimestampedUUIDModel):
                         expense_correction__isnull=True,
                         expense_reversal__isnull=True,
                         expense_refund__isnull=True,
+                        purchase_reversal__isnull=True,
                     )
                     | Q(
                         purchase_correction__isnull=True,
                         expense_correction__isnull=False,
                         expense_reversal__isnull=True,
                         expense_refund__isnull=True,
+                        purchase_reversal__isnull=True,
                     )
                     | Q(
                         purchase_correction__isnull=True,
                         expense_correction__isnull=True,
                         expense_reversal__isnull=False,
                         expense_refund__isnull=True,
+                        purchase_reversal__isnull=True,
                     )
                     | Q(
                         purchase_correction__isnull=True,
                         expense_correction__isnull=True,
                         expense_reversal__isnull=True,
                         expense_refund__isnull=False,
+                        purchase_reversal__isnull=True,
+                    )
+                    | Q(
+                        purchase_correction__isnull=True,
+                        expense_correction__isnull=True,
+                        expense_reversal__isnull=True,
+                        expense_refund__isnull=True,
+                        purchase_reversal__isnull=False,
                     )
                 ),
                 name="invest_use_adj_source_ck",
@@ -1228,6 +1263,11 @@ class InvestorFundUseAdjustment(TimestampedUUIDModel):
                 fields=("expense_refund", "credit"),
                 condition=Q(expense_refund__isnull=False),
                 name="invest_use_adj_exp_ref_credit_uq",
+            ),
+            models.UniqueConstraint(
+                fields=("purchase_reversal", "credit"),
+                condition=Q(purchase_reversal__isnull=False),
+                name="invest_use_adj_pur_rev_credit_uq",
             ),
         ]
         indexes = [
@@ -2204,3 +2244,323 @@ class InvestorProfitOverdraftRefill(TimestampedUUIDModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Investor Profit overdraft refills are retained.")
+
+
+class VehicleCompanyLossFundAllocation(TimestampedUUIDModel):
+    """Restores Investor Fund credit lots when Company Loss absorbs principal shortfall."""
+
+    tenant = models.ForeignKey(
+        "tenants.Tenant", on_delete=models.PROTECT,
+        related_name="vehicle_company_loss_fund_allocations",
+    )
+    recovery = models.ForeignKey(
+        VehicleCapitalRecovery, on_delete=models.PROTECT,
+        related_name="company_loss_allocations",
+    )
+    result_confirmation = models.ForeignKey(
+        VehicleResultConfirmation, on_delete=models.PROTECT,
+        related_name="company_loss_fund_allocations",
+    )
+    credit = models.ForeignKey(
+        InvestorFundCredit, on_delete=models.PROTECT,
+        related_name="company_loss_allocations",
+    )
+    amount = models.DecimalField(max_digits=38, decimal_places=2)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        related_name="vehicle_company_loss_fund_allocations_recorded",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=Decimal("0.00")),
+                name="veh_comp_loss_fund_amt_ck",
+            ),
+            models.UniqueConstraint(
+                fields=("recovery", "result_confirmation", "credit"),
+                name="veh_comp_loss_fund_rec_res_cr_uq",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("tenant", "credit", "result_confirmation"),
+                name="veh_comp_loss_fund_idx",
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Company loss fund allocations are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Company loss fund allocations are retained.")
+
+
+class InvestorProfitLossOffsetReversal(TimestampedUUIDModel):
+    """Append-only reversal of an InvestorProfitLossOffset so stale/reconfirmed deals can re-offset cleanly."""
+
+    tenant = models.ForeignKey(
+        "tenants.Tenant", on_delete=models.PROTECT,
+        related_name="investor_profit_loss_offset_reversals",
+    )
+    offset = models.OneToOneField(
+        InvestorProfitLossOffset, on_delete=models.PROTECT,
+        related_name="reversal",
+    )
+    investor = models.ForeignKey(
+        Investor, on_delete=models.PROTECT,
+        related_name="profit_loss_offset_reversals",
+    )
+    branch = models.ForeignKey(
+        "tenants.Branch", on_delete=models.PROTECT,
+        related_name="investor_profit_loss_offset_reversals",
+    )
+    amount = models.DecimalField(max_digits=38, decimal_places=2)
+    reason = models.CharField(max_length=500)
+    effective_at = models.DateTimeField(default=timezone.now)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        related_name="investor_profit_loss_offset_reversals_recorded",
+    )
+    vehicle_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState", on_delete=models.PROTECT,
+        related_name="investor_profit_loss_offset_rev_vehicle_revisions",
+    )
+    investment_module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState", on_delete=models.PROTECT,
+        related_name="investor_profit_loss_offset_reversals",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=Decimal("0.00")),
+                name="invest_loss_off_rev_amt_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(reason__gt=""),
+                name="invest_loss_off_rev_reason_ck",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("tenant", "investor", "effective_at", "id"),
+                name="invest_loss_off_rev_idx",
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        self.reason = (self.reason or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Profit/Loss offset reversals are immutable.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Profit/Loss offset reversals are retained.")
+
+
+class InvestorFundCreditCorrectionReconciliation(TimestampedUUIDModel):
+    """Audited reconciliation clearing global freeze after an allocated Fund Credit changes Investor."""
+
+    tenant = models.ForeignKey(
+        "tenants.Tenant", on_delete=models.PROTECT,
+        related_name="investor_fund_credit_correction_reconciliations",
+    )
+    correction = models.OneToOneField(
+        InvestorFundCreditCorrection, on_delete=models.PROTECT,
+        related_name="reconciliation",
+    )
+    credit = models.ForeignKey(
+        InvestorFundCredit, on_delete=models.PROTECT,
+        related_name="correction_reconciliations",
+    )
+    compensating_credit = models.ForeignKey(
+        InvestorFundCredit,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="compensating_correction_reconciliations",
+    )
+    reconciled_use_amount = models.DecimalField(max_digits=38, decimal_places=2)
+    reconciled_return_amount = models.DecimalField(max_digits=38, decimal_places=2)
+    reconciled_recovery_amount = models.DecimalField(max_digits=38, decimal_places=2)
+    credit_adjustment_amount = models.DecimalField(max_digits=38, decimal_places=2)
+    reason = models.CharField(max_length=500)
+    effective_at = models.DateTimeField(default=timezone.now)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        related_name="investor_fund_credit_corr_recons_recorded",
+    )
+    module_revision = models.ForeignKey(
+        "tenants.CompanyModuleState", on_delete=models.PROTECT,
+        related_name="investor_fund_credit_corr_reconciliations",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(reason__gt=""),
+                name="invest_cr_corr_rec_reason_ck",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(credit_adjustment_amount=Decimal("0.00"))
+                    | Q(compensating_credit__isnull=False)
+                ),
+                name="invest_cr_corr_rec_comp_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(compensating_credit__isnull=True) | ~Q(credit=F("compensating_credit")),
+                name="invest_cr_corr_rec_diff_ck",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("tenant", "credit", "effective_at"),
+                name="invest_cr_corr_rec_idx",
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        self.reason = (self.reason or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Credit correction reconciliations are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Credit correction reconciliations are retained.")
+
+
+class InvestorExitOverdraftSettlement(TimestampedUUIDModel):
+    """Settle negative Fund overdraft during active Exit via Profit offset or Direct Cash receipt."""
+
+    class Source(models.TextChoices):
+        PROFIT_OFFSET = "PROFIT_OFFSET", "Offset against Exit Profit payable"
+        DIRECT_RECEIPT = "DIRECT_RECEIPT", "Direct Cash/Bank receipt"
+
+    tenant = models.ForeignKey(
+        "tenants.Tenant", on_delete=models.PROTECT,
+        related_name="investor_exit_overdraft_settlements",
+    )
+    exit_request = models.ForeignKey(
+        InvestorExitRequest, on_delete=models.PROTECT,
+        related_name="overdraft_settlements",
+    )
+    source = models.CharField(max_length=20, choices=Source.choices)
+    position = models.ForeignKey(
+        InvestorProfitPeriodPosition,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="exit_overdraft_settlements",
+    )
+    branch = models.ForeignKey(
+        "tenants.Branch", on_delete=models.PROTECT,
+        related_name="investor_exit_overdraft_settlements",
+    )
+    account = models.ForeignKey(
+        "accounting.AccountingAccount",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="investor_exit_overdraft_settlements",
+    )
+    amount = models.DecimalField(max_digits=38, decimal_places=2)
+    effective_at = models.DateTimeField()
+    reason = models.CharField(max_length=500)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        related_name="investor_exit_overdraft_settlements_recorded",
+    )
+    investment_revision = models.ForeignKey(
+        "tenants.CompanyModuleState", on_delete=models.PROTECT,
+        related_name="investor_exit_overdraft_settlements",
+    )
+    accounting_revision = models.ForeignKey(
+        "tenants.CompanyModuleState",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="investor_exit_overdraft_acct_revisions",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=Decimal("0.00")),
+                name="exit_od_settle_amt_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(reason__gt=""),
+                name="exit_od_settle_reason_ck",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(source="PROFIT_OFFSET", position__isnull=False, account__isnull=True)
+                    | Q(
+                        source="DIRECT_RECEIPT",
+                        position__isnull=True,
+                        account__isnull=False,
+                        accounting_revision__isnull=False,
+                    )
+                ),
+                name="exit_od_settle_src_ck",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("tenant", "exit_request", "effective_at", "id"),
+                name="exit_od_settle_idx",
+            )
+        ]
+
+    def save(self, *args, **kwargs):
+        self.reason = (self.reason or "").strip()
+        if not self._state.adding:
+            raise ValidationError("Exit overdraft settlements are immutable.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Exit overdraft settlements are retained.")
+
+
+class InvestorExitOverdraftAllocation(TimestampedUUIDModel):
+    tenant = models.ForeignKey(
+        "tenants.Tenant", on_delete=models.PROTECT,
+        related_name="investor_exit_overdraft_allocations",
+    )
+    settlement = models.ForeignKey(
+        InvestorExitOverdraftSettlement, on_delete=models.PROTECT,
+        related_name="allocations",
+    )
+    credit = models.ForeignKey(
+        InvestorFundCredit, on_delete=models.PROTECT,
+        related_name="exit_overdraft_allocations",
+    )
+    amount = models.DecimalField(max_digits=38, decimal_places=2)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT,
+        related_name="investor_exit_overdraft_allocations_recorded",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=Decimal("0.00")),
+                name="exit_od_alloc_amt_ck",
+            ),
+            models.UniqueConstraint(
+                fields=("settlement", "credit"),
+                name="exit_od_alloc_uq",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Exit overdraft allocations are immutable.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Exit overdraft allocations are retained.")

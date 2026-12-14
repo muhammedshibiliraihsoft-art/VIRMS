@@ -2,7 +2,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.db import IntegrityError, transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -324,7 +324,7 @@ class VehicleSaleReversalApiTests(TestCase):
         self.assertEqual(pos_after["status"], "NOT_SOLD")
         self.assertIsNone(pos_after["sale_id"])
 
-    def test_blocks_reversal_when_result_confirmed(self):
+    def test_reverses_sale_after_result_confirmed_and_blocks_after_profit_paid(self):
         vehicle = self._create_vehicle_and_purchase("KL01REV003", cost="10000.00")
         sale = self._v_post(
             "sales/",
@@ -351,17 +351,92 @@ class VehicleSaleReversalApiTests(TestCase):
         )
         self.assertEqual(conf.status_code, 201, conf.content)
 
-        blocked = self._v_post(
+        # Phase C allows post-confirmation Sale reversal (before Profit payout/offset),
+        # automatically reversing the open VEHICLE_COMPANY_SHARE recognition event.
+        reversed_resp = self._v_post(
             f"sales/{sale_id}/reverse/",
-            {"reason": "Should fail after result confirmation", "account_id": str(self.cash.pk)},
-            "rev-blk-conf",
+            {"reason": "Reverse confirmed company sale", "account_id": str(self.cash.pk)},
+            "rev-conf-ok",
+        )
+        self.assertEqual(reversed_resp.status_code, 201, reversed_resp.content)
+        pos_after = self._v_get(f"vehicles/{vehicle.pk}/financial-position/").data
+        self.assertIsNone(pos_after["sale_id"])
+        share_net = (
+            AccountingEvent.objects.filter(
+                tenant=self.company,
+            )
+            .filter(
+                Q(source_link__vehicle_result_confirmation_id=conf.data["id"])
+                | Q(reversal_of__source_link__vehicle_result_confirmation_id=conf.data["id"])
+            )
+            .aggregate(
+                net=Sum("effect_sign")
+            )["net"]
+        )
+        self.assertEqual(share_net, 0)
+
+        # Investor-funded sale with Profit Paid MUST still block reversal.
+        investor = self._create_investor_with_fund("Inv Profit Paid", amount="10000.00", suffix="ppaid")
+        inv_veh = self._create_vehicle_and_purchase(
+            "KL01REV003P",
+            cost="10000.00",
+            investor_id=investor.pk,
+            investor_fund="10000.00",
+            running_capital="0.00",
+        )
+        sale2 = self._v_post(
+            "sales/",
+            {
+                "vehicle_id": str(inv_veh.pk),
+                "branch_id": str(self.branch.pk),
+                "sale_price": "12000.00",
+                "buyer_name": "Buyer Paid",
+                "buyer_phone": "9999999990",
+                "initial_receipt_amount": "12000.00",
+                "initial_receipt_account_id": str(self.cash.pk),
+                "initial_receipt_reference": "PAID-12K",
+            },
+            "sale-conf-2",
+        )
+        self.assertEqual(sale2.status_code, 201, sale2.content)
+        sale2_id = sale2.data["id"]
+        pos2 = self._v_get(f"vehicles/{inv_veh.pk}/financial-position/").data
+        rec2 = self._i_post(
+            f"sales/{sale2_id}/capital-recoveries/",
+            {"expected_source_version": pos2["source_version"], "reason": "Recover 10k"},
+            "rec-ppaid-1",
+        )
+        self.assertEqual(rec2.status_code, 201, rec2.content)
+        pos2 = self._v_get(f"vehicles/{inv_veh.pk}/financial-position/").data
+        conf2 = self._v_post(
+            f"vehicles/{inv_veh.pk}/financial-position/confirm/",
+            {"expected_source_version": pos2["source_version"], "reason": "Confirm 2k profit"},
+            "conf-res-2",
+        )
+        self.assertEqual(conf2.status_code, 201, conf2.content)
+        pay2 = self._i_post(
+            f"vehicle-results/{conf2.data['id']}/profit-payments/",
+            {
+                "branch_id": str(self.branch.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "100.00",
+                "effective_at": timezone.now().isoformat(),
+                "reason": "Partial profit payout",
+            },
+            "ppay-blk-1",
+        )
+        self.assertEqual(pay2.status_code, 201, pay2.content)
+        blocked = self._v_post(
+            f"sales/{sale2_id}/reverse/",
+            {"reason": "Should block after profit paid", "account_id": str(self.cash.pk)},
+            "rev-blk-ppaid",
         )
         self.assertEqual(blocked.status_code, 409, blocked.content)
-        self.assertEqual(blocked.json()["code"], "SALE_REVERSAL_BLOCKED_RESULT_CONFIRMED")
+        self.assertEqual(blocked.json()["code"], "SALE_REVERSAL_BLOCKED_PROFIT_PAID")
 
-    def test_blocks_reversal_when_recovered_investor_funds_already_redeployed(self):
+    def test_reverses_sale_into_investor_overdraft_when_recovered_funds_redeployed(self):
         # Credit 10,000 exact, spend 10,000 on Veh 1, sell Veh 1 & recover 10,000,
-        # then redeploy 10,000 on Veh 2 -> reversing Veh 1's sale must block cleanly!
+        # then redeploy 10,000 on Veh 2 -> Phase C reverses Veh 1's sale into Investor overdraft!
         investor = self._create_investor_with_fund("Inv Redep", amount="10000.00", suffix="redep")
         v1 = self._create_vehicle_and_purchase(
             "KL01REV004",
@@ -404,13 +479,16 @@ class VehicleSaleReversalApiTests(TestCase):
             running_capital="0.00",
         )
 
-        blocked = self._v_post(
+        reversed_resp = self._v_post(
             f"sales/{sale1_id}/reverse/",
-            {"reason": "Too late to unwind", "account_id": str(self.cash.pk)},
-            "rev-blk-redep",
+            {"reason": "Unwind into overdraft", "account_id": str(self.cash.pk)},
+            "rev-ok-redep",
         )
-        self.assertEqual(blocked.status_code, 409, blocked.content)
-        self.assertEqual(blocked.json()["code"], "SALE_REVERSAL_RECOVERED_FUNDS_USED")
+        self.assertEqual(reversed_resp.status_code, 201, reversed_resp.content)
+        pos1_after = self._v_get(f"vehicles/{v1.pk}/financial-position/").data
+        self.assertIsNone(pos1_after["sale_id"])
+        summary = self._i_get(f"fund/summary/?investor_id={investor.pk}").data
+        self.assertEqual(summary["available_amount"], "-10000.00")
 
     def test_blocks_reversal_when_investor_exit_active(self):
         investor = self._create_investor_with_fund("Inv Exit", amount="10000.00", suffix="exit")
