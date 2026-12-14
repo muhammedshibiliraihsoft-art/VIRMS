@@ -1311,10 +1311,14 @@ export const Phase5WorkspaceView: React.FC<{
         }
         const postExpensePayments = async (createdRows: Array<{ id?: string; amount?: string }>) => {
           if (!payNow || !resolvedPayAccountId || createdRows.length === 0) return;
-          const paymentRef = (values.pay_reference ?? '').trim() || 'Direct payment';
+          const baseRef = (values.pay_reference ?? '').trim();
           try {
-            for (const row of createdRows) {
+            for (let rowIdx = 0; rowIdx < createdRows.length; rowIdx += 1) {
+              const row = createdRows[rowIdx];
               if (!row.id || !row.amount) continue;
+              const paymentRef = baseRef
+                ? (createdRows.length > 1 ? `${baseRef} (${rowIdx + 1})` : baseRef)
+                : `Direct payment · ${row.id.slice(0, 8).toUpperCase()}`;
               await phase5Mutation<unknown>(
                 currentCompany.id,
                 user.id,

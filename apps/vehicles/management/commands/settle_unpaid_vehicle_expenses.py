@@ -138,7 +138,7 @@ class Command(BaseCommand):
                     path="/management/settle-unpaid-vehicle-expenses",
                     account_id=account_id,
                     amount=payable,
-                    reference="Bulk settlement",
+                    reference=f"Bulk settlement {str(expense.pk)[:8].upper()}",
                     effective_at=effective_at,
                 )
                 settled_count += 1
