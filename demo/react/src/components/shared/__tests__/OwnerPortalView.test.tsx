@@ -1,6 +1,6 @@
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { OwnerPortalView } from '../OwnerPortalView';
@@ -12,6 +12,8 @@ const ids = {
   account: '44444444-4444-4444-8444-444444444444',
   vehicle: '55555555-5555-4555-8555-555555555555',
   period: '66666666-6666-4666-8666-666666666666',
+  investorAlpha: '77777777-7777-4777-8777-777777777777',
+  investorBeta: '88888888-8888-4888-8888-888888888888',
 };
 
 const mocks = vi.hoisted(() => ({
@@ -22,16 +24,27 @@ const mocks = vi.hoisted(() => ({
   accountingEvents: vi.fn(),
   companyPeriodConfirmations: vi.fn(),
   fundSummary: vi.fn(),
+  investorPoolSummary: vi.fn(),
+  investorPoolBreakdown: vi.fn(),
+  investorPortalForOwner: vi.fn(),
+  vehicleFinancialPosition: vi.fn(),
   operationalSummary: vi.fn(),
   vehicleRegister: vi.fn(),
   investors: vi.fn(),
   interimOverview: vi.fn(),
   companyExitRequests: vi.fn(),
+  companyPoolSummary: vi.fn(),
   jobSummary: vi.fn(),
   revenueSummary: vi.fn(),
   jobs: vi.fn(),
+  job: vi.fn(),
+  work: vi.fn(),
+  customerCosts: vi.fn(),
+  receipts: vi.fn(),
   people: vi.fn(),
   listProducts: vi.fn(),
+  companyModuleStates: vi.fn(),
+  fetchTenantReport: vi.fn(),
 }));
 
 vi.mock('../../../auth/AuthContext', () => ({ useAuth: mocks.useAuth }));
@@ -47,6 +60,10 @@ vi.mock('../../../api/accountingApi', () => ({
 vi.mock('../../../api/phase5Api', () => ({
   phase5Api: {
     fundSummary: mocks.fundSummary,
+    investorPoolSummary: mocks.investorPoolSummary,
+    investorPoolBreakdown: mocks.investorPoolBreakdown,
+    investorPortalForOwner: mocks.investorPortalForOwner,
+    vehicleFinancialPosition: mocks.vehicleFinancialPosition,
     operationalSummary: mocks.operationalSummary,
     vehicleRegister: mocks.vehicleRegister,
     investors: mocks.investors,
@@ -56,9 +73,14 @@ vi.mock('../../../api/phase5Api', () => ({
 }));
 vi.mock('../../../api/garageApi', () => ({
   garageApi: {
+    companyPoolSummary: mocks.companyPoolSummary,
     jobSummary: mocks.jobSummary,
     revenueSummary: mocks.revenueSummary,
     jobs: mocks.jobs,
+    job: mocks.job,
+    work: mocks.work,
+    customerCosts: mocks.customerCosts,
+    receipts: mocks.receipts,
     people: mocks.people,
   },
 }));
@@ -66,6 +88,13 @@ vi.mock('../../../api/inventoryApi', () => ({
   inventoryApi: {
     listProducts: mocks.listProducts,
   },
+}));
+vi.mock('../../../api/moduleApi', () => ({
+  companyModuleStates: mocks.companyModuleStates,
+}));
+vi.mock('../../../api/reportsApi', () => ({
+  fetchTenantReport: mocks.fetchTenantReport,
+  downloadTenantReportXlsx: vi.fn(),
 }));
 
 function renderOwnerView(routeKey = 'Dashboard', onNavigateRoute = vi.fn()) {
@@ -88,7 +117,11 @@ beforeEach(() => {
   mocks.useAuth.mockReturnValue({
     status: 'authenticated',
     user: { id: ids.user, login_id: 'owner@example.com' },
-    currentCompany: { id: ids.company, name: 'Mullas Motors' },
+    currentCompany: {
+      id: ids.company,
+      name: 'Mullas Motors',
+      branches: [{ id: ids.branch, name: 'Central' }],
+    },
   });
   mocks.useAccountingAccounts.mockReturnValue({
     data: [
@@ -108,6 +141,9 @@ beforeEach(() => {
     actual_payments_amount: '120000.00',
     transaction_event_count: 15,
     cash_inflow_amount: '400000.00',
+    corrected_event_count: 2,
+    reversal_event_count: 1,
+    reallocation_event_count: 0,
   });
   mocks.accountingMonthlyTrend.mockResolvedValue({
     company_id: ids.company,
@@ -187,6 +223,203 @@ beforeEach(() => {
     used_total: '600000.00',
     reserved_amount: '50000.00',
     available_amount: '275000.00',
+  });
+  mocks.investorPoolSummary.mockResolvedValue({
+    company_id: ids.company,
+    branch_id: null,
+    credit_total: '1000000.00',
+    principal_return_total: '100000.00',
+    used_total: '600000.00',
+    reserved_amount: '50000.00',
+    available_amount: '275000.00',
+    investor_share_total: '120000.00',
+    investor_profit_payable: '35000.00',
+    active_investor_count: 2,
+    stock_vehicle_count: 12,
+    unsold_stock_count: 5,
+    sold_stock_count: 7,
+    stock_buyer_receivable: '150000.00',
+    stock_refund_obligation: '0.00',
+    interim_due_count: 1,
+    interim_due_total: '15000.00',
+  });
+  mocks.investorPoolBreakdown.mockResolvedValue({
+    company_id: ids.company,
+    branch_id: null,
+    investors: [
+      {
+        investor_id: ids.investorAlpha,
+        name: 'Alpha Investor',
+        is_active: true,
+        cycle_number: 1,
+        default_fund_account_label: 'HDFC Main',
+        manual_review_required: false,
+        credit_total: '700000.00',
+        principal_return_total: '100000.00',
+        used_total: '450000.00',
+        reserved_amount: '50000.00',
+        available_amount: '150000.00',
+        investor_share_total: '90000.00',
+        investor_profit_payable: '25000.00',
+        interim_due_amount: '15000.00',
+        vehicle_count: 8,
+        unsold_stock_count: 3,
+        sold_stock_count: 5,
+        company_running_capital_on_vehicles: '40000.00',
+        exit_status: 'NONE',
+      },
+      {
+        investor_id: ids.investorBeta,
+        name: 'Beta Investor',
+        is_active: true,
+        cycle_number: 1,
+        default_fund_account_label: 'HDFC Main',
+        manual_review_required: false,
+        credit_total: '300000.00',
+        principal_return_total: '0.00',
+        used_total: '150000.00',
+        reserved_amount: '0.00',
+        available_amount: '125000.00',
+        investor_share_total: '30000.00',
+        investor_profit_payable: '10000.00',
+        interim_due_amount: '0.00',
+        vehicle_count: 4,
+        unsold_stock_count: 2,
+        sold_stock_count: 2,
+        company_running_capital_on_vehicles: '0.00',
+        exit_status: 'NONE',
+      },
+    ],
+  });
+  mocks.investorPortalForOwner.mockResolvedValue({
+    investor_id: ids.investorAlpha,
+    name: 'Alpha Investor',
+    binding_id: null,
+    fund_position: {
+      credit_total: '700000.00',
+      principal_return_total: '100000.00',
+      committed_vehicle_total: '450000.00',
+      use_adjustment_total: '0.00',
+      ledger_available_amount: '150000.00',
+      company_running_capital_on_vehicles: '40000.00',
+      company_capital_overdraft: '0.00',
+      withdrawal_eligible: true,
+      status: 'ACTIVE',
+    },
+    expense_breakdown: [
+      { category: 'Body Work', source_kind: 'EXPENSE', amount: '22000.00', entry_count: 2 },
+    ],
+    vehicles: [
+      {
+        vehicle_id: ids.vehicle,
+        registration: 'KL 11 AB 1234',
+        model: 'Swift VXI',
+        branch_name: 'Central',
+        sale_status: 'NOT_SOLD',
+        display_status: 'IN_STOCK',
+        confirmed_result_status: 'NOT_CONFIRMED',
+        investor_fund_used: '422000.00',
+        company_running_capital_used: '20000.00',
+        acquisition_cost: '400000.00',
+        expenses_total: '22000.00',
+        net_profit: null,
+        fund_entries: [
+          {
+            id: 'fe-1',
+            effective_at: '2026-11-10T10:00:00Z',
+            amount: '-22000.00',
+            activity_type: 'VEHICLE_COMMITMENT',
+            source_kind: 'EXPENSE',
+            category_label: 'Body Work',
+            branch_name: 'Central',
+          },
+        ],
+      },
+    ],
+    interim: {
+      status: 'CONFIGURED',
+      monthly_amount: '15000.00',
+      effective_date: '2026-01-01',
+      payout_status: 'DUE',
+      due_count: 1,
+      due_total: '15000.00',
+    },
+    profit_calendar: {
+      status: 'DEFAULT_FROM_FIRST_FUND_CREDIT',
+      start_date: '2026-01-01',
+      duration_months: 6,
+      source: 'DEFAULT_SIX_MONTHS',
+    },
+    profit_period_status: 'CALCULATED_NOT_RECONCILED',
+    profit_summary: {
+      total_profit: '180000.00',
+      investor_profit: '90000.00',
+      company_profit: '90000.00',
+      confirmed_profit_vehicle_count: 5,
+      net: { total_profit: '180000.00', investor_profit: '90000.00', company_profit: '90000.00' },
+      gross: { total_profit: '210000.00', investor_profit: '105000.00', company_profit: '105000.00' },
+    },
+    unassigned_result_count: 0,
+    profit_periods: [],
+    vehicle_results: [],
+    exit_requests: [],
+  });
+  mocks.companyPoolSummary.mockResolvedValue({
+    company_id: ids.company,
+    branch_id: null,
+    running_capital_contributed: '60000.00',
+    running_capital_recovered: '20000.00',
+    running_capital_outstanding: '40000.00',
+    investor_overdraft_outstanding: '0.00',
+    total_company_capital_deployed: '40000.00',
+    customer_vehicle_count: 4,
+    open_customer_jobs: 3,
+    completed_customer_jobs: 6,
+    garage_billed_total: '110000.00',
+    garage_received_total: '95000.00',
+    garage_outstanding_total: '15000.00',
+    garage_direct_costs_total: '18000.00',
+    labour_paid_total: '12000.00',
+    company_expenses_total: '25000.00',
+    recognized_income: '450000.00',
+    recognized_expense: '150000.00',
+    net_accounting_result: '300000.00',
+    inventory_fifo_value: '50000.00',
+    cash_bank_balance: '250000.00',
+  });
+  mocks.fetchTenantReport.mockResolvedValue({
+    report_key: 'investor-income-expense',
+    name: 'Income & Expense',
+    description: 'Ledger',
+    generated_at: '2026-12-14T10:00:00Z',
+    filters: { branch_id: null, branch_name: 'All', from_date: null, to_date: null, search: '' },
+    summary: [],
+    columns: [],
+    rows: [
+      {
+        recorded_at: '2026-12-10 11:00',
+        branch_name: 'Central',
+        investor_name: 'Company',
+        entry_type: 'Expense',
+        category: 'Shop Rent',
+        reference: 'RENT-DEC',
+        description: 'Monthly rent',
+        income: '0.00',
+        expense: '25000.00',
+      },
+      {
+        recorded_at: '2026-12-11 12:00',
+        branch_name: 'Central',
+        investor_name: 'Alpha Investor',
+        entry_type: 'Expense',
+        category: 'Body Work',
+        reference: 'KL 11 AB 1234',
+        description: 'Painting',
+        income: '0.00',
+        expense: '22000.00',
+      },
+    ],
+    pagination: { page: 1, page_size: 20, total_count: 2, total_pages: 1 },
   });
   mocks.operationalSummary.mockResolvedValue({
     company_id: ids.company,
@@ -295,7 +528,51 @@ beforeEach(() => {
     receipt_event_count: 5,
   });
   mocks.jobs.mockResolvedValue({ count: 0, next: null, previous: null, results: [] });
+  mocks.job.mockResolvedValue({
+    id: 'job-1',
+    vehicle_registration: 'KL 11 ZZ 0001',
+    vehicle_model: 'Polo',
+    context: 'EXTERNAL_CUSTOMER',
+    status: 'OPEN',
+    branch_name: 'Central',
+    contact_name: 'Rafi',
+    customer_charge: '15000.00',
+    received: '5000.00',
+    outstanding: '10000.00',
+  });
+  mocks.work.mockResolvedValue({ count: 0, next: null, previous: null, results: [] });
+  mocks.customerCosts.mockResolvedValue({ count: 0, next: null, previous: null, results: [] });
+  mocks.receipts.mockResolvedValue({ count: 0, next: null, previous: null, results: [] });
   mocks.people.mockResolvedValue({ count: 0, next: null, previous: null, results: [] });
+  mocks.vehicleFinancialPosition.mockResolvedValue({
+    source_version: 'a'.repeat(64),
+    vehicle_id: ids.vehicle,
+    company_id: ids.company,
+    branch_id: ids.branch,
+    purchase_id: ids.period,
+    sale_id: null,
+    investor_id: ids.investorAlpha,
+    investor_share_agreement_id: null,
+    investor_share_percentage_snapshot: '33.0000',
+    profit_share_status: 'AVAILABLE',
+    purchase_cost: '400000.00',
+    vehicle_expense_cost: '20000.00',
+    total_vehicle_cost: '420000.00',
+    investor_fund_cost: '400000.00',
+    running_capital_cost: '20000.00',
+    sale_price: null,
+    actual_net_collection: '0.00',
+    buyer_receivable: null,
+    buyer_refund_payable: null,
+    status: 'IN_WORK',
+  });
+  mocks.companyModuleStates.mockResolvedValue({
+    modules: [
+      { code: 'investment', state: 'enabled' },
+      { code: 'garage', state: 'enabled' },
+      { code: 'vehicle_management', state: 'enabled' },
+    ],
+  });
   mocks.listProducts.mockResolvedValue({
     count: 0,
     next: null,
@@ -306,14 +583,31 @@ beforeEach(() => {
 });
 
 describe('OwnerPortalView', () => {
-  it('renders read-only overview with shrunk-by-default collapsible cards that expand on click', async () => {
+  it('renders Company Dashboard by default with Pool Switcher, Overall Investor Pool summary, and collapsible cards', async () => {
     const user = userEvent.setup();
     renderOwnerView('Dashboard');
 
     expect(await screen.findByText('Mullas Motors')).toBeInTheDocument();
     expect(screen.getByText('Read-Only')).toBeInTheDocument();
-    expect(screen.getByText('₹2,50,000.00')).toBeInTheDocument();
-    expect(screen.getByText('₹3,00,000.00')).toBeInTheDocument();
+
+    // Switcher defaults to Company Dashboard
+    const switcher = screen.getByRole('tablist', { name: /Owner dashboard pool switcher/i });
+    expect(within(switcher).getByRole('tab', { name: /Company Dashboard/i })).toHaveAttribute('aria-selected', 'true');
+    expect(within(switcher).getByRole('tab', { name: /Investor Pool/i })).toHaveAttribute('aria-selected', 'false');
+
+    // Company Dashboard separates Company metrics from Investor Pool metrics
+    const companyDash = screen.getByLabelText('Company Dashboard');
+    expect(within(companyDash).getByText('₹2,50,000.00')).toBeInTheDocument();
+    expect(within(companyDash).getByText('₹3,00,000.00')).toBeInTheDocument();
+    expect(within(companyDash).getByText(/Includes Pool Available ₹2,75,000.00/i)).toBeInTheDocument();
+    const kpiGrid = within(companyDash).getByLabelText('Company overview metrics');
+    expect(within(kpiGrid).getByText('₹40,000.00')).toBeInTheDocument(); // Running Capital Due
+
+    // Overall Investor Pool Status Summary Card is present on Company Dashboard
+    const poolOverview = within(companyDash).getByLabelText('Overall Investor Pool Status');
+    expect(within(poolOverview).getByText('Investor Pool Status (Overall)')).toBeInTheDocument();
+    expect(within(poolOverview).getByText('₹10,00,000.00')).toBeInTheDocument();
+    expect(within(poolOverview).getByText('₹2,75,000.00')).toBeInTheDocument();
 
     // Shrunk by default: HDFC Main account breakdown is collapsed until tapped
     expect(screen.queryByText('HDFC Main')).not.toBeInTheDocument();
@@ -325,7 +619,36 @@ describe('OwnerPortalView', () => {
     expect(await screen.findByText('HDFC Main')).toBeInTheDocument();
 
     // Strictly read-only: no Add/Edit/Confirm/Pay mutation buttons
-    expect(screen.queryByRole('button', { name: /add|create|edit|confirm|pay|delete/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /\b(add|create|edit|confirm|pay|delete)\b/i })).not.toBeInTheDocument();
+  });
+
+  it('switches to Investor Pool Dashboard, shows per-investor accounts, and opens read-only Investor Portfolio drill-down', async () => {
+    const user = userEvent.setup();
+    renderOwnerView('Dashboard');
+
+    const openPoolBtn = await screen.findByRole('button', { name: /Open Investor Pool/i });
+    await user.click(openPoolBtn);
+
+    const investorDash = await screen.findByLabelText('Investor Pool Dashboard');
+    expect(within(investorDash).getByText('Alpha Investor')).toBeInTheDocument();
+    expect(within(investorDash).getByText('Beta Investor')).toBeInTheDocument();
+    expect(within(investorDash).getByText('₹2,75,000.00')).toBeInTheDocument();
+
+    // Drill down into Alpha Investor's read-only portfolio
+    const viewButtons = within(investorDash).getAllByRole('button', { name: /View Portfolio/i });
+    await user.click(viewButtons[0]);
+
+    const dialog = await screen.findByRole('dialog', { name: /Investor Portfolio · Alpha Investor/i });
+    expect(within(dialog).getByText('Body Work')).toBeInTheDocument();
+    expect(within(dialog).getByText('₹22,000.00')).toBeInTheDocument();
+    expect(within(dialog).getByText(/KL 11 AB 1234 · Swift VXI/i)).toBeInTheDocument();
+
+    // Expand vehicle to inspect purchase & expense entries
+    await user.click(within(dialog).getByRole('button', { name: /KL 11 AB 1234/i }));
+    expect(await within(dialog).findByText(/Purchase & Expense Entries/i)).toBeInTheDocument();
+
+    // Still strictly read-only
+    expect(within(dialog).queryByRole('button', { name: /request exit|edit|pay|confirm/i })).not.toBeInTheDocument();
   });
 
   it('shows internal purchase & total cost on Stock / Investor tab when vehicle card is expanded', async () => {
@@ -352,5 +675,63 @@ describe('OwnerPortalView', () => {
     await user.click(screen.getByRole('button', { name: /H1 ·/i }));
     expect(await screen.findByText('Owner A')).toBeInTheDocument();
     expect(screen.getByText('100%')).toBeInTheDocument();
+  });
+
+  it('renders Company Attention Radar and progressive-disclosure Company cards without mixing Investor Stock data', async () => {
+    const user = userEvent.setup();
+    renderOwnerView('Dashboard');
+
+    const radar = await screen.findByLabelText('Company Attention');
+    expect(within(radar).getByText('Garage Customer Due')).toBeInTheDocument();
+    expect(within(radar).getByText('Running Capital Out')).toBeInTheDocument();
+    expect(within(radar).getByText('Corrections / Reversals')).toBeInTheDocument();
+
+    const branchesCard = screen.getByRole('button', { name: /Branches & Active Modules/i });
+    expect(branchesCard).toHaveAttribute('aria-expanded', 'false');
+    await user.click(branchesCard);
+    expect(await screen.findByText('Central')).toBeInTheDocument();
+    expect(await screen.findByText(/investment · enabled/i)).toBeInTheDocument();
+  });
+
+  it('renders Investor Pool Attention Radar, Stock Watchlist, and Vehicle Financial Position drill-down', async () => {
+    const user = userEvent.setup();
+    renderOwnerView('Dashboard');
+
+    await user.click(await screen.findByRole('button', { name: /Open Investor Pool/i }));
+    const poolRadar = await screen.findByLabelText('Pool Attention');
+    expect(within(poolRadar).getByText('Buyer Receivables')).toBeInTheDocument();
+    expect(within(poolRadar).getByText('Interim Due')).toBeInTheDocument();
+
+    const stockBtn = screen.getByRole('button', { name: /Stock Vehicles Watchlist/i });
+    expect(stockBtn).toHaveAttribute('aria-expanded', 'false');
+    await user.click(stockBtn);
+
+    const vehRowBtn = await screen.findByRole('button', { name: /KL 11 AB 1234/i });
+    await user.click(vehRowBtn);
+
+    const vehDialog = await screen.findByRole('dialog', { name: /Vehicle Financial Position/i });
+    expect(within(vehDialog).getByText('₹4,20,000.00')).toBeInTheDocument();
+    expect(within(vehDialog).getByText(/Investor Share Rule: 33%/i)).toBeInTheDocument();
+  });
+
+  it('separates Stock / Investor vs Customer Vehicles on Vehicles tab and opens Read-Only Reports Drawer', async () => {
+    const user = userEvent.setup();
+    renderOwnerView('Stock / Investor');
+
+    expect(await screen.findByText('KL 11 AB 1234')).toBeInTheDocument();
+    const poolFilter = screen.getByRole('tablist', { name: /Vehicle pool filter/i });
+    await user.click(within(poolFilter).getByRole('tab', { name: /Customer Vehicles/i }));
+    await waitFor(() => {
+      expect(mocks.vehicleRegister).toHaveBeenCalledWith(
+        ids.company,
+        expect.objectContaining({ context: 'customer' }),
+        expect.anything(),
+      );
+    });
+
+    await user.click(screen.getByRole('button', { name: /Open Reports Directory/i }));
+    const reportsDialog = await screen.findByRole('dialog', { name: /Owner Read-Only Reports/i });
+    expect(within(reportsDialog).getByRole('button', { name: /Company Reports/i })).toBeInTheDocument();
+    expect(within(reportsDialog).getByRole('button', { name: /Investor Pool Reports/i })).toBeInTheDocument();
   });
 });

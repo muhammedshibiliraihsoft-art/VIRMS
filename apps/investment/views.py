@@ -1008,6 +1008,26 @@ class InvestorPoolSummaryView(InvestmentAPIView):
         )
 
 
+class InvestorPoolBreakdownListView(InvestmentAPIView):
+    def get(self, request, company_id):
+        _reject_unknown(request.query_params, {"branch_id"})
+        filters = _query(FundLedgerQuerySerializer, request.query_params)
+        return Response(
+            services.pool_breakdown(actor=request.user, company_id=company_id, **filters)
+        )
+
+
+class OwnerInvestorPortalDetailView(InvestmentAPIView):
+    def get(self, request, company_id, investor_id):
+        if request.query_params:
+            raise ValidationError({"query": "No filters are supported."})
+        return Response(
+            portal.owner_investor_portal_snapshot(
+                actor=request.user, company_id=company_id, investor_id=investor_id,
+            )
+        )
+
+
 class PrincipalReturnListCreateView(InvestmentAPIView):
     def get(self, request, company_id):
         _reject_unknown(request.query_params, {"page", "branch_id", "investor_id"})

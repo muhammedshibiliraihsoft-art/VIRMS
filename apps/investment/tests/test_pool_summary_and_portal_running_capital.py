@@ -178,3 +178,104 @@ class InvestorPoolSummaryAndPortalRunningCapitalTests(TestCase):
         self.client.force_authenticate(user=self.investor_user)
         denied = self.client.get(self._inv_path("pool-summary/"))
         self.assertEqual(denied.status_code, 403)
+
+    def test_owner_pool_breakdown_and_investor_portal_view_scope_and_parity(self):
+        second_investor = Investor.objects.create(
+            tenant=self.company, name="Beta Investor",
+            created_by=self.accountant, updated_by=self.accountant,
+        )
+        record_event(
+            action="investor.profile.create", actor=self.accountant, subject=self.accountant,
+            company=self.company, resource=second_investor,
+            metadata={"investor_id": str(second_investor.pk), "new_name": second_investor.name},
+        )
+        self._post(
+            self._inv_path("fund/credits/"),
+            {
+                "investor_id": str(self.investor.pk),
+                "branch_id": str(self.branch.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "3000.00",
+                "reference": "CR-OWN-1",
+                "effective_at": timezone.now().isoformat(),
+            },
+        )
+        self._post(
+            self._inv_path("fund/credits/"),
+            {
+                "investor_id": str(second_investor.pk),
+                "branch_id": str(self.other_branch.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "1500.00",
+                "reference": "CR-OWN-2",
+                "effective_at": timezone.now().isoformat(),
+            },
+        )
+        veh_root = f"/api/v1/tenants/{self.company.pk}/vehicle-management/"
+        veh_res = self._post(
+            f"{veh_root}vehicles/",
+            {
+                "branch_id": str(self.branch.pk),
+                "registration": "KL07XY9999",
+                "model": "Baleno",
+                "notes": "",
+            },
+        )
+        self.assertEqual(veh_res.status_code, 201, veh_res.content)
+        vehicle_id = veh_res.data["id"]
+        purchase_res = self._post(
+            f"{veh_root}purchases/",
+            {
+                "vehicle_id": vehicle_id,
+                "branch_id": str(self.branch.pk),
+                "seller_name": "Seller One",
+                "seller_phone": "9888888888",
+                "purchase_cost": "1200.00",
+                "investor_id": str(self.investor.pk),
+                "investor_fund_amount": "1000.00",
+                "running_capital_amount": "200.00",
+                "initial_payment_amount": "0.00",
+            },
+        )
+        self.assertEqual(purchase_res.status_code, 201, purchase_res.content)
+
+        # Owner gets full per-investor breakdown
+        self.client.force_authenticate(user=self.owner)
+        breakdown_res = self.client.get(self._inv_path("investors/pool-breakdown/"))
+        self.assertEqual(breakdown_res.status_code, 200, breakdown_res.content)
+        by_id = {row["investor_id"]: row for row in breakdown_res.data["investors"]}
+        self.assertIn(str(self.investor.pk), by_id)
+        self.assertIn(str(second_investor.pk), by_id)
+        alpha = by_id[str(self.investor.pk)]
+        self.assertEqual(alpha["credit_total"], "3000.00")
+        self.assertEqual(alpha["used_total"], "1000.00")
+        self.assertEqual(alpha["available_amount"], "2000.00")
+        self.assertEqual(alpha["vehicle_count"], 1)
+        self.assertEqual(alpha["unsold_stock_count"], 1)
+        self.assertEqual(alpha["company_running_capital_on_vehicles"], "200.00")
+
+        # Owner can inspect an unbound investor's read-only portfolio view
+        portal_res = self.client.get(self._inv_path(f"investors/{second_investor.pk}/portal-view/"))
+        self.assertEqual(portal_res.status_code, 200, portal_res.content)
+        self.assertIsNone(portal_res.data["binding_id"])
+        self.assertEqual(portal_res.data["fund_position"]["credit_total"], "1500.00")
+
+        alpha_portal = self.client.get(self._inv_path(f"investors/{self.investor.pk}/portal-view/"))
+        self.assertEqual(alpha_portal.status_code, 200, alpha_portal.content)
+        self.assertEqual(len(alpha_portal.data["vehicles"]), 1)
+        self.assertEqual(alpha_portal.data["vehicles"][0]["investor_fund_used"], "1000.00")
+
+        # Branch-only accountant and Investor user cannot access Company-wide breakdown or another investor portal view
+        self.client.force_authenticate(user=self.branch_accountant)
+        self.assertEqual(self.client.get(self._inv_path("investors/pool-breakdown/")).status_code, 403)
+        self.assertEqual(
+            self.client.get(self._inv_path(f"investors/{self.investor.pk}/portal-view/")).status_code,
+            403,
+        )
+
+        self.client.force_authenticate(user=self.investor_user)
+        self.assertEqual(self.client.get(self._inv_path("investors/pool-breakdown/")).status_code, 403)
+        self.assertEqual(
+            self.client.get(self._inv_path(f"investors/{second_investor.pk}/portal-view/")).status_code,
+            403,
+        )
