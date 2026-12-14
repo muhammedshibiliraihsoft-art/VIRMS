@@ -1071,10 +1071,10 @@ describe('Phase 5 Vehicle API workspace', () => {
     renderView();
     await user.click(await screen.findByRole('button', { name: 'Open' }));
     expect(await screen.findByText('Garage Job · Completed')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Pay' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Pay' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Refund' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Edit' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled();
 
     await user.click(screen.getByRole('button', { name: 'End Investor responsibility' }));
     await user.type(screen.getByLabelText('Reason to end Investor responsibility'), 'All settled');
@@ -1839,7 +1839,7 @@ describe('Phase 5 Vehicle API workspace', () => {
     );
     expect(await screen.findByRole('button', { name: 'Add Receipt' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Buyer Refund' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Correct Price' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Correct Sale' })).toBeEnabled();
     expect(screen.getByRole('button', { name: 'Return to Unsold' })).toBeEnabled();
     await userEvent.click(screen.getByRole('button', { name: 'Workspace' }));
     expect(onOpenWorkspace).toHaveBeenCalledWith(ids.vehicle);
@@ -2191,7 +2191,7 @@ describe('Phase 5 Vehicle API workspace', () => {
     ));
   });
 
-  it('toggles Show Reversed Sales and disables Return to Unsold when has_confirmed_result is true', async () => {
+  it('toggles Show Reversed Sales, enables post-confirmation Return to Unsold with cancellation fee, and disables actions on reversed rows', async () => {
     const user = userEvent.setup();
     mocks.phase5Api.sales.mockImplementation(async (_companyId, opts) => {
       if (opts?.includeReversed) {
@@ -2257,11 +2257,97 @@ describe('Phase 5 Vehicle API workspace', () => {
 
     renderView('Vehicle Sales');
     const reverseBtn = await screen.findByRole('button', { name: 'Return to Unsold' });
-    expect(reverseBtn).toBeDisabled();
+    expect(reverseBtn).toBeEnabled();
 
     await user.click(screen.getByLabelText(/Show Reversed Sales/i));
     expect(await screen.findByText('Reversed')).toBeInTheDocument();
     expect(screen.getByText(/Loan rejected/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Correct Price' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Correct Sale' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Return to Unsold' })).toBeDisabled();
+  });
+
+  it('unlocks Garage-completed & 100%-refunded Expense actions, Reverse Purchase, Reassign Investor, and Cancellation Fee on Sale reversal', async () => {
+    const user = userEvent.setup();
+    mocks.accountingCategories.mockResolvedValue([
+      { id: 'cat-inc-1', label: 'Cancellation Forfeiture', kind: 'INCOME', is_active: true },
+    ]);
+    mocks.phase5Api.vehicles.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{
+        id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        branch_name: 'Central',
+        registration: 'KL 11 C 7777',
+        model: 'Sedan',
+        is_active: true,
+        is_sold: false,
+        sale_id: null,
+      }],
+    });
+    mocks.phase5Api.purchases.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{
+        id: '66666666-6666-4666-8666-666666666666',
+        vehicle_id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        purchase_cost: '100000.00',
+        seller_name: 'Previous Owner',
+        seller_phone: '9876543210',
+        investor_id: ids.investor,
+        investor_fund_amount: '100000.00',
+        running_capital_amount: '0.00',
+        seller_paid: '0.00',
+        seller_payable: '100000.00',
+        no_advance_warning: true,
+        purchased_at: '2026-11-01T00:00:00Z',
+        payments: [],
+        refunds: [],
+        correction_version: 0,
+      }],
+    });
+    mocks.phase5Api.expenses.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      running_capital_total: '5000.00',
+      results: [{
+        id: '77777777-7777-4777-8777-777777777777',
+        vehicle_id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        amount: '5000.00',
+        original_amount: '5000.00',
+        description: 'Completed Garage Paint',
+        investor_id: null,
+        investor_fund_amount: '0.00',
+        running_capital_amount: '5000.00',
+        paid_total: '5000.00',
+        applied_refund_total: '5000.00',
+        net_paid: '0.00',
+        payable: '0.00',
+        effective_at: '2026-11-02T00:00:00Z',
+        garage_job_id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        garage_job_status: 'COMPLETED',
+        payments: [],
+        refunds: [],
+      }],
+    });
+    mocks.phase5Api.vehicleFinancialPosition.mockResolvedValue(null);
+
+    renderView('Stock / Investor');
+    await user.click(await screen.findByRole('button', { name: /KL 11 C 7777/ }));
+
+    expect(await screen.findByRole('button', { name: 'Reassign Investor' })).toBeEnabled();
+    // Completed Garage Job expense with net_paid=0.00 & paid_total=5000.00 now allows Refund, Edit & Delete
+    const refundButtons = screen.getAllByRole('button', { name: 'Refund' });
+    expect(refundButtons[refundButtons.length - 1]).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Edit' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Delete' })).toBeEnabled();
   });
 });

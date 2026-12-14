@@ -56,11 +56,12 @@ def compute_exit_overpayment_settled_by_period(*, tenant_id, investor_id):
 
 def position_data(position, *, is_current, repaid=None, profit_paid=None, recovery_received=None,
                   future_recovered=None, future_applied=None, exit_overpayment_settled=None,
-                  overdraft_refill_applied=None):
+                  overdraft_refill_applied=None, exit_overdraft_profit_offset=None):
     calculation = position.reconciliation
     from datetime import datetime, time, timedelta
     from zoneinfo import ZoneInfo
     from apps.investment.models import (
+        InvestorExitOverdraftSettlement,
         InvestorProfitRecoveryReceipt, InvestorExitProfitPayment,
         InvestorProfitFutureAdjustment, InvestorProfitOverdraftRefill,
     )
@@ -113,14 +114,26 @@ def position_data(position, *, is_current, repaid=None, profit_paid=None, recove
             sale__sold_at__gte=start_dt,
             sale__sold_at__lt=end_dt,
         ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+    if exit_overdraft_profit_offset is None:
+        if all_supplied:
+            exit_overdraft_profit_offset = Decimal("0.00")
+        else:
+            exit_overdraft_profit_offset = InvestorExitOverdraftSettlement.objects.filter(
+                tenant_id=position.tenant_id,
+                source=InvestorExitOverdraftSettlement.Source.PROFIT_OFFSET,
+                position__reconciliation__investor_id=calculation.investor_id,
+                position__reconciliation__period_start=calculation.period_start,
+                position__reconciliation__period_end=calculation.period_end,
+            ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
     if repaid is None:
-        repaid = exact_money_difference(recovery_received, -profit_paid, -exit_overpayment_settled)
+        repaid = exact_money_difference(recovery_received, -profit_paid, -exit_overpayment_settled, -exit_overdraft_profit_offset)
     # Keep Investor-to-company receipts and company-to-Investor payments signed.
     # A payment reduces a payable and increases a recoverable; a receipt does
     # the opposite. Future adjustments move the signed position in their named
     # direction and may cross zero after a restatement.
     net = exact_money_difference(
         calculation.net_position, profit_paid, future_applied, overdraft_refill_applied,
+        exit_overdraft_profit_offset,
         -recovery_received, -future_recovered, -exit_overpayment_settled,
     )
     return {
@@ -134,6 +147,7 @@ def position_data(position, *, is_current, repaid=None, profit_paid=None, recove
         "future_profit_recovered": format(future_recovered, ".2f"),
         "future_profit_applied": format(future_applied, ".2f"),
         "overdraft_refill_applied": format(overdraft_refill_applied, ".2f"),
+        "exit_overdraft_profit_offset": format(exit_overdraft_profit_offset, ".2f"),
         "is_current": is_current, "source_version": calculation.source_version,
         "confirmed_at": position.created_at.isoformat(), "reason": position.reason,
     }

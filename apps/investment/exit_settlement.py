@@ -7,15 +7,22 @@ from decimal import Decimal, localcontext
 from apps.investment.finance import exact_money_difference
 
 from django.core.exceptions import PermissionDenied
-from django.db.models import Q, Sum
+from django.db.models import Exists, OuterRef, Q, Sum
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 
 
 def exit_settlement_position(*, actor, company_id, investor_id, exit_request_id):
-    from apps.investment.models import Investor, InvestorExitRequest, InvestorProfitLossOffset, InvestorExitLossApplication
+    from apps.investment.models import (
+        Investor, InvestorExitRequest, InvestorProfitLossOffset,
+        InvestorExitLossApplication, VehicleResultConfirmation,
+    )
     from apps.investment.fund_position import investor_fund_position, FundPositionReviewRequired
-    from apps.investment.services import list_investor_profit_period_projection, read_scope
+    from apps.investment.services import (
+        _effective_offsetable_investor_loss,
+        list_investor_profit_period_projection,
+        read_scope,
+    )
     from apps.investment.portal import _exit_request_data
     from apps.vehicles.models import VehiclePurchase
     from apps.vehicles.services import (
@@ -48,7 +55,7 @@ def exit_settlement_position(*, actor, company_id, investor_id, exit_request_id)
     vehicles, confirmed_losses, residual_loss = [], [], Decimal("0")
     offsets = {
         row["loss_result_id"]: row["total"] for row in InvestorProfitLossOffset.objects.filter(
-            tenant=company, investor=investor,
+            tenant=company, investor=investor, reversal__isnull=True,
         ).values("loss_result_id").annotate(total=Sum("amount"))
     }
     applied_losses = {
@@ -85,7 +92,7 @@ def exit_settlement_position(*, actor, company_id, investor_id, exit_request_id)
             current_result_id = confirmed["id"]
             stale_loss_settlement = (
                 InvestorProfitLossOffset.objects.filter(
-                    tenant=company, loss_result__sale_id=position["sale_id"],
+                    tenant=company, loss_result__sale_id=position["sale_id"], reversal__isnull=True,
                 ).exclude(loss_result_id=current_result_id).exists()
                 or InvestorExitLossApplication.objects.filter(
                     tenant=company, loss_result__sale_id=position["sale_id"],
@@ -96,10 +103,16 @@ def exit_settlement_position(*, actor, company_id, investor_id, exit_request_id)
         if confirmed and confirmed["is_current"] and confirmed["result_kind"] == "LOSS":
             from uuid import UUID
             result_id = UUID(confirmed["id"])
+            loss_obj = VehicleResultConfirmation.objects.filter(tenant=company, pk=result_id).first()
+            offsetable_loss, _ = (
+                _effective_offsetable_investor_loss(company=company, loss_result=loss_obj)
+                if loss_obj is not None
+                else (abs(Decimal(confirmed["investor_share_amount"])), Decimal("0.00"))
+            )
             outstanding_loss = max(
                 Decimal("0.00"),
                 exact_money_difference(
-                    abs(Decimal(confirmed["investor_share_amount"])),
+                    offsetable_loss,
                     offsets.get(result_id, Decimal("0.00")),
                     applied_losses.get(result_id, Decimal("0.00")),
                 ),
@@ -154,9 +167,7 @@ def exit_settlement_position(*, actor, company_id, investor_id, exit_request_id)
         else:
             pos_obj = position_objs.get(confirmed["id"])
             eligible_overpayment = bool(
-                has_credit_correction
-                and pos_obj is not None
-                and pos_obj.reconciliation.previous_reconciliation_id is not None
+                pos_obj is not None
                 and confirmed.get("kind") == "RECOVERABLE"
                 and Decimal(confirmed.get("amount", "0")) > 0
             )
@@ -172,6 +183,7 @@ def exit_settlement_position(*, actor, company_id, investor_id, exit_request_id)
     result = {
         "investor_id": str(investor.pk), "exit_request_id": str(request.pk), "notice_deadline": deadline,
         "principal_available": format(fund.available, ".2f") if fund else None,
+        "principal_overdraft": format(abs(min(Decimal("0.00"), Decimal(fund.available))), ".2f") if fund else "0.00",
         "residual_confirmed_loss": format(residual_loss, ".2f"), "vehicles": vehicles,
         "confirmed_positions": obligations, "confirmed_losses": confirmed_losses, "blockers": sorted(set(blockers)),
         "settlement_order": ["PRINCIPAL", "RESIDUAL_LOSS", "REMAINING_PROFIT", "CLOSE"],
@@ -240,7 +252,13 @@ def record_exit_principal_payment(*, actor, company_id, investor_id, exit_reques
         if current["source_version"] != expected_source_version:
             raise DomainConflict("Exit sources changed. Reload the settlement review.",
                                  code="EXIT_SETTLEMENT_SOURCE_STALE")
-        blocking = [item for item in current["blockers"] if item != "EXIT_NOTICE_NOT_EXPIRED"]
+        principal_blocking_codes = {
+            "EXIT_REQUEST_NOT_ACTIVE",
+            "FUND_SOURCE_REVIEW_REQUIRED",
+            "BUYER_PRINCIPAL_REFUND_OPEN",
+            "VEHICLE_INVESTOR_ATTRIBUTION_REVIEW_REQUIRED",
+        }
+        blocking = [item for item in current["blockers"] if item in principal_blocking_codes]
         if blocking:
             raise DomainConflict(
                 "Resolve current Exit source blockers before principal payment: " + ", ".join(blocking),
@@ -256,36 +274,46 @@ def record_exit_principal_payment(*, actor, company_id, investor_id, exit_reques
             raise DomainConflict("Inactive Branch cannot accept new operations.", code="BRANCH_INACTIVE")
         credits = list(with_fund_credit_available(with_effective_fund_credit_state(
             exclude_reversed_fund_credits(
-                InvestorFundCredit.objects.select_for_update().filter(tenant=company, branch=branch)
+                InvestorFundCredit.objects.select_for_update().filter(tenant=company)
             )
         )).filter(current_investor_id=investor.pk).order_by("effective_effective_at", "id"))
+        ordered_credits = sorted(
+            credits,
+            key=lambda c: (0 if c.branch_id == branch.pk else 1, c.effective_effective_at, str(c.pk)),
+        )
         remaining_by_credit = {}
         with localcontext() as context:
             context.prec = 80
             available_total = Decimal("0.00")
-            for credit in credits:
+            for credit in ordered_credits:
                 available = Decimal(_available_credit(credit))
                 remaining_by_credit[credit.pk] = available
-                available_total += available
-        if amount > available_total:
-            raise DomainConflict("Exit principal payment exceeds this Branch's unreserved Available Fund.",
+                if available > 0:
+                    available_total += available
+        net_available = Decimal(current["principal_available"] or "0.00")
+        if net_available <= 0 or amount > net_available or amount > available_total:
+            raise DomainConflict("Exit principal payment exceeds the Investor's unreserved Available Fund.",
                                  code="EXIT_PRINCIPAL_AVAILABLE_INSUFFICIENT")
         principal_return = InvestorPrincipalReturn.objects.create(
             tenant=company, investor=investor, exit_request=exit_request, branch=branch,
             amount=amount, effective_at=effective_at, reference=reference,
             actor=locked_actor, module_revision=exit_request.investment_module_revision,
         )
+        source_branch_ids = set()
         with localcontext() as context:
             context.prec = 80
             unallocated = Decimal(amount)
-            for credit in credits:
+            for credit in ordered_credits:
                 lot_available = remaining_by_credit[credit.pk]
+                if lot_available <= 0:
+                    continue
                 allocation_amount = min(lot_available, unallocated)
                 if allocation_amount > 0:
                     InvestorPrincipalReturnAllocation.objects.create(
                         tenant=company, principal_return=principal_return, credit=credit,
                         amount=allocation_amount, actor=locked_actor,
                     )
+                    source_branch_ids.add(str(credit.branch_id))
                     unallocated -= allocation_amount
                 if unallocated == 0:
                     break
@@ -303,6 +331,7 @@ def record_exit_principal_payment(*, actor, company_id, investor_id, exit_reques
                 "investor_id": str(investor.pk), "exit_request_id": str(exit_request.pk),
                 "amount": format(amount, ".2f"), "accounting_event_id": str(event.pk),
                 "branch_id": str(branch.pk),
+                "source_branch_ids": ",".join(sorted(source_branch_ids)),
             },
         )
         data = _return_data(principal_return)
@@ -403,12 +432,15 @@ def record_exit_loss_application(*, actor, company_id, investor_id, exit_request
             )).filter(current_investor_id=investor.pk).order_by("effective_effective_at", "id"))
             with localcontext() as context:
                 context.prec = 80
-                available_total = sum((Decimal(_available_credit(credit)) for credit in credits), Decimal("0.00"))
+                available_total = sum(
+                    (max(Decimal("0.00"), Decimal(_available_credit(credit))) for credit in credits),
+                    Decimal("0.00"),
+                )
                 if Decimal(amount) > available_total:
                     raise DomainConflict("Loss application exceeds this Investor's unreserved Available Fund.", code="EXIT_LOSS_FUND_INSUFFICIENT")
                 left = Decimal(amount)
                 for credit in credits:
-                    take = min(left, Decimal(_available_credit(credit)))
+                    take = min(left, max(Decimal("0.00"), Decimal(_available_credit(credit))))
                     if take > 0:
                         InvestorExitLossAllocation.objects.create(tenant=company, application=application,
                                                                   credit=credit, amount=take, actor=locked_actor)
@@ -641,6 +673,7 @@ def get_exit_settlement_history(*, actor, company_id, investor_id, exit_request_
     from apps.investment.models import (
         Investor,
         InvestorExitLossApplication,
+        InvestorExitOverdraftSettlement,
         InvestorExitOverpaymentDisposition,
         InvestorPrincipalReturn,
         InvestorExitProfitPayment,
@@ -730,6 +763,24 @@ def get_exit_settlement_history(*, actor, company_id, investor_id, exit_request_
             "refunds__account",
         ).order_by("created_at", "id")
     ]
+    overdraft_settlements = [
+        {
+            "id": str(row.pk),
+            "source": row.source,
+            "position_id": str(row.position_id) if row.position_id else None,
+            "branch_id": str(row.branch_id),
+            "branch_name": row.branch.name,
+            "account_id": str(row.account_id) if row.account_id else None,
+            "account_label": row.account.label if row.account_id else None,
+            "amount": format(row.amount, ".2f"),
+            "effective_at": row.effective_at.isoformat(),
+            "reason": row.reason,
+            "created_at": row.created_at.isoformat(),
+        }
+        for row in InvestorExitOverdraftSettlement.objects.filter(
+            tenant=company, exit_request=exit_request,
+        ).select_related("branch", "account").order_by("-effective_at", "-id")
+    ]
     closure = InvestorExitSettlementClosure.objects.filter(tenant=company, exit_request=exit_request).first()
     return {
         "exit_request_id": str(exit_request.pk),
@@ -738,6 +789,7 @@ def get_exit_settlement_history(*, actor, company_id, investor_id, exit_request_
         "principal_payments": principal_payments,
         "loss_applications": loss_applications,
         "profit_payments": profit_payments,
+        "overdraft_settlements": overdraft_settlements,
         "overpayment_dispositions": dispositions,
         "closure": {
             "id": str(closure.pk),
@@ -840,20 +892,15 @@ def record_exit_overpayment_disposition(*, actor, company_id, investor_id, exit_
             or matching_period["source_version"] != rec.source_version
             or bool(projection["unassigned_result_count"])
         )
-        has_credit_correction = InvestorFundCreditCorrection.objects.filter(
-            tenant=company,
-        ).filter(Q(from_investor=investor) | Q(to_investor=investor)).exists()
         pdata = position_data(position_obj, is_current=not newer_rec_exists and not source_stale)
         if (
             newer_rec_exists
             or source_stale
-            or rec.previous_reconciliation_id is None
-            or not has_credit_correction
             or pdata.get("kind") != "RECOVERABLE"
             or Decimal(pdata.get("amount", "0")) <= 0
         ):
             raise DomainConflict(
-                "Only unoffset recoverable balances caused by Fund Credit ownership restatement can use Exit overpayment disposition.",
+                "Only current confirmed recoverable profit period balances can use Exit overpayment disposition.",
                 code="EXIT_OVERPAYMENT_INELIGIBLE",
             )
         row = InvestorExitOverpaymentDisposition.objects.create(
@@ -1496,3 +1543,503 @@ def close_exit_settlement(*, actor, company_id, investor_id, exit_request_id,
         body=body, action="investment.exit.settlement.close",
         module_codes=(CompanyModuleCode.INVESTMENT, CompanyModuleCode.ACCOUNTING),
         idempotency_model=InvestmentIdempotencyRecord, operation=operation)
+
+
+def record_exit_overdraft_repayment(
+    *, actor, company_id, investor_id, exit_request_id, source, branch_id,
+    amount, effective_at, reason, key, path,
+    position_id=None, account_id=None, expected_source_version=None,
+):
+    """Settle negative Fund overdraft during active Exit via PAYABLE Profit offset or direct Cash/Bank receipt."""
+    from apps.accounts.audit import record_event
+    from apps.accounts.policy import require_action
+    from apps.accounting.models import AccountingAccount
+    from apps.accounting.services import record_investor_exit_overdraft_recovery
+    from apps.common.domain_mutations import DomainConflict, DomainMutationResult, execute_domain_mutation
+    from apps.investment.fund_position import FundPositionReviewRequired, investor_fund_position
+    from apps.investment.models import (
+        InvestmentIdempotencyRecord,
+        Investor,
+        InvestorExitOverdraftAllocation,
+        InvestorExitOverdraftSettlement,
+        InvestorExitRequest,
+        InvestorFundCredit,
+        InvestorProfitPeriodPosition,
+    )
+    from apps.investment.selectors import (
+        exclude_reversed_fund_credits,
+        with_effective_fund_credit_state,
+        with_fund_credit_available,
+    )
+    from apps.investment.services import _available_credit, list_investor_profit_period_projection
+    from apps.tenants.models import Branch, CompanyModuleCode
+
+    amount = Decimal(amount)
+    reason = (reason or "").strip()
+    if source not in (
+        InvestorExitOverdraftSettlement.Source.PROFIT_OFFSET,
+        InvestorExitOverdraftSettlement.Source.DIRECT_RECEIPT,
+    ):
+        raise ValidationError({"source": "Invalid overdraft settlement source."})
+    if amount <= 0 or len(reason) < 3 or effective_at > timezone.now():
+        raise DomainConflict(
+            "Enter a positive current Exit overdraft settlement amount and reason.",
+            code="EXIT_OVERDRAFT_INVALID",
+        )
+    if source == InvestorExitOverdraftSettlement.Source.PROFIT_OFFSET and position_id is None:
+        raise ValidationError({"position_id": "Select a current PAYABLE Profit position to offset the overdraft."})
+    if source == InvestorExitOverdraftSettlement.Source.DIRECT_RECEIPT and account_id is None:
+        raise ValidationError({"account_id": "Select a Cash/Bank account for the direct overdraft receipt."})
+
+    body = {
+        "investor_id": str(investor_id),
+        "exit_request_id": str(exit_request_id),
+        "source": source,
+        "position_id": str(position_id) if position_id else None,
+        "branch_id": str(branch_id),
+        "account_id": str(account_id) if account_id else None,
+        "amount": format(amount, ".2f"),
+        "effective_at": effective_at.isoformat(),
+        "expected_source_version": expected_source_version,
+        "reason": reason,
+    }
+
+    def operation(company, _branch, revisions, locked_actor):
+        investor = Investor.objects.select_for_update().filter(
+            tenant=company, pk=investor_id, is_active=True,
+        ).first()
+        if investor is None:
+            raise NotFound("Investor not found.")
+        exit_request = InvestorExitRequest.objects.select_for_update().filter(
+            tenant=company, pk=exit_request_id, investor=investor,
+            status=InvestorExitRequest.Status.REQUESTED,
+        ).first()
+        if exit_request is None:
+            raise NotFound("Open Investor Exit request not found.")
+        if expected_source_version:
+            current_exit = exit_settlement_position(
+                actor=locked_actor, company_id=company.pk,
+                investor_id=investor.pk, exit_request_id=exit_request.pk,
+            )
+            if current_exit["source_version"] != expected_source_version:
+                raise DomainConflict("Exit sources changed. Reload the settlement review.", code="EXIT_SETTLEMENT_SOURCE_STALE")
+        try:
+            fund = investor_fund_position(company=company, investor=investor)
+        except FundPositionReviewRequired as exc:
+            raise DomainConflict(str(exc), code="FUND_SOURCE_REVIEW_REQUIRED") from exc
+        if fund.available >= 0:
+            raise DomainConflict("Investor Available Fund is not in overdraft.", code="EXIT_OVERDRAFT_NOT_NEGATIVE")
+        overdraft_needed = abs(Decimal(fund.available))
+        if amount > overdraft_needed:
+            raise DomainConflict(
+                "Settlement exceeds the Investor's current Fund overdraft.",
+                code="EXIT_OVERDRAFT_EXCEEDS_BALANCE",
+            )
+        branch = Branch.objects.filter(tenant=company, pk=branch_id).first()
+        if branch is None:
+            raise NotFound("Branch not found.")
+        if not branch.is_active:
+            raise DomainConflict("Inactive Branch cannot accept new operations.", code="BRANCH_INACTIVE")
+
+        position_obj = None
+        account_obj = None
+        if source == InvestorExitOverdraftSettlement.Source.PROFIT_OFFSET:
+            projection = list_investor_profit_period_projection(
+                actor=locked_actor, company_id=company.pk, investor_id=investor.pk,
+            )
+            pos_data = next(
+                (
+                    row["confirmed_position"] for row in projection["periods"]
+                    if row["confirmed_position"] and row["confirmed_position"]["id"] == str(position_id)
+                ),
+                None,
+            )
+            if (
+                not pos_data
+                or not pos_data["is_current"]
+                or pos_data["kind"] != "PAYABLE"
+                or amount > Decimal(pos_data["amount"])
+            ):
+                raise DomainConflict(
+                    "Settlement exceeds the selected current Exit Profit payable.",
+                    code="EXIT_PROFIT_EXCEEDS_BALANCE",
+                )
+            position_obj = InvestorProfitPeriodPosition.objects.select_for_update(of=("self",)).filter(
+                tenant=company, pk=position_id, reconciliation__investor=investor,
+            ).select_related("reconciliation").first()
+            if position_obj is None:
+                raise NotFound("Confirmed Profit position not found.")
+        else:
+            account_obj = AccountingAccount.objects.select_for_update().filter(
+                tenant=company, pk=account_id, is_active=True,
+            ).first()
+            if account_obj is None:
+                raise NotFound("Cash/Bank account not found.")
+            require_action(locked_actor, "accounting.receipt.create", company=company, branch=branch)
+
+        credits = list(
+            with_fund_credit_available(with_effective_fund_credit_state(
+                exclude_reversed_fund_credits(
+                    InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+                )
+            ))
+            .filter(current_investor_id=investor.pk)
+            .order_by("effective_effective_at", "id")
+        )
+        negative_lots = []
+        with localcontext() as context:
+            context.prec = 80
+            neg_total = Decimal("0.00")
+            for credit in credits:
+                avail = Decimal(_available_credit(credit))
+                if avail < 0:
+                    deficit = abs(avail)
+                    negative_lots.append((credit, deficit))
+                    neg_total += deficit
+            if amount > neg_total:
+                raise DomainConflict(
+                    "Settlement exceeds negative Fund lot deficits.",
+                    code="EXIT_OVERDRAFT_EXCEEDS_BALANCE",
+                )
+
+        settlement = InvestorExitOverdraftSettlement.objects.create(
+            tenant=company,
+            exit_request=exit_request,
+            source=source,
+            position=position_obj,
+            branch=branch,
+            account=account_obj,
+            amount=amount,
+            effective_at=effective_at,
+            reason=reason,
+            actor=locked_actor,
+            investment_revision=revisions[CompanyModuleCode.INVESTMENT],
+            accounting_revision=(
+                revisions[CompanyModuleCode.ACCOUNTING]
+                if source == InvestorExitOverdraftSettlement.Source.DIRECT_RECEIPT
+                else None
+            ),
+        )
+        allocations = []
+        with localcontext() as context:
+            context.prec = 80
+            left = Decimal(amount)
+            for credit, deficit in negative_lots:
+                take = min(left, deficit)
+                if take > 0:
+                    alloc = InvestorExitOverdraftAllocation.objects.create(
+                        tenant=company, settlement=settlement, credit=credit,
+                        amount=take, actor=locked_actor,
+                    )
+                    allocations.append({"credit_id": str(credit.pk), "amount": format(take, ".2f")})
+                    left -= take
+                if left == 0:
+                    break
+        event = None
+        if source == InvestorExitOverdraftSettlement.Source.DIRECT_RECEIPT:
+            event, _mv = record_investor_exit_overdraft_recovery(
+                tenant=company, settlement=settlement, actor=locked_actor,
+                accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            )
+        record_event(
+            action="investment.exit.overdraft.settle",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=branch,
+            resource=settlement,
+            resource_type="investment.exit_od_settle",
+            reason=reason,
+            metadata={
+                "investor_id": str(investor.pk),
+                "exit_request_id": str(exit_request.pk),
+                "source": source,
+                "position_id": str(position_obj.pk) if position_obj else None,
+                "amount": format(amount, ".2f"),
+                "accounting_event_id": str(event.pk) if event else None,
+            },
+        )
+        return DomainMutationResult(
+            201,
+            {
+                "id": str(settlement.pk),
+                "exit_request_id": str(exit_request.pk),
+                "source": source,
+                "position_id": str(position_obj.pk) if position_obj else None,
+                "amount": format(amount, ".2f"),
+                "accounting_event_id": str(event.pk) if event else None,
+                "allocations": allocations,
+            },
+        )
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="investment.exit.overdraft.settle",
+        module_codes=(CompanyModuleCode.INVESTMENT, CompanyModuleCode.ACCOUNTING),
+        idempotency_model=InvestmentIdempotencyRecord,
+        operation=operation,
+    )
+
+
+def buyout_exit_vehicle_to_company(
+    *, actor, company_id, investor_id, exit_request_id, vehicle_id, reason, key, path,
+):
+    """Transfer an unsold Investor-funded Vehicle to 100% Company Running Capital so Exit can proceed."""
+    from apps.accounts.audit import record_event
+    from apps.common.domain_mutations import DomainConflict, DomainMutationResult, execute_domain_mutation
+    from apps.investment.models import (
+        InvestmentIdempotencyRecord,
+        Investor,
+        InvestorExitRequest,
+        VehicleCapitalRecovery,
+        VehicleResultConfirmation,
+    )
+    from apps.tenants.models import CompanyModuleCode
+    from apps.vehicles.models import (
+        Vehicle,
+        VehicleExpense,
+        VehicleExpenseCorrection,
+        VehicleInvestorResponsibility,
+        VehiclePurchase,
+        VehiclePurchaseCorrection,
+        VehicleSale,
+    )
+    from apps.vehicles.services import (
+        _apply_fund_use_correction,
+        _expense_effective_state,
+        _purchase_effective_state,
+        _vehicle_investor_ids,
+    )
+
+    reason = (reason or "").strip()
+    if len(reason) < 3:
+        raise ValidationError({"reason": "A buyout reason of at least 3 characters is required."})
+    body = {
+        "investor_id": str(investor_id),
+        "exit_request_id": str(exit_request_id),
+        "vehicle_id": str(vehicle_id),
+        "reason": reason,
+    }
+
+    def operation(company, _branch, revisions, locked_actor):
+        investor = Investor.objects.select_for_update().filter(
+            tenant=company, pk=investor_id, is_active=True,
+        ).first()
+        if investor is None:
+            raise NotFound("Investor not found.")
+        exit_request = InvestorExitRequest.objects.select_for_update().filter(
+            tenant=company, pk=exit_request_id, investor=investor,
+            status=InvestorExitRequest.Status.REQUESTED,
+        ).first()
+        if exit_request is None:
+            raise NotFound("Open Investor Exit request not found.")
+        vehicle = Vehicle.objects.select_for_update().filter(
+            tenant=company, pk=vehicle_id, is_active=True,
+        ).select_related("current_branch").first()
+        if vehicle is None:
+            raise NotFound("Vehicle not found.")
+        if (
+            VehicleSale.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True).exists()
+            or VehicleCapitalRecovery.objects.filter(tenant=company, sale__vehicle=vehicle, reversal__isnull=True).exists()
+            or VehicleResultConfirmation.objects.filter(tenant=company, vehicle=vehicle, sale__reversal__isnull=True).exists()
+        ):
+            raise DomainConflict(
+                "Only unsold, unconfirmed Vehicles can use Exit Company Inventory Buyout.",
+                code="EXIT_BUYOUT_VEHICLE_SOLD",
+            )
+        inv_ids = _vehicle_investor_ids(company=company, vehicle=vehicle)
+        if investor.pk not in inv_ids:
+            raise DomainConflict(
+                "This Vehicle is not funded by the exiting Investor.",
+                code="EXIT_BUYOUT_INVESTOR_MISMATCH",
+            )
+
+        released_total = Decimal("0.00")
+        purchase = (
+            VehiclePurchase.objects.select_for_update(of=("self",))
+            .filter(tenant=company, vehicle=vehicle, reversal__isnull=True)
+            .select_related("branch", "investor")
+            .prefetch_related("corrections", "corrections__investor")
+            .first()
+        )
+        if purchase is not None:
+            p_state = _purchase_effective_state(purchase)
+            if p_state["investor_id"] == investor.pk or p_state["investor_fund_amount"] > 0:
+                old_p_fund = Decimal(p_state["investor_fund_amount"])
+                old_p_running = Decimal(p_state["running_capital_amount"])
+                p_cost = Decimal(p_state["purchase_cost"])
+                prior_p = p_state["correction"]
+                p_corr = VehiclePurchaseCorrection.objects.create(
+                    tenant=company,
+                    purchase=purchase,
+                    branch=purchase.branch,
+                    version=(prior_p.version + 1 if prior_p else 1),
+                    previous_purchase_cost=p_cost,
+                    purchase_cost=p_cost,
+                    previous_investor_fund_amount=old_p_fund,
+                    investor_fund_amount=Decimal("0.00"),
+                    previous_running_capital_amount=old_p_running,
+                    running_capital_amount=old_p_running + old_p_fund,
+                    investor=None,
+                    has_investor_override=True,
+                    investor_share_agreement=None,
+                    investor_share_percentage_snapshot=None,
+                    is_post_recovery_reconciled=True,
+                    reason=reason,
+                    effective_at=p_state["purchased_at"],
+                    actor=locked_actor,
+                    vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                    investment_module_revision=revisions[CompanyModuleCode.INVESTMENT],
+                    accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+                )
+                if old_p_fund > 0:
+                    _apply_fund_use_correction(
+                        company=company, correction=p_corr, purchase=purchase,
+                        investor=investor, old_amount=old_p_fund, new_amount=Decimal("0.00"),
+                        actor=locked_actor, investment_revision=revisions[CompanyModuleCode.INVESTMENT],
+                        effective_at=p_state["purchased_at"],
+                    )
+                    released_total += old_p_fund
+                record_event(
+                    action="vehicle.purchase.correct",
+                    actor=locked_actor,
+                    subject=locked_actor,
+                    company=company,
+                    branch=purchase.branch,
+                    resource=purchase,
+                    reason=reason,
+                    metadata={
+                        "purchase_id": str(purchase.pk),
+                        "correction_id": str(p_corr.pk),
+                        "investor_id": None,
+                        "investor_fund_amount": "0.00",
+                        "running_capital_amount": format(p_cost, ".2f"),
+                    },
+                )
+
+        from apps.inventory.models import StockMovement
+        returned_qs = StockMovement.objects.filter(
+            vehicle_expense_id=OuterRef("pk"),
+            movement_type=StockMovement.MovementType.RETURN_IN,
+        )
+        for exp in (
+            VehicleExpense.objects.select_for_update(of=("self",))
+            .filter(tenant=company, vehicle=vehicle, reversal__isnull=True, is_post_settlement=False)
+            .filter(~Exists(returned_qs))
+            .select_related("branch", "investor")
+            .prefetch_related("corrections", "corrections__investor")
+            .order_by("effective_at", "id")
+        ):
+            e_state = _expense_effective_state(exp)
+            if e_state["investor_id"] != investor.pk and e_state["investor_fund_amount"] == 0:
+                continue
+            old_e_fund = Decimal(e_state["investor_fund_amount"])
+            old_e_running = Decimal(e_state["running_capital_amount"])
+            e_amt = Decimal(e_state["amount"])
+            prior_e = e_state["correction"]
+            e_corr = VehicleExpenseCorrection.objects.create(
+                tenant=company,
+                expense=exp,
+                branch=exp.branch,
+                version=(prior_e.version + 1 if prior_e else 1),
+                previous_amount=e_amt,
+                amount=e_amt,
+                previous_investor_fund_amount=old_e_fund,
+                investor_fund_amount=Decimal("0.00"),
+                previous_running_capital_amount=old_e_running,
+                running_capital_amount=e_amt,
+                investor=None,
+                has_investor_override=True,
+                is_post_recovery_reconciled=True,
+                reason=reason,
+                effective_at=e_state["effective_at"],
+                actor=locked_actor,
+                vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                investment_module_revision=revisions[CompanyModuleCode.INVESTMENT],
+                accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            )
+            if old_e_fund > 0:
+                _apply_fund_use_correction(
+                    company=company, correction=e_corr, expense=exp,
+                    investor=investor, old_amount=old_e_fund, new_amount=Decimal("0.00"),
+                    actor=locked_actor, investment_revision=revisions[CompanyModuleCode.INVESTMENT],
+                    effective_at=e_state["effective_at"],
+                )
+                released_total += old_e_fund
+            record_event(
+                action="vehicle.expense.correct",
+                actor=locked_actor,
+                subject=locked_actor,
+                company=company,
+                branch=exp.branch,
+                resource=exp,
+                reason=reason,
+                metadata={
+                    "expense_id": str(exp.pk),
+                    "correction_id": str(e_corr.pk),
+                    "investor_id": None,
+                    "investor_fund_amount": "0.00",
+                    "running_capital_amount": format(e_amt, ".2f"),
+                },
+            )
+
+        resp = (
+            VehicleInvestorResponsibility.objects.select_for_update()
+            .filter(tenant=company, vehicle=vehicle, status=VehicleInvestorResponsibility.Status.ACTIVE)
+            .first()
+        )
+        if resp is not None:
+            resp.status = VehicleInvestorResponsibility.Status.SUPERSEDED
+            resp.ended_at = timezone.now()
+            resp.ended_by = locked_actor
+            resp.end_reason = reason
+            resp.end_module_revision = revisions[CompanyModuleCode.VEHICLE_MANAGEMENT]
+            resp.save()
+
+        record_event(
+            action="investment.exit.vehicle_buyout",
+            actor=locked_actor,
+            subject=locked_actor,
+            company=company,
+            branch=vehicle.current_branch,
+            resource=vehicle,
+            reason=reason,
+            metadata={
+                "investor_id": str(investor.pk),
+                "exit_request_id": str(exit_request.pk),
+                "vehicle_id": str(vehicle.pk),
+                "released_investor_principal": format(released_total, ".2f"),
+                "cash_movement_created": False,
+            },
+        )
+        return DomainMutationResult(
+            200,
+            {
+                "vehicle_id": str(vehicle.pk),
+                "investor_id": str(investor.pk),
+                "exit_request_id": str(exit_request.pk),
+                "released_investor_principal": format(released_total, ".2f"),
+            },
+        )
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="investment.exit.vehicle_buyout",
+        module_codes=(
+            CompanyModuleCode.VEHICLE_MANAGEMENT,
+            CompanyModuleCode.INVESTMENT,
+            CompanyModuleCode.ACCOUNTING,
+        ),
+        idempotency_model=InvestmentIdempotencyRecord,
+        operation=operation,
+    )

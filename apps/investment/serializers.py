@@ -17,6 +17,51 @@ class InvestorPortalBindingSerializer(serializers.Serializer):
         return attrs
 
 
+class InvestorPortalBindingReplaceSerializer(serializers.Serializer):
+    account_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    login_id = serializers.CharField(max_length=150, required=False, trim_whitespace=True)
+    reason = serializers.CharField(max_length=500, trim_whitespace=True, min_length=3)
+
+    def validate(self, attrs):
+        if bool(attrs.get("account_id")) == bool(attrs.get("login_id")):
+            raise serializers.ValidationError("Provide exactly one of account_id or login_id.")
+        return attrs
+
+
+class InvestorNewCycleSerializer(serializers.Serializer):
+    name = serializers.CharField(max_length=120, trim_whitespace=True, required=False, allow_blank=False)
+    reason = serializers.CharField(max_length=500, trim_whitespace=True, min_length=3)
+
+
+class InvestorExitOverdraftSettlementSerializer(serializers.Serializer):
+    source = serializers.ChoiceField(choices=("PROFIT_OFFSET", "DIRECT_RECEIPT"))
+    position_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    branch_id = serializers.UUIDField()
+    account_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
+    effective_at = serializers.DateTimeField()
+    expected_source_version = serializers.RegexField(r"^[0-9a-f]{64}$", required=False, allow_null=True, default=None)
+    reason = serializers.CharField(max_length=500, trim_whitespace=True, min_length=3)
+
+    def validate(self, attrs):
+        if attrs["source"] == "PROFIT_OFFSET":
+            if attrs.get("position_id") is None:
+                raise serializers.ValidationError({"position_id": "Select a PAYABLE Profit position for PROFIT_OFFSET."})
+            if attrs.get("account_id") is not None:
+                raise serializers.ValidationError({"account_id": "PROFIT_OFFSET does not use a Cash/Bank account."})
+        else:
+            if attrs.get("account_id") is None:
+                raise serializers.ValidationError({"account_id": "Select a Cash/Bank account for DIRECT_RECEIPT."})
+            if attrs.get("position_id") is not None:
+                raise serializers.ValidationError({"position_id": "DIRECT_RECEIPT does not target a Profit position."})
+        return attrs
+
+
+class InvestorExitVehicleBuyoutSerializer(serializers.Serializer):
+    vehicle_id = serializers.UUIDField()
+    reason = serializers.CharField(max_length=500, trim_whitespace=True, min_length=3)
+
+
 class InvestorPortalBindingRevokeSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
 
@@ -162,6 +207,12 @@ class InvestorInterimPaymentCreateSerializer(serializers.Serializer):
         max_digits=38, decimal_places=2, min_value=Decimal("0.01")
     )
     effective_at = serializers.DateTimeField()
+    target_period_month = serializers.DateField(required=False, allow_null=True, default=None)
+
+    def validate_target_period_month(self, value):
+        if value is not None and value.day != 1:
+            raise serializers.ValidationError("Use the first day of the target schedule month.")
+        return value
 
 
 class InvestorInterimPaymentQuerySerializer(serializers.Serializer):
@@ -192,6 +243,8 @@ class VehicleResultConfirmationSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
     investor_loss_amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False)
     company_loss_amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False)
+    use_suggested_split = serializers.BooleanField(required=False, default=False)
+    allow_open_seller_payable = serializers.BooleanField(required=False, default=False)
 
     def validate_reason(self, value):
         if len(value) < 3:
@@ -309,35 +362,23 @@ class FundCreditCorrectionCreateSerializer(serializers.Serializer):
         return value
 
 
-class FundCreditEditSerializer(serializers.Serializer):
-    mode = serializers.ChoiceField(choices=("REVERSE_AND_REPLACE", "REVERSE_ONLY"))
-    amount = serializers.DecimalField(
-        max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False
-    )
-    account_id = serializers.UUIDField(required=False)
-    reference = serializers.CharField(max_length=200, trim_whitespace=True, required=False)
-    effective_at = serializers.DateTimeField(required=False, allow_null=True)
+class FundCreditCorrectionReconcileSerializer(serializers.Serializer):
+    compensating_credit_id = serializers.UUIDField(required=False, allow_null=True)
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
 
     def validate_reason(self, value):
         if len(value) < 3:
-            raise serializers.ValidationError("A reason of at least 3 characters is required.")
+            raise serializers.ValidationError("A reconciliation reason of at least 3 characters is required.")
         return value
 
-    def validate(self, attrs):
-        if attrs["mode"] == "REVERSE_AND_REPLACE":
-            errors = {}
-            if attrs.get("amount") is None:
-                errors["amount"] = "Amount is required."
-            if attrs.get("account_id") is None:
-                errors["account_id"] = "A Cash/Bank account is required."
-            if not (attrs.get("reference") or "").strip():
-                errors["reference"] = "A source reference is required."
-            if attrs.get("effective_at") is None:
-                errors["effective_at"] = "Date & time is required."
-            if errors:
-                raise serializers.ValidationError(errors)
-        return attrs
+
+class InvestorProfitLossOffsetReversalSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=500, trim_whitespace=True)
+
+    def validate_reason(self, value):
+        if len(value) < 3:
+            raise serializers.ValidationError("A reversal reason of at least 3 characters is required.")
+        return value
 
 
 class FundCreditEditSerializer(serializers.Serializer):

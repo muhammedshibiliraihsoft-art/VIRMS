@@ -515,7 +515,7 @@ def _build_running_capital(*, company, scope, branch, starts_at, ends_at):
     )
     purchases = (
         VehiclePurchase.objects.filter(
-            tenant=company, **_branch_filter_kwargs(scope, branch, "branch_id")
+            tenant=company, reversal__isnull=True, **_branch_filter_kwargs(scope, branch, "branch_id")
         )
         .select_related("vehicle", "branch")
         .annotate(
