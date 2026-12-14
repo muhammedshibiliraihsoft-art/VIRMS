@@ -1784,7 +1784,7 @@ describe('Phase 5 Vehicle API workspace', () => {
     expect(screen.queryByRole('dialog', { name: 'Monthly Interim Details' })).not.toBeInTheDocument();
   });
 
-  it('chains direct Vehicle Expense creation with immediate payment when Pay Now is checked', async () => {
+  it('chains direct Vehicle Expense creation with immediate payment by default when accounts exist', async () => {
     const user = userEvent.setup();
     const createdExpenseId = '99999999-9999-4999-8999-999999999999';
     mocks.accountingAccounts.mockResolvedValue([
@@ -1798,7 +1798,7 @@ describe('Phase 5 Vehicle API workspace', () => {
     await user.click(await screen.findByRole('button', { name: 'Open' }));
     await user.click(await screen.findByRole('button', { name: 'Add expense' }));
     await user.type(screen.getByPlaceholderText('0.00'), '1250.00');
-    await user.click(screen.getByRole('checkbox', { name: /Record cash \/ bank payment immediately/i }));
+    expect(screen.getByRole('checkbox', { name: /Save as Unpaid/i })).not.toBeChecked();
     await user.selectOptions(await screen.findByLabelText(/Cash \/ Bank account/i), ids.account);
     await user.type(screen.getByPlaceholderText('Direct payment'), 'EXP-NOW-1');
     await user.click(screen.getByRole('button', { name: 'Save' }));
@@ -1825,6 +1825,62 @@ describe('Phase 5 Vehicle API workspace', () => {
       }),
       'POST',
     ));
+  });
+
+  it('auto-pays from Investor default_fund_account_id without bank dropdown and skips payment when Save as Unpaid is checked', async () => {
+    const user = userEvent.setup();
+    const investorBankId = '88888888-8888-4888-8888-888888888888';
+    const createdExpenseId = '99999999-9999-4999-8999-999999999999';
+    mocks.phase5Api.investors.mockResolvedValue({
+      count: 1,
+      next: null,
+      previous: null,
+      results: [{
+        id: ids.investor,
+        company_id: ids.company,
+        name: 'Muhsin Manu',
+        is_active: true,
+        default_fund_account_id: investorBankId,
+        default_fund_account_label: 'Investor HDFC',
+      }],
+    });
+    mocks.accountingAccounts.mockResolvedValue([
+      { id: investorBankId, company_id: ids.company, name: 'Investor HDFC', label: 'Investor HDFC', account_type: 'BANK', is_active: true },
+    ]);
+    mocks.phase5Mutation
+      .mockResolvedValueOnce({ id: createdExpenseId, amount: '450.00' })
+      .mockResolvedValueOnce({ id: 'payment-inv-1' })
+      .mockResolvedValueOnce({ id: 'exp-unpaid-1', amount: '300.00' });
+
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    await user.click(await screen.findByRole('button', { name: 'Add expense' }));
+    await user.selectOptions(await screen.findByLabelText(/^Investor/), ids.investor);
+
+    expect(screen.getByText(/Auto-paying from Investor's bank:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Investor HDFC/)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Cash \/ Bank account/i)).not.toBeInTheDocument();
+
+    await user.type(screen.getByLabelText('Total vehicle expense *'), '450.00');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenNthCalledWith(
+      2,
+      ids.company,
+      ids.user,
+      'vehicle-management',
+      `expenses/${createdExpenseId}/installments/`,
+      expect.objectContaining({ account_id: investorBankId, amount: '450.00', reference: 'Direct payment' }),
+      'POST',
+    ));
+
+    await user.click(await screen.findByRole('button', { name: 'Add expense' }));
+    await user.selectOptions(await screen.findByLabelText(/^Investor/), ids.investor);
+    await user.click(screen.getByRole('checkbox', { name: /Save as Unpaid/i }));
+    await user.type(screen.getByLabelText('Total vehicle expense *'), '300.00');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledTimes(3));
   });
 
   it('shows unified Receipt, Refund, Correction, and Workspace actions on Vehicle Sales rows', async () => {

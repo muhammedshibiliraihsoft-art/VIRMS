@@ -953,6 +953,9 @@ export const Phase5WorkspaceView: React.FC<{
     if (kind === 'purchase' || kind === 'expense') {
       defaults.investor_id = allowedInvestorId || '';
       defaults.account_id = preferenceQuery.data?.account_id ?? '';
+      if (kind === 'expense') {
+        defaults.pay_now = moduleOn(ACCOUNTING_MODULE) ? '1' : '';
+      }
     }
     if (kind === 'expenseCorrection') {
       const targetExpense = expenses.find((row) => row.id === targetId);
@@ -1279,12 +1282,19 @@ export const Phase5WorkspaceView: React.FC<{
             effective_at: effectiveAtIso,
           };
         };
-        const payNow = values.pay_now === '1';
-        if (payNow && !values.account_id) {
+        const selectedSubmitInvestor =
+          !isCompanyOnly && !isPostSettlement && sharedInvestorId
+            ? investors.find((inv) => inv.id === sharedInvestorId) ?? null
+            : null;
+        const resolvedPayAccountId =
+          selectedSubmitInvestor?.default_fund_account_id || values.account_id || '';
+        const hasActiveAccounts = accounts.some((acc) => acc.is_active);
+        const payNow = values.pay_now === '1' && (Boolean(resolvedPayAccountId) || hasActiveAccounts);
+        if (payNow && !resolvedPayAccountId) {
           throw new Error('Select a Cash / Bank account to pay this expense immediately.');
         }
         const postExpensePayments = async (createdRows: Array<{ id?: string; amount?: string }>) => {
-          if (!payNow || !values.account_id || createdRows.length === 0) return;
+          if (!payNow || !resolvedPayAccountId || createdRows.length === 0) return;
           const paymentRef = (values.pay_reference ?? '').trim() || 'Direct payment';
           try {
             for (const row of createdRows) {
@@ -1295,7 +1305,7 @@ export const Phase5WorkspaceView: React.FC<{
                 'vehicle-management',
                 `expenses/${row.id}/installments/`,
                 {
-                  account_id: values.account_id,
+                  account_id: resolvedPayAccountId,
                   amount: row.amount,
                   reference: paymentRef,
                   effective_at: effectiveAtIso,
@@ -2379,22 +2389,50 @@ export const Phase5WorkspaceView: React.FC<{
               </div>
             );
           })()}
-          {formAction.kind === 'expense' && (
+          {formAction.kind === 'expense' && (() => {
+            const selectedExpenseInvestor =
+              formValues.funding_mode !== 'COMPANY_ONLY' &&
+              formValues.funding_mode !== 'POST_SETTLEMENT' &&
+              formValues.investor_id
+                ? visibleInvestors.find((inv) => inv.id === formValues.investor_id) ??
+                  investors.find((inv) => inv.id === formValues.investor_id) ??
+                  null
+                : null;
+            const investorFundAccountId = selectedExpenseInvestor?.default_fund_account_id ?? '';
+            const investorFundAccountLabel = selectedExpenseInvestor?.default_fund_account_label ?? '';
+            const hasInvestorBank = Boolean(investorFundAccountId);
+            const hasActiveAccounts = accounts.some((acc) => acc.is_active);
+            const isPayNow = formValues.pay_now === '1';
+            return (
             <div className="mt-2.5 space-y-2 rounded-xl border border-[#e2d8ce] bg-[#faf8f6] p-3 dark:border-zinc-700 dark:bg-zinc-900">
-              <p className="text-[11px] text-gray-500 dark:text-gray-400">Company Running Capital is calculated as the full amount minus Investor Fund. Each source must total the recorded cost.</p>
-              {moduleOn(ACCOUNTING_MODULE) && (
+              {moduleOn(ACCOUNTING_MODULE) ? (
                 <>
-                  <label className="inline-flex items-center gap-2 text-xs font-bold text-gray-800 dark:text-gray-200 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={formValues.pay_now === '1'}
-                      disabled={mutation.isPending}
-                      onChange={(event) => setFormValues((previous) => ({ ...previous, pay_now: event.target.checked ? '1' : '' }))}
-                      className="h-4 w-4 rounded border-gray-300 accent-[var(--theme-primary)]"
-                    />
-                    <span>Record cash / bank payment immediately after saving</span>
-                  </label>
-                  {formValues.pay_now === '1' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-[11px] font-medium text-gray-600 dark:text-gray-300">
+                      {!isPayNow ? (
+                        <span>Will be saved as <strong>Unpaid</strong>. You can pay later from any Cash / Bank account.</span>
+                      ) : hasInvestorBank ? (
+                        <span>
+                          Auto-paying from Investor&apos;s bank: <strong>{investorFundAccountLabel || 'Fund Credit account'}</strong> (goes negative if balance is low).
+                        </span>
+                      ) : hasActiveAccounts ? (
+                        <span>Auto-paying immediately. Select a Cash / Bank account below.</span>
+                      ) : (
+                        <span>Company Running Capital is calculated as the full amount minus Investor Fund.</span>
+                      )}
+                    </div>
+                    <label className="inline-flex items-center gap-2 text-xs font-bold text-gray-800 dark:text-gray-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={!isPayNow}
+                        disabled={mutation.isPending}
+                        onChange={(event) => setFormValues((previous) => ({ ...previous, pay_now: event.target.checked ? '' : '1' }))}
+                        className="h-4 w-4 rounded border-gray-300 accent-[var(--theme-primary)]"
+                      />
+                      <span>Save as Unpaid (pay later)</span>
+                    </label>
+                  </div>
+                  {isPayNow && (!hasInvestorBank && hasActiveAccounts) && (
                     <div className="grid grid-cols-1 gap-2 pt-1 sm:grid-cols-2">
                       <label className="flex flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
                         <span>Cash / Bank account *</span>
@@ -2426,9 +2464,12 @@ export const Phase5WorkspaceView: React.FC<{
                     </div>
                   )}
                 </>
+              ) : (
+                <p className="text-[11px] text-gray-500 dark:text-gray-400">Company Running Capital is calculated as the full amount minus Investor Fund. Each source must total the recorded cost.</p>
               )}
             </div>
-          )}
+            );
+          })()}
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <div>
               {formAction?.kind === 'expense' && (

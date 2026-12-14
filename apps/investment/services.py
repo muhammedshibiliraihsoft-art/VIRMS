@@ -2185,16 +2185,58 @@ def _date_value(value):
     return value
 
 
+def _investor_default_fund_account(investor):
+    """Return (account_id, account_label) for this Investor's active Fund Credit bank, or (None, None)."""
+    candidates = (
+        InvestorFundCredit.objects.filter(
+            Q(investor_id=investor.pk) | Q(attribution_corrections__to_investor_id=investor.pk),
+            tenant_id=investor.tenant_id,
+            reversal__isnull=True,
+        )
+        .distinct()
+        .order_by("-effective_at", "-created_at", "-pk")
+        .prefetch_related(
+            "attribution_corrections",
+            "amendments__new_account",
+            "accounting_source_link__event__movements__account",
+        )
+    )
+    for credit in candidates:
+        corrections = sorted(credit.attribution_corrections.all(), key=lambda row: (row.version, str(row.pk)))
+        current_investor_id = corrections[-1].to_investor_id if corrections else credit.investor_id
+        if current_investor_id != investor.pk:
+            continue
+        amendments = sorted(credit.amendments.all(), key=lambda row: (row.version, str(row.pk)))
+        if amendments:
+            account = amendments[-1].new_account
+        else:
+            try:
+                link = credit.accounting_source_link
+            except AccountingSourceLink.DoesNotExist:
+                link = None
+            if link is not None and link.event_id is not None:
+                movements = list(link.event.movements.all())
+                account = movements[0].account if movements else None
+            else:
+                account = None
+        if account is not None and account.tenant_id == investor.tenant_id and account.is_active:
+            return str(account.pk), account.label
+    return None, None
+
+
 def _investor_data(investor):
     try:
         next_cycle = investor.next_cycle_investor
     except ObjectDoesNotExist:
         next_cycle = None
+    default_fund_account_id, default_fund_account_label = _investor_default_fund_account(investor)
     return {
         "id": str(investor.pk),
         "company_id": str(investor.tenant_id),
         "name": investor.name,
         "is_active": investor.is_active,
+        "default_fund_account_id": default_fund_account_id,
+        "default_fund_account_label": default_fund_account_label,
         "cycle_number": getattr(investor, "cycle_number", 1),
         "previous_cycle_investor_id": (
             str(investor.previous_cycle_investor_id)

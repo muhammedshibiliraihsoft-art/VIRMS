@@ -16,6 +16,8 @@ export interface Phase5Investor {
   company_id: string;
   name: string;
   is_active: boolean;
+  default_fund_account_id?: string | null;
+  default_fund_account_label?: string | null;
 }
 
 export interface Phase5ProfitCalendarConfiguration {
