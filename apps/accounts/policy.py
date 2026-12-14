@@ -90,6 +90,7 @@ BUSINESS_READ_ACTIONS = {
     "vehicle.read",
     "garage.job.read",
     "labour.person.read",
+    "labour.attendance.read",
 }
 BUSINESS_WRITE_ACTIONS = {
     "investment.portal.binding.manage",
@@ -142,6 +143,7 @@ BUSINESS_WRITE_ACTIONS = {
     "labour.person.create",
     "labour.person.update",
     "labour.person.status",
+    "labour.attendance.mark",
     "labour.payment.create",
     "labour.payment.correct",
     "vehicle.edit",

@@ -154,4 +154,50 @@ describe('Garage API', () => {
     request.mockResolvedValueOnce({ ...summary, investor_overdraft_outstanding: 'bad' });
     await expect(garageApi.companyPoolSummary(id)).rejects.toThrow('Invalid Company Pool summary investor_overdraft_outstanding.');
   });
+
+  it('validates labour salarySummary and dailyAttendance responses', async () => {
+    const personRow = {
+      id,
+      branch_id: id,
+      branch_name: 'Central',
+      name: 'Ramesh',
+      phone: '',
+      wage_type: 'DAILY',
+      wage_rate: '800.00',
+      earned_total: '800.00',
+      paid_total: '0.00',
+      balance_due: '800.00',
+      is_active: true,
+      status_version: 0,
+      created_at: '2026-12-01T00:00:00Z',
+      updated_at: '2026-12-01T00:00:00Z',
+    };
+    request.mockResolvedValueOnce({
+      month: '2026-12',
+      period_start: '2026-12-01',
+      period_end: '2026-12-31',
+      today_date: '2026-12-14',
+      active_workers: 1,
+      total_workers: 1,
+      today_present_count: 1,
+      today_half_day_count: 0,
+      today_absent_count: 0,
+      today_unmarked_count: 0,
+      period_earned_total: '800.00',
+      period_paid_total: '0.00',
+      total_balance_due: '800.00',
+      total_advance_balance: '0.00',
+      workers: [personRow],
+    });
+    const sum = await garageApi.salarySummary(id, { month: '2026-12' });
+    expect(sum.total_balance_due).toBe('800.00');
+    expect(request).toHaveBeenCalledWith(`tenants/${id}/labour/salary-summary/?month=2026-12`, { signal: undefined });
+
+    request.mockResolvedValueOnce({
+      attendance_date: '2026-12-14',
+      results: [{ person: personRow, attendance: null }],
+    });
+    const daily = await garageApi.dailyAttendance(id, { date: '2026-12-14' });
+    expect(daily.results[0].person.name).toBe('Ramesh');
+  });
 });

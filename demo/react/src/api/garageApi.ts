@@ -52,7 +52,85 @@ export interface CompanyPoolSummary {
 
 export interface GarageWork { id: string; description: string; actor_id: string; created_at: string }
 export interface GarageStatusChange { version: number; from_status: 'OPEN' | 'COMPLETED'; to_status: 'OPEN' | 'COMPLETED'; actor_id: string; created_at: string }
-export interface LabourPerson { id: string; branch_id: string; branch_name: string; name: string; phone: string; is_active: boolean; status_version: number; created_at: string; updated_at: string }
+export type LabourWageType = 'NONE' | 'DAILY' | 'HOURLY';
+export type LabourAttendanceStatus = 'PRESENT' | 'HALF_DAY' | 'ABSENT';
+export type LabourAttendanceSource = 'MANUAL' | 'FACE_RECOGNITION';
+
+export interface LabourPerson {
+  id: string;
+  branch_id: string;
+  branch_name: string;
+  name: string;
+  phone: string;
+  role_label?: string;
+  wage_type?: LabourWageType;
+  wage_rate?: string;
+  face_enrolled?: boolean;
+  face_subject_ref?: string;
+  earned_total?: string;
+  paid_total?: string;
+  balance_due?: string;
+  period_earned?: string;
+  period_paid?: string;
+  period_days_present?: number;
+  period_half_days?: number;
+  period_absent?: number;
+  period_hours?: string;
+  is_active: boolean;
+  status_version: number;
+  created_at: string;
+  updated_at: string;
+}
+export interface LabourAttendanceRecord {
+  id: string;
+  person_id: string;
+  person_name: string;
+  branch_id: string;
+  branch_name: string;
+  attendance_date: string;
+  status: LabourAttendanceStatus;
+  worked_hours: string;
+  check_in_at: string | null;
+  check_out_at: string | null;
+  source: LabourAttendanceSource;
+  external_capture_ref: string;
+  wage_type_snapshot: LabourWageType;
+  wage_rate_snapshot: string;
+  earned_amount: string;
+  note: string;
+  revision_version: number;
+  updated_at: string;
+}
+export interface LabourDailyAttendanceRow {
+  person: LabourPerson;
+  attendance: LabourAttendanceRecord | null;
+}
+export interface LabourDailyAttendanceResponse {
+  attendance_date: string;
+  results: LabourDailyAttendanceRow[];
+}
+export interface LabourBulkAttendanceResponse {
+  attendance_date: string;
+  marked_count: number;
+  results: LabourAttendanceRecord[];
+}
+export interface LabourSalarySummary {
+  month: string;
+  period_start: string;
+  period_end: string;
+  today_date: string;
+  active_workers: number;
+  total_workers: number;
+  today_present_count: number;
+  today_half_day_count: number;
+  today_absent_count: number;
+  today_unmarked_count: number;
+  period_earned_total: string;
+  period_paid_total: string;
+  total_balance_due: string;
+  total_advance_balance: string;
+  workers: LabourPerson[];
+}
 export interface LabourPayment { id: string; event_id: string; actor_id: string; amount: string; effective_at: string; note: string; is_void?: boolean }
 export interface LabourPaymentCorrection { id: string; version: number; previous_amount: string; replacement_amount: string | null; reason: string; actor_id: string; created_at: string }
 export interface LabourCorrectionResult { id: string; reversal_event_id: string; replacement_event_id: string | null }
@@ -165,12 +243,81 @@ function parseStatusChange(value: unknown): GarageStatusChange {
   if (!Number.isSafeInteger(value.version) || Number(value.version) < 1 || !['OPEN', 'COMPLETED'].includes(String(value.from_status)) || !['OPEN', 'COMPLETED'].includes(String(value.to_status)) || value.from_status === value.to_status || typeof value.created_at !== 'string') throw new Error('Invalid Garage status history response.');
   return value as unknown as GarageStatusChange;
 }
+const signedMoney = /^-?\d+\.\d{2}$/;
 function parsePerson(value: unknown): LabourPerson {
   if (!isObject(value)) throw new Error('Invalid Labour person response.');
   requireId(value.id); requireId(value.branch_id);
   if (typeof value.branch_name !== 'string' || typeof value.name !== 'string' || typeof value.phone !== 'string' || typeof value.is_active !== 'boolean' ||
       !Number.isSafeInteger(value.status_version) || Number(value.status_version) < 0 || typeof value.created_at !== 'string' || typeof value.updated_at !== 'string') throw new Error('Invalid Labour person response.');
+  for (const field of ['wage_rate', 'earned_total', 'paid_total', 'balance_due', 'period_earned', 'period_paid', 'period_hours']) {
+    if (value[field] !== undefined && (typeof value[field] !== 'string' || !signedMoney.test(value[field] as string))) {
+      throw new Error(`Invalid Labour person ${field}.`);
+    }
+  }
   return value as unknown as LabourPerson;
+}
+function parseAttendance(value: unknown): LabourAttendanceRecord {
+  if (!isObject(value)) throw new Error('Invalid Labour attendance response.');
+  requireId(value.id); requireId(value.person_id); requireId(value.branch_id);
+  if (
+    typeof value.person_name !== 'string' ||
+    typeof value.branch_name !== 'string' ||
+    typeof value.attendance_date !== 'string' ||
+    !['PRESENT', 'HALF_DAY', 'ABSENT'].includes(String(value.status)) ||
+    !['MANUAL', 'FACE_RECOGNITION'].includes(String(value.source)) ||
+    !['NONE', 'DAILY', 'HOURLY'].includes(String(value.wage_type_snapshot)) ||
+    typeof value.worked_hours !== 'string' || !money.test(value.worked_hours) ||
+    typeof value.wage_rate_snapshot !== 'string' || !money.test(value.wage_rate_snapshot) ||
+    typeof value.earned_amount !== 'string' || !money.test(value.earned_amount) ||
+    !Number.isSafeInteger(value.revision_version) || Number(value.revision_version) < 1
+  ) {
+    throw new Error('Invalid Labour attendance response.');
+  }
+  return value as unknown as LabourAttendanceRecord;
+}
+function parseDailyAttendance(value: unknown): LabourDailyAttendanceResponse {
+  if (!isObject(value) || typeof value.attendance_date !== 'string' || !Array.isArray(value.results)) {
+    throw new Error('Invalid Labour daily attendance response.');
+  }
+  return {
+    attendance_date: value.attendance_date,
+    results: value.results.map(item => {
+      if (!isObject(item)) throw new Error('Invalid Labour daily attendance row.');
+      return {
+        person: parsePerson(item.person),
+        attendance: item.attendance === null ? null : parseAttendance(item.attendance),
+      };
+    }),
+  };
+}
+function parseBulkAttendance(value: unknown): LabourBulkAttendanceResponse {
+  if (!isObject(value) || typeof value.attendance_date !== 'string' || !Number.isSafeInteger(value.marked_count) || !Array.isArray(value.results)) {
+    throw new Error('Invalid Labour bulk attendance response.');
+  }
+  return {
+    attendance_date: value.attendance_date,
+    marked_count: Number(value.marked_count),
+    results: value.results.map(parseAttendance),
+  };
+}
+function parseSalarySummary(value: unknown): LabourSalarySummary {
+  if (!isObject(value) || typeof value.month !== 'string' || typeof value.today_date !== 'string' || !Array.isArray(value.workers)) {
+    throw new Error('Invalid Labour salary summary response.');
+  }
+  for (const field of ['active_workers', 'total_workers', 'today_present_count', 'today_half_day_count', 'today_absent_count', 'today_unmarked_count']) {
+    if (!Number.isSafeInteger(value[field]) || Number(value[field]) < 0) {
+      throw new Error(`Invalid Labour salary summary ${field}.`);
+    }
+  }
+  for (const field of ['period_earned_total', 'period_paid_total', 'total_balance_due', 'total_advance_balance']) {
+    if (typeof value[field] !== 'string' || !signedMoney.test(value[field] as string)) {
+      throw new Error(`Invalid Labour salary summary ${field}.`);
+    }
+  }
+  return {
+    ...(value as unknown as Omit<LabourSalarySummary, 'workers'>),
+    workers: value.workers.map(parsePerson),
+  };
 }
 function parseLabourPayment(value: unknown): LabourPayment {
   if (!isObject(value)) throw new Error('Invalid Labour payment response.');
@@ -371,8 +518,101 @@ export const garageApi = {
     requireId(jobId); requireId(expenseId);
     return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/stock-costs/`, { expense_id: expenseId }, 'POST', parseStockCost);
   },
-  async people(companyId: string, page = 1, signal?: AbortSignal): Promise<ApiPage<LabourPerson>> {
-    return parsePage(await requestApi(path(companyId, 'labour', `people/?page=${page}`), { signal }), parsePerson);
+  async people(
+    companyId: string,
+    page = 1,
+    signal?: AbortSignal,
+    filters?: { branchId?: string; isActive?: boolean; search?: string; month?: string },
+  ): Promise<ApiPage<LabourPerson>> {
+    const query = new URLSearchParams({ page: String(page) });
+    if (filters?.branchId) {
+      requireId(filters.branchId);
+      query.set('branch_id', filters.branchId);
+    }
+    if (filters?.isActive !== undefined) query.set('is_active', filters.isActive ? 'true' : 'false');
+    if (filters?.search?.trim()) query.set('search', filters.search.trim());
+    if (filters?.month) query.set('month', filters.month);
+    return parsePage(await requestApi(path(companyId, 'labour', `people/?${query}`), { signal }), parsePerson);
+  },
+  async dailyAttendance(
+    companyId: string,
+    params?: { date?: string; branchId?: string; isActive?: boolean },
+    signal?: AbortSignal,
+  ): Promise<LabourDailyAttendanceResponse> {
+    const query = new URLSearchParams();
+    if (params?.date) query.set('date', params.date);
+    if (params?.branchId) {
+      requireId(params.branchId);
+      query.set('branch_id', params.branchId);
+    }
+    if (params?.isActive !== undefined) query.set('is_active', params.isActive ? 'true' : 'false');
+    const qs = query.toString();
+    return parseDailyAttendance(await requestApi(path(companyId, 'labour', `attendance/${qs ? `?${qs}` : ''}`), { signal }));
+  },
+  async personAttendance(
+    companyId: string,
+    personId: string,
+    params?: { page?: number; month?: string },
+    signal?: AbortSignal,
+  ): Promise<ApiPage<LabourAttendanceRecord>> {
+    requireId(personId);
+    const query = new URLSearchParams({ page: String(params?.page ?? 1) });
+    if (params?.month) query.set('month', params.month);
+    return parsePage(await requestApi(path(companyId, 'labour', `people/${encodeURIComponent(personId)}/attendance/?${query}`), { signal }), parseAttendance);
+  },
+  async bulkMarkAttendance(
+    companyId: string,
+    userId: string,
+    body: {
+      attendance_date: string;
+      branch_id?: string | null;
+      source?: LabourAttendanceSource;
+      entries: Array<{
+        person_id: string;
+        status: LabourAttendanceStatus;
+        worked_hours?: string | null;
+        note?: string;
+        reason?: string;
+        expected_revision_version?: number | null;
+      }>;
+    },
+  ): Promise<LabourBulkAttendanceResponse> {
+    return phase5Mutation(companyId, userId, 'labour', 'attendance/bulk-mark/', body, 'POST', parseBulkAttendance);
+  },
+  async checkInAttendance(
+    companyId: string,
+    userId: string,
+    body: {
+      person_id?: string;
+      face_subject_ref?: string;
+      attendance_date?: string;
+      action?: 'MARK' | 'CHECK_IN' | 'CHECK_OUT';
+      status?: LabourAttendanceStatus;
+      worked_hours?: string | null;
+      check_in_at?: string | null;
+      check_out_at?: string | null;
+      source?: LabourAttendanceSource;
+      external_capture_ref?: string;
+      note?: string;
+      reason?: string;
+      expected_revision_version?: number | null;
+    },
+  ): Promise<LabourAttendanceRecord> {
+    return phase5Mutation(companyId, userId, 'labour', 'attendance/check-in/', body, 'POST', parseAttendance);
+  },
+  async salarySummary(
+    companyId: string,
+    params?: { month?: string; branchId?: string },
+    signal?: AbortSignal,
+  ): Promise<LabourSalarySummary> {
+    const query = new URLSearchParams();
+    if (params?.month) query.set('month', params.month);
+    if (params?.branchId) {
+      requireId(params.branchId);
+      query.set('branch_id', params.branchId);
+    }
+    const qs = query.toString();
+    return parseSalarySummary(await requestApi(path(companyId, 'labour', `salary-summary/${qs ? `?${qs}` : ''}`), { signal }));
   },
   async createJob(companyId: string, userId: string, body: unknown): Promise<GarageJob> {
     return phase5Mutation(companyId, userId, 'garage', 'jobs/', body, 'POST', parseJob);
@@ -388,7 +628,22 @@ export const garageApi = {
   async createPerson(companyId: string, userId: string, body: unknown): Promise<LabourPerson> {
     return phase5Mutation(companyId, userId, 'labour', 'people/', body, 'POST', parsePerson);
   },
-  async updatePerson(companyId: string, userId: string, personId: string, body: { name: string; phone: string; expected_updated_at: string }): Promise<LabourPerson> {
+  async updatePerson(
+    companyId: string,
+    userId: string,
+    personId: string,
+    body: {
+      name: string;
+      phone: string;
+      expected_updated_at: string;
+      role_label?: string;
+      wage_type?: LabourWageType;
+      wage_rate?: string;
+      wage_note?: string;
+      face_enrolled?: boolean;
+      face_subject_ref?: string;
+    },
+  ): Promise<LabourPerson> {
     requireId(personId);
     return phase5Mutation(companyId, userId, 'labour', `people/${encodeURIComponent(personId)}/`, body, 'PATCH', parsePerson);
   },
