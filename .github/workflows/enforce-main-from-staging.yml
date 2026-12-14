@@ -1,0 +1,28 @@
+name: Enforce staging to main
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - edited
+
+jobs:
+  enforce-staging-to-main:
+    name: Enforce staging -> main only
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify PR head branch is staging
+        run: |
+          HEAD_REF="${{ github.head_ref }}"
+          HEAD_REPO="${{ github.event.pull_request.head.repo.full_name }}"
+          BASE_REPO="${{ github.repository }}"
+          echo "PR head branch: ${HEAD_REF} (${HEAD_REPO}) -> base: main (${BASE_REPO})"
+          if [ "${HEAD_REPO}" != "${BASE_REPO}" ] || [ "${HEAD_REF}" != "staging" ]; then
+            echo "::error::Direct merges to main from '${HEAD_REF}' are blocked. Merge into 'staging' first, then open a PR from 'staging' to 'main'."
+            exit 1
+          fi
+          echo "Allowed: PR targets main from staging."
