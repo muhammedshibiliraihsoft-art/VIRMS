@@ -2404,24 +2404,9 @@ function VehicleGalleryTile({
       data-testid="vehicle-tile"
       role="group"
       aria-label={`${vehicle.registration}${model ? ' · ' + model : ''}`}
-      className="flex flex-col overflow-hidden rounded-2xl border border-black/8 bg-white/85 text-left dark:border-white/12 dark:bg-zinc-900/90"
+      className="flex items-center justify-between gap-2.5 overflow-hidden rounded-2xl border border-black/8 bg-white/85 px-3 py-2.5 text-left dark:border-white/12 dark:bg-zinc-900/90"
     >
-      {hasPhoto && (
-        <button
-          type="button"
-          onClick={() => onOpenPhoto(vehicle)}
-          aria-label={`View photo of ${vehicle.registration}`}
-          className="block w-full cursor-zoom-in"
-        >
-          <VehicleImageSlot
-            imageUrl={vehicle.image_url}
-            alt={`${vehicle.registration}${model ? ` · ${model}` : ''}`}
-            size="card"
-            className="!rounded-none !border-0"
-          />
-        </button>
-      )}
-      <div className="space-y-0.5 px-2.5 py-2">
+      <div className="min-w-0 flex-1 space-y-0.5">
         <div className="truncate text-xs font-extrabold tracking-tight text-gray-950 dark:text-white">{vehicle.registration}</div>
         {model ? <div className="truncate text-[11px] font-medium text-gray-600 dark:text-gray-300">{model}</div> : null}
         <div className="flex flex-wrap items-center gap-x-2 text-[10px] tabular-nums text-gray-500 dark:text-gray-400">
@@ -2437,6 +2422,21 @@ function VehicleGalleryTile({
           )}
         </div>
       </div>
+      {hasPhoto && (
+        <button
+          type="button"
+          onClick={() => onOpenPhoto(vehicle)}
+          aria-label={`View photo of ${vehicle.registration}`}
+          className="shrink-0 cursor-zoom-in rounded-xl"
+        >
+          <VehicleImageSlot
+            imageUrl={vehicle.image_url}
+            alt={`${vehicle.registration}${model ? ` · ${model}` : ''}`}
+            size="thumbnail"
+            className="!w-16 sm:!w-20 !rounded-xl"
+          />
+        </button>
+      )}
     </div>
   );
 }

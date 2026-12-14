@@ -46,6 +46,6 @@ export const LOCKED_TABLE_TBODY_CLASS =
   'divide-y divide-[#f2ebe5] dark:divide-zinc-800';
 
 export const ENTITY_CARD_GRID_CLASS =
-  'grid grid-cols-2 gap-2.5 sm:grid-cols-[repeat(auto-fill,minmax(200px,220px))]';
+  'grid grid-cols-2 items-start gap-2.5 sm:grid-cols-[repeat(auto-fill,minmax(200px,220px))]';
 
 export default LockedTableShell;
