@@ -25,6 +25,7 @@ import { queryKeys } from '../../api/queryKeys';
 import { useAuth } from '../../auth/AuthContext';
 import { useLanguage } from '../../i18n/LanguageContext';
 import type { FormalDocumentSpec } from '../../utils/formalPrint';
+import { formatCompact } from '../../utils/formatters';
 import { FormalPrintModal } from './FormalPrintModal';
 import { VehicleImageSlot } from './VehicleImageSlot';
 
@@ -922,8 +923,11 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                           />
                         </div>
                         <span className="text-[9px] font-bold text-gray-600 dark:text-gray-300">{bar.label}</span>
-                        <span className={`truncate max-w-full text-[8px] font-bold tabular-nums ${moneyPaise(bar.netProfitStr) !== 0n ? signedMoneyClass(bar.netProfitStr) : 'text-gray-400 dark:text-gray-500'}`}>
-                          {amountsHidden ? '••' : (moneyPaise(bar.netProfitStr) !== 0n ? fmtMoney(bar.netProfitStr) : '₹0')}
+                        <span
+                          title={amountsHidden ? undefined : fmtMoney(bar.netProfitStr)}
+                          className={`whitespace-nowrap text-[8px] font-bold tabular-nums ${moneyPaise(bar.netProfitStr) !== 0n ? signedMoneyClass(bar.netProfitStr) : 'text-gray-400 dark:text-gray-500'}`}
+                        >
+                          {amountsHidden ? '••' : (moneyPaise(bar.netProfitStr) !== 0n ? formatCompact(Number(bar.netProfitStr)) : '₹0')}
                         </span>
                       </div>
                     );

@@ -706,6 +706,7 @@ describe('Investor portal', () => {
     expect(within(profitCard).getByText('₹9,000.00')).toBeInTheDocument();
 
     expect(screen.getByText('1-Year Vehicles Sold & Net Profit')).toBeInTheDocument();
+    expect(screen.getAllByText('₹12.0k').length).toBeGreaterThan(0);
 
     cleanup();
     renderView('Investor Fund');
