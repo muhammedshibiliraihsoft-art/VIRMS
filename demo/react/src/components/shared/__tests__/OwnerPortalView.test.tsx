@@ -651,18 +651,24 @@ describe('OwnerPortalView', () => {
     expect(within(dialog).queryByRole('button', { name: /request exit|edit|pay|confirm/i })).not.toBeInTheDocument();
   });
 
-  it('shows internal purchase & total cost on Stock / Investor tab when vehicle card is expanded', async () => {
+  it('defaults to Investor Vehicles page with 1-per-row mobile image card grid and opens Financial Position modal', async () => {
     const user = userEvent.setup();
     renderOwnerView('Stock / Investor');
 
-    expect(await screen.findByText('KL 11 AB 1234')).toBeInTheDocument();
-    expect(screen.queryByText('Purchase Cost')).not.toBeInTheDocument();
+    const categorySelect = await screen.findByLabelText('Vehicle category');
+    const options = within(categorySelect).getAllByRole('option').map((opt) => opt.textContent);
+    expect(options).toEqual(['Investor Vehicles', 'Customer Vehicles']);
+    expect((categorySelect as HTMLSelectElement).value).toBe('stock');
 
-    await user.click(screen.getByRole('button', { name: /KL 11 AB 1234/i }));
-    await waitFor(() => {
-      expect(screen.getByText('Purchase Cost')).toBeInTheDocument();
-      expect(screen.getByText('₹4,00,000.00')).toBeInTheDocument();
-    });
+    const grid = await screen.findByTestId('investor-vehicles-grid');
+    expect(grid.className).toContain('grid-cols-1');
+    expect(within(grid).getByText('KL 11 AB 1234')).toBeInTheDocument();
+    expect(within(grid).getByText('Purchase Cost')).toBeInTheDocument();
+    expect(within(grid).getByText('₹4,00,000.00')).toBeInTheDocument();
+
+    await user.click(within(grid).getByRole('button', { name: /KL 11 AB 1234/i }));
+    const vehDialog = await screen.findByRole('dialog', { name: /Vehicle Financial Position/i });
+    expect(within(vehDialog).getByText('₹4,20,000.00')).toBeInTheDocument();
   });
 
   it('renders Owner Distribution Schedule on Company Result tab and expands allocation split', async () => {
@@ -714,13 +720,113 @@ describe('OwnerPortalView', () => {
     expect(within(vehDialog).getByText(/Investor Share Rule: 33%/i)).toBeInTheDocument();
   });
 
-  it('separates Stock / Investor vs Customer Vehicles on Vehicles tab and opens Read-Only Reports Drawer', async () => {
+  it('switches to separate Customer Vehicles page with 2-per-row compact mobile cards and opens Read-Only detail & Reports', async () => {
     const user = userEvent.setup();
-    renderOwnerView('Stock / Investor');
+    mocks.vehicleRegister.mockImplementation(async (_companyId: string, opts?: { context?: string }) => {
+      if (opts?.context === 'customer') {
+        return {
+          count: 1,
+          next: null,
+          previous: null,
+          company_id: ids.company,
+          branch_id: null,
+          summary: {
+            total: 1,
+            stock_count: 0,
+            customer_count: 1,
+            stock_total_cost: '0.00',
+            in_work: 1,
+            sold: 0,
+            purchased: 0,
+            customer_jobs: 2,
+            open_customer_jobs: 1,
+            completed_customer_jobs: 1,
+            stock_in_work: 0,
+            stock_purchased: 0,
+            stock_sold: 0,
+          },
+          results: [
+            {
+              id: 'veh-cust-1',
+              company_id: ids.company,
+              branch_id: ids.branch,
+              branch_name: 'Central',
+              registration: 'KL 07 CD 5678',
+              model: 'i20 Sportz',
+              contexts: ['EXTERNAL_CUSTOMER'],
+              type: 'Customer',
+              person: 'Customer One',
+              person_label: 'Customer',
+              status: 'IN_SERVICE',
+              purchase_cost: null,
+              total_cost: null,
+              financial_available: false,
+              customer_job_count: 2,
+              customer_contact: 'Customer One',
+              customer_phone: '9876543210',
+              customer_status: 'IN_SERVICE',
+              customer_cost_total: '12000.00',
+              customer_charge_total: '18500.00',
+              customer_received_total: '10000.00',
+              customer_outstanding_total: '8500.00',
+            },
+          ],
+        };
+      }
+      return {
+        count: 1,
+        next: null,
+        previous: null,
+        company_id: ids.company,
+        branch_id: null,
+        summary: {
+          total: 1,
+          stock_count: 1,
+          customer_count: 0,
+          stock_total_cost: '420000.00',
+          in_work: 1,
+          sold: 0,
+          purchased: 1,
+          customer_jobs: 0,
+          open_customer_jobs: 0,
+          completed_customer_jobs: 0,
+          stock_in_work: 1,
+          stock_purchased: 1,
+          stock_sold: 0,
+        },
+        results: [
+          {
+            id: ids.vehicle,
+            company_id: ids.company,
+            branch_id: ids.branch,
+            branch_name: 'Central',
+            registration: 'KL 11 AB 1234',
+            model: 'Swift VXI',
+            contexts: ['STOCK'],
+            type: 'Stock / Investor',
+            person: 'Investor One',
+            person_label: 'Investor',
+            status: 'IN_WORK',
+            purchase_cost: '400000.00',
+            total_cost: '420000.00',
+            financial_available: true,
+            customer_job_count: 0,
+            customer_contact: null,
+            customer_phone: null,
+            customer_status: null,
+            customer_cost_total: null,
+            customer_charge_total: null,
+          },
+        ],
+      };
+    });
 
+    renderOwnerView('Stock / Investor');
     expect(await screen.findByText('KL 11 AB 1234')).toBeInTheDocument();
-    const poolFilter = screen.getByRole('tablist', { name: /Vehicle pool filter/i });
-    await user.click(within(poolFilter).getByRole('tab', { name: /Customer Vehicles/i }));
+
+    const categorySelect = screen.getByLabelText('Vehicle category');
+    await user.selectOptions(categorySelect, 'customer');
+
     await waitFor(() => {
       expect(mocks.vehicleRegister).toHaveBeenCalledWith(
         ids.company,
@@ -728,6 +834,21 @@ describe('OwnerPortalView', () => {
         expect.anything(),
       );
     });
+
+    const customerPage = await screen.findByLabelText('Customer Vehicles Page');
+    expect(within(customerPage).queryByText('Buyer Receivable')).not.toBeInTheDocument();
+    expect(within(customerPage).getByText('Total Jobs')).toBeInTheDocument();
+
+    const customerGrid = await within(customerPage).findByTestId('customer-vehicles-grid');
+    expect(customerGrid.className).toContain('grid-cols-2');
+    await user.click(within(customerGrid).getByRole('button', { name: /KL 07 CD 5678/i }));
+
+    const customerModal = await screen.findByRole('dialog', { name: /Customer Vehicle · KL 07 CD 5678/i });
+    expect(within(customerModal).getByText('9876543210')).toBeInTheDocument();
+    expect(within(customerModal).getByText('₹18,500.00')).toBeInTheDocument();
+    expect(within(customerModal).getByText('₹8,500.00')).toBeInTheDocument();
+
+    await user.click(within(customerModal).getByRole('button', { name: /Close customer vehicle detail/i }));
 
     await user.click(screen.getByRole('button', { name: /Open Reports Directory/i }));
     const reportsDialog = await screen.findByRole('dialog', { name: /Owner Read-Only Reports/i });
