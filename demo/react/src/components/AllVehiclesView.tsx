@@ -628,50 +628,53 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                       key={veh.id}
                       className="flex flex-col rounded-lg border border-[#e5ddd4] bg-white p-2 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700 group"
                     >
-                      {/* Top 4:3 Media / Image Slot */}
                       <button
                         type="button"
                         onClick={() => handleOpenDetail(veh.source)}
                         className="flex flex-1 flex-col text-left cursor-pointer"
                       >
-                        <VehicleImageSlot
-                          imageUrl={veh.source.image_url}
-                          alt={`${veh.number} ${veh.model}`}
-                          size="card"
-                          topLeftBadge={(
-                            <span className="rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-bold text-gray-800 shadow-xs dark:bg-zinc-900/95 dark:text-gray-100">
+                        {/* Top Badges Bar */}
+                        <div className="flex w-full flex-wrap items-center justify-between gap-1 pb-1.5">
+                          <div className="flex items-center gap-1">
+                            <span className="rounded-full border border-[#e5ddd4] bg-[#faf7f4] px-2 py-0.5 text-[9px] font-bold text-gray-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100">
                               {veh.type === 'Stock / Investor' ? 'Stock' : veh.type}
                             </span>
-                          )}
-                          topRightBadge={(
-                            <span className="inline-flex max-w-[110px] items-center gap-0.5 rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-semibold text-gray-600 shadow-xs dark:bg-zinc-900/95 dark:text-gray-300">
+                            <span className="inline-flex max-w-[100px] items-center gap-0.5 rounded-full border border-[#e5ddd4] bg-[#faf7f4] px-2 py-0.5 text-[9px] font-semibold text-gray-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-300">
                               <MapPin className="h-2.5 w-2.5 shrink-0 text-gray-400" />
                               <span className="truncate">{veh.branchName}</span>
                             </span>
-                          )}
-                        />
-
-                        {/* Primary Title + Status */}
-                        <div className="mt-2 flex items-baseline justify-between gap-1.5 px-0.5">
-                          <h2 className="truncate text-xs font-extrabold tracking-tight text-gray-950 dark:text-white">
-                            {veh.number}
-                          </h2>
-                          <div className="flex shrink-0 items-center gap-1">
+                          </div>
+                          <div className="flex shrink-0 flex-wrap items-center gap-1">
                             {(veh.status === 'Sold' || veh.status === 'Advanced') && salePaymentBadge(veh.source.sale_payment_status)}
                             {handoverBadge(veh.source)}
                             {getStatusBadge(veh.status)}
                           </div>
                         </div>
 
-                        {/* Model & Source Subtitle */}
-                        <div className="mt-0.5 truncate px-0.5 text-[11px] font-semibold text-gray-700 dark:text-gray-300">
-                          {veh.model}
-                        </div>
-                        <div className="mt-0.5 flex items-center gap-1 px-0.5 text-[10px] text-gray-500 dark:text-gray-400">
-                          <User className="h-2.5 w-2.5 shrink-0 text-gray-400" />
-                          <span className="truncate">{veh.person}</span>
-                          <span className="opacity-60">·</span>
-                          <span className="shrink-0 opacity-75">{veh.personLabel}</span>
+                        {/* Compact Header Row + Optional Right Thumbnail */}
+                        <div className="flex w-full items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <h2 className="truncate text-xs font-extrabold tracking-tight text-gray-950 dark:text-white">
+                              {veh.number}
+                            </h2>
+                            <div className="mt-0.5 truncate text-[11px] font-semibold text-gray-700 dark:text-gray-300">
+                              {veh.model}
+                            </div>
+                            <div className="mt-0.5 flex items-center gap-1 text-[10px] text-gray-500 dark:text-gray-400">
+                              <User className="h-2.5 w-2.5 shrink-0 text-gray-400" />
+                              <span className="truncate">{veh.person}</span>
+                              <span className="opacity-60">·</span>
+                              <span className="shrink-0 opacity-75">{veh.personLabel}</span>
+                            </div>
+                          </div>
+                          {veh.source.image_url && (
+                            <VehicleImageSlot
+                              imageUrl={veh.source.image_url}
+                              alt={`${veh.number} ${veh.model}`}
+                              size="thumbnail"
+                              className="!w-16 sm:!w-20"
+                            />
+                          )}
                         </div>
                         {/* Stock Financial Breakdown per Card Type */}
                         {veh.type !== 'Customer' && veh.financialAvailable && (() => {

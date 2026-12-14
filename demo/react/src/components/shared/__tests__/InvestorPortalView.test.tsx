@@ -685,4 +685,36 @@ describe('Investor portal', () => {
     expect(within(compSection).getByText(/KL 11 P 5050/)).toBeInTheDocument();
     expect(within(compSection).getAllByText('₹7,200.00').length).toBeGreaterThanOrEqual(2);
   });
+
+  it('shows compact vehicle thumbnail only when image_url is set on Stock / Investor tiles', async () => {
+    mocks.investorPortalSelf.mockResolvedValue({
+      ...snapshot(),
+      vehicles: [
+        {
+          vehicle_id: ids.vehicle,
+          registration: 'KL 11 P 5050',
+          model: 'Hatchback',
+          branch_name: 'Central',
+          sale_status: 'NOT_SOLD',
+          confirmed_result_status: 'NOT_CONFIRMED',
+          image_url: null,
+        },
+        {
+          vehicle_id: ids.exit,
+          registration: 'KL 11 S 9090',
+          model: 'Sedan',
+          branch_name: 'West',
+          sale_status: 'FULLY_RECEIVED',
+          confirmed_result_status: 'CURRENT',
+          image_url: 'https://cdn.example.com/sedan.jpg',
+        },
+      ],
+    });
+    renderView('Stock / Investor');
+    const noPhotoTile = await screen.findByRole('button', { name: 'KL 11 P 5050 · Hatchback' });
+    const withPhotoTile = screen.getByRole('button', { name: 'KL 11 S 9090 · Sedan' });
+    expect(within(noPhotoTile).queryByRole('img')).not.toBeInTheDocument();
+    const img = within(withPhotoTile).getByRole('img', { name: 'KL 11 S 9090 · Sedan' });
+    expect(img).toHaveAttribute('src', 'https://cdn.example.com/sedan.jpg');
+  });
 });
