@@ -267,6 +267,33 @@ def self_profile(*, actor, company_id):
     return _investor_portal_snapshot(company=company, binding=binding)
 
 
+def owner_investor_portal_snapshot(*, actor, company_id, investor_id):
+    """Return read-only Investor Portfolio snapshot for authorized Owner/Accountant."""
+    from django.core.exceptions import PermissionDenied
+    from apps.investment.services import read_scope
+
+    company, scope, _ = read_scope(
+        actor=actor, company_id=company_id, action="investment.fund.read",
+    )
+    require_action(actor, "vehicle.read", company=company)
+    if not scope.is_company_reader:
+        raise PermissionDenied("Company-wide Owner or Accountant access required.")
+
+    investor = Investor.objects.filter(tenant=company, pk=investor_id).first()
+    if investor is None:
+        raise NotFound("Investor not found.")
+
+    binding = InvestorAccountBinding.objects.filter(
+        tenant=company,
+        investor=investor,
+        effective_from__lte=timezone.now(),
+        effective_until__isnull=True,
+    ).first()
+    return _investor_portal_snapshot(
+        company=company, binding=binding, investor=investor, actor=actor,
+    )
+
+
 def export_self_portal_xlsx(*, actor, company_id) -> tuple[str, bytes]:
     """Generate a private multi-sheet Excel (.xlsx) statement for the bound Investor."""
     from apps.common.excel_export import build_excel_workbook
@@ -915,7 +942,7 @@ def _purchase_acquisition_label(purchase_obj):
     return "Vehicle Purchase"
 
 
-def _investor_portal_snapshot(*, company, binding):
+def _investor_portal_snapshot(*, company, binding=None, investor=None, actor=None):
     from apps.investment.finance import _add_months, exact_money_difference, summarize_investor_profit_periods
     from apps.vehicles.models import Vehicle
     from apps.vehicles.services import (
@@ -929,7 +956,9 @@ def _investor_portal_snapshot(*, company, binding):
         get_vehicle_image_url,
     )
 
-    investor = binding.investor
+    if investor is None:
+        investor = binding.investor
+    position_actor = actor or (binding.account if binding is not None else None)
     credit_rows = with_fund_credit_available(with_effective_fund_credit_state(
         exclude_reversed_fund_credits(InvestorFundCredit.objects.filter(tenant=company))
     )).filter(current_investor_id=investor.pk)
@@ -1226,7 +1255,7 @@ def _investor_portal_snapshot(*, company, binding):
         if not owns_effective_purchase and not owns_active_expense and vehicle_obj.pk not in confirmed_vehicle_ids:
             continue
         position = get_vehicle_financial_position(
-            actor=binding.account, company_id=company.pk,
+            actor=position_actor, company_id=company.pk,
             vehicle_id=vehicle_obj.pk, authorized_investor_id=investor.pk,
         )
         with localcontext() as context:
@@ -2121,7 +2150,7 @@ def _investor_portal_snapshot(*, company, binding):
     return {
         "investor_id": str(investor.pk),
         "name": investor.name,
-        "binding_id": str(binding.pk),
+        "binding_id": str(binding.pk) if binding is not None else None,
         "fund_position": {
             "credit_total": None if has_manual_review else format(credit_total, ".2f"),
             "principal_return_total": None if has_manual_review else format(return_total, ".2f"),
