@@ -441,28 +441,42 @@ class Part1FixesProveItTests(TestCase):
 
     def test_p1_06_single_investor_enforced_when_purchase_fund_zero(self):
         inv_a = self.create_investor_with_fund("Inv A", key_prefix="p106-a")
+        inv_b = self.create_investor_with_fund("Inv B", key_prefix="p106-b")
         veh = self.create_vehicle("KL01P6001", key="p106-v")
+        p0 = create_purchase(
+            actor=self.accountant,
+            company_id=self.company.pk,
+            key="p106-p0",
+            path=self.v_path("purchases/"),
+            vehicle_id=veh.pk,
+            branch_id=self.branch_a.pk,
+            purchase_cost="5000.00",
+            seller_name="Seller",
+            investor_id=None,
+            investor_fund_amount="0.00",
+            running_capital_amount="5000.00",
+        )
+        self.assertEqual(p0.status, 201)
         exp = self.post_v(
             f"vehicles/{veh.pk}/expenses/",
             {"description": "Inspection", "amount": "300.00", "investor_id": inv_a},
             "p106-exp",
         )
         self.assertEqual(exp.status_code, 201, exp.content)
-        with self.assertRaises(Exception) as exc_ctx:
-            create_purchase(
-                actor=self.accountant,
-                company_id=self.company.pk,
-                key="p106-p0",
-                path=self.v_path("purchases/"),
-                vehicle_id=veh.pk,
-                branch_id=self.branch_a.pk,
-                purchase_cost="5000.00",
-                seller_name="Seller",
-                investor_id=None,
-                investor_fund_amount="0.00",
-                running_capital_amount="5000.00",
-            )
-        self.assertEqual(str(exc_ctx.exception.detail["code"]), "VEHICLE_INVESTOR_MISMATCH")
+        exp_b = self.post_v(
+            f"vehicles/{veh.pk}/expenses/",
+            {"description": "Second investor", "amount": "200.00", "investor_id": inv_b},
+            "p106-exp-b",
+        )
+        self.assertEqual(exp_b.status_code, 409, exp_b.content)
+        self.assertEqual(exp_b.json()["code"], "VEHICLE_INVESTOR_MISMATCH")
+        corr_b = self.post_v(
+            f"purchases/{p0.body['id']}/corrections/",
+            {"purchase_cost": "5000.00", "investor_id": inv_b, "investor_fund_amount": "1000.00", "reason": "Switch inv"},
+            "p106-corr-b",
+        )
+        self.assertEqual(corr_b.status_code, 409, corr_b.content)
+        self.assertEqual(corr_b.json()["code"], "VEHICLE_INVESTOR_MISMATCH")
 
     def test_p1_07_purchase_correction_open_job_date_agreement_and_superseded_history(self):
         inv_a = self.create_investor_with_fund("Inv A", key_prefix="p107-a")

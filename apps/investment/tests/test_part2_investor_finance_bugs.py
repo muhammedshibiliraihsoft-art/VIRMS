@@ -383,39 +383,54 @@ class Part2InvestorFinanceRegressionTests(TestCase):
             "off1-b3",
         )
         self.assertEqual(off1.status_code, 201, off1.content)
+        # Under W2-BDR-02, pre-settlement expense mutation is blocked once a Loss Offset exists
+        blocked_exp_l = self.veh_post(
+            f"vehicles/{vl.pk}/expenses/",
+            {
+                "amount": "500.00",
+                "description": "Extra repair",
+                "investor_id": str(inv.pk),
+                "investor_fund_amount": "500.00",
+                "running_capital_amount": "0.00",
+            },
+            "exp-l-b3",
+        )
+        self.assertEqual(blocked_exp_l.status_code, 409, blocked_exp_l.content)
+        self.assertEqual(blocked_exp_l.json()["code"], "EXPENSE_MUTATION_BLOCKED_LOSS_OFFSET")
+
         with transaction.atomic():
-            exp_l = self.veh_post(
-                f"vehicles/{vl.pk}/expenses/",
-                {
-                    "amount": "500.00",
-                    "description": "Extra repair",
-                    "investor_id": str(inv.pk),
-                    "investor_fund_amount": "500.00",
-                    "running_capital_amount": "0.00",
-                },
-                "exp-l-b3",
+            sl_corr = self.veh_post(
+                f"sales/{sl['id']}/corrections/",
+                {"sale_price": "8400.00", "reason": "Restate sale price"},
+                "sal-corr-l-b3",
             )
-            self.assertEqual(exp_l.status_code, 201, exp_l.content)
+            self.assertEqual(sl_corr.status_code, 201, sl_corr.content)
+            sl_rcpt = self.veh_post(
+                f"sales/{sl['id']}/receipts/",
+                {"account_id": str(self.bank.pk), "amount": "400.00", "reference": "RC-CORR-L-B3"},
+                "rc-corr-l-b3",
+            )
+            self.assertEqual(sl_rcpt.status_code, 201, sl_rcpt.content)
             pos_l2 = self.veh_pos(vl.pk).data
             res_l2 = self.veh_post(
                 f"vehicles/{vl.pk}/financial-position/confirm/",
                 {
                     "expected_source_version": pos_l2["source_version"],
                     "reason": "Confirm restated Loss v2",
-                    "investor_loss_amount": "1250.00",
-                    "company_loss_amount": "1250.00",
+                    "investor_loss_amount": "800.00",
+                    "company_loss_amount": "800.00",
                 },
                 "res-b23l2",
             )
             self.assertEqual(res_l2.status_code, 201, res_l2.content)
-            # Trying to offset 700.00 against v2 (total would be 600 + 700 = 1300 > 1250) MUST fail with 409!
+            # Trying to offset 300.00 against v2 (total would be 600 + 300 = 900 > 800) MUST fail with 409!
             off_over = self.inv_post(
                 f"vehicle-results/{res_l2.data['id']}/profit-loss-offsets/",
-                {"profit_result_id": res_p_id, "amount": "700.00", "reason": "Should fail cross-version cap"},
+                {"profit_result_id": res_p_id, "amount": "300.00", "reason": "Should fail cross-version cap"},
                 "off-over-b3",
             )
             self.assertEqual(off_over.status_code, 409, off_over.content)
-            # Roll back restated Loss v2 inside TestCase so deferred constraint on v1 offset does not fire on teardown
+            # Keep TestCase teardown clean on rollback
             transaction.set_rollback(True)
 
         # Complete Vehicle 3 recovery & confirm so all confirmed vehicles are settled for period reconciliation

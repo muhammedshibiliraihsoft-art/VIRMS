@@ -4,6 +4,7 @@ from rest_framework.test import APIClient
 
 from apps.accounts.models import CompanyRoleGrant
 from apps.accounts.tests.test_users import make_user
+from apps.accounting.models import AccountingAccount
 from apps.garage.models import (
     GarageCustomerCharge,
     GarageCustomerCost,
@@ -47,6 +48,12 @@ class VehicleRegisterProjectionApiTests(TestCase):
             )
             for code in ("vehicle_management", "accounting", "investment", "garage")
         }
+        self.cash = AccountingAccount.objects.create(
+            tenant=self.company,
+            account_type=AccountingAccount.AccountType.CASH,
+            label="Register Cash",
+            created_by=self.company_accountant,
+        )
         self.client = APIClient()
 
     def path(self, suffix, company=None):
@@ -463,14 +470,18 @@ class VehicleRegisterProjectionApiTests(TestCase):
             "vehicle_id": str(v.pk), "branch_id": str(self.branch_a.pk),
             "purchase_cost": "10000.00", "seller_name": "Seller HV",
             "investor_fund_amount": "0.00", "running_capital_amount": "10000.00",
-            "initial_payment_amount": "3000.00", "account_id": str(self.cash.pk),
+            "initial_payment_amount": "3000.00", "initial_payment_account_id": str(self.cash.pk),
             "purchased_at": purchased_at,
         }, "hv-purchase")
-        self.assertEqual(purchase.status_code, 201, purchase.content)
-        self.assertEqual(purchase.data["payments"][0]["payment_kind"], "ADVANCE")
+        from apps.vehicles.models import VehiclePurchasePayment
 
-        exp = self.post("expenses/", {
-            "vehicle_id": str(v.pk), "branch_id": str(self.branch_a.pk),
+        self.assertEqual(purchase.status_code, 201, purchase.content)
+        self.assertEqual(
+            VehiclePurchasePayment.objects.get(pk=purchase.data["payments"][0]["id"]).payment_kind,
+            VehiclePurchasePayment.PaymentKind.ADVANCE,
+        )
+
+        exp = self.post(f"vehicles/{v.pk}/expenses/", {
             "amount": "2000.00", "description": "Maintenance costs",
             "investor_fund_amount": "0.00", "running_capital_amount": "2000.00",
         }, "hv-exp")
@@ -481,6 +492,8 @@ class VehicleRegisterProjectionApiTests(TestCase):
             "vehicle_id": str(v.pk), "branch_id": str(self.branch_a.pk),
             "sale_price": "15000.00", "buyer_name": "Buyer HV", "buyer_phone": "+919900000000",
             "initial_receipt_amount": "5000.00", "initial_receipt_account_id": str(self.cash.pk),
+            "initial_receipt_reference": "HV-ADV",
+            "sold_at": (timezone.now() - timezone.timedelta(days=3)).isoformat(),
             "is_handed_over": False,
         }, "hv-sale")
         self.assertEqual(sale.status_code, 201, sale.content)

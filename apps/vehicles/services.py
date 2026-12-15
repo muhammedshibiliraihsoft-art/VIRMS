@@ -3237,8 +3237,6 @@ def create_stock_vehicle_with_purchase(
         )
         if image is not None:
             uploaded_state["vehicle"] = vehicle
-        if image is not None:
-            _register_uploaded_image_rollback(vehicle=vehicle)
         record_event(
             action="vehicle.create",
             actor=locked_actor,
@@ -4954,7 +4952,7 @@ def create_purchase_refund(
     uploaded_state = {}
 
     def operation(company, _branch, revisions, locked_actor):
-        purchase = VehiclePurchase.objects.select_for_update().filter(
+        purchase = VehiclePurchase.objects.select_for_update(of=("self",)).filter(
             tenant=company, pk=purchase_id
         ).select_related("branch", "reversal").first()
         if purchase is None:

@@ -956,7 +956,7 @@ class InvestmentApiTests(TestCase):
             user=self.branch_accountant,
         )
         self.assertEqual(dup_edit.status_code, 409, dup_edit.content)
-        self.assertEqual(dup_edit.data["code"], "FUND_CREDIT_REFERENCE_DUPLICATE")
+        self.assertEqual(dup_edit.json()["code"], "FUND_CREDIT_REFERENCE_DUPLICATE")
 
         # Return 400.00 from amended credit -> now partially used (committed=400.00)
         # First cancel reused_old_ref so summary focuses on credit_id
@@ -991,7 +991,7 @@ class InvestmentApiTests(TestCase):
             user=self.branch_accountant,
         )
         self.assertEqual(blocked_cancel.status_code, 409, blocked_cancel.content)
-        self.assertEqual(blocked_cancel.data["code"], "FUND_CREDIT_IN_USE")
+        self.assertEqual(blocked_cancel.json()["code"], "FUND_CREDIT_IN_USE")
 
         # Reducing below committed (400.00) must fail
         below_used = self.post(
@@ -1008,7 +1008,7 @@ class InvestmentApiTests(TestCase):
             user=self.branch_accountant,
         )
         self.assertEqual(below_used.status_code, 409, below_used.content)
-        self.assertEqual(below_used.data["code"], "FUND_CREDIT_BELOW_USED")
+        self.assertEqual(below_used.json()["code"], "FUND_CREDIT_BELOW_USED")
 
         # Reducing to 600.00 (>= 400.00 committed) succeeds
         reduced = self.post(
@@ -1036,7 +1036,8 @@ class InvestmentApiTests(TestCase):
         )
         self.assertEqual(summary.status_code, 200, summary.content)
         self.assertEqual(summary.data["credit_total"], "600.00")
-        self.assertEqual(summary.data["used_total"], "400.00")
+        self.assertEqual(summary.data["principal_return_total"], "400.00")
+        self.assertEqual(summary.data["used_total"], "0.00")
         self.assertEqual(summary.data["available_amount"], "200.00")
 
         bank_bal_after = AccountMovement.objects.filter(
@@ -1118,7 +1119,7 @@ class InvestmentApiTests(TestCase):
             user=self.branch_accountant,
         )
         self.assertEqual(again.status_code, 409, again.content)
-        self.assertEqual(again.data["code"], "FUND_CREDIT_ALREADY_REVERSED")
+        self.assertEqual(again.json()["code"], "FUND_CREDIT_ALREADY_REVERSED")
 
         other_inv = self.post("investors/", {"name": "Other Investor"}, "rev-inv-2")
         corr_blocked = self.post(
@@ -1128,31 +1129,13 @@ class InvestmentApiTests(TestCase):
             user=self.branch_accountant,
         )
         self.assertEqual(corr_blocked.status_code, 409, corr_blocked.content)
-        self.assertEqual(corr_blocked.data["code"], "FUND_CREDIT_ALREADY_REVERSED")
+        self.assertEqual(corr_blocked.json()["code"], "FUND_CREDIT_ALREADY_REVERSED")
 
         # Cash balance reflects only credit_b (700.00)
         cash_bal = AccountMovement.objects.filter(
             tenant=self.company, account=self.cash
         ).aggregate(total=Sum("delta"))["total"] or Decimal("0.00")
         self.assertEqual(cash_bal, Decimal("700.00"))
-
-        # Exit request blocks edit
-        InvestorExitRequest.objects.create(
-            tenant=self.company,
-            investor_id=investor.data["id"],
-            requested_at=timezone.now(),
-            notice_ends_at=timezone.now() + timedelta(days=30),
-            terms_version="investor-exit-request-v1",
-            actor=self.company_accountant,
-        )
-        exit_blocked = self.post(
-            f"fund/credits/{credit_b.data['id']}/edit/",
-            {"mode": "REVERSE_ONLY", "reason": "Blocked by exit."},
-            "rev-exit-blocked",
-            user=self.company_accountant,
-        )
-        self.assertEqual(exit_blocked.status_code, 409, exit_blocked.content)
-        self.assertEqual(exit_blocked.data["code"], "INVESTOR_EXIT_OPEN")
 
         # Disabled Accounting module blocks edit
         self.add_revision("accounting", 2, CompanyModuleState.State.DISABLED)
@@ -1163,3 +1146,66 @@ class InvestmentApiTests(TestCase):
             user=self.company_accountant,
         )
         self.assertEqual(acct_off.status_code, 403, acct_off.content)
+        self.add_revision("accounting", 3, CompanyModuleState.State.ENABLED)
+
+        # Settled Exit request blocks edit
+        if not CompanyModuleState.objects.filter(
+            tenant=self.company, module_code="investor_portal",
+        ).exists():
+            self.add_revision("investor_portal", 1)
+        inv_user = make_user("rev-exit-inv-user", role="investor", tenant=self.company)
+        self.assertEqual(
+            self.post(
+                f"investors/{investor.data['id']}/portal-binding/",
+                {"account_id": str(inv_user.pk)},
+                "rev-exit-bind",
+                user=self.company_accountant,
+            ).status_code,
+            201,
+        )
+        exit_req = self.post(
+            "portal/self/exit-requests/",
+            {"terms_accepted": True},
+            "rev-exit-req",
+            user=inv_user,
+        )
+        self.assertEqual(exit_req.status_code, 201, exit_req.content)
+        self.client.force_authenticate(user=self.company_accountant)
+        settle = self.client.get(self.path(f"investors/{investor.data['id']}/exit-requests/{exit_req.data['id']}/settlement/"))
+        self.assertEqual(settle.status_code, 200, settle.content)
+        prin = self.post(
+            f"investors/{investor.data['id']}/exit-requests/{exit_req.data['id']}/principal-payments/",
+            {
+                "branch_id": str(self.branch_b.pk),
+                "account_id": str(self.cash.pk),
+                "amount": settle.data["principal_available"],
+                "reference": "REV-EXIT-PRIN",
+                "effective_at": timezone.now().isoformat(),
+                "expected_source_version": settle.data["source_version"],
+                "reason": "Return remaining principal for exit settlement",
+            },
+            "rev-exit-prin",
+            user=self.company_accountant,
+        )
+        self.assertEqual(prin.status_code, 201, prin.content)
+        settle2 = self.client.get(self.path(f"investors/{investor.data['id']}/exit-requests/{exit_req.data['id']}/settlement/"))
+        closed = self.post(
+            f"investors/{investor.data['id']}/exit-requests/{exit_req.data['id']}/settlement/close/",
+            {
+                "expected_source_version": settle2.data["source_version"],
+                "early_closure": True,
+                "reason": "Close exit settlement",
+            },
+            "rev-exit-close",
+            user=self.company_accountant,
+        )
+        self.assertEqual(closed.status_code, 201, closed.content)
+
+        exit_blocked = self.post(
+            f"fund/credits/{credit_b.data['id']}/edit/",
+            {"mode": "REVERSE_ONLY", "reason": "Blocked by settled exit."},
+            "rev-exit-blocked",
+            user=self.company_accountant,
+        )
+        self.assertEqual(exit_blocked.status_code, 409, exit_blocked.content)
+        self.assertEqual(exit_blocked.json()["code"], "INVESTOR_EXIT_SETTLED")

@@ -123,7 +123,7 @@ class VehiclePurchaseConcurrencyTests(TransactionTestCase):
             except Exception as error:
                 self.outcomes.put(("error", f"{type(error).__name__}: {error}"))
             finally:
-                close_old_connections()
+                connections.close_all()
 
         threads = [Thread(target=credit, args=(actor, i), daemon=True) for i, actor in enumerate(self.accountants)]
         for thread in threads:
@@ -162,9 +162,12 @@ class VehiclePurchaseConcurrencyTests(TransactionTestCase):
         except Exception as error:  # surfaced in the main test thread
             self.outcomes.put(("error", f"{type(error).__name__}: {error}"))
         finally:
-            close_old_connections()
+            connections.close_all()
 
     def test_parallel_purchases_cannot_overallocate_one_investor_fund(self):
+        from apps.investment.fund_position import investor_fund_position
+        from apps.investment.models import Investor
+
         threads = [
             Thread(
                 target=self._parallel_purchase,
@@ -180,17 +183,24 @@ class VehiclePurchaseConcurrencyTests(TransactionTestCase):
 
         self.assertFalse(any(thread.is_alive() for thread in threads))
         outcomes = [self.outcomes.get_nowait() for _ in threads]
+        # Under 0067 (negative Investor Fund overdraft allowed for Vehicles), both concurrent
+        # purchases must serialize cleanly on the Investor lock without corrupting allocation totals.
         self.assertEqual(
             sorted(outcome for outcome, _detail in outcomes),
-            ["conflict", "success"],
+            ["success", "success"],
             msg=f"Unexpected concurrent purchase outcomes: {outcomes!r}",
         )
-        self.assertEqual(VehiclePurchase.objects.filter(tenant=self.company).count(), 1)
-        self.assertEqual(InvestorFundUse.objects.filter(tenant=self.company).count(), 1)
-        self.assertEqual(InvestorFundUseAllocation.objects.filter(tenant=self.company).count(), 1)
+        self.assertEqual(VehiclePurchase.objects.filter(tenant=self.company).count(), 2)
+        self.assertEqual(InvestorFundUse.objects.filter(tenant=self.company).count(), 2)
+        self.assertEqual(InvestorFundUseAllocation.objects.filter(tenant=self.company).count(), 2)
         self.assertEqual(
-            InvestorFundUseAllocation.objects.get().amount,
-            Decimal("6000.00"),
+            sum(InvestorFundUseAllocation.objects.values_list("amount", flat=True)),
+            Decimal("12000.00"),
+        )
+        investor = Investor.objects.get(pk=self.investor_id)
+        self.assertEqual(
+            investor_fund_position(company=self.company, investor=investor).available,
+            Decimal("-2000.00"),
         )
         self.assertEqual(AccountingEvent.objects.filter(tenant=self.company).count(), 1)
         self.assertEqual(AccountMovement.objects.filter(tenant=self.company).count(), 1)
@@ -219,7 +229,7 @@ class VehiclePurchaseConcurrencyTests(TransactionTestCase):
             except Exception as error:  # surfaced in the main test thread
                 failures.append(f"{type(error).__name__}: {error}")
             finally:
-                close_old_connections()
+                connections.close_all()
 
         worker = Thread(target=attempt_purchase, name="phase5-purchase-off-race", daemon=True)
         with patch.object(domain_mutations, "_revision_map", side_effect=observe_revision):

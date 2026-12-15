@@ -207,11 +207,12 @@ class InvestorPortalBindingTests(TestCase):
         row = response.data["vehicles"][0]
         for private_field in (
             "purchase_cost", "vehicle_expense_cost", "total_vehicle_cost",
-            "sale_price", "actual_net_collection", "buyer_receivable",
-            "buyer_refund_payable", "calculated_result",
+            "actual_net_collection", "buyer_receivable",
+            "calculated_result",
             "investor_share_percentage_snapshot",
         ):
             self.assertNotIn(private_field, row)
+        self.assertIn("sale_price", row)
 
         history = self.client.get(self.path("portal/self/fund-history/"))
         self.assertEqual(history.status_code, 200, history.content)
@@ -921,7 +922,7 @@ class InvestorPortalBindingTests(TestCase):
         self.assertEqual([r["period"] for r in portal.data["returns_performance"]], ["3M", "6M", "1Y", "2Y", "3Y"])
         self.assertNotIn("investor_share_percentage_snapshot", portal.data["vehicles"][0])
         self.assertNotIn("total_vehicle_cost", portal.data["vehicles"][0])
-        self.assertNotIn("sale_price", portal.data["vehicles"][0])
+        self.assertIn("sale_price", portal.data["vehicles"][0])
 
         export_resp = self.client.get(self.path("portal/self/export/?export_format=xlsx"))
         self.assertEqual(export_resp.status_code, 200)
