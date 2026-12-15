@@ -855,36 +855,43 @@ def record_vehicle_company_share_recognition(
 
     recognition = None
     amount = Decimal(result_confirmation.company_share_amount)
-    if result_confirmation.result_kind == VehicleResultConfirmation.ResultKind.PROFIT and amount > 0:
+    if (
+        result_confirmation.result_kind == VehicleResultConfirmation.ResultKind.PROFIT and amount > 0
+    ) or (
+        result_confirmation.result_kind == VehicleResultConfirmation.ResultKind.LOSS and amount < 0
+    ):
+        from apps.vehicles.models import VehicleSaleCorrection
+
         sale = result_confirmation.sale
+        effective_sold_at = (
+            VehicleSaleCorrection.objects.filter(sale=sale, has_sold_at_override=True)
+            .order_by("-version", "-id")
+            .values_list("new_sold_at", flat=True)
+            .first()
+        ) or sale.sold_at
+        is_profit = result_confirmation.result_kind == VehicleResultConfirmation.ResultKind.PROFIT
         recognition = _event_row(
             tenant=tenant,
             branch=sale.branch,
-            event_type=AccountingEvent.EventType.VEHICLE_COMPANY_SHARE,
-            amount=amount,
+            event_type=(
+                AccountingEvent.EventType.VEHICLE_COMPANY_SHARE
+                if is_profit
+                else AccountingEvent.EventType.VEHICLE_COMPANY_LOSS
+            ),
+            amount=amount if is_profit else amount.copy_abs(),
             actor=actor,
             revision=accounting_revision,
-            description=f"Verified Company Share for Vehicle {result_confirmation.vehicle_id}",
-            source_reference=f"vehicle-company-share:{result_confirmation.pk}",
-            effective_at=sale.sold_at,
-        )
-        AccountingSourceLink.objects.create(
-            tenant=tenant,
-            event=recognition,
-            vehicle_result_confirmation=result_confirmation,
-        )
-    elif result_confirmation.result_kind == VehicleResultConfirmation.ResultKind.LOSS and amount < 0:
-        sale = result_confirmation.sale
-        recognition = _event_row(
-            tenant=tenant,
-            branch=sale.branch,
-            event_type=AccountingEvent.EventType.VEHICLE_COMPANY_LOSS,
-            amount=amount.copy_abs(),
-            actor=actor,
-            revision=accounting_revision,
-            description=f"Verified Company Loss for Vehicle {result_confirmation.vehicle_id}",
-            source_reference=f"vehicle-company-loss:{result_confirmation.pk}",
-            effective_at=sale.sold_at,
+            description=(
+                f"Verified Company Share for Vehicle {result_confirmation.vehicle_id}"
+                if is_profit
+                else f"Verified Company Loss for Vehicle {result_confirmation.vehicle_id}"
+            ),
+            source_reference=(
+                f"vehicle-company-share:{result_confirmation.pk}"
+                if is_profit
+                else f"vehicle-company-loss:{result_confirmation.pk}"
+            ),
+            effective_at=effective_sold_at,
         )
         AccountingSourceLink.objects.create(
             tenant=tenant,
@@ -1309,6 +1316,8 @@ def create_opening_balance(*, actor, company_id, account_id, branch_id, amount, 
         _require_enabled(revision)
         if Decimal(amount) == 0:
             raise ValidationError({"amount": "Opening balance must be nonzero."})
+        if effective_at > timezone.now():
+            raise ValidationError({"effective_at": "Opening balance cannot be future-dated."})
         if not reason.strip() or not source_reference.strip():
             raise ValidationError("Reason and source reference are required.")
         account = _get_account(scope.company, account_id)
@@ -1545,7 +1554,6 @@ def _replacement_event(event, *, actor, revision, reason, branch, values):
         if effective_at > timezone.now():
             raise ValidationError({"replacement.effective_at": "Actual Receipt/Payment cannot be future-dated."})
         account = _get_account(event.tenant, values["account_id"])
-        branch = _get_branch(event.tenant, values.get("branch_id"), allow_company_wide=True)
         active = _active_applications_for_source(event)
         if len(active) != 1:
             raise AccountingConflict(

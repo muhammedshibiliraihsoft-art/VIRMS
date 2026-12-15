@@ -19,7 +19,7 @@ def install_guards(apps, schema_editor):
     gross = gross.replace(marker, marker + "\n        - COALESCE((SELECT SUM(x.amount) FROM investment_investorexitlossallocation x WHERE x.credit_id=c.id AND x.tenant_id=c.tenant_id),0)")
     schema_editor.execute(gross, params=None)
     schema_editor.execute(r"""
-CREATE FUNCTION investor_exit_loss_application_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION investor_exit_loss_application_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE exit_company uuid; exit_investor uuid; loss_company uuid; loss_investor uuid; loss_version integer;
         loss_amount numeric; used_amount numeric; prior_offsets numeric; module record;
 BEGIN
@@ -58,10 +58,11 @@ BEGIN
     END IF;
     RETURN NEW;
 END; $$;
+DROP TRIGGER IF EXISTS investor_exit_loss_application_scope ON investment_investorexitlossapplication;
 CREATE TRIGGER investor_exit_loss_application_scope BEFORE INSERT ON investment_investorexitlossapplication
 FOR EACH ROW EXECUTE FUNCTION investor_exit_loss_application_guard();
 
-CREATE FUNCTION investor_exit_loss_allocation_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION investor_exit_loss_allocation_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE app_company uuid; credit_company uuid; app_investor uuid; app_source text; app_actor uuid; owner_uuid uuid; available numeric;
 BEGIN
     SELECT a.tenant_id,e.investor_id,a.source,a.actor_id INTO app_company,app_investor,app_source,app_actor
@@ -83,17 +84,20 @@ BEGIN
     END IF;
     RETURN NEW;
 END; $$;
+DROP TRIGGER IF EXISTS investor_exit_loss_allocation_scope ON investment_investorexitlossallocation;
 CREATE TRIGGER investor_exit_loss_allocation_scope BEFORE INSERT ON investment_investorexitlossallocation
 FOR EACH ROW EXECUTE FUNCTION investor_exit_loss_allocation_guard();
 
-CREATE FUNCTION investor_exit_loss_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION investor_exit_loss_immutable() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN RAISE EXCEPTION 'Exit Loss applications and allocations are append-only' USING ERRCODE='23514'; END; $$;
+DROP TRIGGER IF EXISTS investor_exit_loss_application_immutable ON investment_investorexitlossapplication;
 CREATE TRIGGER investor_exit_loss_application_immutable BEFORE UPDATE OR DELETE ON investment_investorexitlossapplication
 FOR EACH ROW EXECUTE FUNCTION investor_exit_loss_immutable();
+DROP TRIGGER IF EXISTS investor_exit_loss_allocation_immutable ON investment_investorexitlossallocation;
 CREATE TRIGGER investor_exit_loss_allocation_immutable BEFORE UPDATE OR DELETE ON investment_investorexitlossallocation
 FOR EACH ROW EXECUTE FUNCTION investor_exit_loss_immutable();
 
-CREATE FUNCTION investor_exit_loss_application_complete() RETURNS trigger LANGUAGE plpgsql AS $$
+CREATE OR REPLACE FUNCTION investor_exit_loss_application_complete() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE aid uuid; app investment_investorexitlossapplication%ROWTYPE; event_uuid uuid; ev accounting_accountingevent%ROWTYPE;
 BEGIN
     IF TG_TABLE_NAME='investment_investorexitlossapplication' THEN aid:=NEW.id; ELSE aid:=NEW.application_id; END IF;
@@ -125,8 +129,10 @@ BEGIN
     END IF;
     RETURN NULL;
 END; $$;
+DROP TRIGGER IF EXISTS investor_exit_loss_application_complete ON investment_investorexitlossapplication;
 CREATE CONSTRAINT TRIGGER investor_exit_loss_application_complete AFTER INSERT ON investment_investorexitlossapplication
 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION investor_exit_loss_application_complete();
+DROP TRIGGER IF EXISTS investor_exit_loss_allocation_complete ON investment_investorexitlossallocation;
 CREATE CONSTRAINT TRIGGER investor_exit_loss_allocation_complete AFTER INSERT ON investment_investorexitlossallocation
 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION investor_exit_loss_application_complete();
 """, params=None)
