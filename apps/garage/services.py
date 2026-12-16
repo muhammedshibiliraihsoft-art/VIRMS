@@ -1756,39 +1756,19 @@ def charge_data(charge):
 
 
 def _customer_cost_inventory_pricing(cost):
-    if not cost.inventory_product_id:
-        return None, None
     from apps.inventory.models import StockMovement
+    from apps.inventory.services import inventory_item_pricing_summary
 
-    cache = getattr(cost, "_prefetched_objects_cache", {})
-    if "stock_movements" in cache:
-        out_movement = next(
-            (row for row in cache["stock_movements"] if row.movement_type == StockMovement.MovementType.GARAGE_OUT),
-            None,
-        )
-    else:
-        out_movement = cost.stock_movements.filter(
-            movement_type=StockMovement.MovementType.GARAGE_OUT,
-        ).order_by("created_at", "id").first()
-    product = cost.inventory_product
-    retail_unit = (
-        out_movement.unit_retail_price
-        if out_movement is not None
-        else (product.retail_price if product is not None else None)
-    )
-    purchase_unit = (
-        out_movement.unit_purchase_price
-        if out_movement is not None
-        else (
-            cost.inventory_unit_price
-            if cost.inventory_price_type == "PURCHASE" and cost.inventory_unit_price is not None
-            else (product.purchase_price if product is not None else None)
-        )
+    retail_unit, purchase_unit, _rt, _pt = inventory_item_pricing_summary(
+        cost, movement_type=StockMovement.MovementType.GARAGE_OUT
     )
     return retail_unit, purchase_unit
 
 
 def customer_cost_data(cost):
+    from apps.inventory.models import StockMovement
+    from apps.inventory.services import inventory_item_pricing_summary
+
     correction = max(cost.corrections.all(), key=lambda row: row.version, default=None)
     raw_amount = correction.amount if correction else cost.amount
     try:
@@ -1818,21 +1798,9 @@ def customer_cost_data(cost):
         cost_category = correction.category
     else:
         cost_category = getattr(cost, "category", None)
-    retail_unit, purchase_unit = _customer_cost_inventory_pricing(cost)
-    qty = cost.inventory_quantity
-    fitting = Decimal(cost.fitting_charge or 0)
-    with localcontext() as context:
-        context.prec = 80
-        retail_total = (
-            ((Decimal(qty) * Decimal(retail_unit)) + fitting).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            if retail_unit is not None and qty is not None
-            else None
-        )
-        purchase_total = (
-            ((Decimal(qty) * Decimal(purchase_unit)) + fitting).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            if purchase_unit is not None and qty is not None
-            else None
-        )
+    retail_unit, purchase_unit, retail_total, purchase_total = inventory_item_pricing_summary(
+        cost, movement_type=StockMovement.MovementType.GARAGE_OUT
+    )
     return {"id": str(cost.pk), "description": effective_description, "reference": cost.reference,
             "category_id": str(cost_category.pk) if cost_category else None,
             "category_name": cost_category.label if cost_category else None,
@@ -1999,12 +1967,11 @@ def write_customer_cost(*, actor, company_id, job_id, amount=None, key, path, de
                         "Cannot correct a customer cost whose inventory stock has already been returned.",
                         code="GARAGE_COST_STOCK_RETURNED",
                     )
-                with localcontext() as context:
-                    context.prec = 80
-                    quoted_total = (
-                        (Decimal(cost.inventory_quantity) * Decimal(cost.inventory_unit_price))
-                        + Decimal(cost.fitting_charge)
-                    ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+                from apps.inventory.services import resolve_inventory_floor_total
+
+                quoted_total = resolve_inventory_floor_total(
+                    cost, movement_type=StockMovement.MovementType.GARAGE_OUT
+                )
                 if amount is not None and Decimal(amount) < quoted_total:
                     raise DomainConflict(
                         "Inventory-backed customer cost cannot be reduced below its quoted inventory total.",
@@ -3032,8 +2999,29 @@ def create_job(*, actor, company_id, branch_id, vehicle_id, context, contact_nam
                     "Cannot open a Stock Garage Job after the Vehicle is handed over or its financial result is confirmed.",
                     code="GARAGE_STOCK_JOB_VEHICLE_CLOSED",
                 )
-        if context == GarageJob.Context.EXTERNAL_CUSTOMER and _vehicle_has_active_investor_responsibility(company=company, vehicle=vehicle):
-            raise DomainConflict("Investor responsibility must be resolved before an external customer Job can be created.", code="GARAGE_INVESTOR_RESPONSIBILITY_UNKNOWN")
+        if context == GarageJob.Context.EXTERNAL_CUSTOMER:
+            if _vehicle_has_active_investor_responsibility(company=company, vehicle=vehicle):
+                raise DomainConflict(
+                    "Investor responsibility must be resolved before an external customer Job can be created.",
+                    code="GARAGE_INVESTOR_RESPONSIBILITY_UNKNOWN",
+                )
+            has_active_purchase = VehiclePurchase.objects.filter(
+                tenant=company, vehicle=vehicle, reversal__isnull=True,
+            ).exists()
+            active_sale = (
+                VehicleSale.objects.filter(tenant=company, vehicle=vehicle, reversal__isnull=True)
+                .select_related("handover_record")
+                .prefetch_related("corrections")
+                .first()
+            )
+            is_handed_over_sale = bool(
+                active_sale is not None and _sale_handover_state(active_sale)["is_handed_over"]
+            )
+            if has_active_purchase and not is_handed_over_sale:
+                raise DomainConflict(
+                    "An unsold or unhanded-over Stock Vehicle requires a Stock Garage Job.",
+                    code="GARAGE_UNSOLD_STOCK_VEHICLE_REQUIRES_STOCK_JOB",
+                )
         if context == GarageJob.Context.EXTERNAL_CUSTOMER and GarageJob.objects.filter(
             tenant=company,
             vehicle=vehicle,

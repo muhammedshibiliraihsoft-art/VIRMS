@@ -506,6 +506,19 @@ class Part1FixesProveItTests(TestCase):
             "p107-p1",
         )
         self.assertEqual(p1.status_code, 201, p1.content)
+        # Under W4-F04, an external-customer job on a Stock Vehicle requires it to be sold & handed over first
+        sale1 = self.post_v(
+            "sales/",
+            {
+                "vehicle_id": str(veh1.pk),
+                "branch_id": str(self.branch_a.pk),
+                "sale_price": "3500.00",
+                "buyer_name": "P107 Buyer",
+                "buyer_phone": "+919999999907",
+            },
+            "p107-sale1",
+        )
+        self.assertEqual(sale1.status_code, 201, sale1.content)
         self.client.force_authenticate(user=self.accountant)
         job = self.client.post(
             self.g_path("jobs/"),

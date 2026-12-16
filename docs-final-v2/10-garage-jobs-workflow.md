@@ -34,7 +34,7 @@ An agreed charge is not an actual receipt. Partial customer collection and remai
 
 Every Job, work entry, movement and cost retains its Company, creating Branch, Vehicle and actor context. Authorized same-Company users may read previous-Branch history of a moved Vehicle. Phase 6 denies cross-Branch mutation by default and introduces no Company-level correction grant; a broader grant remains outside ordinary Phase 6 behavior. Transfer changes current Branch/location and preserves all prior Jobs, costs and source attribution. Company reports can consolidate a Vehicle and filter Branch activity without creating Branch financial silos.
 
-The only current Garage Job status values are OPEN and COMPLETED. A new Job is OPEN. OPEN may transition to COMPLETED, and COMPLETED may be reopened to OPEN. While COMPLETED, work, cost and charge entries cannot be added or changed; reopen the Job first. Keep status values centralized and preserve status history with actor and time. Future status values may be added without changing Vehicle identity or rewriting Job history.
+The only current Garage Job status values are OPEN and COMPLETED. A new Job is OPEN. OPEN may transition to COMPLETED, and COMPLETED may be reopened to OPEN. While COMPLETED, work, cost, charge, and Vehicle Expense edit/reversal entries cannot be added or changed without reopening the Job first (absent an authorized post-completion override where explicitly permitted), while already-approved open `VehicleExpense` payable installments and refunds remain settleable through Vehicle Expense / Accounting without reopening the Job (`W4-BDR-02`). An unsold or unhanded-over Stock Vehicle (including 100%-Company-funded Stock Purchases) requires a `STOCK` Garage Job and cannot open an `EXTERNAL_CUSTOMER` Job until sold and handed over. Keep status values centralized and preserve status history with actor and time. Future status values may be added without changing Vehicle identity or rewriting Job history.
 
 Amounts and outstanding balance are derived from their authoritative sources; an agreed charge is not a receipt. Actual Company receipt/payment and sensitive correction require human confirmation. A confirmed financial fact is never silently deleted or rewritten. Corrections preserve original record, old/new values, reason, actor and timezone-aware time and reconcile through the authoritative module without a second revenue or cost event.
 
@@ -153,3 +153,13 @@ Initial parts/materials may be recorded as approved Vehicle or Job costs. Full s
 
 **Implementation impact**
 - Recalculate under the locked Job transaction at posting time; reject a missing or stale Income classification rather than creating unclassified Income. Enforce exactly one refund source, one Cash/Bank movement and an exact excess Income application in PostgreSQL.
+
+### ADDITION — FIFO Inventory Integration & Completed Stock Job Settlement (`W4-BDR-01`, `W4-BDR-02`, Wave 4 Reconciliation)
+
+**Status:** APPROVED BUSINESS DECISION
+
+**Rules**
+- Customer Garage costs (`GARAGE_OUT`) and Stock Vehicle expenses (`VEHICLE_OUT`) may optionally attach Company/Branch FIFO `InventoryProduct` stock without requiring a separate `CompanyModuleCode.INVENTORY` toggle.
+- Multi-batch FIFO consumptions track per-batch allocations (`StockMovementBatchAllocation`) so edits enforce the authoritative consumed FIFO floor (never deadlocking on weighted-average rounding) and full cancellation or stock-restoring refund (`RETURN_IN`) restores original `StockBatch` layers and queue priority paise-for-paise.
+- Once a `RETURN_IN` `StockMovement` exists for a `GarageCustomerCost`, both Python services and PostgreSQL triggers block further cost corrections, payments, or payment corrections on that cost.
+- While a Stock Garage Job is `COMPLETED`, new or edited work entries, costs, charges, and non-overridden Vehicle Expense corrections/reversals stay blocked, whereas cash installments and refunds on already-approved `VehicleExpense` rows remain settleable.

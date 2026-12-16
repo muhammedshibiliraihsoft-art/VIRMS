@@ -613,21 +613,12 @@ def _expense_data(expense):
     refunds.sort(key=lambda row: (row.effective_at, row.pk))
     product = expense.inventory_product
     expense_category = state["category"]
-    retail_unit, purchase_unit = _expense_inventory_pricing(expense)
-    qty = expense.inventory_quantity
-    fitting = Decimal(expense.fitting_charge or 0)
-    with localcontext() as context:
-        context.prec = 80
-        retail_total = (
-            ((Decimal(qty) * Decimal(retail_unit)) + fitting).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            if retail_unit is not None and qty is not None
-            else None
-        )
-        purchase_total = (
-            ((Decimal(qty) * Decimal(purchase_unit)) + fitting).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-            if purchase_unit is not None and qty is not None
-            else None
-        )
+    from apps.inventory.models import StockMovement
+    from apps.inventory.services import inventory_item_pricing_summary
+
+    retail_unit, purchase_unit, retail_total, purchase_total = inventory_item_pricing_summary(
+        expense, movement_type=StockMovement.MovementType.VEHICLE_OUT
+    )
     try:
         garage_link = expense.garage_cost_link
     except ObjectDoesNotExist:
@@ -6020,12 +6011,12 @@ def correct_vehicle_expense(
         if target_amount <= 0:
             raise ValidationError({"amount": "Vehicle Expense amount must be positive."})
         if expense.inventory_product_id:
-            with localcontext() as context:
-                context.prec = 80
-                quoted_total = (
-                    (Decimal(expense.inventory_quantity) * Decimal(expense.inventory_unit_price))
-                    + Decimal(expense.fitting_charge)
-                ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            from apps.inventory.models import StockMovement
+            from apps.inventory.services import resolve_inventory_floor_total
+
+            quoted_total = resolve_inventory_floor_total(
+                expense, movement_type=StockMovement.MovementType.VEHICLE_OUT
+            )
             if Decimal(target_amount) < quoted_total:
                 raise DomainConflict(
                     "Inventory-backed Vehicle Expense cannot be reduced below its quoted inventory total.",

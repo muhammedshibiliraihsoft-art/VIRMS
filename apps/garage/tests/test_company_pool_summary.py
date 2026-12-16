@@ -18,7 +18,7 @@ class CompanyGaragePoolSummaryTests(GarageIntegrityTests):
         super().setUp()
         membership = self.actor.tenant_memberships.get(tenant=self.company)
         BranchAssignment.objects.create(membership=membership, branch=self.branch, assigned_by=self.actor)
-        for code in ("accounting", "inventory", "vehicle_management"):
+        for code in ("accounting", "vehicle_management"):
             if not CompanyModuleState.objects.filter(tenant=self.company, module_code=code).exists():
                 CompanyModuleState.objects.create(
                     tenant=self.company, module_code=code, state="enabled", version=1,
@@ -55,10 +55,11 @@ class CompanyGaragePoolSummaryTests(GarageIntegrityTests):
         product = InventoryProduct.objects.create(
             company=self.company, branch=self.branch, name="Oil Filter", unit="pcs",
             purchase_price=Decimal("40.00"), retail_price=Decimal("80.00"),
-            stock_qty=Decimal("5.00"), created_by=self.actor,
+            stock_qty=Decimal("5.00"),
         )
         StockBatch.objects.create(
-            company=self.company, product=product, unit_purchase_price=Decimal("40.00"),
+            company=self.company, branch=self.branch, product=product,
+            unit_purchase_price=Decimal("40.00"), unit_retail_price=Decimal("80.00"),
             initial_qty=Decimal("5.00"), remaining_qty=Decimal("5.00"),
         )
 
@@ -91,6 +92,8 @@ class CompanyGaragePoolSummaryTests(GarageIntegrityTests):
             "running_capital_contributed",
             "running_capital_recovered",
             "running_capital_outstanding",
+            "total_company_capital_deployed",
+            "investor_overdraft_outstanding",
             "customer_vehicle_count",
             "open_customer_jobs",
             "completed_customer_jobs",

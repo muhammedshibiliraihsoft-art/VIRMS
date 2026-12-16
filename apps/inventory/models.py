@@ -286,6 +286,53 @@ class StockBatch(TimestampedUUIDModel):
         return f"{self.product_id} ({self.remaining_qty}/{self.initial_qty} @ {self.unit_purchase_price})"
 
 
+class StockMovementBatchAllocation(TimestampedUUIDModel):
+    """Exact per-batch FIFO consumption slice linked to an outbound StockMovement."""
+
+    movement = models.ForeignKey(
+        StockMovement,
+        on_delete=models.PROTECT,
+        related_name="batch_allocations",
+    )
+    batch = models.ForeignKey(
+        StockBatch,
+        on_delete=models.PROTECT,
+        related_name="consumption_allocations",
+    )
+    quantity = models.DecimalField(max_digits=12, decimal_places=2)
+    unit_purchase_price = models.DecimalField(max_digits=12, decimal_places=2)
+    unit_retail_price = models.DecimalField(max_digits=12, decimal_places=2)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("movement", "batch"),
+                name="inventory_movement_batch_uq",
+            ),
+            models.CheckConstraint(
+                condition=Q(quantity__gt=0),
+                name="inventory_mov_batch_qty_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(unit_purchase_price__gte=0),
+                name="inventory_mov_batch_purchase_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(unit_retail_price__gte=0),
+                name="inventory_mov_batch_retail_ck",
+            ),
+        ]
+        ordering = ("batch__received_at", "batch__created_at", "id")
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Stock movement batch allocations are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Stock movement batch allocations are retained.")
+
+
 class InventoryIdempotencyRecord(TimestampedUUIDModel):
     tenant = models.ForeignKey(
         "tenants.Tenant", on_delete=models.PROTECT, related_name="inventory_idempotency"
