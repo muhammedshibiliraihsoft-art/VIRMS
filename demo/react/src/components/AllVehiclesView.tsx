@@ -172,7 +172,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   const [regImageFile, setRegImageFile] = useState<File | null>(null);
   const [registerError, setRegisterError] = useState<string | null>(null);
   const [registerSuccess, setRegisterSuccess] = useState<string | null>(null);
-  const [partialCreatedVehicle, setPartialCreatedVehicle] = useState<{ id: string; branch_id: string; registration: string } | null>(null);
+  const [partialCreatedVehicle, setPartialCreatedVehicle] = useState<{ id: string; branch_id: string; registration: string; image_url?: string | null } | null>(null);
   const [selectedCustomerVehicle, setSelectedCustomerVehicle] = useState<VehicleRegisterRow | null>(null);
 
   const isCompanyWideManager = Boolean(
@@ -231,6 +231,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
           id: targetVehicle.id,
           branch_id: targetVehicle.branch_id,
           registration: targetVehicle.registration,
+          image_url: targetVehicle.image_url ?? null,
         });
         await Promise.all([
           queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'vehicle-management'] }),
