@@ -448,6 +448,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                 alt={`${vehicle.registration} ${vehicle.model}`}
                 size="thumbnail"
                 interactive={false}
+                enableLightbox
               />
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-1.5">

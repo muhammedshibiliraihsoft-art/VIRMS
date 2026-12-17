@@ -639,6 +639,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                           imageUrl={veh.source.image_url}
                           alt={`${veh.number} ${veh.model}`}
                           size="card"
+                          enableLightbox
                           topLeftBadge={(
                             <span className="rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-bold text-gray-800 shadow-xs dark:bg-zinc-900/95 dark:text-gray-100">
                               {veh.type === 'Stock / Investor' ? 'Stock' : veh.type}
