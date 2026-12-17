@@ -919,19 +919,13 @@ const AddProductModal: React.FC<{
             <span>Purchase Price (₹) *</span>
             <input
               required
-              disabled={hasActiveStock}
               type="number"
               min="0"
               step="0.01"
               value={purchasePrice}
               onChange={(e) => setPurchasePrice(e.target.value)}
-              className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500 dark:border-zinc-700 dark:bg-zinc-950 dark:disabled:bg-zinc-900"
+              className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
             />
-            {hasActiveStock && (
-              <span className="text-[11px] font-normal text-gray-500 dark:text-gray-400">
-                Controlled by active FIFO stock batches while stock &gt; 0; update rate via Stock In or deplete stock first.
-              </span>
-            )}
           </label>
 
           <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
