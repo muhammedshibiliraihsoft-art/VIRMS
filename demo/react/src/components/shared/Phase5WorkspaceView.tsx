@@ -1371,7 +1371,7 @@ export const Phase5WorkspaceView: React.FC<{
       }
       const command = buildCommand(action, values, { selectedVehicle, purchase, expenses, sales, saleDetail: saleDetailQuery.data ?? null, investors, investorFilterId, branches, companyAccountant, investmentOn, expenseInventory });
       let submitBody: unknown = command.body;
-      if (action.kind === 'vehicle' && vehicleImageFile && command.body && typeof command.body === 'object') {
+      if ((action.kind === 'vehicle' || action.kind === 'purchase') && vehicleImageFile && command.body && typeof command.body === 'object') {
         const formData = new FormData();
         Object.entries(command.body as Record<string, unknown>).forEach(([key, val]) => {
           if (val !== undefined && val !== null) {
@@ -2338,9 +2338,9 @@ export const Phase5WorkspaceView: React.FC<{
               Excess {formatMoney(refundExcessAmount)} will be recorded as a new Company Income entry with its own category and note. The actual refund remains one Cash/Bank receipt.
             </p>
           )}
-          {(formAction.kind === 'vehicle' || formAction.kind === 'vehicleEdit') && (
+          {(formAction.kind === 'vehicle' || formAction.kind === 'vehicleEdit' || formAction.kind === 'purchase') && (
             <VehicleImageUploadField
-              existingImageUrl={formAction.kind === 'vehicleEdit' ? selectedVehicle?.image_url : null}
+              existingImageUrl={formAction.kind === 'vehicleEdit' || formAction.kind === 'purchase' ? selectedVehicle?.image_url : null}
               value={vehicleImageFile}
               removeExisting={removeVehicleImage}
               onChange={(file, shouldRemove) => {
