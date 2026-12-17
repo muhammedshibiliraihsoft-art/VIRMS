@@ -4352,6 +4352,7 @@ function VehiclePanel(props: {
                         imageUrl={vehicle.image_url}
                         alt={`${vehicle.registration} ${vehicle.model}`}
                         size="thumbnail"
+                        enableLightbox
                         className="!w-16 sm:!w-20"
                       />
                     )}
@@ -4396,6 +4397,7 @@ function VehiclePanel(props: {
                             alt={`${vehicle.registration} ${vehicle.model}`}
                             size="thumbnail"
                             interactive={false}
+                            enableLightbox
                             className="!h-9 !w-12 !rounded-md"
                           />
                           <div className="min-w-0">
@@ -4467,6 +4469,7 @@ function VehiclePanel(props: {
                     alt={`${props.selectedVehicle.registration} ${props.selectedVehicle.model}`}
                     size="thumbnail"
                     interactive={false}
+                    enableLightbox
                   />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">

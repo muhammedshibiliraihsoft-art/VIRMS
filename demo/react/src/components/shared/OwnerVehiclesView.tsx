@@ -320,6 +320,7 @@ export const OwnerVehiclesView: React.FC<{
                           imageUrl={v.image_url}
                           alt={`${v.registration} ${v.model}`}
                           size="thumbnail"
+                          enableLightbox
                           className="w-28 sm:w-32"
                         />
                         <div className="min-w-0 flex-1 space-y-1">
