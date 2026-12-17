@@ -1,5 +1,6 @@
 """Private S3-compatible storage boundary; endpoint configuration selects R2."""
 
+import logging
 import mimetypes
 import os
 
@@ -10,14 +11,15 @@ from django.core.cache import cache
 from django.core.files.base import File
 from django.core.files.storage import Storage
 
+logger = logging.getLogger(__name__)
 DEFAULT_PRESIGNED_EXPIRY_SECONDS = 3600
 
 
 class PrivateObjectStorage(Storage):
     def __init__(self):
-        self.bucket = os.environ["OBJECT_STORAGE_BUCKET"]
-        self.endpoint_url = os.environ["OBJECT_STORAGE_ENDPOINT"].rstrip("/")
-        self.region_name = os.getenv("OBJECT_STORAGE_REGION") or "auto"
+        self.bucket = os.environ["OBJECT_STORAGE_BUCKET"].strip()
+        self.endpoint_url = os.environ["OBJECT_STORAGE_ENDPOINT"].strip().rstrip("/")
+        self.region_name = (os.getenv("OBJECT_STORAGE_REGION") or "auto").strip() or "auto"
         self.presigned_expiry_seconds = max(
             60,
             int(os.getenv("OBJECT_STORAGE_PRESIGNED_EXPIRY_SECONDS", str(DEFAULT_PRESIGNED_EXPIRY_SECONDS))),
@@ -25,8 +27,8 @@ class PrivateObjectStorage(Storage):
         self.client = boto3.client(
             "s3",
             endpoint_url=self.endpoint_url,
-            aws_access_key_id=os.environ["OBJECT_STORAGE_ACCESS_KEY"],
-            aws_secret_access_key=os.environ["OBJECT_STORAGE_SECRET_KEY"],
+            aws_access_key_id=os.environ["OBJECT_STORAGE_ACCESS_KEY"].strip(),
+            aws_secret_access_key=os.environ["OBJECT_STORAGE_SECRET_KEY"].strip(),
             region_name=self.region_name,
             config=Config(
                 signature_version="s3v4",
@@ -50,15 +52,29 @@ class PrivateObjectStorage(Storage):
         content_type = getattr(content, "content_type", None) or mimetypes.guess_type(name)[0]
         if not content_type and name.lower().endswith(".webp"):
             content_type = "image/webp"
-        extra_args = {"CacheControl": "private, max-age=3600"}
-        if content_type:
-            extra_args["ContentType"] = content_type
-        self.client.upload_fileobj(content, self.bucket, name, ExtraArgs=extra_args)
+        try:
+            data = content.read()
+            put_kwargs = {
+                "Bucket": self.bucket,
+                "Key": name,
+                "Body": data,
+                "CacheControl": "private, max-age=3600",
+            }
+            if content_type:
+                put_kwargs["ContentType"] = content_type
+            self.client.put_object(**put_kwargs)
+        except Exception:
+            logger.exception("PrivateObjectStorage._save failed for bucket=%s key=%s endpoint=%s", self.bucket, name, self.endpoint_url)
+            raise
         cache.delete(self._presigned_cache_key(name))
         return name
 
     def delete(self, name):
-        self.client.delete_object(Bucket=self.bucket, Key=name)
+        try:
+            self.client.delete_object(Bucket=self.bucket, Key=name)
+        except Exception:
+            logger.exception("PrivateObjectStorage.delete failed for bucket=%s key=%s", self.bucket, name)
+            raise
         cache.delete(self._presigned_cache_key(name))
 
     def exists(self, name):
@@ -70,6 +86,7 @@ class PrivateObjectStorage(Storage):
         except ClientError as error:
             if error.response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 404:
                 return False
+            logger.exception("PrivateObjectStorage.exists failed for bucket=%s key=%s endpoint=%s", self.bucket, name, self.endpoint_url)
             raise
 
     def size(self, name):

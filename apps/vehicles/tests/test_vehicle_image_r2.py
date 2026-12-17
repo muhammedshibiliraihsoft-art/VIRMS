@@ -40,8 +40,10 @@ class PrivateObjectStorageUnitTests(SimpleTestCase):
             content = SimpleUploadedFile("car.webp", b"RIFF\x00\x00\x00\x00WEBPVP8 ", content_type="image/webp")
             saved_name = storage._save("tenants/t1/vehicles/v1/car.webp", content)
             self.assertEqual(saved_name, "tenants/t1/vehicles/v1/car.webp")
-            upload_kwargs = mock_client.upload_fileobj.call_args.kwargs
-            self.assertEqual(upload_kwargs["ExtraArgs"]["ContentType"], "image/webp")
+            upload_kwargs = mock_client.put_object.call_args.kwargs
+            self.assertEqual(upload_kwargs["ContentType"], "image/webp")
+            self.assertEqual(upload_kwargs["Bucket"], "mullas-cars")
+            self.assertEqual(upload_kwargs["Key"], "tenants/t1/vehicles/v1/car.webp")
 
             url_first = storage.url(saved_name)
             url_second = storage.url(saved_name)
