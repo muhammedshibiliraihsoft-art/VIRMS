@@ -34,6 +34,8 @@ class PrivateObjectStorageUnitTests(SimpleTestCase):
             self.assertEqual(boto_kwargs["endpoint_url"], "https://example.r2.cloudflarestorage.com")
             self.assertEqual(boto_kwargs["region_name"], "auto")
             self.assertEqual(boto_kwargs["config"].signature_version, "s3v4")
+            self.assertEqual(boto_kwargs["config"].request_checksum_calculation, "when_required")
+            self.assertEqual(boto_kwargs["config"].response_checksum_validation, "when_required")
 
             content = SimpleUploadedFile("car.webp", b"RIFF\x00\x00\x00\x00WEBPVP8 ", content_type="image/webp")
             saved_name = storage._save("tenants/t1/vehicles/v1/car.webp", content)

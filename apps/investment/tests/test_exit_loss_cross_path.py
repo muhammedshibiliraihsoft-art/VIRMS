@@ -14,18 +14,35 @@ from apps.accounts.models import AccountSecurityEvent
 from apps.accounting.models import AccountMovement, AccountingEvent
 from apps.investment.models import InvestorExitLossApplication, InvestorProfitLossOffset, InvestorProfitShareAgreement
 from apps.tenants.models import CompanyModuleState
-from apps.vehicles.tests.test_sale_api import VehicleSaleApiTests
 
 
 class ExitLossCrossPathConcurrencyTests(TransactionTestCase):
-    setUp = VehicleSaleApiTests.setUp
-    add_revision = VehicleSaleApiTests.add_revision
-    post = VehicleSaleApiTests.post
-    create_vehicle = VehicleSaleApiTests.create_vehicle
-    create_investor = VehicleSaleApiTests.create_investor
-    create_purchase = VehicleSaleApiTests.create_purchase
-    create_sale = VehicleSaleApiTests.create_sale
-    financial_position = VehicleSaleApiTests.financial_position
+    def setUp(self):
+        from apps.vehicles.tests.test_sale_api import VehicleSaleApiTests as _SaleBase
+
+        self._sale_base = _SaleBase
+        _SaleBase.setUp(self)
+
+    def add_revision(self, *args, **kwargs):
+        return self._sale_base.add_revision(self, *args, **kwargs)
+
+    def post(self, *args, **kwargs):
+        return self._sale_base.post(self, *args, **kwargs)
+
+    def create_vehicle(self, *args, **kwargs):
+        return self._sale_base.create_vehicle(self, *args, **kwargs)
+
+    def create_investor(self, *args, **kwargs):
+        return self._sale_base.create_investor(self, *args, **kwargs)
+
+    def create_purchase(self, *args, **kwargs):
+        return self._sale_base.create_purchase(self, *args, **kwargs)
+
+    def create_sale(self, *args, **kwargs):
+        return self._sale_base.create_sale(self, *args, **kwargs)
+
+    def financial_position(self, *args, **kwargs):
+        return self._sale_base.financial_position(self, *args, **kwargs)
 
     def test_offset_and_exit_receipt_cannot_over_settle_one_loss(self):
         self._exercise_loss_cap(None)

@@ -91,11 +91,11 @@ class VehicleCapitalRecoverySuggestionTests(SimpleTestCase):
             running_capital_outstanding=Decimal("300000000000000000000000000000000000.00"),
             mixed_funding=True, sale_fully_collected=True,
         )
-        self.assertEqual(result.investor_principal, Decimal("700000000000000000000000000000000000.00"))
-        self.assertEqual(result.running_capital, Decimal("299999999999999999999999999999999999.99"))
-        self.assertEqual(result.running_capital_remaining, Decimal("0.01"))
+        self.assertEqual(result.running_capital, Decimal("300000000000000000000000000000000000.00"))
+        self.assertEqual(result.investor_principal, Decimal("699999999999999999999999999999999999.99"))
+        self.assertEqual(result.investor_principal_remaining, Decimal("0.01"))
 
-    def test_actual_receipt_recovers_investor_principal_before_running_capital(self):
+    def test_actual_receipt_recovers_running_capital_before_investor_principal(self):
         result = suggest_vehicle_capital_recovery(
             receipt_amount=Decimal("1000.00"),
             investor_principal_outstanding=Decimal("700.00"),
@@ -103,13 +103,13 @@ class VehicleCapitalRecoverySuggestionTests(SimpleTestCase):
             mixed_funding=True, sale_fully_collected=True,
         )
 
-        self.assertEqual(result.investor_principal, Decimal("700.00"))
-        self.assertEqual(result.running_capital, Decimal("300.00"))
+        self.assertEqual(result.running_capital, Decimal("500.00"))
+        self.assertEqual(result.investor_principal, Decimal("500.00"))
         self.assertEqual(result.remaining_after_capital, Decimal("0.00"))
-        self.assertEqual(result.investor_principal_remaining, Decimal("0.00"))
-        self.assertEqual(result.running_capital_remaining, Decimal("200.00"))
+        self.assertEqual(result.running_capital_remaining, Decimal("0.00"))
+        self.assertEqual(result.investor_principal_remaining, Decimal("200.00"))
 
-    def test_receipt_below_investor_principal_does_not_reach_running_capital(self):
+    def test_receipt_below_running_capital_does_not_reach_investor_principal(self):
         result = suggest_vehicle_capital_recovery(
             receipt_amount=Decimal("250.00"),
             investor_principal_outstanding=Decimal("700.00"),
@@ -117,8 +117,8 @@ class VehicleCapitalRecoverySuggestionTests(SimpleTestCase):
             mixed_funding=True, sale_fully_collected=True,
         )
 
-        self.assertEqual(result.investor_principal, Decimal("250.00"))
-        self.assertEqual(result.running_capital, Decimal("0.00"))
+        self.assertEqual(result.running_capital, Decimal("250.00"))
+        self.assertEqual(result.investor_principal, Decimal("0.00"))
         self.assertEqual(result.remaining_after_capital, Decimal("0.00"))
 
     def test_company_funded_vehicle_recovers_running_capital(self):

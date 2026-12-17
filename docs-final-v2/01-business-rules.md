@@ -1793,3 +1793,26 @@ This document defines the V2 business model. Document 02 defines permission, 03 
 
 **Implementation impact**
 - Do not add Investor agreement snapshots, Investor Profit result screens, or automatic calculation refresh to Phase 5. The current Phase 5 message that Profit calculations are not refreshed remains accurate.
+
+### ADDITION — Vehicle-Only Investor Fund Overdraft Allowance & Confirmed Loss Company-Share Restoration (2026-12-15)
+
+**Status:** APPROVED BUSINESS DECISION (Wave 1 Audit Reconciliation)
+**Effective documentation state:** Current V2 addition
+
+**Rule**
+- **Vehicle-Only Investor Fund Overdraft (`W1-F03` / `BDR-01`):** Active `InvestorFundCredit` lots may go into a negative `Available Investor Fund` overdraft balance **strictly for Stock Vehicle Purchases, direct Stock Vehicle Expenses, and Sale reversals after recovered funds were redeployed**, provided the Investor is active and has at least one active non-reversed Fund Credit lot. Ordinary principal returns (`create_principal_return`), Exit principal payouts, and non-vehicle withdrawals remain strictly bounded by positive `Available Investor Fund` (`max(0, ...)` — never permitted to create or deepen overdraft).
+- **Confirmed Vehicle Loss — Company-Share Fund Restoration (`W1-BDR-02`):** When a same-Company Company-level Accountant manually confirms a Vehicle Loss (`confirm_vehicle_result`) with explicit `investor_loss_amount` and `company_loss_amount`, the Investor bears the confirmed Investor share (tracked manually for future-Profit offset or Exit loss settlement without automatic cash movement), and the **Company restores the confirmed Company share of Loss back into the Investor's Fund** (`VehicleCompanyLossFundAllocation`), keeping Investor Fund and Company finances mathematically reconciled to the paise.
+
+**Scope**
+- Stock Vehicle funding capacity/overdraft rules (`0067`) and manual Vehicle Loss impact reconciliation (`VehicleCompanyLossFundAllocation`).
+
+**Preserve unchanged**
+- No automatic Loss engine or automatic positive-percentage Loss split; no negative Fund withdrawal via principal return; separate Company Running Capital and Company Accounting; full auditability and SQL trigger parity.
+
+**Supersedes**
+- SUPERSEDES earlier absolute wording ("Investor-financed purchase or Expense cannot silently overdraw Available Investor Fund" and "No negative Investor Available Fund is permitted in normal operations") **only for the explicitly approved Vehicle funding / Sale-reversal overdraft scope above**.
+- RECONCILES the manual Loss restoration detail under `## Genuine decisions pending` (line 81) for confirmed Stock Vehicle Loss Company-share restoration into Investor Fund.
+
+**Implementation impact**
+- Verified against production read-only ledger data and implemented SQL triggers (`investment/0067`, `vehicles/0030`) and `apps/vehicles/services.py` (`W1-F01`, `W1-F02`/`Q96`–`Q99`, `W1-F04`–`W1-F10`).
+

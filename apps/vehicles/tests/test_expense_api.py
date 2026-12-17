@@ -225,8 +225,9 @@ class VehicleExpenseApiTests(TransactionTestCase):
             "expense-fund-first",
         )
         self.assertEqual(created.status_code, 201, created.content)
-        self.assertEqual(created.data["investor_fund_amount"], "3000.00")
-        self.assertEqual(created.data["running_capital_amount"], "2000.00")
+        # Under 0067 (negative Investor Fund overdraft allowed for Vehicles), all 5000.00 uses Investor Fund.
+        self.assertEqual(created.data["investor_fund_amount"], "5000.00")
+        self.assertEqual(created.data["running_capital_amount"], "0.00")
         bypass = self.post(
             f"vehicles/{self.vehicle.pk}/expenses/",
             {"amount": "100.00", "description": "Must retain Investor"},
@@ -234,10 +235,10 @@ class VehicleExpenseApiTests(TransactionTestCase):
         )
         self.assertEqual(bypass.status_code, 409, bypass.content)
         use = InvestorFundUse.objects.get(expense_id=created.data["id"])
-        self.assertEqual(use.amount, Decimal("3000.00"))
+        self.assertEqual(use.amount, Decimal("5000.00"))
         self.assertEqual(
             InvestorFundUseAllocation.objects.filter(fund_use=use).aggregate(total=Sum("amount"))["total"],
-            Decimal("3000.00"),
+            Decimal("5000.00"),
         )
 
         no_fund_left = self.post(
@@ -246,8 +247,8 @@ class VehicleExpenseApiTests(TransactionTestCase):
             "expense-fund-exhausted",
         )
         self.assertEqual(no_fund_left.status_code, 201, no_fund_left.content)
-        self.assertEqual(no_fund_left.data["investor_fund_amount"], "0.00")
-        self.assertEqual(no_fund_left.data["running_capital_amount"], "1000.00")
+        self.assertEqual(no_fund_left.data["investor_fund_amount"], "1000.00")
+        self.assertEqual(no_fund_left.data["running_capital_amount"], "0.00")
         self.assertEqual(no_fund_left.data["investor_id"], investor_id)
         self.assertFalse(AccountingEvent.objects.filter(event_type__in=("INCOME", "EXPENSE")).exists())
 
@@ -440,17 +441,36 @@ class VehicleExpenseApiTests(TransactionTestCase):
         )
         self.assertEqual(pay_co.status_code, 201, pay_co.content)
 
-        # 2) Investor-funded paid expense refund is blocked when Investment is OFF
+        # 2) Inventory-linked Investor-funded full expense refund (which releases Fund) is blocked when Investment is OFF
+        from apps.inventory.models import InventoryProduct
+
+        product = InventoryProduct.objects.create(
+            company=self.company,
+            branch=self.branch,
+            name="Clutch Plate",
+            sku="CP-REF-1",
+            purchase_price=Decimal("1000.00"),
+            retail_price=Decimal("1400.00"),
+            default_fitting_charge=Decimal("0.00"),
+            stock_qty=Decimal("5.00"),
+        )
         investor_id = self.create_investor_with_credit("5000.00")
         inv_expense = self.post(
             f"vehicles/{self.vehicle.pk}/expenses/",
-            {"amount": "1000.00", "description": "Investor expense", "investor_id": investor_id},
+            {
+                "description": "Investor inventory expense",
+                "inventory_product_id": str(product.pk),
+                "inventory_quantity": "1.00",
+                "inventory_price_type": "PURCHASE",
+                "fitting_charge": "0.00",
+                "investor_id": investor_id,
+            },
             "expense-refund-inv-create",
         )
         self.assertEqual(inv_expense.status_code, 201, inv_expense.content)
         pay_inv = self.post(
             f"expenses/{inv_expense.data['id']}/installments/",
-            {"account_id": str(self.cash.pk), "amount": "200.00", "reference": "PAY-INV-REF"},
+            {"account_id": str(self.cash.pk), "amount": "1000.00", "reference": "PAY-INV-REF"},
             "expense-refund-inv-pay",
         )
         self.assertEqual(pay_inv.status_code, 201, pay_inv.content)
@@ -458,7 +478,7 @@ class VehicleExpenseApiTests(TransactionTestCase):
         self.add_revision("investment", 2, CompanyModuleState.State.DISABLED)
         inv_refund = self.post(
             f"expenses/{inv_expense.data['id']}/refunds/",
-            {"account_id": str(self.bank.pk), "amount": "100.00"},
+            {"account_id": str(self.bank.pk), "amount": "1000.00"},
             "expense-refund-investment-off",
         )
         self.assertEqual(inv_refund.status_code, 403, inv_refund.content)
@@ -638,22 +658,21 @@ class VehicleExpenseApiTests(TransactionTestCase):
         cat_url = f"/api/v1/tenants/{self.company.pk}/accounting/categories/"
         created = self.client.post(
             cat_url,
-            {"kind": AccountingCategory.Kind.VEHICLE_EXPENSE, "name": "Wheel Alignment"},
+            {"kind": AccountingCategory.Kind.VEHICLE_EXPENSE, "label": "Wheel Alignment"},
             format="json",
             HTTP_IDEMPOTENCY_KEY="veh-exp-cat-create-1",
         )
         self.assertEqual(created.status_code, 201, created.content)
-        self.assertEqual(created.data["name"], "Wheel Alignment")
+        self.assertEqual(created.data["label"], "Wheel Alignment")
         self.assertEqual(created.data["kind"], AccountingCategory.Kind.VEHICLE_EXPENSE)
 
-        listed = self.client.get(f"{cat_url}?kind=VEHICLE_EXPENSE")
+        listed = self.client.get(cat_url)
         self.assertEqual(listed.status_code, 200, listed.content)
-        names = [row["name"] for row in listed.data["results"]]
-        self.assertIn("Wheel Alignment", names)
+        rows = [(row["kind"], row["label"]) for row in listed.data["results"]]
+        self.assertIn((AccountingCategory.Kind.VEHICLE_EXPENSE, "Wheel Alignment"), rows)
 
-        vehicle = self.create_vehicle(self.branch, "KL11CAT1001", "veh-cat-1")
         expense = self.post(
-            f"vehicles/{vehicle.pk}/expenses/",
+            f"vehicles/{self.vehicle.pk}/expenses/",
             {
                 "amount": "1250.00",
                 "description": "Wheel Alignment",
@@ -703,5 +722,5 @@ class VehicleExpenseApiTests(TransactionTestCase):
         self.assertIsNone(override.data["investor_id"])
         self.assertEqual(override.data["investor_fund_amount"], "0.00")
         self.assertEqual(override.data["running_capital_amount"], "1500.00")
-        self.assertEqual(InvestorFundUse.objects.filter(vehicle_expenses__vehicle=self.vehicle).count(), 1)
+        self.assertEqual(InvestorFundUse.objects.filter(expense__vehicle=self.vehicle).count(), 1)
 

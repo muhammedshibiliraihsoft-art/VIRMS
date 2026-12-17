@@ -234,7 +234,7 @@ class PhaseCExitAndPortalTests(TestCase):
         inv_b = self.create_investor("q73-b", credit_effective_at=credit_at)
         InvestorProfitShareAgreement.objects.create(
             tenant=self.company, investor=inv_a, share_percentage=Decimal("50.0000"),
-            effective_at=timezone.now() - timedelta(days=250), actor=self.company_accountant,
+            effective_at=credit_at, actor=self.company_accountant,
         )
         u_a = self._bind_portal(inv_a, "q73-user-a")
 
@@ -264,6 +264,7 @@ class PhaseCExitAndPortalTests(TestCase):
                 "investor_fund_amount": "10000.00",
                 "running_capital_amount": "0.00",
                 "initial_payment_amount": "0.00",
+                "purchased_at": (credit_at + timedelta(days=5)).isoformat(),
             },
             "q73-purchase",
         )

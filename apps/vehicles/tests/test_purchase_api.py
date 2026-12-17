@@ -192,26 +192,26 @@ class VehiclePurchaseApiTests(TestCase):
             }, format="json", HTTP_IDEMPOTENCY_KEY="purchase-second-credit",
         )
         self.assertEqual(second_credit.status_code, 201, second_credit.content)
-        expense = self.post(
-            f"vehicles/{self.vehicle.pk}/expenses/",
-            {"amount": "1000.00", "description": "Investor repair", "investor_id": first_investor_id},
-            "purchase-vehicle-investor-expense",
-        )
-        self.assertEqual(expense.status_code, 201, expense.content)
-
         purchase = self.post(
             "purchases/",
             self.purchase_payload(
-                investor_id=second_investor.data["id"],
+                investor_id=first_investor_id,
                 investor_fund_amount="2000.00",
                 running_capital_amount="8000.00",
             ),
-            "purchase-second-vehicle-investor",
+            "purchase-first-vehicle-investor",
         )
-        self.assertEqual(purchase.status_code, 409, purchase.content)
-        self.assertEqual(purchase.json()["code"], "VEHICLE_INVESTOR_MISMATCH")
-        self.assertFalse(VehiclePurchase.objects.exists())
-        self.assertEqual(InvestorFundUse.objects.filter(purchase__isnull=False).count(), 0)
+        self.assertEqual(purchase.status_code, 201, purchase.content)
+
+        second_expense = self.post(
+            f"vehicles/{self.vehicle.pk}/expenses/",
+            {"amount": "1000.00", "description": "Another investor repair", "investor_id": second_investor.data["id"]},
+            "purchase-second-vehicle-investor-expense",
+        )
+        self.assertEqual(second_expense.status_code, 409, second_expense.content)
+        self.assertEqual(second_expense.json()["code"], "VEHICLE_INVESTOR_MISMATCH")
+        self.assertFalse(InvestorFundUse.objects.filter(investor_id=second_investor.data["id"]).exists())
+        self.assertEqual(InvestorFundUse.objects.filter(purchase__isnull=False).count(), 1)
 
     def test_purchase_installment_and_refund_replay_without_optional_dates(self):
         purchase = self.post("purchases/", self.purchase_payload(), "purchase-optional-date")
@@ -430,7 +430,8 @@ class VehiclePurchaseApiTests(TestCase):
         self.assertFalse(VehiclePurchase.objects.exists())
         self.assertFalse(InvestorFundUse.objects.exists())
 
-        insufficient = self.post(
+        # Under 0067 (negative Investor Fund overdraft allowed for Vehicles), exceeding credit is permitted.
+        overdraft = self.post(
             "purchases/",
             self.purchase_payload(
                 investor_id=investor_id,
@@ -439,9 +440,10 @@ class VehiclePurchaseApiTests(TestCase):
             ),
             "purchase-fund-insufficient",
         )
-        self.assertEqual(insufficient.status_code, 409, insufficient.content)
-        self.assertEqual(VehiclePurchase.objects.count(), 0)
-        self.assertEqual(InvestorFundUse.objects.count(), 0)
+        self.assertEqual(overdraft.status_code, 201, overdraft.content)
+        self.assertEqual(overdraft.data["investor_fund_amount"], "6000.00")
+        self.assertEqual(VehiclePurchase.objects.count(), 1)
+        self.assertEqual(InvestorFundUse.objects.count(), 1)
 
     def test_deferred_unfunded_purchase_leaves_due_untouched_and_allocates_explicitly_on_payment(self):
         investor_id = self.create_investor_and_credit(amount="500000.00")
@@ -503,7 +505,7 @@ class VehiclePurchaseApiTests(TestCase):
         self.assertEqual(pos.data["unfunded_purchase_cost"], "160000.00")
 
         blocked_confirm = self.client.post(
-            f"/api/v1/tenants/{self.company.pk}/investment/vehicles/{self.vehicle.pk}/confirm-result/",
+            self.path(f"vehicles/{self.vehicle.pk}/financial-position/confirm/"),
             {"expected_source_version": pos.data["source_version"], "reason": "Premature confirm"},
             format="json",
             HTTP_IDEMPOTENCY_KEY="deferred-confirm-blocked",
@@ -544,7 +546,7 @@ class VehiclePurchaseApiTests(TestCase):
         self.assertEqual(pos_after.data["unfunded_purchase_cost"], "0.00")
 
         ok_confirm = self.client.post(
-            f"/api/v1/tenants/{self.company.pk}/investment/vehicles/{self.vehicle.pk}/confirm-result/",
+            self.path(f"vehicles/{self.vehicle.pk}/financial-position/confirm/"),
             {"expected_source_version": pos_after.data["source_version"], "reason": "Verified after funding"},
             format="json",
             HTTP_IDEMPOTENCY_KEY="deferred-confirm-ok",
@@ -554,23 +556,16 @@ class VehiclePurchaseApiTests(TestCase):
 
     def test_deferred_purchase_settlement_after_partial_recovery_allows_second_recovery_and_confirm(self):
         from apps.investment.fund_position import investor_fund_position
-        from apps.investment.models import Investor, InvestorFundCredit, InvestorProfitShareAgreement
+        from apps.investment.models import Investor, InvestorProfitShareAgreement
         from apps.investment.services import create_vehicle_capital_recovery
 
-        investor = Investor.objects.create(tenant=self.company, name="Deferred Flow Investor")
+        investor_id = self.create_investor_and_credit(amount="200000.00")
+        investor = Investor.objects.get(pk=investor_id)
         InvestorProfitShareAgreement.objects.create(
             tenant=self.company,
             investor=investor,
             share_percentage=Decimal("33.0000"),
             effective_at=timezone.now() - timedelta(days=30),
-            actor=self.company_accountant,
-        )
-        InvestorFundCredit.objects.create(
-            tenant=self.company,
-            branch=self.branch,
-            investor=investor,
-            amount=Decimal("200000.00"),
-            effective_at=timezone.now() - timedelta(days=5),
             actor=self.company_accountant,
         )
 
@@ -614,8 +609,8 @@ class VehiclePurchaseApiTests(TestCase):
             key="deferred-rec-1",
             path=f"/api/v1/tenants/{self.company.pk}/investment/capital-recoveries/",
         )
-        self.assertEqual(rec1.status_code, 201)
-        self.assertEqual(rec1.payload["investor_principal"], "25000.00")
+        self.assertEqual(rec1.status, 201)
+        self.assertEqual(rec1.body["investor_principal"], "25000.00")
 
         # Settle remaining 1,60,000 Seller Due AFTER partial buyer recovery: 100k Investor + 60k Running Capital
         settled = self.post(
@@ -633,7 +628,7 @@ class VehiclePurchaseApiTests(TestCase):
 
         # Investor fund position must stay unblocked (available = 200k - 150k + 25k recovered = 75k)
         inv_pos = investor_fund_position(company=self.company, investor=investor)
-        self.assertEqual(inv_pos["available_fund"], "75000.00")
+        self.assertEqual(inv_pos.available, Decimal("75000.00"))
 
         # Receive remaining 3,50,000 from buyer, run recovery #2, then confirm result
         receipt2 = self.post(
@@ -653,12 +648,12 @@ class VehiclePurchaseApiTests(TestCase):
             key="deferred-rec-2",
             path=f"/api/v1/tenants/{self.company.pk}/investment/capital-recoveries/",
         )
-        self.assertEqual(rec2.status_code, 201)
-        self.assertEqual(rec2.payload["investor_principal"], "125000.00")
-        self.assertEqual(rec2.payload["running_capital"], "60000.00")
+        self.assertEqual(rec2.status, 201)
+        self.assertEqual(rec2.body["investor_principal"], "125000.00")
+        self.assertEqual(rec2.body["running_capital"], "60000.00")
 
         confirmed = self.client.post(
-            f"/api/v1/tenants/{self.company.pk}/investment/vehicles/{self.vehicle.pk}/confirm-result/",
+            self.path(f"vehicles/{self.vehicle.pk}/financial-position/confirm/"),
             {"expected_source_version": pos2["source_version"], "reason": "Final settlement verify"},
             format="json",
             HTTP_IDEMPOTENCY_KEY="deferred-recovery-confirm",

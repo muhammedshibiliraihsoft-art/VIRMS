@@ -1,12 +1,14 @@
 """Verified selective reset and Google Sheets sync for Mullas Cars (mullas + 50-50)."""
 
 import json
+import os
 import uuid
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 from django.db import connection, transaction
 
@@ -65,6 +67,12 @@ RESET_TRANSACTION_TABLES = [
     "accounting_accountingsourcelink",
     "accounting_accountingevent",
     "accounting_accountingidempotencyrecord",
+    "investment_investorexitoverdraftallocation",
+    "investment_investorexitoverdraftsettlement",
+    "investment_investorexitoverpaymentrefund",
+    "investment_investorexitoverpaymentexcesschoice",
+    "investment_investorexitoverpaymentrepaymentcorrection",
+    "investment_investorexitoverpaymentrepayment",
     "investment_investorexitoverpaymentdisposition",
     "investment_investorexitsettlementclosure",
     "investment_investorexitprofitpayment",
@@ -77,6 +85,7 @@ RESET_TRANSACTION_TABLES = [
     "investment_investorprofitperiodreconciliation",
     "investment_investorprofitrecoveryreceipt",
     "investment_investorprofitfutureadjustment",
+    "investment_investorprofitlossoffsetreversal",
     "investment_investorprofitlossoffset",
     "investment_investorvehicleprofitpayment",
     "investment_investorinterimscheduleaction",
@@ -84,6 +93,8 @@ RESET_TRANSACTION_TABLES = [
     "investment_investorinterimpayment",
     "investment_investorinterimconfiguration",
     "investment_investorprofitcalendarconfiguration",
+    "investment_investorprofitoverdraftrefill",
+    "investment_vehiclecompanylossfundallocation",
     "investment_vehicleprincipalrefunddebit",
     "investment_vehiclerefundprincipalclassification",
     "investment_vehicleprincipalrefundreview",
@@ -100,22 +111,28 @@ RESET_TRANSACTION_TABLES = [
     "investment_investorprincipalreturn",
     "investment_investorfundcreditreversal",
     "investment_investorfundcreditamendment",
+    "investment_investorfundcreditcorrectionreconciliation",
     "investment_investorfundcreditcorrection",
     "investment_investorfundcredit",
     "investment_investmentidempotencyrecord",
     "vehicles_vehicleexpensereversal",
+    "vehicles_vehicleexpenserefund",
     "vehicles_vehicleexpensepaymentcorrection",
     "vehicles_vehicleexpensepayment",
     "vehicles_vehicleexpensecorrection",
     "vehicles_vehicleexpense",
+    "vehicles_vehiclesalereversal",
     "vehicles_vehiclesalerefund",
     "vehicles_vehiclesalereceipt",
+    "vehicles_vehiclesalehandover",
     "vehicles_vehiclesalecorrection",
     "vehicles_vehiclesale",
+    "vehicles_vehiclepurchasereversal",
     "vehicles_vehiclepurchaserefund",
     "vehicles_vehiclepurchasepayment",
     "vehicles_vehiclepurchasecorrection",
     "vehicles_vehiclepurchase",
+    "vehicles_vehiclepaymentaccountpreference",
     "vehicles_vehicleinvestorresponsibility",
     "vehicles_vehiclebranchmovement",
     "vehicles_vehicle",
@@ -213,8 +230,21 @@ def _resolve_target_entities(*, company_name: str, branch_name: str, account_lab
     return company, branch, account, accountant_grant.membership.user, back_office_role.user
 
 
-def _reset_company_transactions(*, company_id):
+def _assert_reset_allowed(*, allow_destructive_reset=False):
+    env_name = str(getattr(settings, "DJANGO_ENV", os.environ.get("DJANGO_ENV", "")) or "").strip().lower()
+    db_host = str(connection.settings_dict.get("HOST") or "").strip().lower()
+    db_name = str(connection.settings_dict.get("NAME") or "").strip().lower()
+    if env_name == "production" or "neon.tech" in db_host or db_name == "neondb":
+        raise CommandError("Refusing --reset-transactions against a production database.")
+    if env_name not in ("local", "test", "ci") and not db_name.startswith("test_") and not allow_destructive_reset:
+        raise CommandError(
+            "--reset-transactions is restricted to local/test/ci environments unless --allow-destructive-reset is passed."
+        )
+
+
+def _reset_company_transactions(*, company_id, allow_destructive_reset=False):
     """Selectively delete only transaction/vehicle tables for the target company."""
+    _assert_reset_allowed(allow_destructive_reset=allow_destructive_reset)
     with connection.cursor() as cur:
         cur.execute("SET CONSTRAINTS ALL IMMEDIATE")
         cur.execute(
@@ -235,10 +265,12 @@ def _reset_company_transactions(*, company_id):
             for tbl in targets:
                 cur.execute(f'ALTER TABLE "{tbl}" DISABLE TRIGGER USER')
                 disabled.append(tbl)
+            cur.execute("SET CONSTRAINTS ALL DEFERRED")
             for tbl in targets:
                 col = scope_col.get(tbl)
                 if col:
                     cur.execute(f'DELETE FROM "{tbl}" WHERE "{col}" = %s', [str(company_id)])
+            cur.execute("SET CONSTRAINTS ALL IMMEDIATE")
         finally:
             if not connection.needs_rollback:
                 for tbl in reversed(disabled):
@@ -346,6 +378,11 @@ class Command(BaseCommand):
             help="Selectively wipe transaction/vehicle tables for the target company before importing.",
         )
         parser.add_argument(
+            "--allow-destructive-reset",
+            action="store_true",
+            help="Explicitly allow --reset-transactions outside local/test/ci environments (still blocked in production).",
+        )
+        parser.add_argument(
             "--apply",
             action="store_true",
             help="Commit changes (defaults to rolled-back dry-run).",
@@ -366,6 +403,8 @@ class Command(BaseCommand):
             raise CommandError(
                 f"--confirm-company='{company_name}' is required when passing --apply."
             )
+        if reset_tx:
+            _assert_reset_allowed(allow_destructive_reset=options["allow_destructive_reset"])
         if not sheets_dir.exists():
             raise CommandError(f"Sheets directory not found: {sheets_dir}")
 
@@ -384,7 +423,10 @@ class Command(BaseCommand):
 
         with transaction.atomic():
             if reset_tx:
-                _reset_company_transactions(company_id=company.pk)
+                _reset_company_transactions(
+                    company_id=company.pk,
+                    allow_destructive_reset=options["allow_destructive_reset"],
+                )
 
             # 1. Categories
             cat_map = {

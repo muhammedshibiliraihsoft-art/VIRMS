@@ -104,16 +104,19 @@ def position_data(position, *, is_current, repaid=None, profit_paid=None, recove
                 tenant_id=position.tenant_id, investor_id=calculation.investor_id,
             ).get(pkey, Decimal("0.00"))
     if overdraft_refill_applied is None:
-        ist = ZoneInfo("Asia/Kolkata")
-        start_dt = datetime.combine(calculation.period_start, time.min, tzinfo=ist)
-        end_dt = datetime.combine(calculation.period_end + timedelta(days=1), time.min, tzinfo=ist)
-        overdraft_refill_applied = InvestorProfitOverdraftRefill.objects.filter(
-            tenant_id=position.tenant_id,
-            investor_id=calculation.investor_id,
-            sale__reversal__isnull=True,
-            sale__sold_at__gte=start_dt,
-            sale__sold_at__lt=end_dt,
-        ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
+        if all_supplied:
+            overdraft_refill_applied = Decimal("0.00")
+        else:
+            ist = ZoneInfo("Asia/Kolkata")
+            start_dt = datetime.combine(calculation.period_start, time.min, tzinfo=ist)
+            end_dt = datetime.combine(calculation.period_end + timedelta(days=1), time.min, tzinfo=ist)
+            overdraft_refill_applied = InvestorProfitOverdraftRefill.objects.filter(
+                tenant_id=position.tenant_id,
+                investor_id=calculation.investor_id,
+                sale__reversal__isnull=True,
+                sale__sold_at__gte=start_dt,
+                sale__sold_at__lt=end_dt,
+            ).aggregate(total=Sum("amount"))["total"] or Decimal("0")
     if exit_overdraft_profit_offset is None:
         if all_supplied:
             exit_overdraft_profit_offset = Decimal("0.00")

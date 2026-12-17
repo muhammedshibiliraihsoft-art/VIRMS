@@ -105,7 +105,7 @@ class VehicleSaleConcurrencyTests(TransactionTestCase):
             except Exception as error:
                 self.outcomes.put(("error", f"{type(error).__name__}: {error}"))
             finally:
-                close_old_connections()
+                connections.close_all()
 
         threads = [Thread(target=worker, args=(operation,), daemon=True) for operation in operations]
         for thread in threads:
@@ -334,7 +334,7 @@ class VehicleSaleConcurrencyTests(TransactionTestCase):
             except Exception as error:
                 self.outcomes.put(("error", f"{type(error).__name__}: {error}"))
             finally:
-                close_old_connections()
+                connections.close_all()
 
         barrier = Barrier(2)
         threads = [

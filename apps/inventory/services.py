@@ -18,6 +18,7 @@ from apps.inventory.models import (
     InventoryProduct,
     StockBatch,
     StockMovement,
+    StockMovementBatchAllocation,
 )
 from apps.tenants.models import Branch, BranchAssignment, Tenant
 from apps.tenants.selectors import current_interval
@@ -27,8 +28,8 @@ def _q2(value) -> Decimal:
     return Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def _fifo_batches_cost(product: InventoryProduct, q_qty: Decimal, *, consume: bool = False):
-    """Calculate (or consume) FIFO purchase cost across active StockBatch layers."""
+def _fifo_walk_batches(product: InventoryProduct, q_qty: Decimal, *, consume: bool = False):
+    """Calculate (or consume) FIFO cost across active StockBatch layers and return batch slices."""
     batches = list(
         StockBatch.objects.select_for_update()
         .filter(product=product, remaining_qty__gt=0)
@@ -36,19 +37,127 @@ def _fifo_batches_cost(product: InventoryProduct, q_qty: Decimal, *, consume: bo
     )
     remaining_to_take = q_qty
     total_cost = Decimal("0.00")
+    allocations = []
     for batch in batches:
         if remaining_to_take <= 0:
             break
-        take_qty = min(batch.remaining_qty, remaining_to_take)
+        take_qty = _q2(min(batch.remaining_qty, remaining_to_take))
         total_cost += take_qty * batch.unit_purchase_price
-        remaining_to_take -= take_qty
+        remaining_to_take = _q2(remaining_to_take - take_qty)
+        allocations.append((batch, take_qty, batch.unit_purchase_price, batch.unit_retail_price))
         if consume:
             batch.remaining_qty = _q2(batch.remaining_qty - take_qty)
             batch.save(update_fields=["remaining_qty", "updated_at"])
     if remaining_to_take > 0:
         total_cost += remaining_to_take * product.purchase_price
     weighted_unit = (total_cost / q_qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
-    return _q2(total_cost), weighted_unit
+    return _q2(total_cost), weighted_unit, allocations
+
+
+def _fifo_batches_cost(product: InventoryProduct, q_qty: Decimal, *, consume: bool = False):
+    """Calculate (or consume) FIFO purchase cost across active StockBatch layers."""
+    total_cost, weighted_unit, _allocations = _fifo_walk_batches(product, q_qty, consume=consume)
+    return total_cost, weighted_unit
+
+
+def _find_outbound_movement(item, *, movement_type: str):
+    cache = getattr(item, "_prefetched_objects_cache", {})
+    if "stock_movements" in cache:
+        return next(
+            (row for row in cache["stock_movements"] if row.movement_type == movement_type),
+            None,
+        )
+    return (
+        item.stock_movements.filter(movement_type=movement_type)
+        .prefetch_related("batch_allocations")
+        .order_by("created_at", "id")
+        .first()
+    )
+
+
+def _exact_out_movement_purchase_total(out_movement, quantity: Decimal, fallback_unit: Decimal):
+    """Return exact FIFO purchase subtotal from persisted batch allocations when present."""
+    if out_movement is None:
+        return None
+    cache = getattr(out_movement, "_prefetched_objects_cache", {})
+    allocs = (
+        list(cache["batch_allocations"])
+        if "batch_allocations" in cache
+        else list(out_movement.batch_allocations.all())
+    )
+    if not allocs:
+        return None
+    alloc_qty = sum((Decimal(row.quantity) for row in allocs), Decimal("0.00"))
+    alloc_cost = sum(
+        (Decimal(row.quantity) * Decimal(row.unit_purchase_price) for row in allocs),
+        Decimal("0.00"),
+    )
+    unbatched = Decimal(quantity) - alloc_qty
+    if unbatched > 0:
+        alloc_cost += unbatched * Decimal(fallback_unit)
+    return alloc_cost
+
+
+def resolve_inventory_floor_total(item, *, movement_type: str) -> Decimal:
+    """Return the authoritative non-reducible total for an inventory-backed cost or expense."""
+    qty = Decimal(item.inventory_quantity)
+    fitting = Decimal(item.fitting_charge or 0)
+    if item.inventory_price_type == "PURCHASE":
+        out_movement = _find_outbound_movement(item, movement_type=movement_type)
+        exact_cost = _exact_out_movement_purchase_total(
+            out_movement,
+            qty,
+            Decimal(out_movement.unit_purchase_price) if out_movement is not None else Decimal(item.inventory_unit_price),
+        )
+        if exact_cost is not None:
+            return (exact_cost + fitting).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        # Historical PURCHASE-tier records without batch_allocations stored exact FIFO total in base amount.
+        return Decimal(item.amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return ((qty * Decimal(item.inventory_unit_price)) + fitting).quantize(
+        Decimal("0.01"), rounding=ROUND_HALF_UP
+    )
+
+
+def inventory_item_pricing_summary(item, *, movement_type: str):
+    """Return (retail_unit, purchase_unit, retail_total, purchase_total) without weighted-rounding drift."""
+    if not item.inventory_product_id:
+        return None, None, None, None
+    out_movement = _find_outbound_movement(item, movement_type=movement_type)
+    product = item.inventory_product
+    retail_unit = (
+        out_movement.unit_retail_price
+        if out_movement is not None
+        else (product.retail_price if product is not None else None)
+    )
+    purchase_unit = (
+        out_movement.unit_purchase_price
+        if out_movement is not None
+        else (
+            item.inventory_unit_price
+            if item.inventory_price_type == "PURCHASE" and item.inventory_unit_price is not None
+            else (product.purchase_price if product is not None else None)
+        )
+    )
+    qty = item.inventory_quantity
+    fitting = Decimal(item.fitting_charge or 0)
+    retail_total = (
+        ((Decimal(qty) * Decimal(retail_unit)) + fitting).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        if retail_unit is not None and qty is not None
+        else None
+    )
+    if purchase_unit is not None and qty is not None:
+        exact_cost = _exact_out_movement_purchase_total(out_movement, Decimal(qty), Decimal(purchase_unit))
+        if exact_cost is not None:
+            purchase_total = (exact_cost + fitting).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        elif item.inventory_price_type == "PURCHASE":
+            purchase_total = Decimal(item.amount).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+        else:
+            purchase_total = ((Decimal(qty) * Decimal(purchase_unit)) + fitting).quantize(
+                Decimal("0.01"), rounding=ROUND_HALF_UP
+            )
+    else:
+        purchase_total = None
+    return retail_unit, purchase_unit, retail_total, purchase_total
 
 
 def _sync_product_fifo_purchase_price(product: InventoryProduct) -> None:
@@ -698,7 +807,9 @@ def consume_stock_for_expense(
                 }
             )
 
-        fifo_cost, fifo_unit_purchase = _fifo_batches_cost(product, q_qty, consume=True)
+        fifo_cost, fifo_unit_purchase, batch_allocations = _fifo_walk_batches(
+            product, q_qty, consume=True
+        )
         if price_type == "PURCHASE":
             unit_price = fifo_unit_purchase
             total_amount = (fifo_cost + q_fitting).quantize(
@@ -729,6 +840,19 @@ def consume_stock_for_expense(
             garage_cost=garage_cost,
             created_by=actor,
         )
+        if batch_allocations:
+            StockMovementBatchAllocation.objects.bulk_create(
+                [
+                    StockMovementBatchAllocation(
+                        movement=movement,
+                        batch=batch,
+                        quantity=take_qty,
+                        unit_purchase_price=unit_purchase_price,
+                        unit_retail_price=unit_retail_price,
+                    )
+                    for batch, take_qty, unit_purchase_price, unit_retail_price in batch_allocations
+                ]
+            )
         return InventoryConsumptionResult(
             product=product,
             quantity=q_qty,
@@ -786,6 +910,33 @@ def restore_stock_for_reversal(
             ).first()
         restore_purchase_price = source_out.unit_purchase_price if source_out else product.purchase_price
         restore_retail_price = source_out.unit_retail_price if source_out else product.retail_price
+        allocations = (
+            list(
+                source_out.batch_allocations.select_related("batch")
+                .order_by("batch__received_at", "batch__created_at", "batch_id")
+            )
+            if source_out is not None
+            else []
+        )
+        unbatched_qty = q_qty
+        if allocations:
+            batch_ids = [alloc.batch_id for alloc in allocations]
+            locked_batches = {
+                batch.pk: batch
+                for batch in StockBatch.objects.select_for_update().filter(pk__in=batch_ids)
+            }
+            batched_qty = Decimal("0.00")
+            restored_cost = Decimal("0.00")
+            for alloc in allocations:
+                batch = locked_batches[alloc.batch_id]
+                batch.remaining_qty = _q2(batch.remaining_qty + alloc.quantity)
+                batch.save(update_fields=["remaining_qty", "updated_at"])
+                batched_qty = _q2(batched_qty + alloc.quantity)
+                restored_cost += Decimal(alloc.quantity) * Decimal(alloc.unit_purchase_price)
+            unbatched_qty = _q2(q_qty - batched_qty)
+            if unbatched_qty > 0:
+                restored_cost += unbatched_qty * restore_purchase_price
+            restore_purchase_price = (restored_cost / q_qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
         product.stock_qty = _q2(product.stock_qty + q_qty)
         movement = StockMovement.objects.create(
@@ -803,17 +954,19 @@ def restore_stock_for_reversal(
             garage_cost=garage_cost,
             created_by=actor,
         )
-        StockBatch.objects.create(
-            company=product.company,
-            branch=product.branch,
-            product=product,
-            source_movement=movement,
-            initial_qty=q_qty,
-            remaining_qty=q_qty,
-            unit_purchase_price=restore_purchase_price,
-            unit_retail_price=restore_retail_price,
-            received_at=movement.created_at,
-        )
+        if not allocations or unbatched_qty > 0:
+            fallback_qty = q_qty if not allocations else unbatched_qty
+            StockBatch.objects.create(
+                company=product.company,
+                branch=product.branch,
+                product=product,
+                source_movement=movement,
+                initial_qty=fallback_qty,
+                remaining_qty=fallback_qty,
+                unit_purchase_price=restore_purchase_price if not allocations else product.purchase_price,
+                unit_retail_price=restore_retail_price,
+                received_at=movement.created_at,
+            )
         _sync_product_fifo_purchase_price(product)
         product.save()
         return movement

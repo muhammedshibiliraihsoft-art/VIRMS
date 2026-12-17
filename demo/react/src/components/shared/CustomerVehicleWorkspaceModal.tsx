@@ -994,11 +994,13 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                       const netPaid = Math.max(0, Number(cost.paid) - Number(cost.refunded));
                       const statusLabel = cost.is_cancelled
                         ? 'CANCELLED'
-                        : payable <= 0
-                          ? 'PAID'
-                          : Number(cost.paid) > 0
-                            ? 'PARTIAL'
-                            : 'UNPAID';
+                        : cost.stock_returned
+                          ? 'STOCK RETURNED'
+                          : payable <= 0
+                            ? 'PAID'
+                            : Number(cost.paid) > 0
+                              ? 'PARTIAL'
+                              : 'UNPAID';
                       return (
                         <tr key={cost.id} className="hover:bg-[var(--theme-primary-subtle)]">
                           <td className="px-3.5 py-2.5">
@@ -1029,7 +1031,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                             </span>
                           </td>
                           <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
-                            {!cost.is_cancelled && canWrite && jobOpen && (
+                            {!cost.is_cancelled && !cost.stock_returned && canWrite && jobOpen && (
                               <div className="inline-flex items-center gap-1">
                                 {payable > 0 && accountingModuleOn && (
                                   <button
@@ -1040,7 +1042,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                                     Pay
                                   </button>
                                 )}
-                                {netPaid > 0 && accountingModuleOn && (
+                                {accountingModuleOn && (
                                   <button
                                     type="button"
                                     onClick={() => openInlineAction({ kind: 'refund', cost })}

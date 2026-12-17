@@ -663,12 +663,20 @@ class AccountingResultView(AccountingAPIView):
                 filter=Q(
                     effect_sign=1,
                     reversal_rows__isnull=True,
-                    event_type__in=(
-                        AccountingEvent.EventType.EXPENSE,
-                        AccountingEvent.EventType.GARAGE_COST_PAYMENT,
-                        AccountingEvent.EventType.LABOUR_PAYMENT,
-                        AccountingEvent.EventType.VEHICLE_COMPANY_LOSS,
-                    ),
+                )
+                & (
+                    Q(
+                        event_type__in=(
+                            AccountingEvent.EventType.EXPENSE,
+                            AccountingEvent.EventType.GARAGE_COST_PAYMENT,
+                            AccountingEvent.EventType.LABOUR_PAYMENT,
+                            AccountingEvent.EventType.VEHICLE_COMPANY_LOSS,
+                        )
+                    )
+                    | Q(
+                        event_type=AccountingEvent.EventType.VEHICLE_PAYMENT,
+                        source_link__vehicle_expense_payment__expense__is_post_settlement=True,
+                    )
                 ),
             ),
             "corrected_event_count": Count("id", filter=Q(replaces_event__isnull=False)),
@@ -866,17 +874,29 @@ class CompanyPeriodConfirmationView(AccountingAPIView):
         return Response(result.body, status=result.status)
 
 
-class OwnerDistributionConfigurationView(APIView):
-    permission_classes = [IsAuthenticated]
-
+class OwnerDistributionConfigurationView(AccountingAPIView):
     def get(self, request, company_id):
-        from apps.accounts.policy import require_action
+        from django.core.exceptions import PermissionDenied
+        from apps.accounts.platform_identity import is_platform_actor
         from apps.accounting.models import OwnerDistributionConfiguration
         from apps.tenants.models import Tenant
-        company = Tenant.objects.filter(pk=company_id, is_active=True).first()
-        if company is None:
-            raise NotFound("Company not found.")
-        require_action(request.user, "accounting.company_period.read", company=company)
+
+        if is_platform_actor(request.user):
+            company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+            if company is None:
+                raise NotFound("Company not found.")
+        else:
+            scope = self.scope(
+                request,
+                company_id,
+                AccountingAction.REPORT,
+                permission_action="accounting.company_period.read",
+            )
+            if not (scope.is_company_accountant or scope.is_company_wide_reader):
+                raise PermissionDenied(
+                    "Owner distribution configuration is available to Company-wide readers and Platform Back Office only."
+                )
+            company = scope.company
         rows = OwnerDistributionConfiguration.objects.filter(tenant=company).order_by("effective_from", "version")
         return Response([{"id": str(row.pk), "version": row.version,
             "effective_from": row.effective_from.isoformat(), "recipients": row.recipients,

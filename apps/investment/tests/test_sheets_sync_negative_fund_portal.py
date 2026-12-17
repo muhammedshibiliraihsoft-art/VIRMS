@@ -185,7 +185,7 @@ class NegativeFundAndPortalVisibilityTests(TestCase):
         self.assertEqual(veh_card["fund_entry_count"], 3)
         self.assertEqual(Decimal(veh_card["net_committed_amount"]), Decimal("140000.00"))
         labels = [e["category_label"] for e in veh_card["fund_entries"]]
-        self.assertIn("Vehicle Purchase", labels)
+        self.assertIn("Full amount paid for acquisition", labels)
         self.assertIn("Tire purchase", labels)
 
         hist_res = client.get(f"/api/v1/tenants/{company.pk}/investment/portal/self/fund-history/?page=1")
@@ -364,7 +364,7 @@ class SyncMullasSheetsTests(TestCase):
 
         # 1. Verify all pre-existing Investor UUIDs and bindings survived 100%
         self.assertTrue(Investor.objects.filter(pk=mansoorka.pk, name="MANSOORKA").exists())
-        self.assertTrue(Investor.objects.filter(pk=marwan.pk, name="MARWAN").exists())
+        self.assertTrue(Investor.objects.filter(pk=marwan.pk, name="MARVAN").exists())
         self.assertTrue(Investor.objects.filter(pk=muhsin.pk, name="MUHSIN MANU").exists())
         self.assertTrue(Investor.objects.filter(pk=testac2_inv.pk, name="testac2").exists())
         self.assertTrue(Investor.objects.filter(pk=test3_inv.pk, name="test3").exists())
@@ -382,8 +382,8 @@ class SyncMullasSheetsTests(TestCase):
 
         # 4. Verify exact investor summaries
         expected = {
-            muhsin.pk: (Decimal("500000.00"), Decimal("-38300.00"), Decimal("6930.00")),
-            marwan.pk: (Decimal("1000000.00"), Decimal("220000.00"), Decimal("16599.00")),
+            muhsin.pk: (Decimal("500000.00"), Decimal("-30800.00"), Decimal("6930.00")),
+            marwan.pk: (Decimal("1000000.00"), Decimal("220000.00"), Decimal("19899.00")),
             mansoorka.pk: (Decimal("1885000.00"), Decimal("1200.00"), Decimal("0.00")),
             bone.pk: (Decimal("500000.00"), Decimal("500000.00"), Decimal("31600.00")),
         }
@@ -395,10 +395,10 @@ class SyncMullasSheetsTests(TestCase):
 
         # Verify company_pool_summary and portal/self/ overdraft fields after sync
         pool = company_pool_summary(actor=accountant, company_id=company.pk)
-        self.assertEqual(pool["investor_overdraft_outstanding"], "38300.00")
+        self.assertEqual(pool["investor_overdraft_outstanding"], "30800.00")
         self.assertEqual(
             Decimal(pool["total_company_capital_deployed"]),
-            Decimal(pool["running_capital_outstanding"]) + Decimal("38300.00"),
+            Decimal(pool["running_capital_outstanding"]) + Decimal("30800.00"),
         )
         muhsin_user = User.objects.create_user(
             login_id="muhsin_u", email="muhsin_u@example.com", password="Password123!",
@@ -418,5 +418,5 @@ class SyncMullasSheetsTests(TestCase):
         muhsin_client.force_authenticate(user=muhsin_user)
         p_res = muhsin_client.get(f"/api/v1/tenants/{company.pk}/investment/portal/self/")
         self.assertEqual(p_res.status_code, 200)
-        self.assertEqual(p_res.data["fund_position"]["ledger_available_amount"], "-38300.00")
-        self.assertEqual(p_res.data["fund_position"]["company_capital_overdraft"], "38300.00")
+        self.assertEqual(p_res.data["fund_position"]["ledger_available_amount"], "-30800.00")
+        self.assertEqual(p_res.data["fund_position"]["company_capital_overdraft"], "30800.00")

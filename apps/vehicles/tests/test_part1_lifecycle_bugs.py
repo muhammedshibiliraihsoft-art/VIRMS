@@ -320,12 +320,15 @@ class Part1VehiclesLifecycleRegressionTests(TestCase):
                 "sale_price": "4000.00",
                 "buyer_name": "Guard Buyer",
                 "buyer_phone": "9000000011",
+                "initial_receipt_amount": "4000.00",
+                "initial_receipt_account_id": str(self.cash.pk),
+                "initial_receipt_reference": "B3-REC",
             },
             "b3-sale",
         )
         self.assertEqual(sale.status_code, 201, sale.content)
 
-        # Branch move after sale blocked with 409
+        # Branch move after handed-over & fully paid sale blocked with 409
         move = self.post_v(
             f"vehicles/{vehicle.pk}/branch-movements/",
             {"to_branch_id": str(self.branch_b.pk), "reason": "Transfer"},
@@ -334,13 +337,7 @@ class Part1VehiclesLifecycleRegressionTests(TestCase):
         self.assertEqual(move.status_code, 409, move.content)
         self.assertEqual(move.json()["code"], "VEHICLE_SOLD_MOVE_BLOCKED")
 
-        # Collect sale & confirm reviewed Loss result
-        rec = self.post_v(
-            f"sales/{sale.data['id']}/receipts/",
-            {"account_id": str(self.cash.pk), "amount": "4000.00", "reference": "B3-REC"},
-            "b3-rec",
-        )
-        self.assertEqual(rec.status_code, 201, rec.content)
+        # Confirm reviewed Loss result
         self.client.force_authenticate(user=self.accountant)
         pos = self.client.get(self.v_path(f"vehicles/{vehicle.pk}/financial-position/"))
         conf = self.post_v(

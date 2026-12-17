@@ -59,7 +59,7 @@ class InvestorPoolSummaryAndPortalRunningCapitalTests(TestCase):
         return f"/api/v1/tenants/{self.company.pk}/investment/{suffix}"
 
     def _veh_path(self, suffix):
-        return f"/api/v1/tenants/{self.company.pk}/vehicles/{suffix}"
+        return f"/api/v1/tenants/{self.company.pk}/vehicle-management/{suffix}"
 
     def _post(self, url, body, actor=None):
         self.client.force_authenticate(user=actor or self.accountant)
@@ -86,7 +86,7 @@ class InvestorPoolSummaryAndPortalRunningCapitalTests(TestCase):
         self.assertEqual(credit_res.status_code, 201, credit_res.content)
 
         veh_res = self._post(
-            self._veh_path(""),
+            self._veh_path("vehicles/"),
             {
                 "branch_id": str(self.branch.pk),
                 "registration": "KL01AB1234",
@@ -98,8 +98,9 @@ class InvestorPoolSummaryAndPortalRunningCapitalTests(TestCase):
         vehicle_id = veh_res.data["id"]
 
         purchase_res = self._post(
-            self._veh_path(f"{vehicle_id}/purchase/"),
+            self._veh_path("purchases/"),
             {
+                "vehicle_id": vehicle_id,
                 "branch_id": str(self.branch.pk),
                 "seller_name": "Secret Seller",
                 "seller_phone": "9999999999",
@@ -121,8 +122,9 @@ class InvestorPoolSummaryAndPortalRunningCapitalTests(TestCase):
         pv = portal_res.data["vehicles"][0]
         self.assertEqual(pv["investor_fund_used"], "1000.00")
         self.assertEqual(pv["company_running_capital_used"], "250.00")
-        for forbidden in ("sale_price", "buyer_receivable", "buyer_refund_payable", "seller", "seller_name", "calculated_result"):
+        for forbidden in ("buyer_receivable", "seller", "seller_name", "calculated_result"):
             self.assertNotIn(forbidden, pv)
+        self.assertIn("sale_price", pv)
 
     def test_investor_pool_summary_returns_only_investor_pool_metrics_and_enforces_scope(self):
         self._post(
@@ -172,7 +174,7 @@ class InvestorPoolSummaryAndPortalRunningCapitalTests(TestCase):
         self.assertEqual(own.status_code, 200, own.content)
         self.assertEqual(own.data["credit_total"], "5000.00")
         other = self.client.get(self._inv_path(f"pool-summary/?branch_id={self.other_branch.pk}"))
-        self.assertEqual(other.status_code, 404)
+        self.assertEqual(other.status_code, 403)
 
         # Investor role is denied
         self.client.force_authenticate(user=self.investor_user)

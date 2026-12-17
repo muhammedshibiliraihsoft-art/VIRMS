@@ -8,7 +8,7 @@ from django.core.exceptions import ObjectDoesNotExist
 from django.utils import timezone
 from rest_framework.exceptions import NotFound
 from django.db.models import (
-    Case, CharField, Count, DecimalField, Exists, ExpressionWrapper, F, Max, OuterRef, Q, Subquery, Sum, Value, When,
+    Case, CharField, Count, DecimalField, Exists, ExpressionWrapper, F, Max, OuterRef, Q, Subquery, Sum, UUIDField, Value, When,
 )
 from django.db.models.functions import Coalesce, NullIf
 
@@ -748,15 +748,20 @@ def self_fund_history(*, actor, company_id):
         "vehicle_registration", "source_kind", "category_label",
     )
 
-    credit_amendments = InvestorFundCreditAmendment.objects.filter(
-        tenant=company, credit_id__in=credit_ids,
-    ).filter(
-        ~Exists(
-            InvestorFundCreditCorrection.objects.filter(
-                credit_id=OuterRef("credit_id"),
-                created_at__gt=OuterRef("created_at"),
-            )
+    owner_at_amendment_sq = Subquery(
+        InvestorFundCreditCorrection.objects.filter(
+            credit_id=OuterRef("credit_id"),
+            created_at__lte=OuterRef("created_at"),
         )
+        .order_by("-created_at", "-version", "-id")
+        .values("to_investor_id")[:1]
+    )
+    credit_amendments = InvestorFundCreditAmendment.objects.filter(
+        tenant=company,
+    ).annotate(
+        _owner_at_amendment=Coalesce(owner_at_amendment_sq, F("credit__investor_id"), output_field=UUIDField()),
+    ).filter(
+        _owner_at_amendment=investor.pk,
     ).exclude(new_amount=F("previous_amount")).annotate(
         activity_effective_at=F("new_effective_at"),
         activity_amount=ExpressionWrapper(
@@ -2225,9 +2230,19 @@ def _exit_request_data(row):
         closure = row.settlement_closure
     except ObjectDoesNotExist:
         closure = None
+    cancellation_reason = None
+    if row.status == InvestorExitRequest.Status.CANCELLATION_PENDING:
+        latest_cancel = (
+            row.history.filter(action=InvestorExitRequestHistory.Action.CANCELLATION_REQUESTED)
+            .order_by("-version", "-id")
+            .first()
+        )
+        if latest_cancel is not None:
+            cancellation_reason = latest_cancel.reason
     return {
         "id": str(row.pk),
         "status": row.status,
+        "cancellation_reason": cancellation_reason,
         "terms_version": row.terms_version,
         "terms_accepted_at": row.terms_accepted_at.isoformat(),
         "requested_at": row.created_at.isoformat(),

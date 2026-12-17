@@ -276,7 +276,7 @@ class VehicleApiTests(TestCase):
 
         CompanyModuleState.objects.create(
             tenant=self.company,
-            module_code="inventory",
+            module_code="accounting",
             state=CompanyModuleState.State.ENABLED,
             version=1,
             effective_from=timezone.now(),
@@ -285,23 +285,37 @@ class VehicleApiTests(TestCase):
         vehicle = self.create_vehicle_record(
             self.company, self.branch_a, "KL 11 BATCH 1", "Swift", self.branch_accountant
         )
+        purchase = self.post(
+            "purchases/",
+            {
+                "vehicle_id": str(vehicle.pk),
+                "branch_id": str(self.branch_a.pk),
+                "purchase_cost": "100000.00",
+                "seller_name": "Batch Seller",
+                "running_capital_amount": "100000.00",
+            },
+            "batch-purchase-1",
+            self.branch_accountant,
+        )
+        self.assertEqual(purchase.status_code, 201, purchase.content)
         product = InventoryProduct.objects.create(
-            tenant=self.company,
+            company=self.company,
             branch=self.branch_a,
             name="Engine Oil 4L",
-            unit="btl",
+            unit="ltr",
             purchase_price=Decimal("800.00"),
             retail_price=Decimal("1000.00"),
-            created_by=self.company_accountant,
+            stock_qty=Decimal("2.00"),
         )
         batch = StockBatch.objects.create(
-            tenant=self.company,
+            company=self.company,
             branch=self.branch_a,
             product=product,
             initial_qty=Decimal("2.00"),
             remaining_qty=Decimal("2.00"),
-            unit_cost=Decimal("800.00"),
-            created_by=self.company_accountant,
+            unit_purchase_price=Decimal("800.00"),
+            unit_retail_price=Decimal("1000.00"),
+            received_at=timezone.now(),
         )
 
         # Insufficient stock on second item rolls back the entire batch (0 expenses created).
@@ -322,7 +336,7 @@ class VehicleApiTests(TestCase):
             "batch-exp-fail",
             self.branch_accountant,
         )
-        self.assertEqual(failed.status_code, 409, failed.content)
+        self.assertEqual(failed.status_code, 400, failed.content)
         self.assertEqual(VehicleExpense.objects.filter(vehicle=vehicle).count(), 0)
         batch.refresh_from_db()
         self.assertEqual(batch.remaining_qty, Decimal("2.00"))
@@ -423,6 +437,19 @@ class VehicleApiTests(TestCase):
         vehicle = self.create_vehicle_record(
             self.company, self.branch_a, "KL07INV001", "Innova", self.branch_accountant
         )
+        purchase = self.post(
+            "purchases/",
+            {
+                "vehicle_id": str(vehicle.pk),
+                "branch_id": str(self.branch_a.pk),
+                "purchase_cost": "100000.00",
+                "seller_name": "Alloy Seller",
+                "running_capital_amount": "100000.00",
+            },
+            "veh-inv-exp-purch-1",
+            self.branch_accountant,
+        )
+        self.assertEqual(purchase.status_code, 201, purchase.content)
         product = InventoryProduct.objects.create(
             company=self.company,
             branch=self.branch_a,

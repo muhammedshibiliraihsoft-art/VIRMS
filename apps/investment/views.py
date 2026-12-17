@@ -960,36 +960,6 @@ class FundCreditEditView(InvestmentAPIView):
         return Response(result.body, status=result.status)
 
 
-class FundCreditCorrectionReconcileView(InvestmentAPIView):
-    def post(self, request, company_id, correction_id):
-        serializer = FundCreditCorrectionReconcileSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        result = services.reconcile_credit_attribution_correction(
-            actor=request.user,
-            company_id=company_id,
-            correction_id=correction_id,
-            key=request.headers.get("Idempotency-Key"),
-            path=request.path,
-            **serializer.validated_data,
-        )
-        return Response(result.body, status=result.status)
-
-
-class FundCreditEditView(InvestmentAPIView):
-    def post(self, request, company_id, credit_id):
-        serializer = FundCreditEditSerializer(data=request.data)
-        serializer.is_valid(raise_exception=True)
-        result = services.edit_fund_credit(
-            actor=request.user,
-            company_id=company_id,
-            credit_id=credit_id,
-            key=request.headers.get("Idempotency-Key"),
-            path=request.path,
-            **serializer.validated_data,
-        )
-        return Response(result.body, status=result.status)
-
-
 class FundSummaryView(InvestmentAPIView):
     def get(self, request, company_id):
         _reject_unknown(request.query_params, {"investor_id", "branch_id"})

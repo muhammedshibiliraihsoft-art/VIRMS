@@ -417,12 +417,12 @@ class PhaseCFlexibilityTests(_PhaseAMixin, TestCase):
             1,
         )
 
-        # Receipt + non-inventory expense refund work even with INVESTMENT module disabled!
+        # Q96: Investor-funded Buyer Receipt requires INVESTMENT module enabled;
+        # Q98: Sale correction on an Investor-funded vehicle works even with INVESTMENT disabled.
         InvestorProfitShareAgreement.objects.create(
             tenant=self.company, investor=inv, share_percentage=Decimal("40.0000"),
             effective_at=timezone.now() - timedelta(days=30), actor=self.accountant,
         )
-        # Attach agreement explicitly on an agreementless purchase if ever needed, plus check INVESTMENT disabled path:
         CompanyModuleState.objects.create(
             tenant=self.company,
             module_code=CompanyModuleCode.INVESTMENT,
@@ -431,9 +431,16 @@ class PhaseCFlexibilityTests(_PhaseAMixin, TestCase):
             effective_from=timezone.now(),
             changed_by=self.accountant,
         )
-        rcpt_disabled = create_sale_receipt(
+        with self.assertRaises(Exception):
+            create_sale_receipt(
+                actor=self.accountant, company_id=self.company.pk, sale_id=sale_id,
+                account_id=self.cash.pk, amount=Decimal("1000.00"), reference="NO-INV-MOD",
+                effective_at=timezone.now(), key=f"rcpt-dis-{uuid.uuid4().hex[:8]}", path="/api/rcpt/",
+            )
+        sale_corr = correct_sale(
             actor=self.accountant, company_id=self.company.pk, sale_id=sale_id,
-            account_id=self.cash.pk, amount=Decimal("1000.00"), reference="NO-INV-MOD",
-            effective_at=timezone.now(), key=f"rcpt-dis-{uuid.uuid4().hex[:8]}", path="/api/rcpt/",
+            buyer_name="Updated Buyer Q98",
+            reason="Q98 correction with INVESTMENT OFF",
+            key=f"corr-dis-{uuid.uuid4().hex[:8]}", path="/api/sale-correct/",
         )
-        self.assertEqual(rcpt_disabled.status, 201)
+        self.assertEqual(sale_corr.status, 201)

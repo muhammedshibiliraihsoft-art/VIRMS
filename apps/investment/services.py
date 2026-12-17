@@ -258,6 +258,7 @@ def _vehicle_investor_fund_cost_and_usage(*, company, vehicle_id):
             Q(purchase_correction__purchase__vehicle_id=vehicle_id)
             | Q(expense_correction__expense__vehicle_id=vehicle_id)
             | Q(expense_reversal__expense__vehicle_id=vehicle_id)
+            | Q(expense_refund__expense__vehicle_id=vehicle_id)
             | Q(purchase_reversal__purchase__vehicle_id=vehicle_id),
             tenant=company,
         )
@@ -768,6 +769,8 @@ def _allocate_and_create_capital_recovery(
                 Q(purchase_correction__purchase__vehicle_id=sale.vehicle_id)
                 | Q(expense_correction__expense__vehicle_id=sale.vehicle_id)
                 | Q(expense_reversal__expense__vehicle_id=sale.vehicle_id)
+                | Q(expense_refund__expense__vehicle_id=sale.vehicle_id)
+                | Q(purchase_reversal__purchase__vehicle_id=sale.vehicle_id)
             )
             adjustments = {row["credit_id"]: row["total"] for row in InvestorFundUseAdjustment.objects.filter(
                 adjustment_source, tenant=company,
@@ -2077,9 +2080,18 @@ def reverse_profit_loss_offset(*, actor, company_id, offset_id, reason, key, pat
         raise ValidationError({"reason": "A reason of at least 3 characters is required."})
     offset_preview = InvestorProfitLossOffset.objects.filter(
         tenant_id=company_id, pk=offset_id,
-    ).select_related("branch").first()
+    ).select_related("branch", "loss_result__sale", "profit_result__sale").first()
     if offset_preview is None:
         raise NotFound("Investor Profit/Loss offset not found.")
+    cross_branch = (
+        offset_preview.loss_result.sale.branch_id
+        != offset_preview.profit_result.sale.branch_id
+    )
+    action = (
+        "investment.profit.loss_offset.cross_branch"
+        if cross_branch
+        else "investment.profit.loss_offset.reverse"
+    )
     body = {"offset_id": str(offset_id), "reason": note}
 
     def operation(company, branch, revisions, locked_actor):
@@ -2166,9 +2178,10 @@ def reverse_profit_loss_offset(*, actor, company_id, offset_id, reason, key, pat
         path=path,
         key=key,
         body=body,
-        action="investment.profit.loss_offset.reverse",
+        action=action,
         module_codes=(CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.INVESTMENT),
         idempotency_model=InvestmentIdempotencyRecord,
+        branch_id=None if cross_branch else offset_preview.branch_id,
         operation=operation,
     )
 
@@ -5660,15 +5673,6 @@ def list_profit_positions(*, actor, company_id, investor_id):
     exit_overpayment_settled_by_period = compute_exit_overpayment_settled_by_period(
         tenant_id=company.pk, investor_id=investor.pk,
     )
-    overdraft_refill_by_period = {}
-    for row in overdraft_refills:
-        sale_date = row.get("effective_sale_date")
-        if not sale_date:
-            continue
-        p = investor_profit_period_for_date(date.fromisoformat(sale_date), calendar_versions)
-        if p is not None:
-            pkey = (p.start, p.end)
-            overdraft_refill_by_period[pkey] = overdraft_refill_by_period.get(pkey, Decimal("0.00")) + Decimal(row["amount"])
     latest_by_period = {}
     for pos in positions:
         key = (pos.reconciliation.period_start, pos.reconciliation.period_end)

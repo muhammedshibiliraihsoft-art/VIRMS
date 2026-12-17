@@ -219,7 +219,7 @@ class ConcurrentPrincipalReturnTests(TransactionTestCase):
         except Exception as error:  # surfaced in the main test thread
             self.outcomes.put(("error", f"{type(error).__name__}: {error}"))
         finally:
-            close_old_connections()
+            connections.close_all()
 
     def test_parallel_returns_cannot_overdraw_the_same_branch_credit(self):
         threads = [
@@ -308,7 +308,7 @@ class ConcurrentExitFundingTests(ConcurrentPrincipalReturnTests):
             except Exception as error:
                 outcomes.put((kind, "error", f"{type(error).__name__}: {error}"))
             finally:
-                close_old_connections()
+                connections.close_all()
 
         threads = [Thread(target=run, args=(kind,), daemon=True) for kind in ("exit", "credit")]
         for thread in threads:
@@ -376,7 +376,7 @@ class ConcurrentExitFundingTests(ConcurrentPrincipalReturnTests):
             except Exception as error:
                 outcomes.put((kind, "error", f"{type(error).__name__}: {error}"))
             finally:
-                close_old_connections()
+                connections.close_all()
 
         threads = [Thread(target=run, args=(kind,), daemon=True) for kind in ("exit", "purchase")]
         for thread in threads:
@@ -489,7 +489,7 @@ class ConcurrentInterimCapTests(TransactionTestCase):
         except Exception as error:  # surfaced in the main test thread
             self.outcomes.put(("error", f"{type(error).__name__}: {error}"))
         finally:
-            close_old_connections()
+            connections.close_all()
 
     def test_parallel_partial_payments_cannot_cross_monthly_cap(self):
         threads = [

@@ -17,7 +17,7 @@ class PrivateObjectStorage(Storage):
     def __init__(self):
         self.bucket = os.environ["OBJECT_STORAGE_BUCKET"]
         self.endpoint_url = os.environ["OBJECT_STORAGE_ENDPOINT"].rstrip("/")
-        self.region_name = os.getenv("OBJECT_STORAGE_REGION", "auto")
+        self.region_name = os.getenv("OBJECT_STORAGE_REGION") or "auto"
         self.presigned_expiry_seconds = max(
             60,
             int(os.getenv("OBJECT_STORAGE_PRESIGNED_EXPIRY_SECONDS", str(DEFAULT_PRESIGNED_EXPIRY_SECONDS))),
@@ -31,6 +31,8 @@ class PrivateObjectStorage(Storage):
             config=Config(
                 signature_version="s3v4",
                 s3={"addressing_style": "path"},
+                request_checksum_calculation="when_required",
+                response_checksum_validation="when_required",
                 connect_timeout=5,
                 read_timeout=15,
             ),

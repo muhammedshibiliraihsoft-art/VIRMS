@@ -138,12 +138,14 @@ describe('InventoryPage', () => {
       ),
     );
 
-    // 2. Edit Product Modal (no stock_qty input)
+    // 2. Edit Product Modal (no stock_qty input, purchase price locked while stock > 0)
     fireEvent.click(screen.getByRole('button', { name: 'Edit Power Steering Pump' }));
     const editDialog = await screen.findByRole('dialog', {
       name: 'Edit Power Steering Pump',
     });
     expect(within(editDialog).queryByLabelText(/stock_qty/i)).toBeNull();
+    const editPurchaseInput = within(editDialog).getByLabelText(/Purchase Price/i) as HTMLInputElement;
+    expect(editPurchaseInput.disabled).toBe(true);
     mockedApi.updateProduct.mockResolvedValueOnce(sampleProduct);
     fireEvent.click(within(editDialog).getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(mockedApi.updateProduct).toHaveBeenCalledTimes(1));

@@ -267,7 +267,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
         purchase_cost: null,
         total_cost: '0.00',
         financial_available: true,
-        image_url: null,
+        image_url: created.image_url ?? null,
         customer_status: 'IN_SERVICE',
         customer_contact: customerName.trim() || null,
         customer_phone: customerPhone.trim() || null,

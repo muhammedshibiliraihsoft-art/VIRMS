@@ -58,6 +58,8 @@ A negative arithmetic result does not automatically allocate Loss to Investor, C
 
 **Superseded by approved additions dated 2026-11-19:** Same-Company Company-level Accountant confirms each Vehicle Loss with reason; approved future-Profit offsets and the special Exit rule are recorded in the later additions below. Their implementation remains incomplete.
 
+**Reconciled by approved addition dated 2026-12-15:** Confirmed manual Vehicle Loss leaves the Investor share on the Investor (for explicit Profit offset or Exit settlement) and restores the Company's confirmed share back into Investor Fund via `VehicleCompanyLossFundAllocation` (see the 2026-12-15 Wave 1 addition at the end of this document).
+
 An authorized correction preserves original Sale, cost, receipt, Fund, interim, Profit, Running Capital and distribution events. Record linked actor, time, reason, old/new values, applicable effective snapshots and current reconciled position. Before payout, adjust the current entitlement without erasing the earlier calculation. After payout, `Net Retained Profit Payment = confirmed valid Profit Payments − actual confirmed recoveries against those payment correction chains`; an open recovery obligation is not actual recovery. Reconcile a corrected entitlement against net retained payment to one current Additional Payable or Recovery/Adjustment Obligation, rather than stacking duplicates. An actual Profit Recovery Receipt is positive and no greater than its current outstanding Recovery/Adjustment Obligation; partial receipt is permitted and reduces the obligation only when confirmed. Interim and recoverable corrections likewise reconcile actual events, not merely suggestions. Cross-category netting is forbidden except an explicitly confirmed future-Profit adjustment against an Investor recoverable. A previously closed position remains in history if a later correction opens a new obligation.
 
 Critical purchase, expense, Sale, Buyer payment/refund, Fund recovery, interim payment, Profit payment/recovery, correction and settlement writes are atomic, bounded by their current authoritative position, Company/Branch authorized, concurrency-safe and duplicate-safe. Reject invalid excess values without automatic clamping or a fictitious balancing item.
@@ -2106,3 +2108,26 @@ Eligible normal Investor Profit paid while Active remains valid history and cann
 
 **Implementation impact**
 - Add audited handover tracking (`handover_at`), `VehiclePurchasePayment.payment_kind`, and updated register/portal projections without altering `VehicleResultConfirmation.source_version` hashes.
+
+### ADDITION — Vehicle-Only Investor Fund Overdraft, Manual Loss Company-Share Restoration & Wave 1 Parity (2026-12-15)
+
+**Status:** APPROVED BUSINESS DECISION & IMPLEMENTATION VERIFICATION (Wave 1 Audit)
+**Effective documentation state:** Current V2 addition
+
+**Rule**
+- **Vehicle-Only Investor Fund Overdraft (`W1-F03` / `BDR-01`):** For an active Investor with at least one active non-reversed `InvestorFundCredit` lot, Stock Vehicle Purchases, direct Stock Vehicle Expenses, and Sale reversals (where recovered principal was already redeployed) may intentionally draw `Available Investor Fund` into a tracked negative overdraft balance. Ordinary principal returns (`create_principal_return`) and Exit principal payouts remain strictly capped at nonnegative available Fund.
+- **Confirmed Loss — Company-Share Fund Restoration (`W1-BDR-02`):** Upon manual confirmation of a Stock Vehicle Loss (`confirm_vehicle_result`), the Investor bears the confirmed `investor_loss_amount` (via explicit manual Profit-loss offset or Exit loss application, never automatic cash debit), and the Company restores the confirmed `company_loss_amount` back into the Investor's Fund (`VehicleCompanyLossFundAllocation`) so total Investor principal reconciles exactly.
+- **Wave 1 Chronology, Exit Edit & `Q96`–`Q99` Module Gates:** Confirmed `VehicleSale.sold_at >= effective_purchased_at` and `handover_at >= sold_at` in both Python and PostgreSQL `BEFORE INSERT` triggers (`vehicles/0030`); preserved pre-Exit Investor Fund on expense edits while in Exit (`min(target_amount, old_fund)` with downward release blocked during Exit); and enforced strict `Q96` (`create_sale_receipt` requires `INVESTMENT` ON when investor-funded), `Q98` (`correct_sale` permitted with `INVESTMENT` OFF), and `Q99` (standalone Buyer refunds permitted with `INVESTMENT` OFF when no `VehicleCapitalRecovery` principal debit requires `INVESTMENT`).
+
+**Scope**
+- Stock Vehicle funding capacity, manual Vehicle Loss restoration, Sale/Handover chronology, and `Q96`/`Q98`/`Q99` module gates.
+
+**Preserve unchanged**
+- One Investor per Stock Vehicle; no automatic Loss engine; Company Running Capital separation; immutable append-only history; and `create_expense_installment` / `create_sale_refund` Branch & `VEHICLE_MANAGEMENT` OFF guards (`W1-BDR-03`, `W1-BDR-04`).
+
+**Supersedes**
+- SUPERSEDES earlier wording in Section 1 ("No negative Investor Available Fund is permitted in normal operations") and Section 5's unresolved Company-loss restoration wording only for the approved scopes above.
+
+**Implementation verification**
+- Verified on local disposable PostgreSQL 15 (`vehicles.0030` forward/rollback-to-`0029`/re-apply clean; `manage.py check` and `makemigrations --check --dry-run` clean; Wave 1 targeted regression suite `47/48` passing including `8/8` new `test_wave1_audit_fixes` and `5/5` `test_phase_c_flexibility`). Production (`main` / `neondb`) untouched.
+

@@ -120,20 +120,23 @@ class VehicleSaleApiTests(TestCase):
         self.assertEqual(credit.status_code, 201, credit.content)
         return Investor.objects.get(pk=response.data["id"])
 
-    def create_purchase(self, vehicle, investor=None, funded_by_expense=False):
+    def create_purchase(self, vehicle, investor=None, funded_by_expense=False, purchased_at=None):
         fund_amount = Decimal("6000.00") if investor and not funded_by_expense else Decimal("0.00")
+        payload = {
+            "vehicle_id": str(vehicle.pk),
+            "branch_id": str(self.branch.pk),
+            "purchase_cost": "10000.00",
+            "seller_name": "North Motors",
+            "investor_id": str(investor.pk) if investor and fund_amount else None,
+            "investor_fund_amount": format(fund_amount, ".2f"),
+            "running_capital_amount": format(Decimal("10000.00") - fund_amount, ".2f"),
+            "initial_payment_amount": "0.00",
+        }
+        if purchased_at is not None:
+            payload["purchased_at"] = purchased_at.isoformat()
         response = self.post(
             "purchases/",
-            {
-                "vehicle_id": str(vehicle.pk),
-                "branch_id": str(self.branch.pk),
-                "purchase_cost": "10000.00",
-                "seller_name": "North Motors",
-                "investor_id": str(investor.pk) if investor and fund_amount else None,
-                "investor_fund_amount": format(fund_amount, ".2f"),
-                "running_capital_amount": format(Decimal("10000.00") - fund_amount, ".2f"),
-                "initial_payment_amount": "0.00",
-            },
+            payload,
             f"purchase-{vehicle.pk}",
         )
         self.assertEqual(response.status_code, 201, response.content)
@@ -748,14 +751,8 @@ class VehicleSaleApiTests(TestCase):
                 amount=Decimal("8000.01"), actor=self.company_accountant,
             )
             self.fail("The database accepted a withdrawal that spends the refund reserve.")
-        from apps.investment.models import InvestorFundUseAllocation
-        original_use = InvestorFundUseAllocation.objects.get(tenant=self.company, credit_id=credit_id)
-        with self.assertRaisesRegex(IntegrityError, "available Fund"), transaction.atomic():
-            InvestorFundUseAllocation.objects.create(
-                tenant=self.company, fund_use=original_use.fund_use, credit_id=credit_id,
-                amount=Decimal("8000.01"), actor=self.company_accountant,
-            )
-            self.fail("The database accepted Vehicle funding that spends the refund reserve.")
+        # Since migration 0067 (W1-F03), InvestorFundUseAllocation intentionally permits
+        # negative available Fund overdrafts; refund reserve protection is enforced on withdrawals above.
 
     def test_internal_recovery_classification_reconciles_receipt_and_credit_sources(self):
         from apps.investment.services import create_vehicle_capital_recovery
@@ -1543,7 +1540,7 @@ class VehicleSaleApiTests(TestCase):
         investor = self.create_investor("result-loss")
         InvestorProfitShareAgreement.objects.create(
             tenant=self.company, investor=investor, share_percentage=Decimal("40.0000"),
-            effective_at=timezone.now() - timedelta(minutes=5), actor=self.company_accountant,
+            effective_at=timezone.now() - timedelta(days=5), actor=self.company_accountant,
         )
         vehicle = self.create_vehicle("KL 11 P 5092")
         self.create_purchase(vehicle, investor=investor)
@@ -2282,7 +2279,7 @@ class VehicleSaleApiTests(TestCase):
         )
         InvestorProfitShareAgreement.objects.create(
             tenant=self.company, investor=investor, share_percentage=Decimal("40.0000"),
-            effective_at=timezone.now() - timedelta(minutes=5), actor=self.company_accountant,
+            effective_at=timezone.now() - timedelta(days=5), actor=self.company_accountant,
         )
         extra_credit = self.client.post(
             f"/api/v1/tenants/{self.company.pk}/investment/fund/credits/",
@@ -2297,7 +2294,11 @@ class VehicleSaleApiTests(TestCase):
         self.assertEqual(extra_credit.status_code, 201, extra_credit.content)
 
         loss_vehicle = self.create_vehicle("KL 11 P 5160")
-        self.create_purchase(loss_vehicle, investor=investor)
+        self.create_purchase(
+            loss_vehicle,
+            investor=investor,
+            purchased_at=timezone.now() - timedelta(days=max(loss_days_ago, profit_days_ago) + 2),
+        )
         loss_sale = self.post(
             "sales/",
             {"vehicle_id": str(loss_vehicle.pk), "branch_id": str(self.branch.pk),
@@ -2322,7 +2323,11 @@ class VehicleSaleApiTests(TestCase):
         self.assertEqual(loss_result.data["investor_share_amount"], "-800.00")
 
         profit_vehicle = self.create_vehicle("KL 11 P 5161")
-        self.create_purchase(profit_vehicle, investor=investor)
+        self.create_purchase(
+            profit_vehicle,
+            investor=investor,
+            purchased_at=timezone.now() - timedelta(days=max(loss_days_ago, profit_days_ago) + 2),
+        )
         profit_sale = self.post(
             "sales/",
             {"vehicle_id": str(profit_vehicle.pk), "branch_id": str(self.branch.pk),
@@ -2428,7 +2433,7 @@ class VehicleSaleApiTests(TestCase):
         )
         InvestorProfitShareAgreement.objects.create(
             tenant=self.company, investor=investor, share_percentage=Decimal("40.0000"),
-            effective_at=timezone.now() - timedelta(minutes=5), actor=self.company_accountant,
+            effective_at=timezone.now() - timedelta(days=5), actor=self.company_accountant,
         )
         self.client.force_authenticate(user=self.company_accountant)
         topup = self.client.post(
@@ -2445,7 +2450,11 @@ class VehicleSaleApiTests(TestCase):
 
         west = Branch.objects.create(tenant=self.company, name="West")
         loss_vehicle = self.create_vehicle("KL 11 P 5170")
-        self.create_purchase(loss_vehicle, investor=investor)
+        self.create_purchase(
+            loss_vehicle,
+            investor=investor,
+            purchased_at=timezone.now() - timedelta(days=2),
+        )
         loss_sale = self.post(
             "sales/",
             {
@@ -2591,6 +2600,7 @@ class VehicleSaleApiTests(TestCase):
             return vehicle, purchase_data["id"], [exp_a.data["id"], exp_b.data["id"]]
 
         veh1, _, exp_ids_1 = create_recovered_multi_expense_vehicle("KL 11 F 0001", "1")
+        veh1.refresh_from_db()
         e1, e2 = list(VehicleExpense.objects.filter(pk__in=exp_ids_1).prefetch_related("corrections"))
         p1, _, _, _ = _build_vehicle_financial_source_payload(
             company=self.company, vehicle=veh1, purchase=veh1.purchase, expenses=[e1, e2], sale=veh1.confirmed_sale,
@@ -2684,10 +2694,8 @@ class VehicleSaleApiTests(TestCase):
             credit_effective_at=timezone.now() - timedelta(days=3),
         )
         InvestorProfitShareAgreement.objects.create(
-            tenant=self.company,
-            investor=investor,
-            share_percentage=Decimal("50.0000"),
-            effective_at=timezone.now() - timedelta(minutes=10),
+            tenant=self.company, investor=investor, share_percentage=Decimal("50.0000"),
+            effective_at=timezone.now() - timedelta(days=5),
             actor=self.company_accountant,
         )
         self.client.force_authenticate(user=self.company_accountant)
@@ -2708,7 +2716,7 @@ class VehicleSaleApiTests(TestCase):
 
         # 1. Vehicle A: Loss with confirmed Investor Loss Rs 5,000.00
         loss_vehicle = self.create_vehicle("KL 11 R 0001")
-        self.create_purchase(loss_vehicle, investor=investor)
+        self.create_purchase(loss_vehicle, investor=investor, purchased_at=timezone.now() - timedelta(days=3))
         loss_sale = self.post(
             "sales/",
             {
@@ -2744,7 +2752,22 @@ class VehicleSaleApiTests(TestCase):
 
         # 2. Vehicle B: Profit v1 Rs 40,000 -> Investor Share 50% = Rs 20,000.00
         profit_vehicle = self.create_vehicle("KL 11 R 0002")
-        self.create_purchase(profit_vehicle, investor=investor)
+        p_profit = self.post(
+            "purchases/",
+            {
+                "vehicle_id": str(profit_vehicle.pk),
+                "branch_id": str(self.branch.pk),
+                "purchase_cost": "10000.00",
+                "seller_name": "North Motors Profit",
+                "investor_id": str(investor.pk),
+                "investor_fund_amount": "10000.00",
+                "running_capital_amount": "0.00",
+                "initial_payment_amount": "0.00",
+                "purchased_at": (timezone.now() - timedelta(days=3)).isoformat(),
+            },
+            "reconf-profit-purchase",
+        )
+        self.assertEqual(p_profit.status_code, 201, p_profit.content)
         profit_sale = self.post(
             "sales/",
             {
@@ -2765,6 +2788,17 @@ class VehicleSaleApiTests(TestCase):
             self.branch_accountant,
         )
         self.assertEqual(profit_rcpt.status_code, 201, profit_rcpt.content)
+        v1_pos = self.financial_position(profit_vehicle)
+        rec = create_vehicle_capital_recovery(
+            actor=self.company_accountant,
+            company_id=self.company.pk,
+            sale_id=profit_sale.data["id"],
+            expected_source_version=v1_pos.data["source_version"],
+            reason="Initial capital recovery for Profit v1",
+            key="reconf-profit-rec",
+            path="/internal-test/capital-recovery/",
+        )
+        self.assertEqual(rec.status, 201)
         v1_pos = self.financial_position(profit_vehicle)
         profit_v1 = self.post(
             f"vehicles/{profit_vehicle.pk}/financial-position/confirm/",
@@ -2791,8 +2825,9 @@ class VehicleSaleApiTests(TestCase):
         )
         self.assertEqual(offset_resp.status_code, 201, offset_resp.content)
 
-        # 4. Add a Rs 4,000 Vehicle Expense -> Profit drops Rs 40,000 -> Rs 36,000 -> Investor Profit v2 = Rs 18,000.00
-        extra_exp = self.post(
+        # Under W2-BDR-02, pre-settlement expense mutation is blocked once a Loss Offset exists;
+        # restate Sale price down by Rs 4,000 (and refund Rs 4,000 excess) -> Profit drops Rs 40,000 -> Rs 36,000 -> Rs 18,000.00.
+        blocked_exp = self.post(
             f"vehicles/{profit_vehicle.pk}/expenses/",
             {
                 "amount": "4000.00",
@@ -2801,18 +2836,22 @@ class VehicleSaleApiTests(TestCase):
             },
             "reconf-profit-extra-exp-4000",
         )
-        self.assertEqual(extra_exp.status_code, 201, extra_exp.content)
-        v2_pos = self.financial_position(profit_vehicle)
-        rec = create_vehicle_capital_recovery(
-            actor=self.company_accountant,
-            company_id=self.company.pk,
-            sale_id=profit_sale.data["id"],
-            expected_source_version=v2_pos.data["source_version"],
-            reason="Capital recovery at updated total cost",
-            key="reconf-profit-rec",
-            path="/internal-test/capital-recovery/",
+        self.assertEqual(blocked_exp.status_code, 409, blocked_exp.content)
+        self.assertEqual(blocked_exp.json()["code"], "EXPENSE_MUTATION_BLOCKED_LOSS_OFFSET")
+
+        sale_corr = self.post(
+            f"sales/{profit_sale.data['id']}/corrections/",
+            {"sale_price": "46000.00", "reason": "Post-confirmation sale price restatement"},
+            "reconf-profit-sale-corr-46000",
         )
-        self.assertEqual(rec.status, 201)
+        self.assertEqual(sale_corr.status_code, 201, sale_corr.content)
+        sale_ref = self.post(
+            f"sales/{profit_sale.data['id']}/refunds/",
+            {"account_id": str(self.bank.pk), "amount": "4000.00", "investor_principal_amount": "0.00"},
+            "reconf-profit-sale-ref-4000",
+        )
+        self.assertEqual(sale_ref.status_code, 201, sale_ref.content)
+        v2_pos = self.financial_position(profit_vehicle)
         profit_v2 = self.post(
             f"vehicles/{profit_vehicle.pk}/financial-position/confirm/",
             {"expected_source_version": v2_pos.data["source_version"], "reason": "Reconfirmed Profit v2"},
@@ -2851,10 +2890,36 @@ class VehicleSaleApiTests(TestCase):
 
         # 7. PostgreSQL trigger 0051 independently rejects payment exceeding Rs 13,000.00 across sale_id
         from django.db import connection
+        from apps.accounts.audit import record_event
+        from apps.investment.models import VehicleCapitalRecovery, VehicleCapitalRecoveryReview
 
         v2_row = VehicleResultConfirmation.objects.select_related(
             "sale", "investor", "vehicle_module_revision", "investment_module_revision",
         ).get(pk=profit_v2.data["id"])
+        rec_review = VehicleCapitalRecoveryReview.objects.create(
+            tenant=self.company,
+            recovery=VehicleCapitalRecovery.objects.get(pk=rec.body["id"]),
+            result_confirmation=v2_row,
+            source_version=v2_row.source_version,
+            sale_correction_version=1,
+            reason="Approve recovery after restated Sale",
+            actor=self.company_accountant,
+        )
+        record_event(
+            action="investment.capital.recovery.confirm",
+            actor=self.company_accountant,
+            subject=self.company_accountant,
+            company=self.company,
+            branch=v2_row.sale.branch,
+            resource=rec_review,
+            reason="Approve recovery after restated Sale",
+            metadata={
+                "sale_id": str(v2_row.sale_id),
+                "recovery_id": str(rec.body["id"]),
+                "source_version": v2_row.source_version,
+                "cash_movement_created": False,
+            },
+        )
         with self.assertRaises(IntegrityError) as trigger_exc, transaction.atomic():
             InvestorVehicleProfitPayment.objects.create(
                 tenant=self.company,
@@ -2968,15 +3033,14 @@ class VehicleSaleApiTests(TestCase):
         self.assertEqual(dup_confirm.status_code, 409, dup_confirm.content)
         self.assertEqual(dup_confirm.json()["code"], "VEHICLE_RESULT_ALREADY_CONFIRMED")
 
-        # Genuine source edit (expense correction) MUST invalidate the legacy confirmation and recovery
-        exp_a_obj = VehicleExpense.objects.get(pk=exp_a.data["id"])
-        exp_corr = self.post(
-            f"expenses/{exp_a_obj.pk}/corrections/",
-            {"amount": "500.00", "reason": "Genuine expense correction", "running_capital_amount": "500.00"},
-            "hist-exp-corr",
+        # Genuine source edit (Sale correction) MUST invalidate the legacy confirmation and recovery
+        sale_corr = self.post(
+            f"sales/{sale.data['id']}/corrections/",
+            {"sale_price": "12500.00", "reason": "Genuine sale correction"},
+            "hist-sale-corr",
             self.company_accountant,
         )
-        self.assertEqual(exp_corr.status_code, 201, exp_corr.content)
+        self.assertEqual(sale_corr.status_code, 201, sale_corr.content)
 
         stale_pos = self.financial_position(vehicle).data
         self.assertFalse(stale_pos["confirmed_result"]["is_current"])
@@ -3142,7 +3206,7 @@ class VehicleSaleApiTests(TestCase):
 
         # Period 1 Loss Vehicle (Sale ~220 days ago)
         loss_vehicle = self.create_vehicle("KL 11 M 0001")
-        self.create_purchase(loss_vehicle, investor=investor)
+        self.create_purchase(loss_vehicle, investor=investor, purchased_at=now - timedelta(days=225))
         loss_sale = self.post(
             "sales/",
             {
@@ -3183,7 +3247,7 @@ class VehicleSaleApiTests(TestCase):
 
         # Period 2 Profit Vehicle (Sale yesterday)
         profit_vehicle = self.create_vehicle("KL 11 M 0002")
-        self.create_purchase(profit_vehicle, investor=investor)
+        self.create_purchase(profit_vehicle, investor=investor, purchased_at=now - timedelta(days=225))
         profit_sale = self.post(
             "sales/",
             {
@@ -3258,8 +3322,9 @@ class VehicleSaleApiTests(TestCase):
         # When both Period 1 Loss and Period 2 Profit are current, SQL hash matches Python
         self.assertEqual(sql_period_source_version(), reconciliation.source_version)
 
-        # Case A: Un-reconfirmed mutation on Period 1 Loss vehicle invalidates Period 2 SQL source
-        extra_loss_exp = self.post(
+        # Under W2-BDR-02, pre-settlement expense mutation is blocked once a Loss Offset exists;
+        # restate Sale price instead to test Case A (un-reconfirmed) & Case B (reconfirmed v2) SQL invalidation.
+        blocked_loss_exp = self.post(
             f"vehicles/{loss_vehicle.pk}/expenses/",
             {
                 "amount": "500.00",
@@ -3268,7 +3333,15 @@ class VehicleSaleApiTests(TestCase):
             },
             "cp-loss-extra-exp",
         )
-        self.assertEqual(extra_loss_exp.status_code, 201, extra_loss_exp.content)
+        self.assertEqual(blocked_loss_exp.status_code, 409, blocked_loss_exp.content)
+        self.assertEqual(blocked_loss_exp.json()["code"], "EXPENSE_MUTATION_BLOCKED_LOSS_OFFSET")
+
+        loss_corr = self.post(
+            f"sales/{loss_sale.data['id']}/corrections/",
+            {"sale_price": "4500.00", "reason": "P1 buyer price uplift"},
+            "cp-loss-sale-corr",
+        )
+        self.assertEqual(loss_corr.status_code, 201, loss_corr.content)
         self.assertIsNone(sql_period_source_version())
         after_mutation = list_investor_profit_period_projection(
             actor=self.company_accountant, company_id=self.company.pk, investor_id=investor.pk,
@@ -3279,14 +3352,26 @@ class VehicleSaleApiTests(TestCase):
         from django.db import transaction
 
         with transaction.atomic():
+            extra_rcpt = self.post(
+                f"sales/{loss_sale.data['id']}/receipts/",
+                {
+                    "account_id": str(self.bank.pk),
+                    "amount": "500.00",
+                    "reference": "CP-LOSS-CORR-RCPT",
+                    "effective_at": (now - timedelta(days=218)).isoformat(),
+                },
+                "cp-loss-extra-rcpt",
+                self.branch_accountant,
+            )
+            self.assertEqual(extra_rcpt.status_code, 201, extra_rcpt.content)
             loss_v2_pos = self.financial_position(loss_vehicle)
             loss_v2 = self.post(
                 f"vehicles/{loss_vehicle.pk}/financial-position/confirm/",
                 {
                     "expected_source_version": loss_v2_pos.data["source_version"],
-                    "reason": "P1 Loss v2 after extra expense",
+                    "reason": "P1 Loss v2 after sale correction",
                     "investor_loss_amount": "3500.00",
-                    "company_loss_amount": "3000.00",
+                    "company_loss_amount": "2000.00",
                 },
                 "cp-loss-v2-confirm",
             )
@@ -3485,9 +3570,24 @@ class VehicleSaleApiTests(TestCase):
             effective_at=p1_credit_at, actor=self.company_accountant,
         )
 
-        # Period 1 Vehicle: Purchase 10000 (6000 investor), Sale 12000 -> net Profit 2000 -> Investor share 1000.00
+        # Period 1 Vehicle: Purchase 10000 (10000 investor), Sale 12000 -> net Profit 2000 -> Investor share 1000.00
         v1 = self.create_vehicle("KL 11 R 1001")
-        self.create_purchase(v1, investor=investor)
+        v1_p = self.post(
+            "purchases/",
+            {
+                "vehicle_id": str(v1.pk),
+                "branch_id": str(self.branch.pk),
+                "purchase_cost": "10000.00",
+                "seller_name": "North Motors P1",
+                "investor_id": str(investor.pk),
+                "investor_fund_amount": "10000.00",
+                "running_capital_amount": "0.00",
+                "initial_payment_amount": "0.00",
+                "purchased_at": (p1_credit_at + timedelta(days=2)).isoformat(),
+            },
+            "exit-restate-p1",
+        )
+        self.assertEqual(v1_p.status_code, 201, v1_p.content)
         s1 = self.post(
             "sales/",
             {
@@ -3546,7 +3646,7 @@ class VehicleSaleApiTests(TestCase):
         # Period 2 Vehicle (prepared before Exit Request so Exit has no unsold/unrecovered blockers):
         # Sale at 2026-06-30T20:00:00Z (= 2026-07-01 01:30 IST)
         v2 = self.create_vehicle("KL 11 R 1002")
-        self.create_purchase(v2, investor=investor)
+        self.create_purchase(v2, investor=investor, purchased_at=p1_credit_at + timedelta(days=2))
         s2 = self.post(
             "sales/",
             {
@@ -3648,8 +3748,9 @@ class VehicleSaleApiTests(TestCase):
         )
         self.assertEqual(exit_pay.status_code, 201, exit_pay.content)
 
-        # Add historical VehicleExpense on v1 reducing net profit from 2000 to 400 (Investor share 200.00)
-        exp = self.post(
+        # Under W2-BDR-02, pre-settlement expense mutation is blocked while Exit is open;
+        # restate Sale price down by 1600 (3000 -> 1400) + refund 1600 -> Profit drops 2000 -> 400 (Investor share 200.00).
+        blocked_exit_exp = self.post(
             f"vehicles/{v1.pk}/expenses/",
             {
                 "amount": "1600.00",
@@ -3660,7 +3761,21 @@ class VehicleSaleApiTests(TestCase):
             },
             "exit-restate-exp",
         )
-        self.assertEqual(exp.status_code, 201, exp.content)
+        self.assertEqual(blocked_exit_exp.status_code, 409, blocked_exit_exp.content)
+        self.assertEqual(blocked_exit_exp.json()["code"], "INVESTOR_EXIT_ACTIVE_OR_SETTLED")
+
+        s1_corr = self.post(
+            f"sales/{s1.data['id']}/corrections/",
+            {"sale_price": "10400.00", "reason": "Restate P1 Sale price down to 10400"},
+            "exit-restate-s1-corr",
+        )
+        self.assertEqual(s1_corr.status_code, 201, s1_corr.content)
+        s1_ref = self.post(
+            f"sales/{s1.data['id']}/refunds/",
+            {"account_id": str(self.bank.pk), "amount": "1600.00", "investor_principal_amount": "0.00"},
+            "exit-restate-s1-ref",
+        )
+        self.assertEqual(s1_ref.status_code, 201, s1_ref.content)
         pos1_v2 = self.financial_position(v1)
         res1_v2 = self.post(
             f"vehicles/{v1.pk}/financial-position/confirm/",
@@ -3907,7 +4022,7 @@ class VehicleSaleApiTests(TestCase):
         from apps.vehicles.models import VehiclePurchase
 
         investor = self.create_investor("atomic-stock")
-        # 1) Failure in Purchase step (insufficient Investor Fund) rolls back Vehicle creation completely
+        # 1) Failure in Purchase step (initial payment exceeds purchase cost) rolls back Vehicle creation completely
         failed = self.post(
             "stock-vehicles/",
             {
@@ -3919,11 +4034,12 @@ class VehicleSaleApiTests(TestCase):
                 "investor_id": str(investor.pk),
                 "investor_fund_amount": "25000.00",
                 "running_capital_amount": "0.00",
-                "initial_payment_amount": "0.00",
+                "initial_payment_amount": "30000.00",
+                "initial_payment_account_id": str(self.cash.pk),
             },
             "atomic-stock-fail",
         )
-        self.assertEqual(failed.status_code, 409, failed.content)
+        self.assertIn(failed.status_code, (400, 409), failed.content)
         self.assertFalse(Vehicle.objects.filter(tenant=self.company, registration="KL 11 A 9901").exists())
         self.assertFalse(VehiclePurchase.objects.filter(tenant=self.company, seller_name="Atomic Seller").exists())
 

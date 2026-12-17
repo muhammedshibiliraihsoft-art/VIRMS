@@ -2520,6 +2520,10 @@ function activityLabel(type: InvestorFundActivity['activity_type']) {
     CREDIT_ATTRIBUTION_IN: 'Fund credit transferred in',
     CREDIT_ATTRIBUTION_OUT: 'Fund credit transferred out',
     PROFIT_OVERDRAFT_REFILL: 'Profit applied to overdraft',
+    COMPANY_LOSS_RESTORATION: 'Company loss principal restoration',
+    CREDIT_RECONCILIATION_IN: 'Credit reconciliation transfer in',
+    CREDIT_RECONCILIATION_OUT: 'Credit reconciliation transfer out',
+    EXIT_OVERDRAFT_SETTLEMENT: 'Exit overdraft settlement',
   };
   return labels[type];
 }

@@ -262,6 +262,7 @@ class PhaseDInterimAndHistoryTests(TestCase):
                 "purchase_cost": "1000.00", "seller_name": "S1",
                 "investor_id": str(inv_a.pk), "investor_fund_amount": "1000.00",
                 "running_capital_amount": "0.00", "initial_payment_amount": "0.00",
+                "purchased_at": datetime(2026, 1, 15, 10, 0, tzinfo=dt_timezone.utc).isoformat(),
             },
         )
         # Move v1 to other branch before sale so sale__branch_id != vehicle.current_branch_id if moved back
@@ -313,6 +314,7 @@ class PhaseDInterimAndHistoryTests(TestCase):
                 "purchase_cost": "1000.00", "seller_name": "S2",
                 "investor_id": str(inv_a.pk), "investor_fund_amount": "1000.00",
                 "running_capital_amount": "0.00", "initial_payment_amount": "0.00",
+                "purchased_at": datetime(2026, 7, 15, 10, 0, tzinfo=dt_timezone.utc).isoformat(),
             },
         )
         s2 = self.post(

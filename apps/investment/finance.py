@@ -478,10 +478,10 @@ def suggest_vehicle_capital_recovery(
     """Apply actual Vehicle Sale cash to capital in the approved order.
 
     Mixed funding requires full collection before a recovery suggestion.
-    Investor principal is suggested first, followed by the Vehicle-linked
-    Company Running Capital. Any remaining receipt is deliberately left
-    unclassified here; this helper creates no Fund, Accounting, Profit, or cash
-    record and grants no permission to confirm a recovery.
+    Vehicle-linked Company Running Capital is suggested first, followed by
+    Investor principal. Any remaining receipt is deliberately left unclassified
+    here; this helper creates no Fund, Accounting, Profit, or cash record and
+    grants no permission to confirm a recovery.
     """
 
     def money(value, name):
@@ -517,10 +517,10 @@ def suggest_vehicle_capital_recovery(
         context.prec = max(60, *(len(value.as_tuple().digits) + 4 for value in (
             receipt, investor_outstanding, running_outstanding
         )))
-        investor_recovery = min(receipt, investor_outstanding)
-        remaining_receipt = receipt - investor_recovery
-        running_recovery = min(remaining_receipt, running_outstanding)
-        remaining_after_capital = remaining_receipt - running_recovery
+        running_recovery = min(receipt, running_outstanding)
+        remaining_receipt = receipt - running_recovery
+        investor_recovery = min(remaining_receipt, investor_outstanding)
+        remaining_after_capital = remaining_receipt - investor_recovery
 
         return VehicleCapitalRecoverySuggestion(
             investor_principal=investor_recovery,

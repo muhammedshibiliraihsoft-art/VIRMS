@@ -52,4 +52,4 @@ Identify target environment before migrations or production operations. Staging 
 
 ## Current non-scope
 
-No generic ERP, mandatory full inventory/payroll/attendance, automatic Loss engine, AI financial mutation, normal user-facing Company merge button or infrastructure added solely for hypothetical scale. Production hosting provider remains unselected and is not a blocker for defining core business behavior.
+Approved FIFO Parts Inventory (`apps/inventory/`) and Labour Wage/Attendance tracking (`LabourWageChange`, `LabourAttendance`) are implemented V2 capabilities within the Garage/Vehicle/Labour module boundaries without adding a separate `CompanyModuleCode.INVENTORY` gate. Excluded non-scope remains: generic ERP, barcode-heavy retail, multi-warehouse schemes, statutory payroll/tax deductions, automatic Loss engine, AI financial mutation, normal user-facing Company merge button or infrastructure added solely for hypothetical scale. Production hosting provider remains unselected and is not a blocker for defining core business behavior.

@@ -617,7 +617,11 @@ export interface InvestorFundActivity {
     | 'EXIT_LOSS_ALLOCATION'
     | 'CREDIT_ATTRIBUTION_IN'
     | 'CREDIT_ATTRIBUTION_OUT'
-    | 'PROFIT_OVERDRAFT_REFILL';
+    | 'PROFIT_OVERDRAFT_REFILL'
+    | 'COMPANY_LOSS_RESTORATION'
+    | 'CREDIT_RECONCILIATION_IN'
+    | 'CREDIT_RECONCILIATION_OUT'
+    | 'EXIT_OVERDRAFT_SETTLEMENT';
   branch_name: string;
   vehicle_registration: string | null;
   source_kind?: 'PURCHASE' | 'EXPENSE' | null;
@@ -2084,6 +2088,10 @@ function parseInvestorFundActivity(value: unknown): InvestorFundActivity {
         'CREDIT_ATTRIBUTION_IN',
         'CREDIT_ATTRIBUTION_OUT',
         'PROFIT_OVERDRAFT_REFILL',
+        'COMPANY_LOSS_RESTORATION',
+        'CREDIT_RECONCILIATION_IN',
+        'CREDIT_RECONCILIATION_OUT',
+        'EXIT_OVERDRAFT_SETTLEMENT',
       ].includes(String(row.activity_type))) {
     throw new Error('Invalid Investor Fund activity response.');
   }

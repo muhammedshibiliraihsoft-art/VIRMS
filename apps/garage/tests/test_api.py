@@ -1,6 +1,7 @@
 from rest_framework.test import APIClient
 
 from apps.garage.tests.test_integrity import GarageIntegrityTests
+from apps.accounts.models import CompanyRoleGrant
 from apps.accounts.tests.test_users import make_user
 from apps.tenants.models import BranchAssignment, CompanyModuleState
 from django.utils import timezone
@@ -19,6 +20,16 @@ class GarageApiTests(GarageIntegrityTests):
         self.client = APIClient()
         self.client.force_authenticate(user=self.actor)
         self.url = f"/api/v1/tenants/{self.company.pk}/garage/jobs/"
+
+    def _make_unassigned_branch_accountant(self, login_id):
+        user = make_user(login_id, role="accountant", tenant=self.company, scoped_grant=False)
+        CompanyRoleGrant.objects.create(
+            membership=user.tenant_memberships.get(tenant=self.company),
+            role=CompanyRoleGrant.Role.ACCOUNTANT,
+            branch=self.branch,
+            assigned_by=self.actor,
+        )
+        return user
 
     def test_dashboard_summary_is_full_scoped_and_does_not_page_job_rows(self):
         from apps.garage.models import GarageJob
@@ -599,7 +610,7 @@ class GarageApiTests(GarageIntegrityTests):
         owner = make_user("receipt-corr-owner", role="owner", tenant=self.company)
         self.client.force_authenticate(user=owner)
         self.assertEqual(self.client.post(url, body, format="json", HTTP_IDEMPOTENCY_KEY="corr-safe-owner").status_code, 403)
-        unassigned = make_user("receipt-corr-unassigned", role="accountant", tenant=self.company)
+        unassigned = self._make_unassigned_branch_accountant("receipt-corr-unassigned")
         self.client.force_authenticate(user=unassigned)
         self.assertEqual(self.client.post(url, body, format="json", HTTP_IDEMPOTENCY_KEY="corr-safe-unassigned").status_code, 403)
         other = make_user("receipt-corr-other", role="accountant", tenant=self.other)
@@ -809,7 +820,7 @@ class GarageApiTests(GarageIntegrityTests):
         self.client.force_authenticate(user=owner)
         denied = self.client.patch(url, {**payload, "expected_updated_at": updated.data["updated_at"]}, format="json", HTTP_IDEMPOTENCY_KEY="edit-owner")
         self.assertEqual(denied.status_code, 403)
-        unassigned = make_user("labour-edit-unassigned", role="accountant", tenant=self.company)
+        unassigned = self._make_unassigned_branch_accountant("labour-edit-unassigned")
         self.client.force_authenticate(user=unassigned)
         denied = self.client.patch(url, {**payload, "expected_updated_at": updated.data["updated_at"]}, format="json", HTTP_IDEMPOTENCY_KEY="edit-unassigned")
         self.assertEqual(denied.status_code, 403)
@@ -900,7 +911,7 @@ class GarageApiTests(GarageIntegrityTests):
         self.client.force_authenticate(user=owner)
         denied = self.client.post(url, body, format="json", HTTP_IDEMPOTENCY_KEY="corr-owner")
         self.assertEqual(denied.status_code, 403)
-        unassigned = make_user("labour-correction-unassigned", role="accountant", tenant=self.company)
+        unassigned = self._make_unassigned_branch_accountant("labour-correction-unassigned")
         self.client.force_authenticate(user=unassigned)
         self.assertEqual(self.client.post(url, body, format="json", HTTP_IDEMPOTENCY_KEY="corr-unassigned").status_code, 403)
         other = make_user("labour-correction-other", role="accountant", tenant=self.other)
@@ -1307,7 +1318,8 @@ class GarageApiTests(GarageIntegrityTests):
         product.refresh_from_db()
         self.assertEqual(product.stock_qty, Decimal("3.00"))
 
-        # Complete the GarageJob and verify VehicleExpense modifications are blocked
+        # Complete the GarageJob and verify open payable installments remain settleable (W4-BDR-02)
+        # while editing/reversing the expense without override remains blocked with GARAGE_JOB_COMPLETED
         complete = self.client.post(
             f"{self.url}{job.pk}/status/",
             {"status": "COMPLETED", "expected_version": 0},
@@ -1317,14 +1329,16 @@ class GarageApiTests(GarageIntegrityTests):
         self.assertEqual(complete.status_code, 200, complete.content)
         expense_id = created.data["expense_id"]
         vm_base = f"/api/v1/tenants/{self.company.pk}/vehicle-management/"
-        pay_blocked = self.client.post(
+        pay_ok = self.client.post(
             f"{vm_base}expenses/{expense_id}/installments/",
-            {"account_id": str(cash.pk), "amount": "500.00", "reference": "PAY-BLOCKED"},
+            {"account_id": str(cash.pk), "amount": "500.00", "reference": "PAY-COMPLETED-OK"},
             format="json",
-            HTTP_IDEMPOTENCY_KEY="exp-pay-blocked",
+            HTTP_IDEMPOTENCY_KEY="exp-pay-completed-ok",
         )
-        self.assertEqual(pay_blocked.status_code, 409, pay_blocked.content)
-        self.assertEqual(pay_blocked.json()["code"], "GARAGE_JOB_COMPLETED")
+        self.assertEqual(pay_ok.status_code, 201, pay_ok.content)
+        listed = self.client.get(f"{self.url}{job.pk}/stock-costs/")
+        self.assertEqual(listed.data["results"][0]["paid_amount"], "500.00")
+        self.assertEqual(listed.data["results"][0]["payable"], "1500.00")
 
         correct_blocked = self.client.post(
             f"{vm_base}expenses/{expense_id}/corrections/",
@@ -1335,7 +1349,7 @@ class GarageApiTests(GarageIntegrityTests):
         self.assertEqual(correct_blocked.status_code, 409, correct_blocked.content)
         self.assertEqual(correct_blocked.json()["code"], "GARAGE_JOB_COMPLETED")
 
-        # Reopen job allows payment
+        # Reopen job allows editing the VehicleExpense without override
         reopen = self.client.post(
             f"{self.url}{job.pk}/status/",
             {"status": "OPEN", "expected_version": 1},
@@ -1343,16 +1357,13 @@ class GarageApiTests(GarageIntegrityTests):
             HTTP_IDEMPOTENCY_KEY="stock-job-reopen",
         )
         self.assertEqual(reopen.status_code, 200, reopen.content)
-        pay_ok = self.client.post(
-            f"{vm_base}expenses/{expense_id}/installments/",
-            {"account_id": str(cash.pk), "amount": "500.00", "reference": "PAY-OK"},
+        correct_ok = self.client.post(
+            f"{vm_base}expenses/{expense_id}/corrections/",
+            {"amount": "2200.00", "reason": "Price adjusted after reopen"},
             format="json",
-            HTTP_IDEMPOTENCY_KEY="exp-pay-ok",
+            HTTP_IDEMPOTENCY_KEY="exp-corr-reopen-ok",
         )
-        self.assertEqual(pay_ok.status_code, 201, pay_ok.content)
-        listed = self.client.get(f"{self.url}{job.pk}/stock-costs/")
-        self.assertEqual(listed.data["results"][0]["paid_amount"], "500.00")
-        self.assertEqual(listed.data["results"][0]["payable"], "1500.00")
+        self.assertEqual(correct_ok.status_code, 201, correct_ok.content)
 
     def test_vehicle_investor_responsibility_end_permits_external_customer_job(self):
         from datetime import timedelta
