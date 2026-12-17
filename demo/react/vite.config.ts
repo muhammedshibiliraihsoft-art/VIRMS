@@ -78,6 +78,10 @@ const apiProxy = {
     target: localApiTarget(),
     changeOrigin: false,
   },
+  '/media': {
+    target: localApiTarget(),
+    changeOrigin: false,
+  },
 };
 
 export default defineConfig(({ mode }) => ({

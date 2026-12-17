@@ -48,6 +48,8 @@ def validate_vehicle_image_file(file_obj):
         raise serializers.ValidationError("Vehicle image must be non-empty and 5 MB or smaller.")
     ext = os.path.splitext(getattr(file_obj, "name", "") or "")[1].lower()
     content_type = (getattr(file_obj, "content_type", "") or "").split(";")[0].strip().lower()
+    if content_type in {"image/jpg", "image/pjpeg"}:
+        content_type = "image/jpeg"
     if ext and ext not in ALLOWED_VEHICLE_IMAGE_EXTENSIONS:
         raise serializers.ValidationError("Vehicle image must be WebP, PNG, or JPEG.")
     if content_type and content_type not in ALLOWED_VEHICLE_IMAGE_CONTENT_TYPES:

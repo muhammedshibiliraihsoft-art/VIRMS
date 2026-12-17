@@ -77,7 +77,9 @@ export async function compressImageToWebp(
   file: File,
   options: CompressImageOptions = {},
 ): Promise<CompressedImageResult> {
-  if (!file.type || !file.type.startsWith('image/')) {
+  const hasImageExtension = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i.test(file.name);
+  const isImageMime = Boolean(file.type && file.type.startsWith('image/'));
+  if (!isImageMime && !(file.type === '' && hasImageExtension)) {
     throw new Error('Please select a valid image file (JPG, PNG, or WebP).');
   }
   const maxRawBytes = options.maxRawBytes ?? DEFAULT_MAX_RAW_BYTES;
