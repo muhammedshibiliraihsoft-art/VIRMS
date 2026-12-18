@@ -461,7 +461,7 @@ export const OwnerCompanyDashboard: React.FC<Props> = ({
                 </div>
                 <div className="flex items-center justify-between text-[11px] text-gray-600 dark:text-gray-300">
                   <span>Receipts: {String(row.garage_receipts ?? row.receipts ?? '—')}</span>
-                  <span>Costs: {String(row.garage_costs ?? row.costs ?? '—')}</span>
+                  <span>Costs: {String(row.customer_costs ?? row.garage_costs ?? row.costs ?? '—')}</span>
                 </div>
               </li>
             ))}

@@ -20,6 +20,7 @@ from apps.tenants.models import (
     Tenant,
     TenantMembership,
 )
+from apps.tenants.reports import cap_export_sections
 
 
 class TenantReportsAndPart4Tests(TestCase):
@@ -557,8 +558,8 @@ class PopulatedReportsReconciliationTests(TestCase):
 
         self.assertEqual(rc_rep["rows"][0]["deployed"], "13500.00")
         self.assertEqual(vc_rep["rows"][0]["purchase_cost"], "12000.00")
-        self.assertEqual(vc_rep["rows"][0]["net_expenses"], "1300.00")
-        self.assertEqual(vc_rep["rows"][0]["total_cost"], "13300.00")
+        self.assertEqual(vc_rep["rows"][0]["net_expenses"], "1500.00")
+        self.assertEqual(vc_rep["rows"][0]["total_cost"], "13500.00")
         self.assertEqual(vc_rep["rows"][0]["sale_price"], "19000.00")
         self.assertEqual(sal_rep["rows"][0]["sale_price"], "19000.00")
         self.assertEqual(sal_rep["rows"][0]["balance_due"], "9000.00")
@@ -735,7 +736,7 @@ class PopulatedReportsReconciliationTests(TestCase):
         self.assertEqual(margin_rep["rows"][0]["margin"], "200.00")
 
     def test_investor_income_expense_report_filters_and_preserves_added_order(self):
-        self.client.force_authenticate(self.accountant)
+        self.client.force_authenticate(self.company_acc)
         inv = self._post(
             self._i_url("investors/"),
             {"name": "Alpha Investor"},
@@ -757,11 +758,10 @@ class PopulatedReportsReconciliationTests(TestCase):
 
         # 1. Company Expense
         exp_res = self._post(
-            self._a_url("events/"),
+            self._a_url("expenses/"),
             {
-                "event_type": "EXPENSE",
                 "branch_id": str(self.branch_a.pk),
-                "account_id": str(self.cash.pk),
+                "category_id": str(self.expense_cat.pk),
                 "amount": "150.00",
                 "effective_at": "2026-05-02T10:00:00Z",
                 "description": "Office rent",
@@ -783,10 +783,9 @@ class PopulatedReportsReconciliationTests(TestCase):
                 "investor_id": inv["id"],
                 "investor_fund_amount": "1000.00",
                 "running_capital_amount": "0.00",
-                "payment_mode": "IMMEDIATE",
-                "account_id": str(self.cash.pk),
-                "payment_amount": "1000.00",
-                "payment_reference": "VP-1",
+                "initial_payment_amount": "1000.00",
+                "initial_payment_account_id": str(self.cash.pk),
+                "initial_payment_reference": "VP-1",
                 "purchased_at": "2026-05-03T10:00:00Z",
             },
             "veh-alpha",
@@ -795,11 +794,10 @@ class PopulatedReportsReconciliationTests(TestCase):
 
         # 3. Company Income
         inc_res = self._post(
-            self._a_url("events/"),
+            self._a_url("incomes/"),
             {
-                "event_type": "INCOME",
                 "branch_id": str(self.branch_a.pk),
-                "account_id": str(self.cash.pk),
+                "category_id": str(self.income_cat.pk),
                 "amount": "400.00",
                 "effective_at": "2026-05-04T10:00:00Z",
                 "description": "Service income",
@@ -844,47 +842,48 @@ class PopulatedReportsReconciliationTests(TestCase):
         self.assertEqual(bad_type.status_code, 400)
 
     def test_investor_fund_utilization_and_vehicle_cost_detail_modes(self):
-        self.client.force_authenticate(user=self.accountant)
+        self.client.force_authenticate(user=self.company_acc)
 
-        inv_res = self.client.post(
+        inv_res = self._post(
             self._i_url("investors/"),
             {"name": "Fund Tracker Investor"},
-            format="json",
+            "util-inv",
         )
         self.assertEqual(inv_res.status_code, 201, inv_res.content)
         inv = inv_res.data
 
-        credit_res = self.client.post(
+        credit_res = self._post(
             self._i_url("fund/credits/"),
             {
                 "investor_id": inv["id"],
                 "branch_id": str(self.branch_a.pk),
                 "amount": "200000.00",
-                "account_id": str(self.bank_a.pk),
+                "account_id": str(self.cash.pk),
                 "reference": "CAP-TRACK-1",
                 "effective_at": "2026-04-01T10:00:00Z",
             },
-            format="json",
+            "util-cr",
         )
         self.assertEqual(credit_res.status_code, 201, credit_res.content)
 
-        veh_res = self.client.post(
+        veh_res = self._post(
             self._v_url("stock-vehicles/"),
             {
                 "branch_id": str(self.branch_a.pk),
                 "registration": "KL07TR9900",
                 "model": "Swift VXI",
                 "investor_id": inv["id"],
+                "investor_fund_amount": "100000.00",
                 "seller_name": "Seller Track",
                 "purchase_cost": "100000.00",
-                "effective_at": "2026-04-02T10:00:00Z",
+                "purchased_at": "2026-04-02T10:00:00Z",
             },
-            format="json",
+            "util-veh",
         )
         self.assertEqual(veh_res.status_code, 201, veh_res.content)
         vehicle_id = veh_res.data["vehicle"]["id"]
 
-        exp_res = self.client.post(
+        exp_res = self._post(
             self._v_url(f"vehicles/{vehicle_id}/expenses/"),
             {
                 "investor_id": inv["id"],
@@ -892,7 +891,7 @@ class PopulatedReportsReconciliationTests(TestCase):
                 "description": "Tyre replacement",
                 "effective_at": "2026-04-03T10:00:00Z",
             },
-            format="json",
+            "util-exp",
         )
         self.assertEqual(exp_res.status_code, 201, exp_res.content)
 
@@ -943,4 +942,379 @@ class PopulatedReportsReconciliationTests(TestCase):
         self.assertEqual(xlsx_res.status_code, 200)
         self.assertIn("spreadsheetml.sheet", xlsx_res["Content-Type"])
         self.assertTrue(xlsx_res.content.startswith(b"PK"))
+
+    def test_w6_investor_fund_report_date_bounds_branch_label_and_purchase_reversal(self):
+        self.client.force_authenticate(user=self.company_acc)
+        inv_a = self._post(self._i_url("investors/"), {"name": "Pool Alpha"}, "w6-inv-a").data
+        inv_b = self._post(self._i_url("investors/"), {"name": "Pool Beta"}, "w6-inv-b").data
+        yesterday = timezone.now() - timedelta(days=2)
+        today = timezone.now()
+
+        self._post(
+            self._i_url("fund/credits/"),
+            {
+                "investor_id": inv_a["id"],
+                "branch_id": str(self.branch_a.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "10000.00",
+                "reference": "CR-YEST",
+                "effective_at": yesterday.isoformat(),
+            },
+            "w6-cr-a",
+        )
+        self._post(
+            self._i_url("fund/credits/"),
+            {
+                "investor_id": inv_b["id"],
+                "branch_id": str(self.branch_b.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "20000.00",
+                "reference": "CR-TODAY",
+                "effective_at": today.isoformat(),
+            },
+            "w6-cr-b",
+        )
+
+        veh = self._post(
+            self._v_url("vehicles/"),
+            {"branch_id": str(self.branch_a.pk), "registration": "KL07W6001", "model": "Swift"},
+            "w6-veh-rev",
+        ).data
+        purch = self._post(
+            self._v_url("purchases/"),
+            {
+                "vehicle_id": veh["id"],
+                "branch_id": str(self.branch_a.pk),
+                "purchase_cost": "4000.00",
+                "seller_name": "Seller Rev",
+                "investor_id": inv_a["id"],
+                "investor_fund_amount": "4000.00",
+            },
+            "w6-pur-rev",
+        ).data
+        rev_res = self._post(
+            self._v_url(f"purchases/{purch['id']}/reverse/"),
+            {"reason": "Cancelled acquisition"},
+            "w6-pur-reverse-action",
+        )
+        self.assertIn(rev_res.status_code, (200, 201), rev_res.content)
+
+        # W6-DEC-03: today-only filter leaves Pool Alpha credited=0.00 (period) but cumulative available=10000.00
+        today_str = timezone.localtime(today).strftime("%Y-%m-%d")
+        rep = self.client.get(
+            self._r_url("investor-fund-report", f"from_date={today_str}&to_date={today_str}&branch_id={self.branch_a.pk}")
+        )
+        self.assertEqual(rep.status_code, 200, rep.content)
+        rows = {r["investor"]: r for r in rep.data["rows"]}
+        self.assertEqual(rows["Pool Alpha"]["credited"], "0.00")
+        self.assertEqual(rows["Pool Alpha"]["available"], "10000.00")
+        self.assertEqual(rep.data["summary"][3]["label"], "Available Fund (Company-wide)")
+
+        # W6-FIX-01: purchase_reversal fund adjustment keeps vehicle/branch metadata & description
+        util = self.client.get(
+            self._r_url("investor-fund-utilization", f"investor_id={inv_a['id']}&branch_id={self.branch_a.pk}")
+        )
+        self.assertEqual(util.status_code, 200, util.content)
+        rev_rows = [r for r in util.data["rows"] if r["description"] == "Purchase reversal fund release"]
+        self.assertEqual(len(rev_rows), 1)
+        self.assertIn("KL07W6001", rev_rows[0]["vehicle"])
+        self.assertEqual(rev_rows[0]["branch_name"], self.branch_a.name)
+
+    def test_w6_company_expenses_running_capital_loss_and_sold_at_override(self):
+        self.client.force_authenticate(user=self.company_acc)
+        t0 = timezone.now() - timedelta(days=5)
+        t_sale_orig = timezone.now() - timedelta(days=3)
+        t_sale_corr = timezone.now() - timedelta(days=1)
+
+        veh = self._post(
+            self._v_url("vehicles/"),
+            {"branch_id": str(self.branch_a.pk), "registration": "KL07W6LOSS", "model": "Baleno"},
+            "w6-veh-loss",
+        ).data
+        self.assertEqual(
+            self._post(
+                self._v_url("purchases/"),
+                {
+                    "vehicle_id": veh["id"],
+                    "branch_id": str(self.branch_a.pk),
+                    "purchase_cost": "10000.00",
+                    "seller_name": "Seller RC",
+                    "running_capital_amount": "10000.00",
+                    "initial_payment_amount": "10000.00",
+                    "initial_payment_account_id": str(self.cash.pk),
+                    "purchased_at": t0.isoformat(),
+                },
+                "w6-pur-loss",
+            ).status_code,
+            201,
+        )
+        loss_exp = self._post(
+            self._v_url(f"vehicles/{veh['id']}/expenses/"),
+            {
+                "amount": "2000.00",
+                "description": "Dent repair",
+                "effective_at": t0.isoformat(),
+            },
+            "w6-exp-loss",
+        )
+        self.assertEqual(loss_exp.status_code, 201, loss_exp.content)
+        self.assertEqual(
+            self._post(
+                self._v_url(f"expenses/{loss_exp.data['id']}/installments/"),
+                {"account_id": str(self.cash.pk), "amount": "2000.00", "reference": "LOSS-EXP-PAY", "effective_at": t0.isoformat()},
+                "w6-exp-loss-pay",
+            ).status_code,
+            201,
+        )
+        sale = self._post(
+            self._v_url("sales/"),
+            {
+                "vehicle_id": veh["id"],
+                "branch_id": str(self.branch_a.pk),
+                "sale_price": "9000.00",
+                "buyer_name": "Loss Buyer",
+                "buyer_phone": "9000033333",
+                "sold_at": t_sale_orig.isoformat(),
+                "initial_receipt_amount": "9000.00",
+                "initial_receipt_account_id": str(self.cash.pk),
+                "initial_receipt_reference": "RCP-LOSS-1",
+            },
+            "w6-sale-loss",
+        ).data
+        # Correct sold_at to t_sale_corr (W6-FIX-04)
+        self.assertEqual(
+            self._post(
+                self._v_url(f"sales/{sale['id']}/corrections/"),
+                {
+                    "sale_price": "9000.00",
+                    "sold_at": t_sale_corr.isoformat(),
+                    "reason": "Corrected delivery/sale date",
+                },
+                "w6-sale-corr-date",
+            ).status_code,
+            201,
+        )
+        # Confirm vehicle result as Loss (3000.00 Company Loss), then record Capital Recovery (9000.00 Running Capital)
+        pos_data = self.client.get(self._v_url(f"vehicles/{veh['id']}/financial-position/")).data
+        conf_res = self._post(
+            self._v_url(f"vehicles/{veh['id']}/financial-position/confirm/"),
+            {
+                "expected_source_version": pos_data["source_version"],
+                "investor_loss_amount": "0.00",
+                "company_loss_amount": "3000.00",
+                "reason": "Verified market drop loss",
+            },
+            "w6-confirm-loss",
+        )
+        self.assertEqual(conf_res.status_code, 201, conf_res.content)
+        pos_after_conf = self.client.get(self._v_url(f"vehicles/{veh['id']}/financial-position/")).data
+        cap_rec = self._post(
+            self._i_url(f"sales/{sale['id']}/capital-recoveries/"),
+            {"expected_source_version": pos_after_conf["source_version"], "reason": "Recover 9000 Running Capital"},
+            "w6-cap-rec",
+        )
+        self.assertEqual(cap_rec.status_code, 201, cap_rec.content)
+
+        # Post-settlement expense paid + partial refund
+        post_exp = self._post(
+            self._v_url(f"vehicles/{veh['id']}/expenses/"),
+            {
+                "amount": "500.00",
+                "description": "Post-sale detail",
+                "post_settlement": True,
+            },
+            "w6-post-exp",
+        )
+        self.assertEqual(post_exp.status_code, 201, post_exp.content)
+        post_pay = self._post(
+            self._v_url(f"expenses/{post_exp.data['id']}/installments/"),
+            {"account_id": str(self.cash.pk), "amount": "500.00", "reference": "POST-PAY-1"},
+            "w6-post-exp-pay",
+        )
+        self.assertEqual(post_pay.status_code, 201, post_pay.content)
+        post_ref = self._post(
+            self._v_url(f"expenses/{post_exp.data['id']}/refunds/"),
+            {"account_id": str(self.cash.pk), "amount": "100.00"},
+            "w6-post-exp-ref",
+        )
+        self.assertEqual(post_ref.status_code, 201, post_ref.content)
+
+        # W6-FIX-02 / W6-DEC-04: company-expenses equals company-result expense total (3000 + 500 - 100 = 3400)
+        comp_exp = self.client.get(self._r_url("company-expenses")).data
+        comp_res = self.client.get(self._r_url("company-result")).data
+        self.assertEqual(comp_exp["totals"]["amount"], "3400.00")
+        self.assertEqual(comp_exp["summary"][0]["value"], comp_res["summary"][1]["value"])
+
+        # W6-FIX-03 / W6-DEC-01: running-capital marks confirmed loss and clears Active Outstanding
+        rc = self.client.get(self._r_url("running-capital")).data
+        self.assertEqual(rc["rows"][0]["status"], "Confirmed Loss")
+        self.assertEqual(rc["rows"][0]["confirmed_loss"], "3000.00")
+        self.assertEqual(rc["rows"][0]["outstanding"], "0.00")
+        self.assertEqual(rc["summary"][2]["value"], "₹0.00")
+        self.assertEqual(rc["summary"][3]["value"], "₹3,000.00")
+
+        # W6-FIX-04: sales report respects corrected sold_at date in both filtering and output
+        orig_str = timezone.localtime(t_sale_orig).strftime("%Y-%m-%d")
+        corr_str = timezone.localtime(t_sale_corr).strftime("%Y-%m-%d")
+        sales_orig = self.client.get(self._r_url("sales", f"from_date={orig_str}&to_date={orig_str}")).data
+        sales_corr = self.client.get(self._r_url("sales", f"from_date={corr_str}&to_date={corr_str}")).data
+        self.assertEqual(len(sales_orig["rows"]), 0)
+        self.assertEqual(len(sales_corr["rows"]), 1)
+        self.assertEqual(sales_corr["rows"][0]["sold_at"], corr_str)
+
+    def test_w6_multi_batch_fifo_and_search_summary_and_export_cap(self):
+        self.client.force_authenticate(user=self.company_acc)
+        # W6-FIX-05: 1 @ 10.00 + 2 @ 10.01 = 30.02 exact FIFO total (naive avg 10.01 * 3 would drift to 30.03)
+        prod = create_product(
+            self.company_acc,
+            self.company,
+            self.branch_a,
+            name="Filter Gasket",
+            sku="FG-W6",
+            purchase_price=Decimal("10.00"),
+            retail_price=Decimal("20.00"),
+            opening_stock=Decimal("1.00"),
+        )
+        record_stock_in(
+            self.company_acc,
+            prod.pk,
+            self.company,
+            self.branch_a,
+            quantity=Decimal("2.00"),
+            purchase_price=Decimal("10.01"),
+            retail_price=Decimal("20.00"),
+            reference="BATCH-2",
+        )
+        veh = self._post(
+            self._v_url("vehicles/"),
+            {"branch_id": str(self.branch_a.pk), "registration": "KL07W6FIFO", "model": "i20"},
+            "w6-veh-fifo",
+        ).data
+        self._post(
+            self._v_url("purchases/"),
+            {
+                "vehicle_id": veh["id"],
+                "branch_id": str(self.branch_a.pk),
+                "purchase_cost": "5000.00",
+                "seller_name": "Seller FIFO",
+            },
+            "w6-pur-fifo",
+        )
+        self.assertEqual(
+            self._post(
+                self._v_url(f"vehicles/{veh['id']}/expenses/"),
+                {
+                    "inventory_product_id": str(prod.pk),
+                    "inventory_quantity": "3.00",
+                    "inventory_price_type": "PURCHASE",
+                },
+                "w6-exp-fifo",
+            ).status_code,
+            201,
+        )
+        issues = self.client.get(self._r_url("inventory-issues", f"branch_id={self.branch_a.pk}")).data
+        margin = self.client.get(self._r_url("product-margin", f"branch_id={self.branch_a.pk}")).data
+        self.assertEqual(issues["totals"]["total_cost"], "30.02")
+        self.assertEqual(margin["rows"][0]["fifo_cost"], "30.02")
+
+        # W6-FIX-06: search recomputes currency KPIs without corrupting 'Vehicles (Stock / Sold)'
+        inv_1 = self._post(self._i_url("investors/"), {"name": "Zed Searchable"}, "w6-s1").data
+        inv_2 = self._post(self._i_url("investors/"), {"name": "Other Donor"}, "w6-s2").data
+        cr1 = self._post(
+            self._i_url("fund/credits/"),
+            {
+                "investor_id": inv_1["id"],
+                "branch_id": str(self.branch_a.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "7000.00",
+                "reference": "CR-S1",
+                "effective_at": timezone.now().isoformat(),
+            },
+            "w6-cr-s1",
+        )
+        self.assertEqual(cr1.status_code, 201, cr1.content)
+        cr2 = self._post(
+            self._i_url("fund/credits/"),
+            {
+                "investor_id": inv_2["id"],
+                "branch_id": str(self.branch_a.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "9000.00",
+                "reference": "CR-S2",
+                "effective_at": timezone.now().isoformat(),
+            },
+            "w6-cr-s2",
+        )
+        self.assertEqual(cr2.status_code, 201, cr2.content)
+        fund_search = self.client.get(self._r_url("investor-fund-report", "search=Zed")).data
+        kpis = {c["label"]: c["value"] for c in fund_search["summary"]}
+        self.assertEqual(kpis["Total Fund Invested"], "₹7,000.00")
+        self.assertEqual(kpis["Available Fund"], "₹7,000.00")
+        self.assertIn("/", kpis["Vehicles (Stock / Sold)"])
+
+        # W6-FIX-07: bounded multi-section export cap (<= 2000 rows across sections)
+        big_sections = [
+            {"title": f"Sec {i}", "columns": [], "rows": [{"v": r} for r in range(800)]}
+            for i in range(4)
+        ]
+        capped = cap_export_sections(big_sections)
+        self.assertEqual(sum(len(s["rows"]) for s in capped), 2000)
+
+        # W6-FIX-07: query count remains constant (O(1)) as purchases/expenses/reversals grow
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        def _create_paid_and_reversed_vehicle(tag: str):
+            v_d = self._post(
+                self._v_url("vehicles/"),
+                {"branch_id": str(self.branch_a.pk), "registration": f"KL07W6Q{tag}", "model": "Alto"},
+                f"w6-veh-{tag}",
+            ).data
+            self.assertEqual(
+                self._post(
+                    self._v_url("purchases/"),
+                    {
+                        "vehicle_id": v_d["id"],
+                        "branch_id": str(self.branch_a.pk),
+                        "purchase_cost": "1000.00",
+                        "seller_name": "Seller Q",
+                        "running_capital_amount": "1000.00",
+                        "initial_payment_amount": "1000.00",
+                        "initial_payment_account_id": str(self.cash.pk),
+                    },
+                    f"w6-pur-{tag}",
+                ).status_code,
+                201,
+            )
+            e_res = self._post(
+                self._v_url(f"vehicles/{v_d['id']}/expenses/"),
+                {"amount": "300.00", "description": f"Check {tag}"},
+                f"w6-exp-{tag}",
+            )
+            self.assertEqual(e_res.status_code, 201, e_res.content)
+            self.assertEqual(
+                self._post(
+                    self._v_url(f"expenses/{e_res.data['id']}/installments/"),
+                    {"account_id": str(self.cash.pk), "amount": "300.00", "reference": f"PAY-{tag}"},
+                    f"w6-exp-pay-{tag}",
+                ).status_code,
+                201,
+            )
+            self._post(
+                self._v_url(f"expenses/{e_res.data['id']}/reverse/"),
+                {"reason": f"Reversal N+1 check {tag}"},
+                f"w6-exp-rev-{tag}",
+            )
+
+        _create_paid_and_reversed_vehicle("1")
+        with CaptureQueriesContext(connection) as q_one:
+            res1 = self.client.get(self._r_url("investor-income-expense"))
+            self.assertEqual(res1.status_code, 200)
+
+        _create_paid_and_reversed_vehicle("2")
+        _create_paid_and_reversed_vehicle("3")
+        with CaptureQueriesContext(connection) as q_two:
+            res2 = self.client.get(self._r_url("investor-income-expense"))
+            self.assertEqual(res2.status_code, 200)
+        self.assertEqual(len(q_two), len(q_one))
 

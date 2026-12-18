@@ -13,7 +13,10 @@ interface PerformanceChartProps {
 }
 
 const formatAxisValue = (value: number) => {
-  if (Math.abs(value) >= 100000) return `₹${(value / 100000).toFixed(Math.abs(value) >= 1000000 ? 0 : 1)}L`;
+  if (Math.abs(value) >= 100000) {
+    const rounded = Math.round((value / 100000) * 10) / 10;
+    return `₹${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)}L`;
+  }
   if (Math.abs(value) >= 1000) return `₹${Math.round(value / 1000)}k`;
   return `₹${Math.round(value)}`;
 };

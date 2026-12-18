@@ -314,12 +314,19 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
           netProfitStr: m.total_net_profit || m.net_profit,
         }));
       }
-      const now = new Date();
+      const istParts = new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Kolkata',
+        year: 'numeric',
+        month: '2-digit',
+      }).formatToParts(new Date());
+      const istYear = Number(istParts.find((p) => p.type === 'year')?.value ?? new Date().getFullYear());
+      const istMonthIndex =
+        Number(istParts.find((p) => p.type === 'month')?.value ?? new Date().getMonth() + 1) - 1;
       const months: Array<{ key: string; label: string; totalPaise: bigint; soldCount: number; netProfitStr: string }> = [];
       for (let i = 11; i >= 0; i -= 1) {
-        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
-        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-        const label = d.toLocaleDateString('en-US', { month: 'short' }).toUpperCase();
+        const d = new Date(Date.UTC(istYear, istMonthIndex - i, 1));
+        const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+        const label = d.toLocaleDateString('en-US', { month: 'short', timeZone: 'UTC' }).toUpperCase();
         months.push({ key, label, totalPaise: 0n, soldCount: 0, netProfitStr: '0.00' });
       }
       for (const r of profile.vehicle_results) {

@@ -1068,7 +1068,7 @@ export const OwnerPortalView: React.FC<Props> = ({
               rows: (accountsQuery.data ?? []).map((acc: AccountingAccount) => ({
                 label: acc.label,
                 type: acc.account_type,
-                branch: branchId ? 'Selected Branch' : 'Company Wide',
+                branch: 'Company Wide',
                 balance: acc.current_balance ?? '0.00',
               })),
             },

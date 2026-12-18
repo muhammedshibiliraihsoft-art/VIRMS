@@ -925,7 +925,7 @@ export const OwnerInvestorPoolDashboard: React.FC<Props> = ({
                   </p>
                 </div>
                 <strong className="shrink-0 tabular-nums text-rose-700 dark:text-rose-300">
-                  {String(row.receivable ?? row.outstanding ?? '—')}
+                  {String(row.balance_due ?? row.receivable ?? row.outstanding ?? '—')}
                 </strong>
               </li>
             ))}

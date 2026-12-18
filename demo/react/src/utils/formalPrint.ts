@@ -591,7 +591,12 @@ export function buildVehicleOfficePrintSpec(input: VehicleDualPrintInput): Forma
           const qty = Number(exp.inventory_quantity ?? '1');
           const pUnit = isInv ? resolveExpensePurchaseUnit(exp) : null;
           const rUnit = isInv ? resolveExpenseRetailUnit(exp) : null;
-          const pTotal = pUnit !== null && Number.isFinite(qty) ? (Number(pUnit) * qty).toFixed(2) : null;
+          const pTotal =
+            isInv && exp.inventory_price_type === 'PURCHASE' && exp.amount && Number.isFinite(Number(exp.amount))
+              ? Math.max(0, Number(exp.amount) - Number(exp.fitting_charge ?? '0')).toFixed(2)
+              : pUnit !== null && Number.isFinite(qty)
+              ? (Number(pUnit) * qty).toFixed(2)
+              : null;
           const rTotal = rUnit !== null && Number.isFinite(qty) ? (Number(rUnit) * qty).toFixed(2) : null;
           return {
             date: fmtDate(exp.effective_at),
