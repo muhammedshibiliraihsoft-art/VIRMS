@@ -4,6 +4,7 @@ import { accountingAccounts } from '../../api/accountingApi';
 import { authApi } from '../../api/authApi';
 import { InvestorExitSettlementPosition, phase5Api } from '../../api/phase5Api';
 import { queryKeys } from '../../api/queryKeys';
+import { istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
 
 export function InvestorExitProfitPaymentForm({ companyId, userId, investorId, position, onSaved }: {
   companyId: string; userId: string; investorId: string; position: InvestorExitSettlementPosition; onSaved: () => Promise<void>;
@@ -11,7 +12,7 @@ export function InvestorExitProfitPaymentForm({ companyId, userId, investorId, p
   const client = useQueryClient();
   const [branchId, setBranchId] = useState(''); const [accountId, setAccountId] = useState('');
   const [amount, setAmount] = useState(''); const [reason, setReason] = useState('');
-  const [effectiveAt, setEffectiveAt] = useState(() => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16));
+  const [effectiveAt, setEffectiveAt] = useState(() => istDateTimeLocal());
   const payable = position.confirmed_positions.filter((item) => item.kind === 'PAYABLE' && item.is_current && Number(item.amount) > 0);
   const [selectedPositionId, setSelectedPositionId] = useState(() => payable[0]?.id ?? '');
   const selectedPosition = payable.find((item) => item.id === selectedPositionId) ?? payable[0];
@@ -29,7 +30,7 @@ export function InvestorExitProfitPaymentForm({ companyId, userId, investorId, p
   const mutation = useMutation({
     mutationFn: () => phase5Api.recordInvestorExitProfitPayment(companyId, userId, investorId, position.exit_request_id, {
       position_id: selectedPosition.id, branch_id: branchId, account_id: accountId, amount,
-      effective_at: new Date(effectiveAt).toISOString(), expected_source_version: position.source_version, reason: reason.trim(),
+      effective_at: istLocalToIso(effectiveAt), expected_source_version: position.source_version, reason: reason.trim(),
     }),
     onSuccess: async () => { await onSaved(); await client.invalidateQueries({ queryKey: queryKeys.accountingBase(userId, companyId) }); },
   });

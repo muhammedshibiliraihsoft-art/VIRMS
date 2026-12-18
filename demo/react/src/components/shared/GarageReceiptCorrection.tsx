@@ -3,14 +3,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { accountingAccounts } from '../../api/accountingApi';
 import { garageApi, GarageReceipt } from '../../api/garageApi';
 import { queryKeys } from '../../api/queryKeys';
+import { istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
 
 interface Props { companyId: string; userId: string; jobId: string; receipt: GarageReceipt; canCorrect: boolean; disabled?: boolean; onBusyChange: (busy: boolean) => void }
 
 function localTime(value: string): string {
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
-  return date.toISOString().slice(0, 16);
+  return istDateTimeLocal(value);
 }
 
 export const GarageReceiptCorrection: React.FC<Props> = ({ companyId, userId, jobId, receipt, canCorrect, disabled = false, onBusyChange }) => {
@@ -31,7 +29,7 @@ export const GarageReceiptCorrection: React.FC<Props> = ({ companyId, userId, jo
   const accounts = useQuery({ queryKey: queryKeys.accountingAccounts(userId, companyId), queryFn: ({ signal }) => accountingAccounts(companyId, signal), enabled: open && mode === 'REVERSE_AND_REPLACE' && canCorrect, retry: false });
   const mutation = useMutation({ mutationFn: () => {
     if (!mode || !confirmed || !reason.trim() || !snapshot || changed) throw new Error('Choose the correction and confirm it.');
-    const replacement = mode === 'REVERSE_AND_REPLACE' ? { account_id: accountId, amount, effective_at: effectiveAt === localTime(snapshot.effectiveAt) ? snapshot.effectiveAt : new Date(effectiveAt).toISOString() } : undefined;
+    const replacement = mode === 'REVERSE_AND_REPLACE' ? { account_id: accountId, amount, effective_at: effectiveAt === localTime(snapshot.effectiveAt) ? snapshot.effectiveAt : istLocalToIso(effectiveAt) } : undefined;
     return garageApi.correctReceipt(companyId, userId, jobId, receipt.id, { expected_event_id: snapshot.eventId, outcome: mode, reason: reason.trim(), ...(replacement ? { replacement } : {}) });
   }, onMutate: () => onBusyChange(true), onSuccess: async () => {
     await Promise.all([

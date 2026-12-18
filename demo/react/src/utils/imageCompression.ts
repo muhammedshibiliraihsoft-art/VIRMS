@@ -17,6 +17,9 @@ export interface CompressedImageResult {
 const DEFAULT_MAX_DIMENSION = 1600;
 const DEFAULT_QUALITY = 0.84;
 const DEFAULT_MAX_RAW_BYTES = 15 * 1024 * 1024;
+export const MAX_BACKEND_IMAGE_BYTES = 5 * 1024 * 1024;
+const BACKEND_SUPPORTED_EXTENSIONS = /\.(jpe?g|png|webp)$/i;
+const BACKEND_SUPPORTED_MIMES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
 
 export function formatFileSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -118,6 +121,14 @@ export async function compressImageToWebp(
     }
 
     if (!blob) {
+      const extAllowed = BACKEND_SUPPORTED_EXTENSIONS.test(file.name);
+      const mimeAllowed = !file.type || BACKEND_SUPPORTED_MIMES.has(file.type.toLowerCase());
+      if (!extAllowed || !mimeAllowed) {
+        throw new Error('Could not convert this image format. Please choose a JPG, PNG, or WebP file.');
+      }
+      if (file.size > MAX_BACKEND_IMAGE_BYTES) {
+        throw new Error(`Image could not be compressed under ${formatFileSize(MAX_BACKEND_IMAGE_BYTES)}. Please choose a smaller photo.`);
+      }
       return {
         file,
         previewUrl: URL.createObjectURL(file),
@@ -127,6 +138,10 @@ export async function compressImageToWebp(
         height: targetH,
         format: 'original',
       };
+    }
+
+    if (blob.size > MAX_BACKEND_IMAGE_BYTES) {
+      throw new Error(`Compressed image (${formatFileSize(blob.size)}) exceeds the ${formatFileSize(MAX_BACKEND_IMAGE_BYTES)} limit. Please choose a smaller photo.`);
     }
 
     const ext = format === 'webp' ? 'webp' : 'jpg';

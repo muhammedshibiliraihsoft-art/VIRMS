@@ -367,9 +367,8 @@ describe('Investor portal', () => {
         <InvestorPortalView routeKey="Dashboard" onNavigateRoute={onNavigateRoute} />
       </QueryClientProvider>,
     );
-    expect(await screen.findByRole('navigation', { name: 'Investor portal sections' })).toBeInTheDocument();
-    const mobileNav = screen.getByRole('navigation', { name: 'Mobile floating navigation' });
-    await user.click(mobileNav.querySelector('button:nth-child(3)')!);
+    const nav = await screen.findByRole('navigation', { name: 'Floating bottom navigation' });
+    await user.click(within(nav).getByRole('button', { name: 'Fund' }));
     expect(onNavigateRoute).toHaveBeenCalledWith('Investor Fund');
   });
 
@@ -760,8 +759,8 @@ describe('Investor portal', () => {
       ],
     });
     renderView('Stock / Investor');
-    const noPhotoTile = await screen.findByRole('button', { name: 'KL 11 P 5050 · Hatchback' });
-    const withPhotoTile = screen.getByRole('button', { name: 'KL 11 S 9090 · Sedan' });
+    const noPhotoTile = await screen.findByRole('group', { name: 'KL 11 P 5050 · Hatchback' });
+    const withPhotoTile = screen.getByRole('group', { name: 'KL 11 S 9090 · Sedan' });
     expect(within(noPhotoTile).queryByRole('img')).not.toBeInTheDocument();
     const img = within(withPhotoTile).getByRole('img', { name: 'KL 11 S 9090 · Sedan' });
     expect(img).toHaveAttribute('src', 'https://cdn.example.com/sedan.jpg');

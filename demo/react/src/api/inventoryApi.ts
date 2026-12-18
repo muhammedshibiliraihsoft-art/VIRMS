@@ -1,4 +1,5 @@
 import { requestApi } from './client';
+import { acquireIdempotencyIntent, releaseIdempotencyIntent } from './idempotency';
 import type { ApiPage } from './phase5Api';
 
 export type InventoryMovementType =
@@ -221,6 +222,29 @@ function parsePage<T>(value: unknown, parseRow: (row: unknown) => T): ApiPage<T>
   };
 }
 
+async function inventoryMutation<T>(
+  companyId: string,
+  method: 'POST' | 'PATCH',
+  path: string,
+  body: unknown,
+): Promise<T> {
+  const { key, storageKey } = await acquireIdempotencyIntent(
+    'inventory',
+    [companyId],
+    method,
+    path,
+    body,
+    'Inventory changes cannot be saved because browser retry storage is unavailable.',
+  );
+  const result = await requestApi<T>(path, {
+    method,
+    body,
+    headers: { 'Idempotency-Key': key },
+  });
+  releaseIdempotencyIntent(storageKey, key);
+  return result;
+}
+
 export const inventoryApi = {
   async listProducts(
     filters: InventoryProductListFilters,
@@ -272,10 +296,12 @@ export const inventoryApi = {
   async createProduct(input: CreateInventoryProductInput): Promise<InventoryProduct> {
     requireUuid(input.company_id, 'company_id');
     requireUuid(input.branch_id, 'branch_id');
-    const payload = await requestApi<unknown>('inventory/products/', {
-      method: 'POST',
-      body: input,
-    });
+    const payload = await inventoryMutation<unknown>(
+      input.company_id,
+      'POST',
+      'inventory/products/',
+      input,
+    );
     return parseProduct(payload);
   },
 
@@ -289,12 +315,11 @@ export const inventoryApi = {
     // Never send stock_qty on PATCH; stock changes only via stock-in or expense consumption.
     const { ...safeBody } = input as UpdateInventoryProductInput & { stock_qty?: unknown };
     delete safeBody.stock_qty;
-    const payload = await requestApi<unknown>(
+    const payload = await inventoryMutation<unknown>(
+      companyId,
+      'PATCH',
       `inventory/products/${encodeURIComponent(productId)}/?company_id=${encodeURIComponent(companyId)}`,
-      {
-        method: 'PATCH',
-        body: safeBody,
-      },
+      safeBody,
     );
     return parseProduct(payload);
   },
@@ -305,12 +330,11 @@ export const inventoryApi = {
   ): Promise<{ product: InventoryProduct; movement: StockMovement }> {
     requireUuid(productId, 'productId');
     requireUuid(input.company_id, 'company_id');
-    const payload = await requestApi<unknown>(
+    const payload = await inventoryMutation<unknown>(
+      input.company_id,
+      'POST',
       `inventory/products/${encodeURIComponent(productId)}/stock-in/`,
-      {
-        method: 'POST',
-        body: input,
-      },
+      input,
     );
     if (!isRecord(payload)) {
       throw new Error('Invalid Stock-in response.');

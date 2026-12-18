@@ -448,7 +448,7 @@ export const OwnerInvestorPoolDashboard: React.FC<Props> = ({
   const [flowsInvestorId, setFlowsInvestorId] = useState<string>('all');
 
   const breakdownQuery = useQuery({
-    queryKey: queryKeys.phase5.investorPoolBreakdown(companyId, branchId),
+    queryKey: queryKeys.phase5.investorPoolBreakdown(userId, companyId, branchId),
     queryFn: ({ signal }) => phase5Api.investorPoolBreakdown(companyId, { branchId }, signal),
     enabled: Boolean(companyId),
     retry: false,

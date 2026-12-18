@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, ChevronLeft, ChevronRight, Plus, Printer, RefreshCw, X } from 'lucide-react';
 import { FormalPrintModal } from './FormalPrintModal';
@@ -65,13 +66,11 @@ const INVESTMENT_MODULE = 'investment';
 const ACCOUNTING_MODULE = 'accounting';
 
 function localDateTime(): string {
-  const date = new Date();
-  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
-  return date.toISOString().slice(0, 16);
+  return istDateTimeLocal();
 }
 
 function toIso(value: string): string {
-  return value ? new Date(value).toISOString() : new Date().toISOString();
+  return istLocalToIso(value);
 }
 
 function formatMoney(value: string | number | null | undefined): string {
@@ -684,9 +683,14 @@ export const Phase5WorkspaceView: React.FC<{
     enabled: canRead && (companyAccountant || Boolean(currentCompany?.branches_truncated)),
     retry: false,
   });
-  const branches: Array<BranchSummary | BranchListItem> = companyAccountant || currentCompany?.branches_truncated
-    ? branchQuery.data ?? []
-    : currentCompany?.branches ?? [];
+  const branches = useMemo<Array<BranchSummary | BranchListItem>>(
+    () => (
+      companyAccountant || currentCompany?.branches_truncated
+        ? branchQuery.data ?? []
+        : currentCompany?.branches ?? []
+    ),
+    [branchQuery.data, companyAccountant, currentCompany?.branches, currentCompany?.branches_truncated],
+  );
   const branchOptions: FieldOption[] = branches.map((branch) => ({ value: branch.id, label: branch.name }));
   const purchaseNeedsAccount = (formAction?.kind === 'purchase' || formAction?.kind === 'vehicle') && isPositiveMoney(formValues.initial_payment_amount || '0.00');
   const saleNeedsAccount = formAction?.kind === 'sale' && isPositiveMoney(formValues.initial_receipt_amount || '0.00');
@@ -864,7 +868,7 @@ export const Phase5WorkspaceView: React.FC<{
   const categoriesQuery = useQuery({
     queryKey: currentCompany && user ? queryKeys.phase5.categories(user.id, currentCompany.id) : ['companies', 'unavailable', ...PHASE5_ROOT, 'income-categories'],
     queryFn: ({ signal }) => currentCompany ? accountingCategories(currentCompany.id, signal) : Promise.reject(new Error('A Company is required.')),
-    enabled: canRead && moduleOn(ACCOUNTING_MODULE) && (refundHasExcess || formAction?.kind === 'expense'),
+    enabled: canRead && moduleOn(ACCOUNTING_MODULE) && (refundHasExcess || formAction?.kind === 'expense' || formAction?.kind === 'saleReverse'),
     retry: false,
   });
   const allCategories = (categoriesQuery.data ?? []) as AccountingCategory[];
@@ -922,11 +926,8 @@ export const Phase5WorkspaceView: React.FC<{
         defaults.investor_fund_amount = purchase.investor_fund_amount ?? '0.00';
         defaults.running_capital_amount = purchase.running_capital_amount ?? '0.00';
         if (purchase.purchased_at) {
-          const d = new Date(purchase.purchased_at);
-          if (!Number.isNaN(d.getTime())) {
-            d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-            defaults.purchased_at = d.toISOString().slice(0, 16);
-          }
+          const ist = istDateTimeLocal(purchase.purchased_at);
+          if (ist) defaults.purchased_at = ist;
         }
       }
     }
@@ -938,11 +939,8 @@ export const Phase5WorkspaceView: React.FC<{
       defaults.investor_fund_amount = purchase.investor_fund_amount ?? '0.00';
       defaults.running_capital_amount = purchase.running_capital_amount ?? '0.00';
       if (purchase.purchased_at) {
-        const d = new Date(purchase.purchased_at);
-        if (!Number.isNaN(d.getTime())) {
-          d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-          defaults.purchased_at = d.toISOString().slice(0, 16);
-        }
+        const ist = istDateTimeLocal(purchase.purchased_at);
+        if (ist) defaults.purchased_at = ist;
       }
     }
     if (kind === 'fundCredit' || kind === 'principalReturn') {
@@ -958,11 +956,8 @@ export const Phase5WorkspaceView: React.FC<{
       defaults.reference = credit?.reference ?? '';
       defaults.reason = '';
       if (credit?.effective_at) {
-        const d = new Date(credit.effective_at);
-        if (!Number.isNaN(d.getTime())) {
-          d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-          defaults.effective_at = d.toISOString().slice(0, 16);
-        }
+        const ist = istDateTimeLocal(credit.effective_at);
+        if (ist) defaults.effective_at = ist;
       }
     }
     if (kind === 'investorEdit') defaults.name = investors.find((row) => row.id === targetId)?.name ?? '';
@@ -981,11 +976,8 @@ export const Phase5WorkspaceView: React.FC<{
       defaults.investor_id = targetExpense?.investor_id ?? '';
       defaults.reason = '';
       if (targetExpense?.effective_at) {
-        const d = new Date(targetExpense.effective_at);
-        if (!Number.isNaN(d.getTime())) {
-          d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-          defaults.effective_at = d.toISOString().slice(0, 16);
-        }
+        const ist = istDateTimeLocal(targetExpense.effective_at);
+        if (ist) defaults.effective_at = ist;
       }
     }
     if (kind === 'expenseReverse' || kind === 'saleReverse' || kind === 'purchaseReverse' || kind === 'vehicleDeactivate' || kind === 'vehicleReassignInvestor') {
@@ -1009,18 +1001,12 @@ export const Phase5WorkspaceView: React.FC<{
       defaults.buyer_phone = targetSale?.buyer_phone ?? '';
       defaults.is_handed_over = targetSale?.is_handed_over === false ? 'false' : 'true';
       if (targetSale?.sold_at) {
-        const d = new Date(targetSale.sold_at);
-        if (!Number.isNaN(d.getTime())) {
-          d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-          defaults.sold_at = d.toISOString().slice(0, 16);
-        }
+        const ist = istDateTimeLocal(targetSale.sold_at);
+        if (ist) defaults.sold_at = ist;
       }
       if (targetSale?.handover_at) {
-        const h = new Date(targetSale.handover_at);
-        if (!Number.isNaN(h.getTime())) {
-          h.setMinutes(h.getMinutes() - h.getTimezoneOffset());
-          defaults.handover_at = h.toISOString().slice(0, 16);
-        }
+        const ist = istDateTimeLocal(targetSale.handover_at);
+        if (ist) defaults.handover_at = ist;
       }
       defaults.reason = '';
     }
@@ -1078,6 +1064,9 @@ export const Phase5WorkspaceView: React.FC<{
     }
   }, [initialVehicleId]);
 
+  const startFormRef = useRef(startForm);
+  startFormRef.current = startForm;
+
   useEffect(() => {
     if (!openRegistration) {
       handledOpenRegRef.current = false;
@@ -1085,7 +1074,7 @@ export const Phase5WorkspaceView: React.FC<{
     }
     if (routeKey === 'Stock / Investor' && !handledOpenRegRef.current) {
       handledOpenRegRef.current = true;
-      startForm('vehicle');
+      startFormRef.current('vehicle');
     }
   }, [openRegistration, routeKey]);
 
@@ -1171,9 +1160,7 @@ export const Phase5WorkspaceView: React.FC<{
           throw new Error('Registration number and vehicle model are required.');
         }
 
-        const prevDate = purchase?.purchased_at
-          ? (() => { const d = new Date(purchase.purchased_at); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); })()
-          : '';
+        const prevDate = purchase?.purchased_at ? istDateTimeLocal(purchase.purchased_at) : '';
         let purchasePatchPayload: Record<string, unknown> | null = null;
         if (purchase) {
           const checkInvestor = companyAccountant && investmentOn;
@@ -1469,10 +1456,19 @@ export const Phase5WorkspaceView: React.FC<{
     },
   });
 
-  useEffect(() => {
+  const resetSubMutationsRef = useRef(() => {});
+  resetSubMutationsRef.current = () => {
     resultConfirmationMutation.reset();
     profitLossOffsetMutation.reset();
     endResponsibilityMutation.reset();
+  };
+  const resetMainMutationRef = useRef(() => {});
+  resetMainMutationRef.current = () => {
+    mutation.reset();
+  };
+
+  useEffect(() => {
+    resetSubMutationsRef.current();
   }, [selectedVehicleId]);
 
   useEffect(() => {
@@ -1490,10 +1486,8 @@ export const Phase5WorkspaceView: React.FC<{
     setExpenseInventory(EMPTY_INVENTORY_ATTACHMENT);
     setSoldEditWarning(null);
     setMessage(null);
-    mutation.reset();
-    resultConfirmationMutation.reset();
-    profitLossOffsetMutation.reset();
-    endResponsibilityMutation.reset();
+    resetMainMutationRef.current();
+    resetSubMutationsRef.current();
   }, [routeKey, initialVehicleId]);
 
   const expenseBranchProducts = useInventoryProducts(

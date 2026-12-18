@@ -59,14 +59,15 @@ function makeCostDraftRow(mode: 'manual' | 'inventory' = 'manual'): CostDraftRow
   };
 }
 
+import { istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
+import { formatPaiseDecimal, parseStrictPaise } from '../../utils/money';
+
 function localDateTime(): string {
-  const date = new Date();
-  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
-  return date.toISOString().slice(0, 16);
+  return istDateTimeLocal();
 }
 
 function toIso(value: string): string {
-  return value ? new Date(value).toISOString() : new Date().toISOString();
+  return istLocalToIso(value);
 }
 
 function formatMoney(value: string | number | null | undefined): string {
@@ -394,11 +395,13 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
     setExcessDesc('');
     setActionAccountId(activeAccounts[0]?.id ?? '');
     if (action.kind === 'pay') {
-      const payable = Number(action.cost.payable);
-      setActionAmount(payable > 0 ? payable.toFixed(2) : action.cost.amount);
+      const payablePaise = parseStrictPaise(action.cost.payable) ?? 0n;
+      setActionAmount(payablePaise > 0n ? formatPaiseDecimal(payablePaise) : action.cost.amount);
     } else if (action.kind === 'refund') {
-      const netPaid = Math.max(0, Number(action.cost.paid) - Number(action.cost.refunded));
-      setActionAmount(netPaid > 0 ? netPaid.toFixed(2) : '0.00');
+      const paidPaise = parseStrictPaise(action.cost.paid) ?? 0n;
+      const refundedPaise = parseStrictPaise(action.cost.refunded) ?? 0n;
+      const netPaidPaise = paidPaise > refundedPaise ? paidPaise - refundedPaise : 0n;
+      setActionAmount(netPaidPaise > 0n ? formatPaiseDecimal(netPaidPaise) : '0.00');
     } else if (action.kind === 'correct') {
       setActionAmount(action.cost.amount);
       setActionDescription(action.cost.description ?? '');
@@ -406,7 +409,8 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
     } else if (action.kind === 'charge') {
       setActionAmount(activeJob?.customer_charge ?? '');
     } else if (action.kind === 'receipt') {
-      setActionAmount(activeJob?.outstanding && Number(activeJob.outstanding) > 0 ? activeJob.outstanding : '');
+      const outstandingPaise = parseStrictPaise(activeJob?.outstanding) ?? 0n;
+      setActionAmount(outstandingPaise > 0n && activeJob?.outstanding ? activeJob.outstanding : '');
     } else {
       setActionAmount('');
     }
@@ -414,13 +418,16 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
 
   const costs = costsQuery.data?.results ?? [];
   const receipts = receiptsQuery.data?.results ?? [];
-  const activeCostsTotal = costs
+  const activeCostsTotalPaise = costs
     .filter((c) => !c.is_cancelled)
-    .reduce((sum, c) => sum + Number(c.amount), 0);
+    .reduce((sum, c) => sum + (parseStrictPaise(c.amount) ?? 0n), 0n);
   const jobOpen = activeJob?.status === 'OPEN';
-  const refundNetPaid = inlineAction?.kind === 'refund'
-    ? Math.max(0, Number(inlineAction.cost.paid) - Number(inlineAction.cost.refunded)).toFixed(2)
-    : '0.00';
+  const refundNetPaid = (() => {
+    if (inlineAction?.kind !== 'refund') return '0.00';
+    const paidPaise = parseStrictPaise(inlineAction.cost.paid) ?? 0n;
+    const refundedPaise = parseStrictPaise(inlineAction.cost.refunded) ?? 0n;
+    return formatPaiseDecimal(paidPaise > refundedPaise ? paidPaise - refundedPaise : 0n);
+  })();
   const refundNeedsExcess =
     inlineAction?.kind === 'refund' &&
     Boolean(actionAmount.trim()) &&
@@ -539,7 +546,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
             <div className="rounded-xl border border-[#efe7df] bg-[#faf7f4]/60 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950/40">
               <div className="text-[10px] font-bold uppercase text-gray-400">Garage Expenses</div>
               <div className="mt-0.5 text-sm font-extrabold tabular-nums text-gray-950 dark:text-white">
-                {formatMoney(costs.length ? activeCostsTotal.toFixed(2) : vehicle.customer_cost_total ?? '0.00')}
+                {formatMoney(costs.length ? formatPaiseDecimal(activeCostsTotalPaise) : vehicle.customer_cost_total ?? '0.00')}
               </div>
             </div>
             <div className="rounded-xl border border-[#efe7df] bg-[#faf7f4]/60 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950/40">
@@ -991,15 +998,15 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                   </thead>
                   <tbody className={LOCKED_TABLE_TBODY_CLASS}>
                     {costs.map((cost) => {
-                      const payable = Number(cost.payable);
-                      const netPaid = Math.max(0, Number(cost.paid) - Number(cost.refunded));
+                      const payablePaise = parseStrictPaise(cost.payable) ?? 0n;
+                      const paidPaise = parseStrictPaise(cost.paid) ?? 0n;
                       const statusLabel = cost.is_cancelled
                         ? 'CANCELLED'
                         : cost.stock_returned
                           ? 'STOCK RETURNED'
-                          : payable <= 0
+                          : payablePaise <= 0n
                             ? 'PAID'
-                            : Number(cost.paid) > 0
+                            : paidPaise > 0n
                               ? 'PARTIAL'
                               : 'UNPAID';
                       return (
@@ -1034,7 +1041,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                           <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
                             {!cost.is_cancelled && !cost.stock_returned && canWrite && jobOpen && (
                               <div className="inline-flex items-center gap-1">
-                                {payable > 0 && accountingModuleOn && (
+                                {payablePaise > 0n && accountingModuleOn && (
                                   <button
                                     type="button"
                                     onClick={() => openInlineAction({ kind: 'pay', cost })}
@@ -1059,7 +1066,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                                 >
                                   Correct
                                 </button>
-                                {Number(cost.paid) === 0 && (
+                                {paidPaise === 0n && (
                                   <button
                                     type="button"
                                     onClick={() => openInlineAction({ kind: 'cancel', cost })}

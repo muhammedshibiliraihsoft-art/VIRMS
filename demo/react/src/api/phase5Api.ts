@@ -1,4 +1,5 @@
 import { ApiMethod, downloadBinaryApi, requestApi } from './client';
+import { acquireIdempotencyIntent, releaseIdempotencyIntent } from './idempotency';
 
 export interface ApiPage<T> {
   count: number;
@@ -2146,39 +2147,6 @@ function queryPath(base: string, suffix: string, options: Record<string, string 
   return `${base}${suffix}${query ? `?${query}` : ''}`;
 }
 
-function randomId(): string {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (char) => {
-    const n = Math.floor(Math.random() * 16);
-    return (char === 'x' ? n : (n & 0x3) | 0x8).toString(16);
-  });
-}
-
-async function bodySignature(value: string): Promise<string> {
-  if (typeof crypto !== 'undefined' && crypto.subtle) {
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
-  }
-  let hash = 2166136261;
-  for (let index = 0; index < value.length; index += 1) hash = Math.imul(hash ^ value.charCodeAt(index), 16777619);
-  return (hash >>> 0).toString(16);
-}
-
-function serializeBodyForSignature(body: unknown): string {
-  if (body instanceof FormData) {
-    const entries: Array<[string, unknown]> = [];
-    body.forEach((value, key) => {
-      if (value instanceof File) {
-        entries.push([key, { name: value.name, size: value.size, type: value.type }]);
-      } else {
-        entries.push([key, value]);
-      }
-    });
-    return JSON.stringify(entries);
-  }
-  return JSON.stringify(body);
-}
-
 export async function phase5Mutation<T>(
   companyId: string,
   userId: string,
@@ -2191,17 +2159,14 @@ export async function phase5Mutation<T>(
   requireUuid(userId, 'User id');
   const base = apiBase(companyId, module);
   const path = `${base}${suffix.replace(/^\/+/, '')}`;
-  const stableBody = serializeBodyForSignature(body);
-  const signature = await bodySignature(`${companyId}\n${userId}\n${method}\n${path}\n${stableBody}`);
-  const storageKey = `virms.phase5.intent.${companyId}.${userId}.${signature}`;
-  let key: string;
-  try {
-    const existing = sessionStorage.getItem(storageKey);
-    key = existing ?? randomId();
-    if (!existing) sessionStorage.setItem(storageKey, key);
-  } catch {
-    throw new Error('This change cannot be saved because safe retry storage is unavailable.');
-  }
+  const { key, storageKey } = await acquireIdempotencyIntent(
+    'phase5',
+    [companyId, userId],
+    method,
+    path,
+    body,
+    'This change cannot be saved because safe retry storage is unavailable.',
+  );
   const response = await requestApi<unknown>(path, { method, body, headers: { 'Idempotency-Key': key } });
   // Keep the key until the caller confirms the response is usable. The server may
   // have committed even when a malformed response cannot safely be displayed.
@@ -2211,11 +2176,7 @@ export async function phase5Mutation<T>(
   } catch {
     throw new Error('The response could not be verified. The change may have been saved; refresh the records before trying again.');
   }
-  try {
-    if (sessionStorage.getItem(storageKey) === key) sessionStorage.removeItem(storageKey);
-  } catch {
-    // Server idempotency remains authoritative if browser cleanup is unavailable.
-  }
+  releaseIdempotencyIntent(storageKey, key);
   return result;
 }
 

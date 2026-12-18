@@ -3,6 +3,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../App';
+import { getRoleNavigation } from '../data/roleNavigation';
 import { queryKeys } from '../api/queryKeys';
 
 const mocks = vi.hoisted(() => ({ useAuth: vi.fn(), investorPortalSelf: vi.fn() }));
@@ -58,22 +59,11 @@ describe('Investor-only prototype data boundary', () => {
     expect(screen.queryByText('Ayaan')).not.toBeInTheDocument();
     expect(screen.queryByText('Sara')).not.toBeInTheDocument();
     expect(screen.queryByText('Total Balance')).not.toBeInTheDocument();
-
-    const rail = screen.getByRole('navigation', { name: 'Main Navigation Rail' });
-    fireEvent.click(within(rail).getByRole('button', { name: 'Investment Management' }));
-    const investmentMenu = screen.getByRole('region', { name: 'Investment Management submenu' });
-    fireEvent.click(within(investmentMenu).getByRole('button', { name: /Investor Fund/ }));
-
-    expect(await screen.findByText(/Investor information is unavailable/i)).toBeInTheDocument();
-    expect(screen.queryByText('Ayaan')).not.toBeInTheDocument();
-    expect(screen.queryByText('Sara')).not.toBeInTheDocument();
+    expect(screen.queryByRole('navigation', { name: 'Main Navigation Rail' })).not.toBeInTheDocument();
   });
 
   it('does not show shared stock vehicle samples to an Investor-only account', async () => {
     renderApp(['investor'], 'investor-one');
-
-    const rail = screen.getByRole('navigation', { name: 'Main Navigation Rail' });
-    fireEvent.click(within(rail).getByRole('button', { name: 'Vehicles' }));
 
     expect(await screen.findByText(/Investor information is unavailable/i)).toBeInTheDocument();
     expect(screen.queryByText('Toyota Fortuner')).not.toBeInTheDocument();
@@ -85,8 +75,8 @@ describe('Investor-only prototype data boundary', () => {
     const companyId = '22222222-2222-4222-8222-222222222222';
     const branchId = '33333333-3333-4333-8333-333333333333';
     const vehicleId = '44444444-4444-4444-8444-444444444444';
-    const branch = { id: branchId, name: 'Main', roles: ['owner'] };
-    const company = { id: companyId, roles: ['owner'], company_wide_roles: ['owner'], branches: [branch] };
+    const branch = { id: branchId, name: 'Main', roles: ['owner', 'accountant'] };
+    const company = { id: companyId, roles: ['owner', 'accountant'], company_wide_roles: ['owner', 'accountant'], branches: [branch] };
     const originalAuth = mocks.useAuth();
     mocks.useAuth.mockReturnValue({ ...originalAuth, currentCompany: company, user: { id: userId, companies: [company] } });
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
@@ -97,13 +87,15 @@ describe('Investor-only prototype data boundary', () => {
       person: 'Private Vehicle Seller', person_label: 'Seller', total_cost: '100.00', financial_available: true,
     };
     queryClient.setQueryData(queryKeys.companyModuleStates(userId, companyId), { modules: [{ code: 'vehicle_management', state: 'enabled' }] });
-    queryClient.setQueryData(queryKeys.phase5.vehicleRegister(userId, companyId, 1, '', 'all', 'all'), {
+    queryClient.setQueryData(queryKeys.phase5.vehicleRegister(userId, companyId, 1, '', 'stock', 'all'), {
       results: [vehicle], count: 1, next: null, previous: null, summary: { total: 1, stock_count: 1, sold: 0 },
     });
     queryClient.setQueryData(queryKeys.phase5.vehicle(userId, companyId, vehicleId), vehicle);
-    const { rerender } = render(<QueryClientProvider client={queryClient}><App companyWideRoles={['owner']} loginId="owner-one" /></QueryClientProvider>);
+    const { rerender } = render(<QueryClientProvider client={queryClient}><App companyWideRoles={['owner', 'accountant']} loginId="owner-one" /></QueryClientProvider>);
     const rail = screen.getByRole('navigation', { name: 'Main Navigation Rail' });
     fireEvent.click(within(rail).getByRole('button', { name: 'Vehicles' }));
+    const vehiclesMenu = await screen.findByRole('region', { name: 'Vehicles submenu' });
+    fireEvent.click(within(vehiclesMenu).getByText('Open All Vehicles'));
     fireEvent.click(await screen.findByTitle('View details'));
     expect(await screen.findByRole('button', { name: 'Close vehicle details' })).toBeInTheDocument();
 
@@ -117,16 +109,9 @@ describe('Investor-only prototype data boundary', () => {
 
   it('does not render report links that Investor role navigation denies', () => {
     renderApp(['investor'], 'investor-one');
-    const rail = screen.getByRole('navigation', { name: 'Main Navigation Rail' });
-
-    fireEvent.click(within(rail).getByRole('button', { name: 'Investment Management' }));
-    let menu = screen.getByRole('region', { name: 'Investment Management submenu' });
-    fireEvent.click(within(menu).getByRole('button', { name: /Investor Profit & Interim/ }));
-    expect(screen.queryByRole('button', { name: /Explore Reports/ })).not.toBeInTheDocument();
-
-    fireEvent.click(within(rail).getByRole('button', { name: 'Investment Management' }));
-    menu = screen.getByRole('region', { name: 'Investment Management submenu' });
-    fireEvent.click(within(menu).getByRole('button', { name: /Reconciliation & Settlement/ }));
+    const investorRoutes = getRoleNavigation(['investor'], []).flatMap((group) => group.children.map((child) => child.routeKey));
+    expect(investorRoutes).not.toContain('All Reports');
+    expect(investorRoutes).not.toContain('Company Result');
     expect(screen.queryByRole('button', { name: /Explore Reports/ })).not.toBeInTheDocument();
   });
 });

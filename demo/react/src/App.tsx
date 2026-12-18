@@ -145,7 +145,7 @@ export interface AppProps {
 
 export function App({ onLogout, loginId, companyName, companyWideRoles, branchContexts, branchesTruncated }: AppProps = {}) {
   const queryClient = useQueryClient();
-  const { user, currentCompany } = useAuth();
+  const { status, user, currentCompany } = useAuth();
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [themePalette, setThemePalette] = useState<string>(getStoredThemePalette);
   const branchScopedRoles = branchContexts?.flatMap((branch) => branch.roles) ?? [];

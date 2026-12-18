@@ -4,6 +4,7 @@ import { accountingAccounts } from '../../api/accountingApi';
 import { authApi } from '../../api/authApi';
 import { InvestorExitSettlementPosition, phase5Api } from '../../api/phase5Api';
 import { queryKeys } from '../../api/queryKeys';
+import { istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
 
 export function InvestorExitPrincipalPaymentForm({ companyId, userId, investorId, position, onSaved }: {
   companyId: string; userId: string; investorId: string; position: InvestorExitSettlementPosition; onSaved: () => Promise<void>;
@@ -13,10 +14,7 @@ export function InvestorExitPrincipalPaymentForm({ companyId, userId, investorId
   const [accountId, setAccountId] = useState('');
   const [amount, setAmount] = useState('');
   const [reference, setReference] = useState('');
-  const [effectiveAt, setEffectiveAt] = useState(() => {
-    const now = new Date();
-    return new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
-  });
+  const [effectiveAt, setEffectiveAt] = useState(() => istDateTimeLocal());
   const [reason, setReason] = useState('');
   const options = useQuery({
     queryKey: ['companies', userId, companyId, 'phase8', 'exit-payment-inputs'],
@@ -36,7 +34,7 @@ export function InvestorExitPrincipalPaymentForm({ companyId, userId, investorId
   const mutation = useMutation({
     mutationFn: () => phase5Api.recordInvestorExitPrincipalPayment(companyId, userId, investorId, position.exit_request_id, {
       branch_id: branchId, account_id: accountId, amount, reference: reference.trim(),
-      effective_at: new Date(effectiveAt).toISOString(), expected_source_version: position.source_version, reason: reason.trim(),
+      effective_at: istLocalToIso(effectiveAt), expected_source_version: position.source_version, reason: reason.trim(),
     }),
     onSuccess: async () => {
       await onSaved();

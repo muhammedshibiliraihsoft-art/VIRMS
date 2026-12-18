@@ -18,6 +18,7 @@ import { useAccountingBranches } from '../../api/accountingQueries';
 import { phase5Api } from '../../api/phase5Api';
 import { downloadTenantReportXlsx, fetchTenantReport, useReportQuery, type LiveReportResponse } from '../../api/reportsApi';
 import { downloadFormalCsv, type FormalDocumentSpec } from '../../utils/formalPrint';
+import { istDateString } from '../../utils/istDate';
 import { FormalPrintModal } from './FormalPrintModal';
 
 interface ReportShellProps {
@@ -65,7 +66,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
   selectedGarage,
   onSelectGarage,
 }) => {
-  const { currentCompany } = useAuth();
+  const { user, currentCompany } = useAuth();
   const branchesQuery = useAccountingBranches();
   const branches = branchesQuery.data ?? [];
   const companyWideRoles = currentCompany?.company_wide_roles ?? [];
@@ -136,6 +137,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
     selectedGarage && selectedGarage !== 'all' ? selectedGarage : undefined;
 
   const reportQuery = useReportQuery({
+    userId: user?.id,
     companyId: currentCompany?.id ?? '',
     reportKey: currentReportKey,
     branchId: effectiveBranchId,
@@ -251,7 +253,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
     try {
       const full = await fetchTenantReport(buildReportParams());
       downloadFormalCsv(
-        `${full.report_key}-${new Date().toISOString().slice(0, 10)}`,
+        `${full.report_key}-${istDateString()}`,
         [{ columns: full.columns, rows: full.rows, totals: full.totals ?? null }],
       );
     } catch (err) {
@@ -647,7 +649,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
       {printOpen && (
         <FormalPrintModal
           spec={printSpec}
-          csvFilename={printSpec ? `${currentReportKey.toLowerCase().replace(/\s+/g, '-')}-${new Date().toISOString().slice(0, 10)}` : undefined}
+          csvFilename={printSpec ? `${currentReportKey.toLowerCase().replace(/\s+/g, '-')}-${istDateString()}` : undefined}
           onDownloadExcel={currentCompany?.id ? handleDownloadExcel : undefined}
           isLoading={printLoading}
           error={printError}

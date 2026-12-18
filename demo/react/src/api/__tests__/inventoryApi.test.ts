@@ -85,6 +85,7 @@ describe('inventoryApi', () => {
       {
         method: 'PATCH',
         body: { name: 'Updated Pump' },
+        headers: { 'Idempotency-Key': expect.any(String) },
       },
     );
   });
@@ -110,6 +111,7 @@ describe('inventoryApi', () => {
           quantity: '3.00',
           reference: 'PO-101',
         },
+        headers: { 'Idempotency-Key': expect.any(String) },
       },
     );
   });

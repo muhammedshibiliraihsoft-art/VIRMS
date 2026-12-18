@@ -29,6 +29,8 @@ import {
   InventoryAttachmentState,
 } from './InventoryAttachmentSection';
 import { SmartCategorySelect } from './SmartCategorySelect';
+import { isFutureIstDateTime, istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
+import { formatPaiseDecimal, parseStrictPaise } from '../../utils/money';
 
 type PoolKey = 'investor' | 'company' | 'inventory';
 
@@ -216,19 +218,15 @@ const ENTRY_ACTIONS: EntryActionSpec[] = [
 const INVENTORY_UNITS = ['pcs', 'ltr', 'set', 'box', 'kg', 'mtr', 'pair', 'pack'] as const;
 
 function localDateTime(): string {
-  const date = new Date();
-  date.setMinutes(date.getMinutes() - date.getTimezoneOffset());
-  return date.toISOString().slice(0, 16);
+  return istDateTimeLocal();
 }
 
 function toIso(value: string): string {
-  return value ? new Date(value).toISOString() : new Date().toISOString();
+  return istLocalToIso(value);
 }
 
 function isFutureDateTime(value?: string): boolean {
-  if (!value) return false;
-  const parsed = new Date(value);
-  return !Number.isNaN(parsed.getTime()) && parsed.getTime() > Date.now();
+  return isFutureIstDateTime(value);
 }
 
 function formatMoney(value: string | number | null | undefined): string {
@@ -361,7 +359,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
   const allVehicles = allVehiclesQuery.data?.results ?? [];
 
   const selectedVehiclePurchaseQuery = useQuery({
-    queryKey: ['quick-entry', companyId, 'purchase-for-vehicle', form.vehicle_id],
+    queryKey: companyId && userId ? ['companies', userId, companyId, 'phase5', 'purchase-for-vehicle', form.vehicle_id] : ['quick-entry', 'purchase-for-vehicle', form.vehicle_id],
     queryFn: ({ signal }) => phase5Api.purchases(companyId, { page: 1, vehicleId: form.vehicle_id }, signal),
     enabled: canRead && actionId === 'pay_seller' && Boolean(form.vehicle_id),
     retry: false,
@@ -492,32 +490,35 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
           });
         }
         case 'register_vehicle': {
-          const cost = Number(form.purchase_cost || '0');
-          const fund = form.investor_id ? Number(form.investor_fund_amount || '0') : 0;
-          const running = Number(form.running_capital_amount || '0');
-          if (!Number.isFinite(cost) || cost <= 0) throw new Error('Enter a valid Purchase cost.');
-          if (!Number.isFinite(fund) || fund < 0 || !Number.isFinite(running) || running < 0) {
+          const costPaise = parseStrictPaise(form.purchase_cost || '0');
+          const fundPaise = form.investor_id ? parseStrictPaise(form.investor_fund_amount || '0') : 0n;
+          const runningPaise = parseStrictPaise(form.running_capital_amount || '0');
+          if (costPaise === null || costPaise <= 0n) throw new Error('Enter a valid Purchase cost.');
+          if (fundPaise === null || fundPaise < 0n || runningPaise === null || runningPaise < 0n) {
             throw new Error('Funding allocations cannot be negative.');
           }
-          if (fund + running > cost) throw new Error('Investor Fund and Running Capital cannot exceed Purchase cost.');
-          const initPay = Number(form.initial_payment_amount || '0');
-          if (initPay > fund + running) {
+          if (fundPaise + runningPaise > costPaise) {
+            throw new Error('Investor Fund and Running Capital cannot exceed Purchase cost.');
+          }
+          const initPayPaise = parseStrictPaise(form.initial_payment_amount || '0');
+          if (initPayPaise === null || initPayPaise < 0n) throw new Error('Enter a valid initial payment amount.');
+          if (initPayPaise > fundPaise + runningPaise) {
             throw new Error('Allocate Investor Fund or Running Capital to cover the initial seller payment.');
           }
           return phase5Mutation(companyId, userId, 'vehicle-management', 'stock-vehicles/', {
             registration: (form.registration ?? '').trim().toUpperCase(),
             model: (form.model ?? '').trim(),
             branch_id: branchId,
-            purchase_cost: cost.toFixed(2),
+            purchase_cost: formatPaiseDecimal(costPaise),
             seller_name: (form.seller_name ?? '').trim(),
             seller_phone: (form.seller_phone ?? '').trim(),
-            investor_id: fund > 0 ? form.investor_id : null,
-            investor_fund_amount: fund.toFixed(2),
-            running_capital_amount: running.toFixed(2),
+            investor_id: fundPaise > 0n ? form.investor_id : null,
+            investor_fund_amount: formatPaiseDecimal(fundPaise),
+            running_capital_amount: formatPaiseDecimal(runningPaise),
             purchased_at: form.purchased_at ? toIso(form.purchased_at) : undefined,
             allow_future_date: isFutureDateTime(form.purchased_at),
-            initial_payment_amount: initPay.toFixed(2),
-            initial_payment_account_id: initPay > 0 ? accountId : null,
+            initial_payment_amount: formatPaiseDecimal(initPayPaise),
+            initial_payment_account_id: initPayPaise > 0n ? accountId : null,
           });
         }
         case 'vehicle_expense': {
@@ -550,6 +551,11 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
           const allocFund = (form.investor_fund_amount ?? '').trim();
           const allocRun = (form.running_capital_amount ?? '').trim();
           const hasAlloc = Boolean(allocFund || allocRun);
+          const allocFundPaise = allocFund ? parseStrictPaise(allocFund) : 0n;
+          const allocRunPaise = allocRun ? parseStrictPaise(allocRun) : 0n;
+          if (allocFundPaise === null || allocRunPaise === null || allocFundPaise < 0n || allocRunPaise < 0n) {
+            throw new Error('Enter valid non-negative funding allocation amounts.');
+          }
           return phase5Mutation(companyId, userId, 'vehicle-management', `purchases/${purchaseRow.id}/installments/`, {
             account_id: accountId,
             amount: form.amount,
@@ -558,8 +564,8 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             ...(hasAlloc
               ? {
                   ...(form.investor_id ? { investor_id: form.investor_id } : {}),
-                  investor_fund_amount: Number(allocFund || '0').toFixed(2),
-                  running_capital_amount: Number(allocRun || '0').toFixed(2),
+                  investor_fund_amount: formatPaiseDecimal(allocFundPaise),
+                  running_capital_amount: formatPaiseDecimal(allocRunPaise),
                 }
               : {}),
           });
@@ -567,7 +573,10 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
         case 'confirm_sale': {
           const v = stockVehicles.find((row) => row.id === form.vehicle_id);
           if (!v) throw new Error('Select an unsold Stock Vehicle.');
-          const initRec = Number(form.initial_receipt_amount || '0');
+          const initRecPaise = parseStrictPaise(form.initial_receipt_amount || '0');
+          if (initRecPaise === null || initRecPaise < 0n) {
+            throw new Error('Enter a valid initial receipt amount.');
+          }
           return phase5Mutation(companyId, userId, 'vehicle-management', 'sales/', {
             vehicle_id: v.id,
             branch_id: v.branch_id,
@@ -575,9 +584,9 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             buyer_name: (form.buyer_name ?? '').trim(),
             buyer_phone: (form.buyer_phone ?? '').trim(),
             sold_at: form.sold_at ? toIso(form.sold_at) : undefined,
-            ...(initRec > 0
+            ...(initRecPaise > 0n
               ? {
-                  initial_receipt_amount: initRec.toFixed(2),
+                  initial_receipt_amount: formatPaiseDecimal(initRecPaise),
                   initial_receipt_account_id: accountId,
                   initial_receipt_reference: (form.initial_receipt_reference ?? '').trim(),
                 }

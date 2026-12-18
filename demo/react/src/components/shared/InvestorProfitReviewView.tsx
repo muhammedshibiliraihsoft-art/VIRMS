@@ -13,6 +13,7 @@ import { InvestorExitLossApplicationForm } from './InvestorExitLossApplicationFo
 import { InvestorExitProfitPaymentForm } from './InvestorExitProfitPaymentForm';
 import { queryKeys } from '../../api/queryKeys';
 import { ProfitCalendarSettings } from './Phase5WorkspaceView';
+import { istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
 
 import { PageKpiRow } from './PageKpiRow';
 
@@ -46,11 +47,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
   const [positionReasons, setPositionReasons] = useState<Record<string, string>>({});
   const [repayment, setRepayment] = useState<{ companyId: string; investorId: string; position: InvestorProfitPosition } | null>(null);
   const [futureAdjustment, setFutureAdjustment] = useState<{ companyId: string; investorId: string; position: InvestorProfitPosition; periodEnd: string } | null>(null);
-  const localDateTimeValue = () => {
-    const d = new Date();
-    d.setMinutes(d.getMinutes() - d.getTimezoneOffset());
-    return d.toISOString().slice(0, 16);
-  };
+  const localDateTimeValue = () => istDateTimeLocal();
   const [noticeDeadline, setNoticeDeadline] = useState('');
   const [noticeReason, setNoticeReason] = useState('');
   const [cancellationReviewReason, setCancellationReviewReason] = useState('');
@@ -231,7 +228,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
   });
   const extendNoticeMutation = useMutation({
     mutationFn: () => currentCompany && user && investorId && activeExit && noticeDeadline
-      ? phase5Api.extendInvestorExitNotice(currentCompany.id, user.id, investorId, activeExit.id, new Date(noticeDeadline).toISOString(), noticeReason)
+      ? phase5Api.extendInvestorExitNotice(currentCompany.id, user.id, investorId, activeExit.id, istLocalToIso(noticeDeadline), noticeReason)
       : Promise.reject(new Error('Select an active Exit request and deadline.')),
     onSuccess: async () => {
       setNoticeDeadline('');
@@ -289,7 +286,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
             branch_id: input.branchId,
             account_id: input.accountId,
             amount: input.amount,
-            effective_at: new Date(input.effectiveAt).toISOString(),
+            effective_at: istLocalToIso(input.effectiveAt),
             note: input.note,
           })
         : Promise.reject(new Error('Investor context is required.')),
@@ -358,7 +355,7 @@ export const InvestorProfitReviewView: React.FC<{ mode?: 'profit' | 'settlement'
             branch_id: input.branchId,
             account_id: input.accountId,
             amount: input.amount,
-            effective_at: new Date(input.effectiveAt).toISOString(),
+            effective_at: istLocalToIso(input.effectiveAt),
             reason: input.reason,
           })
         : Promise.reject(new Error('Investor context is required.')),
