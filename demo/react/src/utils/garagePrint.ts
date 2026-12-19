@@ -559,6 +559,10 @@ function customerSheetBody(data: GaragePrintData): string {
     : lineItems.map((item, idx) =>
         `<tr><td class="gs-c">${idx + 1}</td><td>${escapeHtml(item.desc)}</td><td class="gs-num">${escapeHtml(item.qty.toFixed(2))}</td><td class="gs-num">${escapeHtml(item.rate)}</td><td class="gs-num">${escapeHtml(item.discount)}</td><td class="gs-num">${escapeHtml(item.total)}</td></tr>`
       ).join('');
+  const receipts = liveReceipts(data);
+  const receiptsLine = receipts.length > 0
+    ? `<p class="gs-note">Payments: ${receipts.map(row => `${escapeHtml(row.reference)} (${escapeHtml(formatMoney(row.amount))})`).join(' · ')}</p>`
+    : '';
   return [
     '<div class="gs-table-wrap"><table class="gs-table">',
     '<colgroup><col style="width:6%" /><col style="width:48%" /><col style="width:10%" /><col style="width:12%" /><col style="width:10%" /><col style="width:14%" /></colgroup>',
@@ -570,6 +574,7 @@ function customerSheetBody(data: GaragePrintData): string {
     '<div class="gs-words-box">',
     '<div><div class="gs-words-label">Amount in Words</div>',
     `<div class="gs-words-text">${escapeHtml(amountInWords(data.customer_charge))}</div></div>`,
+    receiptsLine,
     `<p class="gs-note">${escapeHtml(status.tone === 'paid' ? 'Paid in full. Thank you for your business.' : 'Thank you for your business. Balance shown is payable to the garage.')}</p>`,
     `<p class="gp-badge gp-badge-${status.tone}" style="align-self:flex-start;">${escapeHtml(status.label)}</p>`,
     '</div>',
@@ -660,8 +665,10 @@ export function buildGarageDocument(data: GaragePrintData, document: GaragePrint
       ? 'CUSTOMER BILL'
       : DOCUMENT_TITLES[document];
   const fullTitle = options.copy === 'office' ? 'INTERNAL OFFICE COPY' : docTitle;
-  const contentHtml = isSheet && (options.copy === 'customer' || options.copy === 'office')
-    ? `<main class="gs-sheet" style="${PAGE_RULES[options.layout].sheet}">${sheetHeader(data, options.copy === 'office' ? 'OFFICE COPY' : 'ESTIMATE BILL', options.copy === 'office')}${options.copy === 'office' ? officeSheetBody(data) : customerSheetBody(data)}</main>`
+  const useCustomerSheet = isSheet && (options.copy === 'customer' || (options.copy === undefined && document === 'charge'));
+  const useOfficeSheet = isSheet && options.copy === 'office';
+  const contentHtml = useOfficeSheet || useCustomerSheet
+    ? `<main class="gs-sheet" style="${PAGE_RULES[options.layout].sheet}">${sheetHeader(data, useOfficeSheet ? 'OFFICE COPY' : 'ESTIMATE BILL', useOfficeSheet)}${useOfficeSheet ? officeSheetBody(data) : customerSheetBody(data)}</main>`
     : (() => {
         const body = options.copy === 'office'
           ? officeCopyBody(data)

@@ -106,7 +106,11 @@ export function buildFormalDocumentHtml(
   overrideOrientation?: FormalPrintOrientation,
   colorMode: FormalPrintColorMode = 'color',
 ): string {
-  const orientation = overrideOrientation ?? spec.orientation ?? 'portrait';
+  const orientation = overrideOrientation ?? spec.orientation ?? 'landscape';
+  const logoSrc =
+    typeof window !== 'undefined' && window.location?.origin
+      ? `${window.location.origin}/receipt-jeep.png`
+      : '/receipt-jeep.png';
   const generatedLabel =
     spec.generatedAt ??
     new Date().toLocaleString('en-IN', {
@@ -219,16 +223,27 @@ export function buildFormalDocumentHtml(
     .doc-header {
       display: flex;
       justify-content: space-between;
-      align-items: flex-start;
+      align-items: center;
       gap: 16px;
       border-bottom: 1.5px solid #000000;
       padding-bottom: 10px;
       margin-bottom: 10px;
     }
+    .brand-left {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+    .header-logo {
+      height: 54px;
+      width: auto;
+      object-fit: contain;
+      filter: contrast(1.06);
+    }
     .company-name {
-      font-size: 16px;
+      font-size: 20px;
       font-weight: 800;
-      letter-spacing: 0.02em;
+      letter-spacing: 0.03em;
       text-transform: uppercase;
       margin: 0;
     }
@@ -403,10 +418,13 @@ export function buildFormalDocumentHtml(
 <body>
   <main class="sheet">
     <header class="doc-header">
-      <div>
-        <h1 class="company-name">${escapeHtml(spec.companyName)}</h1>
-        ${spec.investorName ? `<div class="branch-sub">Investor: ${escapeHtml(spec.investorName)}</div>` : ''}
-        ${spec.branchName ? `<div class="branch-sub">Branch: ${escapeHtml(spec.branchName)}</div>` : ''}
+      <div class="brand-left">
+        <img class="header-logo" src="${escapeHtml(logoSrc)}" alt="${escapeHtml(spec.companyName)}" />
+        <div>
+          <h1 class="company-name">${escapeHtml(spec.companyName)}</h1>
+          ${spec.investorName ? `<div class="branch-sub">Investor: ${escapeHtml(spec.investorName)}</div>` : ''}
+          ${spec.branchName ? `<div class="branch-sub">Branch: ${escapeHtml(spec.branchName)}</div>` : ''}
+        </div>
       </div>
       <div class="doc-title-block">
         <div class="doc-title">${escapeHtml(spec.title)}</div>

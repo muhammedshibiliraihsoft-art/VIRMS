@@ -66,7 +66,7 @@ describe('Garage print documents', () => {
     expect(html).toContain('BILL-77');
     expect(html).toContain('RCPT-1');
     expect(html).not.toContain('RCPT-VOID');
-    expect(html).toContain('Balance due');
+    expect(html).toContain('Balance Amt');
     expect(html).toContain('gp-badge-partial');
     expect(html).toContain('PARTIAL');
   });

@@ -22,7 +22,7 @@ describe('FormalPrintModal', () => {
     const { rerender } = render(
       <FormalPrintModal spec={null} isLoading onClose={() => {}} />,
     );
-    expect(screen.getByRole('button', { name: /Portrait/i })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: /Landscape/i })).toHaveAttribute('aria-pressed', 'true');
 
     rerender(<FormalPrintModal spec={landscapeSpec} isLoading={false} onClose={() => {}} />);
     expect(screen.getByRole('button', { name: /Landscape/i })).toHaveAttribute('aria-pressed', 'true');

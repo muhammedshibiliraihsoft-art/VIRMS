@@ -49,10 +49,10 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
   }, [copyOptions, selectedCopyId, spec]);
 
   const [orientation, setOrientation] = useState<FormalPrintOrientation>(
-    activeSpec?.orientation ?? 'portrait',
+    activeSpec?.orientation ?? 'landscape',
   );
   const [colorMode, setColorMode] = useState<FormalPrintColorMode>('color');
-  const specOrientation = activeSpec?.orientation ?? 'portrait';
+  const specOrientation = activeSpec?.orientation ?? 'landscape';
 
   useEffect(() => {
     setOrientation(specOrientation);
@@ -75,7 +75,7 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={activeSpec?.title ?? 'Print / PDF Preview'}
-        className="w-full max-w-4xl space-y-3 rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+        className="w-full max-w-5xl space-y-3 rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
       >
         <div className="flex items-start justify-between gap-3">
           <div>
