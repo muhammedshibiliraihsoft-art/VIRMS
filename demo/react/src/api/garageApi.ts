@@ -214,6 +214,8 @@ export interface GarageCustomerCostRefund { id: string; event_id: string; amount
 export interface GarageReceipt { id: string; event_id: string; amount: string; reference: string; effective_at: string; actor_id: string; is_void?: boolean; account_label?: string; account_type?: string }
 export interface GaragePrintData extends Omit<GarageJob, 'customer_charge' | 'received' | 'outstanding' | 'customer_cost_total' | 'charge_version'> {
   company_name: string;
+  branch_address?: string | null;
+  branch_phone?: string | null;
   customer_charge: string | null;
   charge_version: number;
   received: string;

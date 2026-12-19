@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Printer, RefreshCw, X } from 'lucide-react';
+import { Plus, Printer, RefreshCw, Users, X } from 'lucide-react';
 import { GaragePrintModal } from './GaragePrintModal';
+import { GarageReceiptCorrection } from './GarageReceiptCorrection';
+import { VehicleWorkModal } from './VehicleWorkModal';
 import {
   garageApi,
   GarageCustomerCost,
@@ -154,6 +156,8 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
   const [excessDesc, setExcessDesc] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [printOpen, setPrintOpen] = useState(false);
+  const [workersOpen, setWorkersOpen] = useState(false);
+  const [receiptBusy, setReceiptBusy] = useState(false);
 
   const jobsQuery = useQuery({
     queryKey: ['garage', userId, companyId, 'customer-vehicle-jobs', vehicle.id],
@@ -520,6 +524,14 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                   </button>
                 </>
               )}
+              <button
+                type="button"
+                onClick={() => setWorkersOpen(true)}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <Users className="h-3.5 w-3.5" />
+                Workers
+              </button>
               {activeJob && (
                 <button
                   type="button"
@@ -1099,14 +1111,29 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
               </h3>
               <div className="divide-y divide-[#efe7df] rounded-xl border border-[#efe7df] dark:divide-zinc-800 dark:border-zinc-800">
                 {receipts.map((rec) => (
-                  <div key={rec.id} className="flex items-center justify-between px-3.5 py-2 text-xs">
-                    <div>
-                      <div className="font-bold text-gray-900 dark:text-white">{rec.reference}</div>
-                      <div className="text-[10px] text-gray-400">{formatDateTime(rec.effective_at)}</div>
+                  <div key={rec.id} className="space-y-1.5 px-3.5 py-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-gray-900 dark:text-white">
+                          {rec.is_void ? 'Voided · ' : ''}{rec.reference}
+                        </div>
+                        <div className="text-[10px] text-gray-400">{formatDateTime(rec.effective_at)}</div>
+                      </div>
+                      <div className={`font-extrabold tabular-nums ${rec.is_void ? 'line-through text-gray-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                        {formatMoney(rec.amount)}
+                      </div>
                     </div>
-                    <div className="font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400">
-                      {formatMoney(rec.amount)}
-                    </div>
+                    {activeJob && canWrite && !rec.is_void && (
+                      <GarageReceiptCorrection
+                        companyId={companyId}
+                        userId={userId}
+                        jobId={activeJob.id}
+                        receipt={rec}
+                        canCorrect={canWrite}
+                        disabled={receiptBusy}
+                        onBusyChange={setReceiptBusy}
+                      />
+                    )}
                   </div>
                 ))}
               </div>
@@ -1114,6 +1141,15 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
           )}
         </div>
       </div>
+      {workersOpen && (
+        <VehicleWorkModal
+          companyId={companyId}
+          userId={userId}
+          canWrite={canWrite}
+          initialVehicle={vehicle}
+          onClose={() => setWorkersOpen(false)}
+        />
+      )}
       {printOpen && activeJob && (
         <GaragePrintModal
           companyId={companyId}

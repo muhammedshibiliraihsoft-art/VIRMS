@@ -47,8 +47,8 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
     navigationGroups.find(
       (g) =>
         g.primaryRouteKey === activeRoute ||
-        (g.id === 'vehicles' && (activeRoute === 'Vehicles' || activeRoute === 'All Vehicles' || activeRoute === 'Vehicle Detail')) ||
-        (g.id === 'garage-operations' && (activeRoute === 'Garage Jobs' || activeRoute === 'Garage Job Detail' || activeRoute === 'Labour')) ||
+        (g.id === 'vehicles' && (activeRoute === 'Vehicles' || activeRoute === 'All Vehicles' || activeRoute === 'Investor Vehicles' || activeRoute === 'Vehicle Detail')) ||
+        (g.id === 'garage-operations' && (activeRoute === 'Customer Vehicles' || activeRoute === 'Garage Jobs' || activeRoute === 'Garage Job Detail' || activeRoute === 'Labour')) ||
         g.children.some((c) => c.routeKey === activeRoute)
     );
 
@@ -99,7 +99,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
     }
 
     if (group.id === 'garage-operations') {
-      onSelectRoute('Garage Jobs');
+      onSelectRoute('Customer Vehicles');
       setPinnedGroupId(null);
       setHoveredGroupId(null);
       return;

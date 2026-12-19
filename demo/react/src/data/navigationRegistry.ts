@@ -49,7 +49,7 @@ export const navigationRegistry: NavGroup[] = [
   },
   {
     id: 'vehicles',
-    label: 'Vehicles',
+    label: 'Investor Vehicles',
     iconName: 'Car',
     primaryRouteKey: 'All Vehicles',
     status: 'implemented',
@@ -57,11 +57,11 @@ export const navigationRegistry: NavGroup[] = [
     children: [
       {
         id: 'stock-investor',
-        label: 'Stock / Investor',
+        label: 'Investor Vehicles',
         routeKey: 'Stock / Investor',
         status: 'implemented',
         dataSourceStatus: 'backend',
-        description: 'Stock vehicle register & purchases',
+        description: 'Investor-funded & stock vehicle register and purchases',
       },
       {
         id: 'sold-vehicles',
@@ -71,31 +71,23 @@ export const navigationRegistry: NavGroup[] = [
         dataSourceStatus: 'backend',
         description: 'Sold stock vehicles, sale settlements & results',
       },
+    ],
+  },
+  {
+    id: 'garage-operations',
+    label: 'Customer & Garage',
+    iconName: 'Wrench',
+    primaryRouteKey: 'Customer Vehicles',
+    status: 'implemented',
+    dataSourceStatus: 'backend',
+    children: [
       {
         id: 'customer-vehicles',
         label: 'Customer Vehicles',
         routeKey: 'Customer Vehicles',
         status: 'implemented',
         dataSourceStatus: 'backend',
-        description: 'Customer registered vehicles & service intake',
-      },
-    ],
-  },
-  {
-    id: 'garage-operations',
-    label: 'Garage Operations',
-    iconName: 'Wrench',
-    primaryRouteKey: 'Garage Jobs',
-    status: 'implemented',
-    dataSourceStatus: 'demo',
-    children: [
-      {
-        id: 'garage-jobs',
-        label: 'Garage Jobs',
-        routeKey: 'Garage Jobs',
-        status: 'implemented',
-        dataSourceStatus: 'backend',
-        description: 'Work orders, job costs & stage tracking',
+        description: 'Customer vehicles, workshop expenses, billing, receipts & print',
       },
       {
         id: 'garage-labour',
@@ -361,6 +353,7 @@ const ROUTE_GROUP_ALIASES: Record<string, string> = {
   Overview: 'dashboard',
   Vehicles: 'vehicles',
   'All Vehicles': 'vehicles',
+  'Investor Vehicles': 'vehicles',
   'Vehicle Detail': 'vehicles',
   'Garage Job Detail': 'garage-operations',
   Reports: 'reports',
@@ -371,12 +364,12 @@ const ROUTE_GROUP_ALIASES: Record<string, string> = {
 
 const FORM_ROUTE_KEYS: Record<string, string> = {
   vehicle: 'All Vehicles',
-  job: 'Garage Jobs',
-  jobWork: 'Garage Jobs',
-  jobExpense: 'Garage Jobs',
-  vehicleExpense: 'Garage Jobs',
-  customerCharge: 'Garage Jobs',
-  customerReceipt: 'Garage Jobs',
+  job: 'Customer Vehicles',
+  jobWork: 'Customer Vehicles',
+  jobExpense: 'Customer Vehicles',
+  vehicleExpense: 'Investor Vehicles',
+  customerCharge: 'Customer Vehicles',
+  customerReceipt: 'Customer Vehicles',
   purchase: 'Inventory',
   issue: 'Inventory',
   sale: 'Vehicle Sales',

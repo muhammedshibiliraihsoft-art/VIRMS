@@ -33,13 +33,13 @@ const CANDIDATE_ITEMS: BottomNavItem[] = [
   {
     routeKey: 'Stock / Investor',
     label: 'Vehicles',
-    matchRoutes: ['Stock / Investor', 'All Vehicles', 'Sold Vehicles', 'Customer Vehicles'],
+    matchRoutes: ['Stock / Investor', 'All Vehicles', 'Sold Vehicles'],
     icon: Car,
   },
   {
-    routeKey: 'Garage Jobs',
-    label: 'Jobs',
-    matchRoutes: ['Garage Jobs', 'Labour'],
+    routeKey: 'Customer Vehicles',
+    label: 'Customers',
+    matchRoutes: ['Customer Vehicles', 'Garage Jobs', 'Labour'],
     icon: Wrench,
   },
 ];

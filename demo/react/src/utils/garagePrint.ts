@@ -1,7 +1,7 @@
 import type { GarageCharge, GarageCustomerCost, GaragePrintData, GarageReceipt } from '../api/garageApi';
 
 /** Printing is presentation only. Nothing here may create or change a financial record. */
-export type GaragePrintLayout = 'A5' | '80mm' | '58mm';
+export type GaragePrintLayout = 'A5' | 'A4' | '80mm' | '58mm';
 export type GaragePrintDocument = 'charge' | 'receipt' | 'cost';
 export type GaragePrintCopy = 'customer' | 'office';
 
@@ -11,7 +11,8 @@ export const PRINT_COPIES: { id: GaragePrintCopy; label: string }[] = [
 ];
 
 export const PRINT_LAYOUTS: { id: GaragePrintLayout; label: string; description: string }[] = [
-  { id: 'A5', label: 'A5 sheet', description: '148 × 210 mm customer bill' },
+  { id: 'A5', label: 'A5 sheet', description: '210 × 148 mm landscape bill' },
+  { id: 'A4', label: 'A4 landscape', description: '297 × 210 mm landscape bill' },
   { id: '80mm', label: '80mm thermal', description: '80mm receipt printer' },
   { id: '58mm', label: '58mm thermal', description: '58mm receipt printer' },
 ];
@@ -215,8 +216,61 @@ function footer(note: string): string {
   return `<footer class="gp-footer"><p>${escapeHtml(note)}</p><p class="gp-signature">Authorized signatory</p></footer>`;
 }
 
+const ONES = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+const TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+
+function twoDigitsToWords(n: number): string {
+  if (n < 20) return ONES[n];
+  return `${TENS[Math.floor(n / 10)]}${n % 10 ? ` ${ONES[n % 10]}` : ''}`;
+}
+
+function threeDigitsToWords(n: number): string {
+  const h = Math.floor(n / 100);
+  const rest = n % 100;
+  return `${h ? `${ONES[h]} Hundred` : ''}${h && rest ? ' ' : ''}${rest ? twoDigitsToWords(rest) : ''}`;
+}
+
+export function amountInWords(value: string | null | undefined): string {
+  if (value === null || value === undefined || value === '') return '—';
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '—';
+  const abs = Math.abs(num);
+  let whole = Math.floor(abs);
+  const paise = Math.round((abs - whole) * 100);
+  if (whole === 0 && paise === 0) return 'Zero Only';
+  const parts: string[] = [];
+  if (whole >= 10000000) {
+    parts.push(`${threeDigitsToWords(Math.floor(whole / 10000000))} Crore`);
+    whole %= 10000000;
+  }
+  if (whole >= 100000) {
+    parts.push(`${twoDigitsToWords(Math.floor(whole / 100000))} Lakh`);
+    whole %= 100000;
+  }
+  if (whole >= 1000) {
+    parts.push(`${twoDigitsToWords(Math.floor(whole / 1000))} Thousand`);
+    whole %= 1000;
+  }
+  if (whole > 0) parts.push(threeDigitsToWords(whole));
+  const prefix = num < 0 ? 'Minus ' : '';
+  const rupeesPart = parts.length > 0 ? parts.join(' ') : 'Zero';
+  const paisePart = paise > 0 ? ` and ${twoDigitsToWords(paise)} Paise` : '';
+  return `${prefix}${rupeesPart}${paisePart} Only`;
+}
+
+function receiptLogoUrl(): string {
+  if (typeof window !== 'undefined' && window.location?.origin) {
+    return `${window.location.origin}/receipt-jeep.png`;
+  }
+  return '/receipt-jeep.png';
+}
+
+const DEFAULT_BRANCH_ADDRESS = 'NEAR NENMINI VILLAGE OFFICE';
+const DEFAULT_BRANCH_PHONE = 'MOBILE : 9544725719';
+
 const PAGE_RULES: Record<GaragePrintLayout, { page: string; sheet: string; body: string }> = {
-  A5: { page: 'size: 148mm 210mm; margin: 6mm;', sheet: 'width: 136mm;', body: 'font-size: 10.5pt;' },
+  A5: { page: 'size: A5 landscape; margin: 5mm;', sheet: 'width: 198mm; min-height: 136mm;', body: 'font-size: 9pt;' },
+  A4: { page: 'size: A4 landscape; margin: 8mm;', sheet: 'width: 279mm; min-height: 192mm;', body: 'font-size: 10pt;' },
   '80mm': { page: 'size: 80mm auto; margin: 2mm;', sheet: 'width: 76mm;', body: 'font-size: 11px;' },
   '58mm': { page: 'size: 58mm auto; margin: 1.5mm;', sheet: 'width: 55mm;', body: 'font-size: 10px;' },
 };
@@ -257,7 +311,55 @@ function layoutStyles(layout: GaragePrintLayout): string {
     '.gp-footer { text-align: center; margin-top: 2mm; }',
     '.gp-footer p { margin: 0.5mm 0; }',
     '.gp-signature { margin-top: 4mm; padding-top: 1mm; border-top: 1px solid #000000; display: inline-block; }',
-    '@media print { .gp-sheet { break-inside: avoid; } }',
+    /* Landscape Boxed Sheet (A5 / A4) — Outfit Minimal */
+    '.gs-sheet { display: flex; flex-direction: column; border: 1.5px solid #000; background: #fff; color: #000; margin: 0 auto; overflow: hidden; }',
+    '.gs-internal-banner { background: #fff; color: #111; border-bottom: 1px solid #d4d4d8; font-size: 0.72em; font-weight: 700; letter-spacing: 0.08em; text-align: center; padding: 1.2mm 3mm; text-transform: uppercase; }',
+    '.gs-header { display: grid; grid-template-columns: 32% 1fr; align-items: center; padding: 2.5mm 5mm 2mm; border-bottom: 1.5px solid #000; }',
+    '.gs-logo-wrap { display: flex; align-items: center; justify-content: flex-start; }',
+    '.gs-logo { max-height: 30mm; max-width: 100%; object-fit: contain; filter: contrast(1.06); }',
+    '.gp-layout-A4 .gs-logo { max-height: 40mm; }',
+    '.gs-company-info { text-align: center; padding-right: 12%; }',
+    '.gs-company-name { margin: 0; font-size: 2.3em; font-weight: 800; letter-spacing: 0.03em; text-transform: uppercase; line-height: 1.05; }',
+    '.gs-company-addr { margin: 1.2mm 0 0.6mm; font-size: 0.95em; font-weight: 500; letter-spacing: 0.05em; text-transform: uppercase; color: #27272a; }',
+    '.gs-company-phone { margin: 0; font-size: 1em; font-weight: 600; letter-spacing: 0.04em; color: #09090b; }',
+    '.gs-meta-bar { display: grid; grid-template-columns: 1.25fr 0.95fr 1fr; border-bottom: 1.5px solid #000; font-size: 0.92em; }',
+    '.gs-meta-cell { padding: 1.8mm 3mm; display: flex; align-items: center; gap: 2.5mm; min-width: 0; }',
+    '.gs-meta-cell.gs-center { justify-content: center; font-weight: 700; font-size: 1.08em; letter-spacing: 0.08em; text-transform: uppercase; border-left: 1px solid #000; border-right: 1px solid #000; text-align: center; }',
+    '.gs-meta-cell.gs-right { justify-content: space-between; gap: 3mm; }',
+    '.gs-meta-label { font-weight: 500; color: #52525b; font-size: 0.72em; text-transform: uppercase; letter-spacing: 0.06em; }',
+    '.gs-meta-value { font-weight: 700; color: #09090b; }',
+    '.gs-table-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }',
+    '.gs-table { width: 100%; border-collapse: collapse; table-layout: fixed; }',
+    '.gs-table thead th { border-bottom: 1.5px solid #000; border-right: 1px solid #d4d4d8; padding: 1.8mm 2.4mm; font-size: 0.78em; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; text-align: left; background: #fafafa; }',
+    '.gs-table thead th:last-child { border-right: none; }',
+    '.gs-table thead th.gs-num, .gs-table tbody td.gs-num, .gs-table tfoot td.gs-num { text-align: right; font-variant-numeric: tabular-nums; }',
+    '.gs-table thead th.gs-c, .gs-table tbody td.gs-c { text-align: center; }',
+    '.gs-table tbody td { border-right: 1px solid #e4e4e7; border-bottom: 1px solid #f4f4f5; padding: 1.5mm 2.4mm; font-size: 0.92em; font-weight: 400; vertical-align: middle; word-break: break-word; }',
+    '.gs-table tbody td:last-child { border-right: none; }',
+    '.gs-table tbody tr.gs-spacer td { height: 14mm; border-bottom: none; padding: 0; }',
+    '.gs-table tfoot td { border-top: 1.5px solid #000; border-right: 1px solid #d4d4d8; padding: 1.8mm 2.4mm; font-weight: 700; font-size: 0.94em; font-variant-numeric: tabular-nums; }',
+    '.gs-table tfoot td:last-child { border-right: none; }',
+    '.gs-bottom-grid { display: grid; grid-template-columns: 1.32fr 1fr; border-top: 1.5px solid #000; background: #fff; }',
+    '.gs-words-box { padding: 3mm 4.5mm; border-right: 1px solid #d4d4d8; display: flex; flex-direction: column; justify-content: center; gap: 2.5mm; }',
+    '.gs-words-label { font-size: 0.68em; font-weight: 600; text-transform: uppercase; letter-spacing: 0.09em; color: #71717a; margin-bottom: 0.6mm; }',
+    '.gs-words-text { font-size: 1.08em; font-weight: 600; color: #09090b; }',
+    '.gs-work-inline { border-top: 1px solid #e4e4e7; padding-top: 2mm; }',
+    '.gs-work-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6mm; font-size: 0.85em; color: #52525b; }',
+    '.gs-work-row strong { font-size: 1.15em; font-weight: 700; color: #09090b; margin-right: 1mm; font-variant-numeric: tabular-nums; }',
+    '.gs-note { font-size: 0.78em; color: #52525b; margin: 0; }',
+    '.gs-totals-box { padding: 3mm 4.5mm; display: flex; flex-direction: column; justify-content: center; gap: 1.2mm; }',
+    '.gs-tot-row { display: flex; justify-content: space-between; align-items: baseline; font-size: 0.92em; color: #3f3f46; font-variant-numeric: tabular-nums; }',
+    '.gs-tot-row span:last-child { font-weight: 600; color: #09090b; }',
+    '.gs-tot-row.gs-strong { font-weight: 700; font-size: 1.08em; color: #09090b; border-top: 1px solid #09090b; border-bottom: 1px solid #09090b; padding: 1.2mm 0; margin: 0.6mm 0; }',
+    '.gs-tot-row.gs-strong span:last-child { font-weight: 800; }',
+    '.gs-sig-row { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid #d4d4d8; min-height: 14mm; background: #fff; }',
+    '.gs-sig-cell { padding: 3mm 5mm 2mm; display: flex; flex-direction: column; justify-content: flex-end; font-size: 0.84em; }',
+    '.gs-sig-cell.gs-left { border-right: 1px solid #e4e4e7; font-weight: 500; color: #3f3f46; }',
+    '.gs-sig-cell.gs-right { align-items: flex-end; text-align: right; font-weight: 700; color: #09090b; }',
+    '.gs-sig-line { border-top: 1px solid #a1a1aa; margin-bottom: 1mm; width: 48mm; }',
+    '.gs-sig-cell.gs-right .gs-sig-line { margin-left: auto; }',
+    '.gs-sig-auth { font-weight: 400; font-size: 0.88em; color: #52525b; }',
+    '@media print { .gp-sheet, .gs-sheet { break-inside: avoid; } }',
   ].join('\n');
 }
 
@@ -380,28 +482,205 @@ function officeCopyBody(data: GaragePrintData): string {
   ].join('');
 }
 
+function sheetHeader(data: GaragePrintData, docTitle: string, isOffice: boolean): string {
+  const charge = activeCharge(data);
+  const invNo = charge?.reference || `#${data.id.slice(0, 8).toUpperCase()}`;
+  const address = data.branch_address || DEFAULT_BRANCH_ADDRESS;
+  const phone = data.branch_phone || DEFAULT_BRANCH_PHONE;
+  const buyerLabel = isOffice ? 'Vehicle / Customer' : 'Buyer';
+  const buyerValue = data.contact_phone
+    ? `${data.vehicle_registration} · ${data.contact_name} · ${data.contact_phone}`
+    : `${data.vehicle_registration} · ${data.contact_name}`;
+  return [
+    ...(isOffice ? ['<div class="gs-internal-banner">INTERNAL DOCUMENT — INTERNAL OFFICE COPY · DO NOT HAND TO CUSTOMER · INCLUDES WHOLESALE COST, PROFIT &amp; WORKER SUMMARY</div>'] : []),
+    '<header class="gs-header">',
+    `<div class="gs-logo-wrap"><img class="gs-logo" src="${escapeHtml(receiptLogoUrl())}" alt="${escapeHtml(data.company_name)}" /></div>`,
+    '<div class="gs-company-info">',
+    `<h1 class="gs-company-name">${escapeHtml(data.company_name)}</h1>`,
+    `<p class="gs-company-addr">${escapeHtml(address)}</p>`,
+    `<p class="gs-company-phone">${escapeHtml(phone)}</p>`,
+    '</div>',
+    '</header>',
+    '<div class="gs-meta-bar">',
+    `<div class="gs-meta-cell"><span class="gs-meta-label">${escapeHtml(buyerLabel)}</span><span class="gs-meta-value">${escapeHtml(buyerValue)}</span></div>`,
+    `<div class="gs-meta-cell gs-center">${escapeHtml(docTitle)}</div>`,
+    '<div class="gs-meta-cell gs-right">',
+    `<div><div class="gs-meta-label">Invoice No</div><div class="gs-meta-value">${escapeHtml(invNo)}</div></div>`,
+    `<div><div class="gs-meta-label">Date</div><div class="gs-meta-value">${escapeHtml(formatDateTime(data.created_at).split(' ')[0])}</div></div>`,
+    '</div>',
+    '</div>',
+  ].join('');
+}
+
+function customerSheetBody(data: GaragePrintData): string {
+  const charge = activeCharge(data);
+  const status = billStatus(data.customer_charge, data.outstanding);
+  const inventoryCosts = data.costs.filter(
+    cost => !cost.is_cancelled && Boolean(cost.inventory_product_id || cost.inventory_product_name),
+  );
+  const lineItems: Array<{ desc: string; qty: number; rate: string; discount: string; total: string }> = [];
+  for (const cost of inventoryCosts) {
+    const retailUnit = resolveRetailUnitPrice(cost);
+    const qtyNum = Number(cost.inventory_quantity ?? '1');
+    const fittingCents = cents(cost.fitting_charge ?? '0.00');
+    const partCents = retailUnit !== null && Number.isFinite(qtyNum)
+      ? Math.round(Number(retailUnit) * qtyNum * 100)
+      : 0;
+    const totalCents = partCents + fittingCents;
+    lineItems.push({
+      desc: cost.inventory_product_name || cost.description || 'Part',
+      qty: Number.isFinite(qtyNum) ? qtyNum : 1,
+      rate: retailUnit !== null ? formatMoney(retailUnit) : '—',
+      discount: '0.00',
+      total: retailUnit !== null ? formatMoney(fromCents(totalCents)) : '—',
+    });
+    if (fittingCents > 0) {
+      lineItems.push({
+        desc: `${cost.inventory_product_name || cost.description || 'Part'} Fitting`,
+        qty: 1,
+        rate: formatMoney(fromCents(fittingCents)),
+        discount: '0.00',
+        total: formatMoney(fromCents(fittingCents)),
+      });
+    }
+  }
+  if (charge) {
+    lineItems.push({
+      desc: charge.reason || charge.reference || 'Service Charge',
+      qty: 1,
+      rate: formatMoney(charge.amount),
+      discount: '0.00',
+      total: formatMoney(charge.amount),
+    });
+  }
+  const totalQty = lineItems.reduce((sum, item) => sum + item.qty, 0);
+  const rowsHtml = lineItems.length === 0
+    ? '<tr><td colspan="6" class="gs-c">No customer charge has been recorded.</td></tr>'
+    : lineItems.map((item, idx) =>
+        `<tr><td class="gs-c">${idx + 1}</td><td>${escapeHtml(item.desc)}</td><td class="gs-num">${escapeHtml(item.qty.toFixed(2))}</td><td class="gs-num">${escapeHtml(item.rate)}</td><td class="gs-num">${escapeHtml(item.discount)}</td><td class="gs-num">${escapeHtml(item.total)}</td></tr>`
+      ).join('');
+  return [
+    '<div class="gs-table-wrap"><table class="gs-table">',
+    '<colgroup><col style="width:6%" /><col style="width:48%" /><col style="width:10%" /><col style="width:12%" /><col style="width:10%" /><col style="width:14%" /></colgroup>',
+    '<thead><tr><th class="gs-c">S/n</th><th>Description of Goods</th><th class="gs-num">Qty</th><th class="gs-num">Rate</th><th class="gs-num">Discount</th><th class="gs-num">Total</th></tr></thead>',
+    `<tbody>${rowsHtml}<tr class="gs-spacer"><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody>`,
+    `<tfoot><tr><td></td><td>Total</td><td class="gs-num">${escapeHtml(totalQty.toFixed(2))}</td><td></td><td class="gs-num">0.00</td><td class="gs-num">${escapeHtml(formatMoney(data.customer_charge))}</td></tr></tfoot>`,
+    '</table></div>',
+    '<div class="gs-bottom-grid">',
+    '<div class="gs-words-box">',
+    '<div><div class="gs-words-label">Amount in Words</div>',
+    `<div class="gs-words-text">${escapeHtml(amountInWords(data.customer_charge))}</div></div>`,
+    `<p class="gs-note">${escapeHtml(status.tone === 'paid' ? 'Paid in full. Thank you for your business.' : 'Thank you for your business. Balance shown is payable to the garage.')}</p>`,
+    `<p class="gp-badge gp-badge-${status.tone}" style="align-self:flex-start;">${escapeHtml(status.label)}</p>`,
+    '</div>',
+    '<div class="gs-totals-box">',
+    `<div class="gs-tot-row"><span>Discount</span><span>0.00</span></div>`,
+    `<div class="gs-tot-row"><span>Received Amt</span><span>${escapeHtml(formatMoney(data.received))}</span></div>`,
+    `<div class="gs-tot-row gs-strong"><span>Net Amount</span><span>${escapeHtml(formatMoney(data.customer_charge))}</span></div>`,
+    `<div class="gs-tot-row"><span>Balance Amt</span><span>${escapeHtml(formatMoney(data.outstanding))}</span></div>`,
+    '</div></div>',
+    '<div class="gs-sig-row">',
+    '<div class="gs-sig-cell gs-left"><div class="gs-sig-line"></div><div>Customer\'s Seal &amp; Signature</div></div>',
+    `<div class="gs-sig-cell gs-right"><div class="gs-sig-line"></div><div>${escapeHtml(data.company_name)}</div><div class="gs-sig-auth">Authorized Signatory</div></div>`,
+    '</div>',
+  ].join('');
+}
+
+function officeSheetBody(data: GaragePrintData): string {
+  const activeCosts = data.costs.filter(cost => !cost.is_cancelled);
+  const payable = activeCosts.reduce((total, cost) => total + cents(cost.payable), 0);
+  const profitCents = data.customer_charge !== null ? cents(data.customer_charge) - cents(data.customer_cost_total) : null;
+  let totalQty = 0;
+  let totalPurchaseCents = 0;
+  let totalRetailCents = 0;
+  let totalFittingCents = 0;
+  const rowsHtml = activeCosts.length === 0
+    ? '<tr><td colspan="8" class="gs-c">No job cost has been recorded.</td></tr>'
+    : activeCosts.map((cost: GarageCustomerCost, idx) => {
+        const isInv = Boolean(cost.inventory_product_id || cost.inventory_product_name);
+        const purchaseUnit = isInv ? resolvePurchaseUnitPrice(cost) : null;
+        const retailUnit = isInv ? resolveRetailUnitPrice(cost) : null;
+        const qtyNum = Number(cost.inventory_quantity ?? '1');
+        if (Number.isFinite(qtyNum)) totalQty += qtyNum;
+        const purchaseTotal = isInv && cost.inventory_price_type === 'PURCHASE' && cost.amount !== null && cost.amount !== undefined
+          ? fromCents(Math.max(0, cents(cost.amount) - cents(cost.fitting_charge ?? '0.00')))
+          : purchaseUnit !== null && Number.isFinite(qtyNum)
+          ? fromCents(Math.round(Number(purchaseUnit) * qtyNum * 100))
+          : (isInv ? null : cost.amount);
+        const retailTotal = retailUnit !== null && Number.isFinite(qtyNum)
+          ? fromCents(Math.round(Number(retailUnit) * qtyNum * 100))
+          : null;
+        const fitCents = isInv ? cents(cost.fitting_charge ?? '0.00') : 0;
+        if (purchaseTotal !== null) totalPurchaseCents += cents(purchaseTotal);
+        if (retailTotal !== null) totalRetailCents += cents(retailTotal);
+        totalFittingCents += fitCents;
+        const lineProfit = purchaseTotal !== null && retailTotal !== null
+          ? formatMoney(fromCents(cents(retailTotal) + fitCents - cents(purchaseTotal)))
+          : '—';
+        const label = isInv
+          ? `${cost.inventory_product_name || cost.description} × ${cost.inventory_quantity ?? '1'}`
+          : (cost.description || cost.reference || 'Customer cost');
+        return `<tr><td class="gs-c">${idx + 1}</td><td>${escapeHtml(label)}</td><td class="gs-num">${escapeHtml((Number.isFinite(qtyNum) ? qtyNum : 1).toFixed(2))}</td><td class="gs-num">${escapeHtml(purchaseTotal !== null ? formatMoney(purchaseTotal) : '—')}</td><td class="gs-num">${escapeHtml(retailTotal !== null ? formatMoney(retailTotal) : '—')}</td><td class="gs-num">${escapeHtml(isInv ? formatMoney(cost.fitting_charge ?? '0.00') : '—')}</td><td class="gs-num">${escapeHtml(lineProfit)}</td><td class="gs-num">${escapeHtml(`${formatMoney(cost.paid)} / ${formatMoney(cost.payable)}`)}</td></tr>`;
+      }).join('');
+  const workSummary = data.work_summary ?? null;
+  const workHtml = workSummary
+    ? `<div class="gs-work-inline"><div class="gs-words-label">Vehicle Work Summary (Internal Record)</div><div class="gs-work-row"><span><strong>${escapeHtml(String(workSummary.worker_count))}</strong>Workers</span><span><strong>${escapeHtml(String(workSummary.work_days))}</strong>Work Days</span><span><strong>${escapeHtml(String(workSummary.worker_days))}</strong>Worker-Days</span></div></div>`
+    : '';
+  return [
+    '<div class="gs-table-wrap"><table class="gs-table">',
+    '<colgroup><col style="width:5%" /><col style="width:31%" /><col style="width:7%" /><col style="width:11%" /><col style="width:11%" /><col style="width:10%" /><col style="width:11%" /><col style="width:14%" /></colgroup>',
+    '<thead><tr><th class="gs-c">S/n</th><th>Cost / Part Description</th><th class="gs-num">Qty</th><th class="gs-num">Wholesale</th><th class="gs-num">Retail</th><th class="gs-num">Fitting</th><th class="gs-num">Profit</th><th class="gs-num">Paid / Due</th></tr></thead>',
+    `<tbody>${rowsHtml}<tr class="gs-spacer"><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody>`,
+    `<tfoot><tr><td></td><td>TOTAL</td><td class="gs-num">${escapeHtml(totalQty.toFixed(2))}</td><td class="gs-num">${escapeHtml(formatMoney(fromCents(totalPurchaseCents)))}</td><td class="gs-num">${escapeHtml(formatMoney(fromCents(totalRetailCents)))}</td><td class="gs-num">${escapeHtml(formatMoney(fromCents(totalFittingCents)))}</td><td class="gs-num">${escapeHtml(profitCents !== null ? formatMoney(fromCents(profitCents)) : '—')}</td><td class="gs-num">${escapeHtml(formatMoney(fromCents(payable)))}</td></tr></tfoot>`,
+    '</table></div>',
+    '<div class="gs-bottom-grid">',
+    '<div class="gs-words-box">',
+    workHtml,
+    `<div><div class="gs-words-label">Amount in Words (Customer Charge)</div><div class="gs-words-text">${escapeHtml(amountInWords(data.customer_charge))}</div></div>`,
+    '</div>',
+    '<div class="gs-totals-box">',
+    `<div class="gs-tot-row"><span>Total Wholesale Cost</span><span>${escapeHtml(formatMoney(data.customer_cost_total))}</span></div>`,
+    `<div class="gs-tot-row"><span>Supplier Payable Due</span><span>${escapeHtml(formatMoney(fromCents(payable)))}</span></div>`,
+    `<div class="gs-tot-row"><span>Customer Charge (Net)</span><span>${escapeHtml(formatMoney(data.customer_charge))}</span></div>`,
+    ...(profitCents !== null ? [`<div class="gs-tot-row gs-strong"><span>Profit (Charge − Cost)</span><span>${escapeHtml(formatMoney(fromCents(profitCents)))}</span></div>`] : []),
+    `<div class="gs-tot-row"><span>Received / Balance</span><span>${escapeHtml(`${formatMoney(data.received)} / ${formatMoney(data.outstanding)}`)}</span></div>`,
+    '</div></div>',
+    '<div class="gs-sig-row">',
+    '<div class="gs-sig-cell gs-left"><div class="gs-sig-line"></div><div>Accountant Verification</div></div>',
+    `<div class="gs-sig-cell gs-right"><div class="gs-sig-line"></div><div>${escapeHtml(data.company_name)}</div><div class="gs-sig-auth">Authorized Signatory (Office Copy)</div></div>`,
+    '</div>',
+  ].join('');
+}
+
 export function buildGarageDocument(data: GaragePrintData, document: GaragePrintDocument, options: { layout: GaragePrintLayout; receiptId?: string | null; copy?: GaragePrintCopy }): string {
-  const body = options.copy === 'office'
-    ? officeCopyBody(data)
-    : options.copy === 'customer'
-      ? customerCopyBody(data)
-      : document === 'charge' ? chargeBody(data) : document === 'receipt' ? receiptBody(data, options.receiptId ?? null) : costBody(data);
+  const isSheet = options.layout === 'A5' || options.layout === 'A4';
   const docTitle = options.copy === 'office'
-    ? 'INTERNAL OFFICE COPY'
+    ? 'OFFICE COPY'
     : options.copy === 'customer'
       ? 'CUSTOMER BILL'
       : DOCUMENT_TITLES[document];
+  const fullTitle = options.copy === 'office' ? 'INTERNAL OFFICE COPY' : docTitle;
+  const contentHtml = isSheet && (options.copy === 'customer' || options.copy === 'office')
+    ? `<main class="gs-sheet" style="${PAGE_RULES[options.layout].sheet}">${sheetHeader(data, options.copy === 'office' ? 'OFFICE COPY' : 'ESTIMATE BILL', options.copy === 'office')}${options.copy === 'office' ? officeSheetBody(data) : customerSheetBody(data)}</main>`
+    : (() => {
+        const body = options.copy === 'office'
+          ? officeCopyBody(data)
+          : options.copy === 'customer'
+            ? customerCopyBody(data)
+            : document === 'charge' ? chargeBody(data) : document === 'receipt' ? receiptBody(data, options.receiptId ?? null) : costBody(data);
+        return `<main class="gp-sheet">${header(data, document, options.copy)}${body}</main>`;
+      })();
   return [
     '<!doctype html>',
     '<html lang="en">',
     '<head><meta charset="utf-8" />',
-    `<title>${escapeHtml(docTitle)} · ${escapeHtml(data.vehicle_registration)}</title>`,
+    `<title>${escapeHtml(fullTitle)} · ${escapeHtml(data.vehicle_registration)}</title>`,
     '<link rel="preconnect" href="https://fonts.googleapis.com" />',
     '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />',
     '<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Malayalam:wght@400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet" />',
     `<style>${layoutStyles(options.layout)}</style>`,
     '</head>',
-    `<body class="gp-layout-${options.layout}"><main class="gp-sheet">${header(data, document, options.copy)}${body}</main></body>`,
+    `<body class="gp-layout-${options.layout}">${contentHtml}</body>`,
     '</html>',
   ].join('');
 }

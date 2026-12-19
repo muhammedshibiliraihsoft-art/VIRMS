@@ -100,7 +100,32 @@ describe('Garage print documents', () => {
 
   it('offers only the three customer-safe documents and paper sizes', () => {
     expect(PRINT_DOCUMENTS.map(row => row.id)).toEqual(['charge', 'receipt', 'cost']);
-    expect(PRINT_LAYOUTS.map(row => row.id)).toEqual(['A5', '80mm', '58mm']);
+    expect(PRINT_LAYOUTS.map(row => row.id)).toEqual(['A5', 'A4', '80mm', '58mm']);
+  });
+
+  it('defaults A5 to landscape with Jeep logo, Outfit font, Amount in Words, and Office work summary', () => {
+    const customerHtml = buildGarageDocument(
+      { ...projection, work_summary: { vehicle_id: projection.vehicle_id, worker_count: 3, work_days: 2, worker_days: 5 } },
+      'charge',
+      { layout: 'A5', copy: 'customer' },
+    );
+    expect(customerHtml).toContain('size: A5 landscape');
+    expect(customerHtml).toContain('receipt-jeep.png');
+    expect(customerHtml).toContain('One Thousand Only');
+    expect(customerHtml).not.toContain('Vehicle Work Summary');
+    expect(customerHtml).not.toContain('Profit (Charge − Cost)');
+
+    const officeHtml = buildGarageDocument(
+      { ...projection, work_summary: { vehicle_id: projection.vehicle_id, worker_count: 3, work_days: 2, worker_days: 5 } },
+      'charge',
+      { layout: 'A4', copy: 'office' },
+    );
+    expect(officeHtml).toContain('size: A4 landscape');
+    expect(officeHtml).toContain('Vehicle Work Summary');
+    expect(officeHtml).toContain('Workers');
+    expect(officeHtml).toContain('Work Days');
+    expect(officeHtml).toContain('Profit (Charge − Cost)');
+    expect(officeHtml).toContain('₹750.00');
   });
 
   it('builds Customer Copy strictly at retail price and Office Copy with both purchase and retail prices', () => {

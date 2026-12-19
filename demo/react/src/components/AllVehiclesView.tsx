@@ -448,15 +448,15 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
       case 'customer':
         return {
           title: 'Customer Vehicles',
-          subtitle: 'Vehicles registered for customer service, repairs, and garage jobs.',
-          badge: 'Customer Intake',
+          subtitle: 'Customer service vehicles, workshop expenses, billing and receipts (no investor fund).',
+          badge: 'Customer Garage',
         };
       case 'all':
       default:
         return {
-          title: 'All Vehicles',
+          title: 'Investor Vehicles',
           subtitle: 'Sold and unsold Stock / Investor vehicles across Company Branches.',
-          badge: 'Stock Register',
+          badge: 'Investor Register',
         };
     }
   }, [mode]);

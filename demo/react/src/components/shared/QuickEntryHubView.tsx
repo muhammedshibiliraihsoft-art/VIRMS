@@ -434,6 +434,14 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
   });
   const stockVehicles = stockVehiclesQuery.data?.results ?? [];
 
+  const investorVehiclesQuery = useQuery({
+    queryKey: companyId && userId ? ['companies', userId, companyId, 'vehicle-management', 'register-summary', 1, '', 'stock', 'all'] : ['quick-entry', 'investor-vehicles'],
+    queryFn: ({ signal }) => phase5Api.vehicleRegister(companyId, { page: 1, context: 'stock', status: 'all' }, signal),
+    enabled: canRead && moduleEnabled('vehicle_management'),
+    retry: false,
+  });
+  const investorVehicles = investorVehiclesQuery.data?.results ?? [];
+
   const allVehiclesQuery = useQuery({
     queryKey: companyId && userId ? ['companies', userId, companyId, 'phase5', 'vehicles', 'quick-entry-all'] : ['quick-entry', 'vehicles-all'],
     queryFn: ({ signal }) => phase5Api.vehicles(companyId, { page: 1 }, signal),
@@ -471,6 +479,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
     retry: false,
   });
   const openJobs = jobsQuery.data?.results ?? [];
+  const customerOpenJobs = openJobs.filter((j) => j.context === 'EXTERNAL_CUSTOMER');
 
   const labourPeopleQuery = useQuery({
     queryKey: companyId && userId ? ['garage', userId, companyId, 'labour-people', 'quick-entry'] : ['quick-entry', 'labour'],
@@ -1316,12 +1325,12 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
               <span className="block text-[11px] font-bold text-gray-600 dark:text-gray-300">Vehicle *</span>
               <GlassSelect
                 ariaLabel="Vehicle"
-                placeholder="Select vehicle..."
+                placeholder="Select investor vehicle..."
                 value={form.vehicle_id ?? ''}
                 placement="inline"
                 searchable
-                searchPlaceholder="Search vehicle number or model..."
-                options={allVehicles.map((v) => ({
+                searchPlaceholder="Search investor vehicle number or model..."
+                options={investorVehicles.map((v) => ({
                   value: v.id,
                   label: `${v.registration} · ${v.model}`,
                   sublabel: `${v.branch_name}${v.is_sold ? ' · SOLD' : ''}`,
@@ -1435,7 +1444,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                   placement="inline"
                   searchable
                   searchPlaceholder="Search vehicle number or model..."
-                  options={(actionId === 'confirm_sale' ? stockVehicles : allVehicles).map((v) => ({
+                  options={(actionId === 'confirm_sale' ? stockVehicles : investorVehicles).map((v) => ({
                     value: v.id,
                     label: `${v.registration} · ${v.model}`,
                     sublabel: `${v.branch_name}${v.is_sold ? ' · SOLD' : ''}`,
@@ -1483,14 +1492,14 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                 <span>Open Garage Job *</span>
                 <GlassSelect
                   ariaLabel="Open Garage Job"
-                  placeholder="Select open job..."
+                  placeholder="Select customer vehicle..."
                   value={form.job_id ?? ''}
                   placement="inline"
-                  searchable={openJobs.length > 4}
-                  searchPlaceholder="Search open job..."
-                  options={openJobs.map((j) => ({
+                  searchable={customerOpenJobs.length > 4}
+                  searchPlaceholder="Search customer vehicle..."
+                  options={customerOpenJobs.map((j) => ({
                     value: j.id,
-                    label: `${j.vehicle_registration} · ${j.vehicle_model} (${j.context === 'STOCK' ? 'Stock' : j.contact_name || 'Customer'})`,
+                    label: `${j.vehicle_registration} · ${j.vehicle_model} (${j.contact_name || 'Customer'})`,
                   }))}
                   onChange={(nextId) => updateField('job_id', nextId)}
                 />

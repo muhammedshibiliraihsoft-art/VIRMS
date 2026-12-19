@@ -174,7 +174,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             const matchesGroup =
               (tab.key === 'Overview' && group.id === 'dashboard') ||
               (tab.key === 'Vehicles' && group.id === 'vehicles') ||
-              (tab.key === 'Garage Jobs' && group.id === 'garage-operations') ||
+              (tab.key === 'Customer Vehicles' && group.id === 'garage-operations') ||
               (tab.key === 'Inventory' && group.id === 'inventory') ||
               (tab.key === 'Investor Fund' && group.id === 'investment-management') ||
               (tab.key === 'Accounting' && group.id === 'company-accounting') ||
