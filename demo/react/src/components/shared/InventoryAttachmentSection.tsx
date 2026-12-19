@@ -244,12 +244,14 @@ export const InventoryAttachmentSection: React.FC<Props> = ({
   return (
     <div
       ref={containerRef}
-      className="rounded-xl border border-[#e2d8ce] bg-[var(--theme-card-nested-bg,#ffffff)] p-3 dark:border-zinc-800 dark:bg-zinc-950"
+      className="rounded-2xl border-[1.5px] border-white/85 bg-white/70 p-3.5 shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.95),0_6px_20px_rgba(15,23,42,0.06)] backdrop-blur-xl dark:border-white/15 dark:bg-zinc-900/70"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-gray-700 dark:text-gray-200">
-          <Package className="h-3.5 w-3.5 text-[var(--theme-primary)]" />
-          Attach Inventory Product (Optional)
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wider text-gray-800 dark:text-gray-100">
+          <span className="flex h-6 w-6 items-center justify-center rounded-lg bg-[var(--theme-primary-soft)] text-[var(--theme-primary)]">
+            <Package className="h-3.5 w-3.5" />
+          </span>
+          Attach Product (Optional)
         </span>
         {selectedProduct && (
           <button
@@ -291,7 +293,7 @@ export const InventoryAttachmentSection: React.FC<Props> = ({
                   ? 'Loading branch products…'
                   : 'Search & select branch product (leave empty for manual)…'
               }
-              className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white pl-8 pr-8 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+              className="h-10 w-full rounded-xl border border-white/85 bg-white/90 pl-8 pr-8 text-xs font-medium text-gray-900 shadow-[inset_0_1px_1px_rgba(255,255,255,0.9)] outline-none focus:border-[var(--theme-primary)] focus:ring-2 focus:ring-[var(--theme-primary)]/15 dark:border-white/15 dark:bg-zinc-950/80 dark:text-white"
             />
             <button
               type="button"
@@ -309,7 +311,7 @@ export const InventoryAttachmentSection: React.FC<Props> = ({
             <div
               role="listbox"
               aria-label="Branch inventory products"
-              className="absolute left-0 right-0 z-30 mt-1 max-h-56 overflow-y-auto rounded-xl border border-[#e2d8ce] bg-white p-1 shadow-lg dark:border-zinc-700 dark:bg-zinc-900"
+              className="relative z-20 mt-1.5 max-h-52 overflow-y-auto overscroll-contain rounded-2xl border border-white/90 bg-white/95 p-1.5 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_12px_28px_rgba(15,23,42,0.14)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/95"
             >
               {productsQuery.isPending && (
                 <div className="px-3 py-2 text-xs text-gray-500">
@@ -328,9 +330,9 @@ export const InventoryAttachmentSection: React.FC<Props> = ({
                   role="option"
                   aria-selected={value.productId === item.id}
                   onClick={() => handleSelectProduct(item)}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs hover:bg-[var(--theme-primary-subtle)]"
+                  className="flex min-h-10 w-full flex-col gap-0.5 rounded-xl px-3 py-2 text-left text-xs hover:bg-[var(--theme-primary-subtle)] sm:flex-row sm:items-center sm:justify-between sm:gap-2"
                 >
-                  <span className="min-w-0 truncate font-semibold text-gray-900 dark:text-white">
+                  <span className="min-w-0 break-words font-semibold text-gray-900 dark:text-white">
                     {item.name}
                     {item.sku ? ` (${item.sku})` : ''}
                   </span>

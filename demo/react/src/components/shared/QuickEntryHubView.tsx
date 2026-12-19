@@ -6,6 +6,7 @@ import {
   Car,
   CheckCircle2,
   Package,
+  Receipt,
   RefreshCw,
   Search,
   Sparkles,
@@ -35,6 +36,7 @@ import {
   InventoryAttachmentState,
 } from './InventoryAttachmentSection';
 import { SmartCategorySelect } from './SmartCategorySelect';
+import { GlassSelect } from './GlassSelect';
 import { isFutureIstDateTime, istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
 import { formatPaiseDecimal, parseStrictPaise } from '../../utils/money';
 
@@ -868,7 +870,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
           {canPresentWriteActions && moduleEnabled('vehicle_management') && <button type="button" className={mobileTile} onClick={() => setMobileChoice('vehicle')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Car className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Add vehicle</span></button>}
           {canRead && moduleEnabled('labour') && moduleEnabled('vehicle_management') && <button type="button" className={mobileTile} onClick={() => setVehicleWorkOpen(true)}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Users className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Vehicle workers</span></button>}
           {(currentCompany?.roles?.some(role => role === 'owner' || role === 'accountant') || companyAccountant) && moduleEnabled('labour') && <button type="button" className={mobileTile} onClick={() => setOvertimeOpen(true)}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Clock className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Add overtime</span></button>}
-          {canPresentWriteActions && <button type="button" className={mobileTile} onClick={() => setMobileChoice('expense')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Zap className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Add expense</span></button>}
+          {canPresentWriteActions && <button type="button" className={mobileTile} onClick={() => setMobileChoice('expense')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Receipt className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Add expense</span></button>}
           {canRead && <button type="button" className={mobileTile} onClick={() => setMobileChoice('view')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Search className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>View expenses</span></button>}
           {canPresentWriteActions && moduleEnabled('garage') && <button type="button" className={mobileTile} onClick={() => openMobileAction('garage_job')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Wrench className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Garage job</span></button>}
           {canPresentWriteActions && moduleEnabled('garage') && <button type="button" className={mobileTile} onClick={() => openMobileAction('garage_receipt')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><CheckCircle2 className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Customer receipt</span></button>}
@@ -1128,8 +1130,29 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             </div>
           )}
 
-          {/* Inventory Attachment for Vehicle Expense or Garage Job Cost */}
-          {(actionId === 'vehicle_expense' || actionId === 'garage_cost') && companyId && userId && (
+          {/* Step 1: Select Vehicle first for Vehicle Expense */}
+          {actionId === 'vehicle_expense' && (
+            <div className="space-y-1.5">
+              <span className="block text-[11px] font-bold text-gray-600 dark:text-gray-300">Vehicle *</span>
+              <GlassSelect
+                ariaLabel="Vehicle"
+                placeholder="Select vehicle..."
+                value={form.vehicle_id ?? ''}
+                placement="inline"
+                searchable
+                searchPlaceholder="Search vehicle number or model..."
+                options={allVehicles.map((v) => ({
+                  value: v.id,
+                  label: `${v.registration} · ${v.model}`,
+                  sublabel: `${v.branch_name}${v.is_sold ? ' · SOLD' : ''}`,
+                }))}
+                onChange={(nextId) => updateField('vehicle_id', nextId)}
+              />
+            </div>
+          )}
+
+          {/* Inventory Attachment for Vehicle Expense (after vehicle chosen) or Garage Job Cost */}
+          {((actionId === 'vehicle_expense' && Boolean(form.vehicle_id)) || actionId === 'garage_cost') && companyId && userId && (
             <InventoryAttachmentSection
               companyId={companyId}
               userId={userId}
@@ -1141,7 +1164,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             />
           )}
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div className={actionId === 'vehicle_expense' && !form.vehicle_id ? 'hidden' : 'grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3'}>
             {/* Common Branch Field where needed */}
             {['fund_credit', 'return_principal', 'register_vehicle', 'customer_vehicle', 'company_income', 'company_expense', 'account_transfer', 'add_product'].includes(actionId) && (
               <label className={labelClass}>
@@ -1207,8 +1230,8 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                 </label>
               )}
 
-            {/* Vehicle Select */}
-            {['vehicle_expense', 'pay_seller', 'confirm_sale'].includes(actionId) && (
+            {/* Vehicle Select (vehicle_expense uses Step 1 GlassSelect above) */}
+            {['pay_seller', 'confirm_sale'].includes(actionId) && (
               <label className={labelClass}>
                 <span>Vehicle *</span>
                 <select
@@ -2043,7 +2066,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#efe7df] pt-3 mt-3 dark:border-zinc-800 sm:border-t-0 sm:pt-2 sm:mt-0">
+          <div className={`${actionId === 'vehicle_expense' && !form.vehicle_id ? 'hidden' : 'flex'} flex-wrap items-center justify-between gap-2 border-t border-[#efe7df] pt-3 mt-3 dark:border-zinc-800 sm:border-t-0 sm:pt-2 sm:mt-0`}>
             <span className="hidden text-[11px] text-gray-500 dark:text-gray-400 sm:inline">
               Need full edit/reversal tools? Open the target workspace anytime from the table below.
             </span>
