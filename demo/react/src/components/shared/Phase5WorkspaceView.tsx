@@ -12,6 +12,7 @@ import { accountingAccounts, accountingCategories, AccountingAccount, Accounting
 import { authApi } from '../../api/authApi';
 import { queryKeys } from '../../api/queryKeys';
 import { useCompanyModuleStates, hasCompanyBranchReadRole } from '../../api/queries';
+import { garageApi } from '../../api/garageApi';
 import { phase5Api, phase5Mutation, InvestorProfitLossOffsetOptions, Phase5Expense, Phase5FundCredit, Phase5InterimDueItem, Phase5InterimOverview, Phase5Investor, Phase5PrincipalReturn, Phase5Purchase, Phase5Sale, Phase5SaleCorrection, Phase5Vehicle, SalePaymentStatus, VehicleFinancialPosition } from '../../api/phase5Api';
 import { ApiError } from '../../api/apiError';
 import { BranchListItem, BranchSummary } from '../../api/types';
@@ -4325,10 +4326,17 @@ function VehiclePanel(props: {
   page: number; hasPrevious: boolean; hasNext: boolean; onPage: (page: number) => void; loading: boolean; canVehicleWrite: boolean; canAccountingWrite: boolean; canInvestmentWrite: boolean; companyAccountant: boolean; detailLoading: boolean;
   detailPage: number; detailHasPrevious: boolean; detailHasNext: boolean; onDetailPage: (page: number) => void; expenseRunningCapitalTotal?: string;
 }) {
+  const { currentCompany, user } = useAuth();
   const runningView = props.routeKey === 'Running Capital';
   const hideRegisterButton = runningView || props.routeKey === 'Sold Vehicles';
   const [viewMode, setViewMode] = useState<EntityViewMode>('cards');
   const [vehiclePrintOpen, setVehiclePrintOpen] = useState(false);
+  const workSummaryQuery = useQuery({
+    queryKey: ['vehicle-work-summary', user?.id, currentCompany?.id, props.selectedVehicle?.id],
+    queryFn: ({ signal }) => garageApi.vehicleWorkSummary(currentCompany!.id, props.selectedVehicle!.id, signal),
+    enabled: vehiclePrintOpen && Boolean(props.onViewWorkers) && Boolean(currentCompany?.id) && Boolean(props.selectedVehicle?.id),
+    retry: false,
+  });
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const hasActiveFilter = Boolean(props.branchId || props.investorId);
   return (
@@ -4956,7 +4964,11 @@ function VehiclePanel(props: {
           formatDate: displayDate,
         };
         const customerSpec = buildVehicleCustomerPrintSpec(printInput);
-        const officeSpec = buildVehicleOfficePrintSpec(printInput);
+        const ws = workSummaryQuery.data;
+        const officeSpec = buildVehicleOfficePrintSpec({
+          ...printInput,
+          workSummary: ws ? { workerCount: ws.worker_count, workDays: ws.work_days, workerDays: ws.worker_days } : null,
+        });
         return (
           <FormalPrintModal
             spec={customerSpec}

@@ -6,6 +6,7 @@ import {
   type FormalDocumentSpec,
   type FormalPrintColorMode,
   type FormalPrintOrientation,
+  type FormalPrintPaperSize,
 } from '../../utils/formalPrint';
 import { printHtml } from '../../utils/garagePrint';
 
@@ -51,6 +52,7 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
   const [orientation, setOrientation] = useState<FormalPrintOrientation>(
     activeSpec?.orientation ?? 'landscape',
   );
+  const [paperSize, setPaperSize] = useState<FormalPrintPaperSize>('A5');
   const [colorMode, setColorMode] = useState<FormalPrintColorMode>('color');
   const specOrientation = activeSpec?.orientation ?? 'landscape';
 
@@ -59,8 +61,8 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
   }, [specOrientation, selectedCopyId]);
 
   const html = useMemo(
-    () => (activeSpec ? buildFormalDocumentHtml(activeSpec, orientation, colorMode) : ''),
-    [activeSpec, orientation, colorMode],
+    () => (activeSpec ? buildFormalDocumentHtml(activeSpec, orientation, colorMode, paperSize) : ''),
+    [activeSpec, orientation, colorMode, paperSize],
   );
 
   return (
@@ -83,7 +85,7 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
               {activeSpec?.title ?? 'Print / PDF Preview'}
             </h2>
             <p className="text-xs text-gray-500 dark:text-gray-400">
-              Formal A4 layout (Outfit + Noto Sans Malayalam). Choose Color or Black &amp; White and orientation, then Print / Save as PDF.
+              Formal {paperSize} {orientation} layout (Outfit + Noto Sans Malayalam). Choose size, color mode and orientation, then Print / Save as PDF.
             </p>
           </div>
           <button
@@ -115,22 +117,32 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
                 </select>
               </label>
             )}
-            <div className="flex items-center gap-2" role="group" aria-label="Page orientation">
-              {(['portrait', 'landscape'] as const).map((mode) => (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={orientation === mode}
-                  onClick={() => setOrientation(mode)}
-                  className={`rounded-lg border px-3 py-1.5 font-semibold capitalize cursor-pointer ${
-                    orientation === mode
-                      ? 'border-[#18181b] bg-[#18181b] text-white'
-                      : 'border-gray-300 bg-white text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200'
-                  }`}
-                >
-                  A4 {mode}
-                </button>
-              ))}
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Page orientation">
+              {([
+                { size: 'A5' as const, mode: 'landscape' as const, label: 'A5 Landscape' },
+                { size: 'A4' as const, mode: 'landscape' as const, label: 'A4 Landscape' },
+                { size: 'A4' as const, mode: 'portrait' as const, label: 'A4 Portrait' },
+              ]).map((opt) => {
+                const pressed = paperSize === opt.size && orientation === opt.mode;
+                return (
+                  <button
+                    key={opt.label}
+                    type="button"
+                    aria-pressed={pressed}
+                    onClick={() => {
+                      setPaperSize(opt.size);
+                      setOrientation(opt.mode);
+                    }}
+                    className={`rounded-lg border px-3 py-1.5 font-semibold cursor-pointer ${
+                      pressed
+                        ? 'border-[#18181b] bg-[#18181b] text-white'
+                        : 'border-gray-300 bg-white text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
             </div>
             <div className="flex items-center gap-1.5" role="group" aria-label="Color mode">
               {([
