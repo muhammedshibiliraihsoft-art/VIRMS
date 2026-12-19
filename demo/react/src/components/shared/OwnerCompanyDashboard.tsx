@@ -274,7 +274,11 @@ export const OwnerCompanyDashboard: React.FC<Props> = ({
               Company Liquidity (Excl. Investor Pool)
             </p>
             <p className="truncate text-2xl sm:text-3xl font-black tracking-tight tabular-nums text-gray-950 dark:text-white">
-              {money(exPoolLiquidity ?? totalCashBankBalance)}
+              {investorPoolLoading && !investorPool
+                ? 'Loading…'
+                : exPoolLiquidity !== null
+                  ? money(exPoolLiquidity)
+                  : 'Unavailable'}
             </p>
           </button>
           <p className="text-[11px] font-medium text-gray-600 dark:text-gray-300">
