@@ -224,7 +224,7 @@ def compute_balance_breakdown(*, tenant, branch_ids=None, metric: str = "total_b
         bank_total = Decimal(
             movements_qs.aggregate(s=Coalesce(Sum("delta"), ZERO))["s"]
         )
-        pool_available = None
+        pool_summary = None
         if actor is not None:
             try:
                 from apps.investment.views import InvestorPoolSummaryView
@@ -235,37 +235,156 @@ def compute_balance_breakdown(*, tenant, branch_ids=None, metric: str = "total_b
                 req.user = actor
                 resp = InvestorPoolSummaryView.as_view()(req, company_id=tenant.pk)
                 if resp.status_code == 200 and resp.data.get("available_amount") is not None:
-                    pool_available = Decimal(str(resp.data["available_amount"]))
+                    pool_summary = resp.data
             except Exception:
-                pool_available = None
+                pool_summary = None
 
-        target_total = (bank_total - pool_available) if pool_available is not None else comp_total
-        residual = target_total - comp_total
-        if residual != ZERO:
-            comp_items.append({
-                "id": "company-pool-residual",
-                "title": "Non-Pool Cash Held in Bank",
-                "subtitle": f"Bank ({_fmt(bank_total)}) − Investor Pool Available ({_fmt(pool_available)})",
-                "date": timezone.localdate().isoformat(),
-                "pool": "COMPANY",
-                "original_amount": _fmt(abs(residual)),
-                "used_amount": "0.00",
-                "remaining_amount": _fmt(residual),
-                "status": "DEFICIT" if residual < 0 else "AVAILABLE",
-            })
+        if pool_summary is not None:
+            pool_available = Decimal(str(pool_summary["available_amount"]))
+            used_net = Decimal(str(pool_summary.get("used_total") or "0.00"))
+            credit_total = Decimal(str(pool_summary.get("credit_total") or "0.00"))
+            target_total = bank_total - pool_available
+
+            # Compute exact cash-movement bridges that explain Bank - Investor Pool Available
+            def _sum_types(event_types):
+                return Decimal(
+                    movements_qs.filter(event__event_type__in=event_types)
+                    .aggregate(s=Coalesce(Sum("delta"), ZERO))["s"]
+                )
+
+            cap_in = _sum_types(["CAPITAL_INFLOW", "FUND_CREDIT_REVERSAL", "FUND_CREDIT_AMENDMENT_REVERSAL", "FUND_CREDIT_AMENDMENT_REPLACEMENT"])
+            sale_rcpt = _sum_types(["VEHICLE_SALE_RECEIPT", "VEHICLE_SALE_REFUND", "VEHICLE_SALE_REVERSAL_REFUND"])
+            veh_pay = _sum_types(["VEHICLE_PAYMENT", "VEHICLE_EXPENSE_REFUND", "VEHICLE_PURCHASE_REFUND", "VEHICLE_PAYMENT_REVERSAL"])
+            interim_net = _sum_types(["INVESTOR_INTERIM_PAYMENT", "INVESTOR_INTERIM_REVERSAL"])
+
+            from apps.investment.models import InvestorFundUse
+            fund_uses_qs = InvestorFundUse.objects.filter(tenant=tenant)
+            if branch_ids is not None:
+                fund_uses_qs = fund_uses_qs.filter(branch_id__in=branch_ids)
+            gross_fund_uses = Decimal(fund_uses_qs.aggregate(s=Coalesce(Sum("amount"), ZERO))["s"])
+            recovered_principal = gross_fund_uses - used_net
+            non_fund_veh_pay = (-veh_pay) - gross_fund_uses  # positive means paid from non-pool cash
+
+            detailed_items = list(comp_items)
+            running_sum = comp_total
+
+            if sale_rcpt != ZERO:
+                detailed_items.append({
+                    "id": "cl-sale-receipts",
+                    "title": "Vehicle Sale Receipts (Collected)",
+                    "subtitle": "Cash/Bank received from buyers",
+                    "date": timezone.localdate().isoformat(),
+                    "pool": "COMPANY",
+                    "original_amount": _fmt(abs(sale_rcpt)),
+                    "used_amount": "0.00",
+                    "remaining_amount": _fmt(sale_rcpt),
+                    "status": "AVAILABLE" if sale_rcpt >= 0 else "DEFICIT",
+                })
+                running_sum += sale_rcpt
+
+            if recovered_principal != ZERO:
+                detailed_items.append({
+                    "id": "cl-principal-recovered",
+                    "title": "Investor Principal Returned to Pool",
+                    "subtitle": f"Gross Fund Use ({_fmt(gross_fund_uses)}) − Active Used ({_fmt(used_net)})",
+                    "date": timezone.localdate().isoformat(),
+                    "pool": "INVESTOR",
+                    "original_amount": _fmt(gross_fund_uses),
+                    "used_amount": _fmt(abs(recovered_principal)),
+                    "remaining_amount": _fmt(-recovered_principal),
+                    "status": "DEFICIT" if recovered_principal > 0 else "AVAILABLE",
+                })
+                running_sum -= recovered_principal
+
+            if non_fund_veh_pay != ZERO:
+                detailed_items.append({
+                    "id": "cl-non-fund-veh-pay",
+                    "title": "Vehicle Payments (Non-Pool Cash)",
+                    "subtitle": f"Total Vehicle Payments ({_fmt(-veh_pay)}) − Investor Fund Uses ({_fmt(gross_fund_uses)})",
+                    "date": timezone.localdate().isoformat(),
+                    "pool": "COMPANY",
+                    "original_amount": _fmt(abs(-veh_pay)),
+                    "used_amount": _fmt(abs(non_fund_veh_pay)),
+                    "remaining_amount": _fmt(-non_fund_veh_pay),
+                    "status": "DEFICIT" if non_fund_veh_pay > 0 else "AVAILABLE",
+                })
+                running_sum -= non_fund_veh_pay
+
+            if interim_net != ZERO:
+                detailed_items.append({
+                    "id": "cl-interim-net",
+                    "title": "Investor Interim Payouts (Net)",
+                    "subtitle": "Monthly interim payments minus reversals",
+                    "date": timezone.localdate().isoformat(),
+                    "pool": "INVESTOR",
+                    "original_amount": _fmt(abs(interim_net)),
+                    "used_amount": _fmt(abs(interim_net)) if interim_net < 0 else "0.00",
+                    "remaining_amount": _fmt(interim_net),
+                    "status": "DEFICIT" if interim_net < 0 else "AVAILABLE",
+                })
+                running_sum += interim_net
+
+            if cap_in != credit_total:
+                cap_diff = cap_in - credit_total
+                detailed_items.append({
+                    "id": "cl-capital-diff",
+                    "title": "Capital Inflow vs Pool Credit Timing",
+                    "subtitle": f"Bank Capital Inflow ({_fmt(cap_in)}) − Pool Credit ({_fmt(credit_total)})",
+                    "date": timezone.localdate().isoformat(),
+                    "pool": "COMPANY",
+                    "original_amount": _fmt(abs(cap_diff)),
+                    "used_amount": "0.00",
+                    "remaining_amount": _fmt(cap_diff),
+                    "status": "DEFICIT" if cap_diff < 0 else "AVAILABLE",
+                })
+                running_sum += cap_diff
+
+            residual = target_total - running_sum
+            if residual != ZERO:
+                detailed_items.append({
+                    "id": "cl-other-residual",
+                    "title": "Other Investor / Ledger Adjustments",
+                    "subtitle": "Remaining difference to match exact Bank − Pool Available",
+                    "date": timezone.localdate().isoformat(),
+                    "pool": "COMPANY",
+                    "original_amount": _fmt(abs(residual)),
+                    "used_amount": "0.00",
+                    "remaining_amount": _fmt(residual),
+                    "status": "DEFICIT" if residual < 0 else "AVAILABLE",
+                })
+                running_sum += residual
+
+            return {
+                "metric": metric,
+                "label": "Company Liquidity (Excl. Investor Pool)",
+                "method": "FIFO_READ_ONLY",
+                "as_of": timezone.now().isoformat(),
+                "total_amount": _fmt(target_total),
+                "items_sum": _fmt(running_sum),
+                "reconciled": running_sum == target_total,
+                "groups": [
+                    {
+                        "key": "company_sources",
+                        "title": "Exact Garage / Company Balance Breakdown",
+                        "subtotal": _fmt(running_sum),
+                        "items": detailed_items,
+                    }
+                ],
+            }
+
         return {
             "metric": metric,
             "label": "Company Liquidity (Excl. Investor Pool)",
             "method": "FIFO_READ_ONLY",
             "as_of": timezone.now().isoformat(),
-            "total_amount": _fmt(target_total),
-            "items_sum": _fmt(comp_total + residual),
+            "total_amount": _fmt(comp_total),
+            "items_sum": _fmt(comp_total),
             "reconciled": True,
             "groups": [
                 {
                     "key": "company_sources",
                     "title": "Company Liquidity Breakdown",
-                    "subtotal": _fmt(target_total),
+                    "subtotal": _fmt(comp_total),
                     "items": comp_items,
                 }
             ],
