@@ -4501,6 +4501,43 @@ def edit_fund_credit(
     )
 
 
+def _fund_credit_positions(*, company, scope, branch_id, investor_id=None, branch_limit=None):
+    credits = with_effective_fund_credit_state(
+        InvestorFundCredit.objects.filter(tenant=company, reversal__isnull=True)
+    )
+    if investor_id is not None:
+        credits = credits.filter(current_investor_id=investor_id)
+    credits = _filter_branch_records(credits, scope=scope, branch_id=branch_id)
+    allowed_branches = None if scope.is_company_reader else scope.allowed_branch_ids
+    if branch_limit is not None:
+        branch_limit = frozenset(branch_limit)
+        if branch_id is not None and branch_id not in branch_limit:
+            raise NotFound("Branch not found.")
+        credits = credits.filter(branch_id__in=branch_limit)
+        allowed_branches = branch_limit if allowed_branches is None else branch_limit & allowed_branches
+    if _has_credit_attribution_review(
+        company=company, investor_id=investor_id, branch_id=branch_id,
+        allowed_branch_ids=allowed_branches,
+    ):
+        raise DomainConflict("Fund recovery sources require review.", code="FUND_RECOVERY_REVIEW_REQUIRED")
+    return with_fund_credit_available(credits)
+
+
+def fund_credit_availability_rows(*, actor, company_id, branch_id=None, branch_limit=None):
+    """Return the same scoped, reserve-aware credit positions used by Fund Summary."""
+    company, scope, _ = read_scope(
+        actor=actor, company_id=company_id, action="investment.fund.read", branch_id=branch_id,
+    )
+    credits = _fund_credit_positions(
+        company=company, scope=scope, branch_id=branch_id, branch_limit=branch_limit,
+    ).order_by("effective_effective_at", "id")
+    return [
+        (credit.pk, credit.effective_reference, credit.effective_effective_at,
+         credit.effective_amount, _available_credit(credit))
+        for credit in credits
+    ]
+
+
 def fund_summary(*, actor, company_id, investor_id=None, branch_id=None, allow_inactive_investor=False):
     company, scope, _ = read_scope(
         actor=actor,
@@ -4508,37 +4545,18 @@ def fund_summary(*, actor, company_id, investor_id=None, branch_id=None, allow_i
         action="investment.fund.read",
         branch_id=branch_id,
     )
-    credits = with_effective_fund_credit_state(
-        InvestorFundCredit.objects.filter(tenant=company, reversal__isnull=True)
-    )
     returns = InvestorPrincipalReturn.objects.filter(tenant=company)
     if investor_id is not None:
         investor_qs = Investor.objects.filter(tenant=company, pk=investor_id)
         if not allow_inactive_investor:
             investor_qs = investor_qs.filter(is_active=True)
-        investor_exists = investor_qs.exists()
-        if not investor_exists:
+        if not investor_qs.exists():
             raise NotFound("Investor not found.")
-        credits = credits.filter(current_investor_id=investor_id)
         returns = returns.filter(investor_id=investor_id)
-    if branch_id is not None:
-        if not scope.is_company_reader and branch_id not in scope.allowed_branch_ids:
-            raise NotFound("Branch not found.")
-        credits = credits.filter(branch_id=branch_id)
-        returns = returns.filter(branch_id=branch_id)
-    elif not scope.is_company_reader:
-        credits = credits.filter(branch_id__in=scope.allowed_branch_ids)
-        returns = returns.filter(branch_id__in=scope.allowed_branch_ids)
-
-    if _has_credit_attribution_review(
-        company=company,
-        investor_id=investor_id,
-        branch_id=branch_id,
-        allowed_branch_ids=None if scope.is_company_reader else scope.allowed_branch_ids,
-    ):
-        raise DomainConflict("Fund recovery sources require review.", code="FUND_RECOVERY_REVIEW_REQUIRED")
-
-    credits = with_fund_credit_available(credits)
+    returns = _filter_branch_records(returns, scope=scope, branch_id=branch_id)
+    credits = _fund_credit_positions(
+        company=company, scope=scope, branch_id=branch_id, investor_id=investor_id,
+    )
     credits = credits.annotate(fund_gross=Func(F("pk"), function="investment_credit_gross_available", output_field=DecimalField(max_digits=38, decimal_places=2)))
     credit_totals = credits.aggregate(
         total=Sum("effective_amount"), available=Sum("fund_available"),

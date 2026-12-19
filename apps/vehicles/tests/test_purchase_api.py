@@ -125,6 +125,64 @@ class VehiclePurchaseApiTests(TestCase):
         self.assertEqual(credit_response.status_code, 201, credit_response.content)
         return investor_response.data["id"]
 
+    def test_investor_pool_breakdown_keeps_company_payments_out_and_respects_branch_scope(self):
+        investor_id = self.create_investor_and_credit()
+        tenant_path = f"/api/v1/tenants/{self.company.pk}"
+        second_credit = self.client.post(
+            f"{tenant_path}/investment/fund/credits/",
+            {
+                "investor_id": investor_id,
+                "branch_id": str(self.other_branch.pk),
+                "account_id": str(self.cash.pk),
+                "amount": "3500.00",
+                "reference": "OTHER-BRANCH-POOL-CREDIT",
+                "effective_at": (timezone.now() - timedelta(minutes=1)).isoformat(),
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="other-branch-pool-credit",
+        )
+        self.assertEqual(second_credit.status_code, 201, second_credit.content)
+        purchase = self.post("purchases/", self.purchase_payload(), "pool-check-purchase")
+        self.assertEqual(purchase.status_code, 201, purchase.content)
+        payment = self.post(
+            f"purchases/{purchase.data['id']}/installments/",
+            {"account_id": str(self.cash.pk), "amount": "2500.00", "reference": "COMPANY-INSTALLMENT"},
+            "pool-check-payment",
+        )
+        self.assertEqual(payment.status_code, 201, payment.content)
+
+        def assert_balance(user, branch_id, expected, expected_rows):
+            self.client.force_authenticate(user=user)
+            selectors = {"branch_id": str(branch_id)} if branch_id else {}
+            summary = self.client.get(f"{tenant_path}/investment/pool-summary/", selectors)
+            breakdown = self.client.get(
+                f"{tenant_path}/accounting/balance-breakdown/",
+                {"metric": "investor_pool_available", **selectors},
+            )
+            self.assertEqual(summary.status_code, 200, summary.content)
+            self.assertEqual(breakdown.status_code, 200, breakdown.content)
+            self.assertEqual(summary.data["available_amount"], expected)
+            self.assertEqual(breakdown.data["total_amount"], expected)
+            self.assertEqual(breakdown.data["items_sum"], expected)
+            self.assertTrue(breakdown.data["reconciled"])
+            items = breakdown.data["groups"][0]["items"]
+            self.assertEqual(len(items), expected_rows)
+            self.assertEqual(sum(Decimal(item["remaining_amount"]) for item in items), Decimal(expected))
+
+        assert_balance(self.owner, None, "13500.00", 2)
+        assert_balance(self.owner, self.branch.pk, "10000.00", 1)
+        assert_balance(self.branch_accountant, None, "10000.00", 1)
+        denied = self.client.get(
+            f"{tenant_path}/accounting/balance-breakdown/",
+            {"metric": "investor_pool_available", "branch_id": str(self.other_branch.pk)},
+        )
+        self.assertEqual(denied.status_code, 404, denied.content)
+        cross_tenant = self.client.get(
+            f"/api/v1/tenants/{self.other_company.pk}/accounting/balance-breakdown/",
+            {"metric": "investor_pool_available"},
+        )
+        self.assertEqual(cross_tenant.status_code, 404, cross_tenant.content)
+
     def test_company_funded_purchase_allows_zero_advance_and_tracks_payable(self):
         created = self.post("purchases/", self.purchase_payload(), "purchase-zero")
         retry = self.post("purchases/", self.purchase_payload(), "purchase-zero")

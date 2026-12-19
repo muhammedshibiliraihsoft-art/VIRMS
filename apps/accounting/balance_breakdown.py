@@ -4,7 +4,7 @@ This module never mutates ledger records. All arithmetic uses exact Decimal math
 so every returned group's subtotal reconciles to the exact reported total.
 """
 
-from decimal import Decimal
+from decimal import Decimal, localcontext
 from django.db.models import Sum
 from django.db.models.functions import Coalesce
 from django.utils import timezone
@@ -177,8 +177,63 @@ def _event_sum_group(events_qs, title: str, key: str, pool: str, *, negate: bool
     return {"key": key, "title": title, "subtotal": _fmt(total), "items": items}, total
 
 
-def compute_balance_breakdown(*, tenant, branch_ids=None, metric: str = "total_balance", actor=None):
+def _investor_pool_availability(*, tenant, actor, branch_id, branch_ids):
+    from apps.investment.services import fund_credit_availability_rows
+
+    credits = fund_credit_availability_rows(
+        actor=actor, company_id=tenant.pk, branch_id=branch_id, branch_limit=branch_ids,
+    )
+    items = []
+    total = ZERO
+    with localcontext() as context:
+        context.prec = 80
+        for credit_id, reference, effective_at, amount, available in credits:
+            if available < ZERO:
+                status = "DEFICIT"
+            elif available == ZERO:
+                status = "DEPLETED"
+            elif available < amount:
+                status = "PARTIAL"
+            else:
+                status = "AVAILABLE"
+            total += available
+            items.append({
+                "id": str(credit_id),
+                "title": reference or "Investor Fund Credit",
+                "subtitle": "Investor Fund Credit",
+                "date": effective_at.date().isoformat(),
+                "pool": "INVESTOR",
+                "original_amount": _fmt(amount),
+                "used_amount": _fmt(amount - available),
+                "remaining_amount": _fmt(available),
+                "status": status,
+            })
+        total_amount = _fmt(total)
+
+    return {
+        "metric": "investor_pool_available",
+        "label": "Investor Pool Available",
+        "method": "FUND_AVAILABILITY",
+        "as_of": timezone.now().isoformat(),
+        "total_amount": total_amount,
+        "items_sum": total_amount,
+        "reconciled": True,
+        "groups": [{
+            "key": "investor_sources",
+            "title": "Investor Fund Credits",
+            "subtotal": total_amount,
+            "items": items,
+        }],
+    }
+
+
+def compute_balance_breakdown(*, tenant, branch_ids=None, branch_id=None, metric: str = "total_balance", actor=None):
     """Compute a reconciled read-only breakdown payload for a dashboard metric."""
+    if metric == "investor_pool_available":
+        return _investor_pool_availability(
+            tenant=tenant, actor=actor, branch_id=branch_id, branch_ids=branch_ids,
+        )
+
     movements_qs = AccountMovement.objects.filter(tenant=tenant).select_related("event", "account")
     events_qs = AccountingEvent.objects.filter(tenant=tenant)
     if branch_ids is not None:
@@ -386,26 +441,6 @@ def compute_balance_breakdown(*, tenant, branch_ids=None, metric: str = "total_b
                     "title": "Company Liquidity Breakdown",
                     "subtotal": _fmt(comp_total),
                     "items": comp_items,
-                }
-            ],
-        }
-
-    if metric == "investor_pool_available":
-        inv_items, inv_total = _fifo_pool_items(investor_movements, "INVESTOR")
-        return {
-            "metric": metric,
-            "label": "Investor Pool Cash Position",
-            "method": "FIFO_READ_ONLY",
-            "as_of": timezone.now().isoformat(),
-            "total_amount": _fmt(inv_total),
-            "items_sum": _fmt(inv_total),
-            "reconciled": True,
-            "groups": [
-                {
-                    "key": "investor_sources",
-                    "title": "Investor Pool Sources (FIFO)",
-                    "subtotal": _fmt(inv_total),
-                    "items": inv_items,
                 }
             ],
         }

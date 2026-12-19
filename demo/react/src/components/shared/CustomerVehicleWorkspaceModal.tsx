@@ -177,6 +177,10 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
     return matching.find((job) => job.status === 'OPEN') ?? matching[0] ?? null;
   }, [jobsQuery.data, vehicle.id]);
 
+  const jobOpen = activeJob?.status === 'OPEN';
+  const canSettle = canWrite && accountingModuleOn;
+  const canManageJob = canWrite && garageModuleOn;
+
   const costsQuery = useQuery({
     queryKey: ['garage', userId, companyId, 'job-customer-costs', activeJob?.id ?? 'none'],
     queryFn: ({ signal }) => garageApi.customerCosts(companyId, activeJob!.id, 1, signal),
@@ -323,6 +327,10 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
   const inlineMutation = useMutation({
     mutationFn: async () => {
       if (!activeJob || !inlineAction) throw new Error('Select an action first.');
+      const isSettlement = inlineAction.kind === 'pay' || inlineAction.kind === 'receipt';
+      if (isSettlement ? !canSettle : !canManageJob || !jobOpen) {
+        throw new Error('This action is unavailable for the current job.');
+      }
       switch (inlineAction.kind) {
         case 'pay':
           return garageApi.payCustomerCost(companyId, userId, activeJob.id, inlineAction.cost.id, {
@@ -425,7 +433,6 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
   const activeCostsTotalPaise = costs
     .filter((c) => !c.is_cancelled)
     .reduce((sum, c) => sum + (parseStrictPaise(c.amount) ?? 0n), 0n);
-  const jobOpen = activeJob?.status === 'OPEN';
   const refundNetPaid = (() => {
     if (inlineAction?.kind !== 'refund') return '0.00';
     const paidPaise = parseStrictPaise(inlineAction.cost.paid) ?? 0n;
@@ -484,7 +491,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-              {activeJob && canWrite && garageModuleOn && (
+              {activeJob && canManageJob && (
                 <>
                   <button
                     type="button"
@@ -508,14 +515,6 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                   </button>
                   <button
                     type="button"
-                    disabled={!jobOpen || !accountingModuleOn}
-                    onClick={() => openInlineAction({ kind: 'receipt' })}
-                    className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-200 cursor-pointer"
-                  >
-                    Add Receipt
-                  </button>
-                  <button
-                    type="button"
                     disabled={statusMutation.isPending}
                     onClick={() => statusMutation.mutate(jobOpen ? 'COMPLETED' : 'OPEN')}
                     className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-700 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-300 cursor-pointer"
@@ -523,6 +522,16 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                     {jobOpen ? 'Mark Completed' : 'Reopen'}
                   </button>
                 </>
+              )}
+              {activeJob && canSettle && (
+                <button
+                  type="button"
+                  disabled={(parseStrictPaise(activeJob.outstanding) ?? 0n) <= 0n}
+                  onClick={() => openInlineAction({ kind: 'receipt' })}
+                  className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-200 cursor-pointer"
+                >
+                  Add Receipt
+                </button>
               )}
               <button
                 type="button"
@@ -609,7 +618,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
 
           {activeJob && !jobOpen && (
             <div role="status" className="rounded-xl border border-blue-100 bg-blue-50/70 px-3 py-2 text-xs text-blue-800 dark:border-blue-900 dark:bg-blue-950/20 dark:text-blue-200">
-              This Customer Vehicle is marked Completed. Click Reopen above to add new expenses or receipts.
+              This Customer Vehicle is marked Completed. Reopen it to add new expenses.
             </div>
           )}
 
@@ -1051,9 +1060,9 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                             </span>
                           </td>
                           <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
-                            {!cost.is_cancelled && !cost.stock_returned && canWrite && jobOpen && (
+                            {!cost.is_cancelled && !cost.stock_returned && (canSettle || (canManageJob && jobOpen)) && (
                               <div className="inline-flex items-center gap-1">
-                                {payablePaise > 0n && accountingModuleOn && (
+                                {payablePaise > 0n && canSettle && (
                                   <button
                                     type="button"
                                     onClick={() => openInlineAction({ kind: 'pay', cost })}
@@ -1062,7 +1071,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                                     Pay
                                   </button>
                                 )}
-                                {accountingModuleOn && (
+                                {canManageJob && jobOpen && accountingModuleOn && (
                                   <button
                                     type="button"
                                     onClick={() => openInlineAction({ kind: 'refund', cost })}
@@ -1071,14 +1080,16 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                                     Refund
                                   </button>
                                 )}
-                                <button
-                                  type="button"
-                                  onClick={() => openInlineAction({ kind: 'correct', cost })}
-                                  className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold dark:border-zinc-700 cursor-pointer"
-                                >
-                                  Correct
-                                </button>
-                                {paidPaise === 0n && (
+                                {canManageJob && jobOpen && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openInlineAction({ kind: 'correct', cost })}
+                                    className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold dark:border-zinc-700 cursor-pointer"
+                                  >
+                                    Correct
+                                  </button>
+                                )}
+                                {canManageJob && jobOpen && paidPaise === 0n && (
                                   <button
                                     type="button"
                                     onClick={() => openInlineAction({ kind: 'cancel', cost })}
@@ -1129,7 +1140,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                         userId={userId}
                         jobId={activeJob.id}
                         receipt={rec}
-                        canCorrect={canWrite}
+                        canCorrect={canSettle}
                         disabled={receiptBusy}
                         onBusyChange={setReceiptBusy}
                       />
