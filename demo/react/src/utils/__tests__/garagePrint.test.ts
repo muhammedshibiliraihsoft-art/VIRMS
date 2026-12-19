@@ -160,8 +160,8 @@ describe('Garage print documents', () => {
     expect(customerHtml).toContain('CUSTOMER BILL');
     expect(customerHtml).toContain('Brake Pad');
     expect(customerHtml).toContain('₹1,800.00');
+    expect(customerHtml).toContain('₹3,600.00');
     expect(customerHtml).toContain('₹300.00');
-    expect(customerHtml).toContain('₹3,900.00');
     expect(customerHtml).not.toContain('1,200.00');
     expect(customerHtml).not.toContain('2,400.00');
     expect(customerHtml).not.toContain('2,700.00');

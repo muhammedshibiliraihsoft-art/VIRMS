@@ -515,24 +515,28 @@ function sheetHeader(data: GaragePrintData, docTitle: string, isOffice: boolean)
 function customerSheetBody(data: GaragePrintData): string {
   const charge = activeCharge(data);
   const status = billStatus(data.customer_charge, data.outstanding);
-  const inventoryCosts = data.costs.filter(
-    cost => !cost.is_cancelled && Boolean(cost.inventory_product_id || cost.inventory_product_name),
+  const retailCosts = data.costs.filter(
+    cost => !cost.is_cancelled && (
+      Boolean(cost.inventory_product_id || cost.inventory_product_name) ||
+      resolveRetailUnitPrice(cost) !== null
+    ),
   );
-  const lineItems: Array<{ desc: string; qty: number; rate: string; discount: string; total: string }> = [];
-  for (const cost of inventoryCosts) {
+  const lineItems: Array<{ desc: string; qty: number; rate: string; discount: string; total: string; totalCents: number }> = [];
+  for (const cost of retailCosts) {
     const retailUnit = resolveRetailUnitPrice(cost);
     const qtyNum = Number(cost.inventory_quantity ?? '1');
+    const safeQty = Number.isFinite(qtyNum) ? qtyNum : 1;
     const fittingCents = cents(cost.fitting_charge ?? '0.00');
-    const partCents = retailUnit !== null && Number.isFinite(qtyNum)
-      ? Math.round(Number(retailUnit) * qtyNum * 100)
+    const partCents = retailUnit !== null
+      ? Math.round(Number(retailUnit) * safeQty * 100)
       : 0;
-    const totalCents = partCents + fittingCents;
     lineItems.push({
-      desc: cost.inventory_product_name || cost.description || 'Part',
-      qty: Number.isFinite(qtyNum) ? qtyNum : 1,
+      desc: cost.inventory_product_name || cost.description || 'Part / Expense',
+      qty: safeQty,
       rate: retailUnit !== null ? formatMoney(retailUnit) : '—',
       discount: '0.00',
-      total: retailUnit !== null ? formatMoney(fromCents(totalCents)) : '—',
+      total: retailUnit !== null ? formatMoney(fromCents(partCents)) : '—',
+      totalCents: partCents,
     });
     if (fittingCents > 0) {
       lineItems.push({
@@ -541,6 +545,7 @@ function customerSheetBody(data: GaragePrintData): string {
         rate: formatMoney(fromCents(fittingCents)),
         discount: '0.00',
         total: formatMoney(fromCents(fittingCents)),
+        totalCents: fittingCents,
       });
     }
   }
@@ -551,8 +556,11 @@ function customerSheetBody(data: GaragePrintData): string {
       rate: formatMoney(charge.amount),
       discount: '0.00',
       total: formatMoney(charge.amount),
+      totalCents: cents(charge.amount),
     });
   }
+  const retailSumCents = lineItems.reduce((sum, item) => sum + item.totalCents, 0);
+  const displayTotal = data.customer_charge !== null ? data.customer_charge : (lineItems.length > 0 ? fromCents(retailSumCents) : null);
   const totalQty = lineItems.reduce((sum, item) => sum + item.qty, 0);
   const rowsHtml = lineItems.length === 0
     ? '<tr><td colspan="6" class="gs-c">No customer charge has been recorded.</td></tr>'
@@ -568,12 +576,12 @@ function customerSheetBody(data: GaragePrintData): string {
     '<colgroup><col style="width:6%" /><col style="width:48%" /><col style="width:10%" /><col style="width:12%" /><col style="width:10%" /><col style="width:14%" /></colgroup>',
     '<thead><tr><th class="gs-c">S/n</th><th>Description of Goods</th><th class="gs-num">Qty</th><th class="gs-num">Rate</th><th class="gs-num">Discount</th><th class="gs-num">Total</th></tr></thead>',
     `<tbody>${rowsHtml}<tr class="gs-spacer"><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody>`,
-    `<tfoot><tr><td></td><td>Total</td><td class="gs-num">${escapeHtml(totalQty.toFixed(2))}</td><td></td><td class="gs-num">0.00</td><td class="gs-num">${escapeHtml(formatMoney(data.customer_charge))}</td></tr></tfoot>`,
+    `<tfoot><tr><td></td><td>Total</td><td class="gs-num">${escapeHtml(totalQty.toFixed(2))}</td><td></td><td class="gs-num">0.00</td><td class="gs-num">${escapeHtml(formatMoney(displayTotal))}</td></tr></tfoot>`,
     '</table></div>',
     '<div class="gs-bottom-grid">',
     '<div class="gs-words-box">',
     '<div><div class="gs-words-label">Amount in Words</div>',
-    `<div class="gs-words-text">${escapeHtml(amountInWords(data.customer_charge))}</div></div>`,
+    `<div class="gs-words-text">${escapeHtml(amountInWords(displayTotal))}</div></div>`,
     receiptsLine,
     `<p class="gs-note">${escapeHtml(status.tone === 'paid' ? 'Paid in full. Thank you for your business.' : 'Thank you for your business. Balance shown is payable to the garage.')}</p>`,
     `<p class="gp-badge gp-badge-${status.tone}" style="align-self:flex-start;">${escapeHtml(status.label)}</p>`,
@@ -581,7 +589,7 @@ function customerSheetBody(data: GaragePrintData): string {
     '<div class="gs-totals-box">',
     `<div class="gs-tot-row"><span>Discount</span><span>0.00</span></div>`,
     `<div class="gs-tot-row"><span>Received Amt</span><span>${escapeHtml(formatMoney(data.received))}</span></div>`,
-    `<div class="gs-tot-row gs-strong"><span>Net Amount</span><span>${escapeHtml(formatMoney(data.customer_charge))}</span></div>`,
+    `<div class="gs-tot-row gs-strong"><span>Net Amount</span><span>${escapeHtml(formatMoney(displayTotal))}</span></div>`,
     `<div class="gs-tot-row"><span>Balance Amt</span><span>${escapeHtml(formatMoney(data.outstanding))}</span></div>`,
     '</div></div>',
     '<div class="gs-sig-row">',
