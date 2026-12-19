@@ -959,6 +959,7 @@ class BalanceBreakdownView(AccountingAPIView):
             tenant=scope.company,
             branch_ids=branch_ids,
             metric=metric,
+            actor=request.user,
         )
         return Response(payload)
 

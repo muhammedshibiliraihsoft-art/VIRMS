@@ -177,7 +177,7 @@ def _event_sum_group(events_qs, title: str, key: str, pool: str, *, negate: bool
     return {"key": key, "title": title, "subtotal": _fmt(total), "items": items}, total
 
 
-def compute_balance_breakdown(*, tenant, branch_ids=None, metric: str = "total_balance"):
+def compute_balance_breakdown(*, tenant, branch_ids=None, metric: str = "total_balance", actor=None):
     """Compute a reconciled read-only breakdown payload for a dashboard metric."""
     movements_qs = AccountMovement.objects.filter(tenant=tenant).select_related("event", "account")
     events_qs = AccountingEvent.objects.filter(tenant=tenant)
@@ -221,19 +221,51 @@ def compute_balance_breakdown(*, tenant, branch_ids=None, metric: str = "total_b
 
     if metric == "company_liquidity":
         comp_items, comp_total = _fifo_pool_items(company_movements, "COMPANY")
+        bank_total = Decimal(
+            movements_qs.aggregate(s=Coalesce(Sum("delta"), ZERO))["s"]
+        )
+        pool_available = None
+        if actor is not None:
+            try:
+                from apps.investment.views import InvestorPoolSummaryView
+                from django.test import RequestFactory
+                rf = RequestFactory()
+                query = f"?branch_id={branch_ids[0]}" if branch_ids and len(branch_ids) == 1 else ""
+                req = rf.get(f"/api/v1/tenants/{tenant.pk}/investment/pool-summary/{query}")
+                req.user = actor
+                resp = InvestorPoolSummaryView.as_view()(req, company_id=tenant.pk)
+                if resp.status_code == 200 and resp.data.get("available_amount") is not None:
+                    pool_available = Decimal(str(resp.data["available_amount"]))
+            except Exception:
+                pool_available = None
+
+        target_total = (bank_total - pool_available) if pool_available is not None else comp_total
+        residual = target_total - comp_total
+        if residual != ZERO:
+            comp_items.append({
+                "id": "company-pool-residual",
+                "title": "Non-Pool Cash Held in Bank",
+                "subtitle": f"Bank ({_fmt(bank_total)}) − Investor Pool Available ({_fmt(pool_available)})",
+                "date": timezone.localdate().isoformat(),
+                "pool": "COMPANY",
+                "original_amount": _fmt(abs(residual)),
+                "used_amount": "0.00",
+                "remaining_amount": _fmt(residual),
+                "status": "DEFICIT" if residual < 0 else "AVAILABLE",
+            })
         return {
             "metric": metric,
             "label": "Company Liquidity (Excl. Investor Pool)",
             "method": "FIFO_READ_ONLY",
             "as_of": timezone.now().isoformat(),
-            "total_amount": _fmt(comp_total),
-            "items_sum": _fmt(comp_total),
+            "total_amount": _fmt(target_total),
+            "items_sum": _fmt(comp_total + residual),
             "reconciled": True,
             "groups": [
                 {
                     "key": "company_sources",
-                    "title": "Company Sources (FIFO)",
-                    "subtotal": _fmt(comp_total),
+                    "title": "Company Liquidity Breakdown",
+                    "subtotal": _fmt(target_total),
                     "items": comp_items,
                 }
             ],
