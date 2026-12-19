@@ -595,19 +595,18 @@ describe('OwnerPortalView', () => {
     expect(within(switcher).getByRole('tab', { name: /Company Dashboard/i })).toHaveAttribute('aria-selected', 'true');
     expect(within(switcher).getByRole('tab', { name: /Investor Pool/i })).toHaveAttribute('aria-selected', 'false');
 
-    // Company Dashboard separates Company metrics from Investor Pool metrics
+    // Company Dashboard shows Company-only Liquidity (excludes Investor Pool available)
     const companyDash = screen.getByLabelText('Company Dashboard');
-    expect(within(companyDash).getByText('₹2,50,000.00')).toBeInTheDocument();
+    expect(within(companyDash).getByText('-₹25,000.00')).toBeInTheDocument();
     expect(within(companyDash).getByText('₹3,00,000.00')).toBeInTheDocument();
-    expect(within(companyDash).getByText(/Includes Pool Available ₹2,75,000.00/i)).toBeInTheDocument();
+    expect(within(companyDash).queryByText(/Includes Pool Available/i)).not.toBeInTheDocument();
     const kpiGrid = within(companyDash).getByLabelText('Company overview metrics');
     expect(within(kpiGrid).getByText('₹40,000.00')).toBeInTheDocument(); // Running Capital Due
 
-    // Overall Investor Pool Status Summary Card is present on Company Dashboard
+    // Compact Investor Pool link card is present on Company Dashboard (details live separately)
     const poolOverview = within(companyDash).getByLabelText('Overall Investor Pool Status');
-    expect(within(poolOverview).getByText('Investor Pool Status (Overall)')).toBeInTheDocument();
-    expect(within(poolOverview).getByText('₹10,00,000.00')).toBeInTheDocument();
-    expect(within(poolOverview).getByText('₹2,75,000.00')).toBeInTheDocument();
+    expect(within(poolOverview).getByRole('button', { name: /Open Investor Pool/i })).toBeInTheDocument();
+    expect(within(poolOverview).queryByText('₹10,00,000.00')).not.toBeInTheDocument();
 
     // Shrunk by default: HDFC Main account breakdown is collapsed until tapped
     expect(screen.queryByText('HDFC Main')).not.toBeInTheDocument();
