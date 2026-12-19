@@ -515,41 +515,50 @@ function sheetHeader(data: GaragePrintData, docTitle: string, isOffice: boolean)
 function customerSheetBody(data: GaragePrintData): string {
   const charge = activeCharge(data);
   const status = billStatus(data.customer_charge, data.outstanding);
-  const retailCosts = data.costs.filter(
-    cost => !cost.is_cancelled && (
-      Boolean(cost.inventory_product_id || cost.inventory_product_name) ||
-      resolveRetailUnitPrice(cost) !== null
-    ),
-  );
+  const activeCosts = data.costs.filter(cost => !cost.is_cancelled);
   const lineItems: Array<{ desc: string; qty: number; rate: string; discount: string; total: string; totalCents: number }> = [];
-  for (const cost of retailCosts) {
-    const retailUnit = resolveRetailUnitPrice(cost);
-    const qtyNum = Number(cost.inventory_quantity ?? '1');
-    const safeQty = Number.isFinite(qtyNum) ? qtyNum : 1;
-    const fittingCents = cents(cost.fitting_charge ?? '0.00');
-    const partCents = retailUnit !== null
-      ? Math.round(Number(retailUnit) * safeQty * 100)
-      : 0;
-    lineItems.push({
-      desc: cost.inventory_product_name || cost.description || 'Part / Expense',
-      qty: safeQty,
-      rate: retailUnit !== null ? formatMoney(retailUnit) : '—',
-      discount: '0.00',
-      total: retailUnit !== null ? formatMoney(fromCents(partCents)) : '—',
-      totalCents: partCents,
-    });
-    if (fittingCents > 0) {
+  for (const cost of activeCosts) {
+    const isInv = Boolean(cost.inventory_product_id || cost.inventory_product_name);
+    if (isInv || resolveRetailUnitPrice(cost) !== null) {
+      const retailUnit = resolveRetailUnitPrice(cost);
+      const qtyNum = Number(cost.inventory_quantity ?? '1');
+      const safeQty = Number.isFinite(qtyNum) ? qtyNum : 1;
+      const fittingCents = cents(cost.fitting_charge ?? '0.00');
+      const partCents = retailUnit !== null
+        ? Math.round(Number(retailUnit) * safeQty * 100)
+        : 0;
       lineItems.push({
-        desc: `${cost.inventory_product_name || cost.description || 'Part'} Fitting`,
-        qty: 1,
-        rate: formatMoney(fromCents(fittingCents)),
+        desc: cost.inventory_product_name || cost.description || 'Part / Expense',
+        qty: safeQty,
+        rate: retailUnit !== null ? formatMoney(retailUnit) : '—',
         discount: '0.00',
-        total: formatMoney(fromCents(fittingCents)),
-        totalCents: fittingCents,
+        total: retailUnit !== null ? formatMoney(fromCents(partCents)) : '—',
+        totalCents: partCents,
+      });
+      if (fittingCents > 0) {
+        lineItems.push({
+          desc: `${cost.inventory_product_name || cost.description || 'Part'} Fitting`,
+          qty: 1,
+          rate: formatMoney(fromCents(fittingCents)),
+          discount: '0.00',
+          total: formatMoney(fromCents(fittingCents)),
+          totalCents: fittingCents,
+        });
+      }
+    } else {
+      const expCents = cents(cost.amount);
+      lineItems.push({
+        desc: cost.description || cost.reference || 'Service / Expense',
+        qty: 1,
+        rate: formatMoney(cost.amount),
+        discount: '0.00',
+        total: formatMoney(cost.amount),
+        totalCents: expCents,
       });
     }
   }
-  if (charge) {
+  const itemsSumCents = lineItems.reduce((sum, item) => sum + item.totalCents, 0);
+  if (charge && (lineItems.length === 0 || cents(charge.amount) !== itemsSumCents)) {
     lineItems.push({
       desc: charge.reason || charge.reference || 'Service Charge',
       qty: 1,
