@@ -13,17 +13,14 @@ import { queryKeys } from '../../api/queryKeys';
 import { hasCompanyBranchReadRole, useCompanyModuleStates } from '../../api/queries';
 import { useAuth } from '../../auth/AuthContext';
 import { LabourPaymentCorrection } from './LabourPaymentCorrection';
+import { istDateString, istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
 
 function currentLocalTime(): string {
-  const now = new Date();
-  now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
-  return now.toISOString().slice(0, 16);
+  return istDateTimeLocal();
 }
 
 function currentLocalDate(): string {
-  const now = new Date();
-  now.setMinutes(now.getMinutes() - now.getTimezoneOffset());
-  return now.toISOString().slice(0, 10);
+  return istDateString();
 }
 
 function currentLocalMonth(): string {
@@ -304,7 +301,7 @@ export const LabourWorkspace: React.FC = () => {
       garageApi.payPerson(companyId, userId, person.id, {
         account_id: accountId,
         amount,
-        effective_at: new Date(effectiveAt).toISOString(),
+        effective_at: istLocalToIso(effectiveAt),
         note: note.trim(),
       }),
     onSuccess: async (_result, person) => {

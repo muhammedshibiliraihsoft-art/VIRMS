@@ -33,16 +33,6 @@ import {
 } from './services/dashboardCacheService';
 import { QuickActionModal } from './components/QuickActionModal';
 
-// Lazy loaded secondary dashboard views (chunks downloaded on demand only)
-const DashboardOperationsView = React.lazy(
-  () => import('./components/dashboard/DashboardOperationsView')
-);
-const DashboardAnalyticsView = React.lazy(
-  () => import('./components/dashboard/DashboardAnalyticsView')
-);
-const DashboardFinancialView = React.lazy(
-  () => import('./components/dashboard/DashboardFinancialView')
-);
 const CompanyAccountingView = React.lazy(() =>
   import('./components/shared/CompanyAccountingView').then((module) => ({
     default: module.CompanyAccountingView,
@@ -155,7 +145,7 @@ export interface AppProps {
 
 export function App({ onLogout, loginId, companyName, companyWideRoles, branchContexts, branchesTruncated }: AppProps = {}) {
   const queryClient = useQueryClient();
-  const { user, currentCompany } = useAuth();
+  const { status, user, currentCompany } = useAuth();
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [themePalette, setThemePalette] = useState<string>(getStoredThemePalette);
   const branchScopedRoles = branchContexts?.flatMap((branch) => branch.roles) ?? [];
@@ -594,40 +584,16 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
             />
           )}
 
-          {/* Secondary Views (Lazy-loaded on demand only) */}
-          <React.Suspense fallback={<DashboardSkeleton />}>
-            {dashboardViewForRole === 'operations' && (
-              <DashboardOperationsView
-                data={data}
-                selectedGarage={selectedGarage}
-                onOpenFormModal={(type, ctx) =>
-                  setFormModalState({ isOpen: true, type, context: ctx })
-                }
-                onSelectRoute={handleSelectRoute}
+          {dashboardViewForRole !== 'overview' && (
+            <React.Suspense fallback={<DashboardSkeleton />}>
+              <PendingViewPlaceholder
+                routeKey={dashboardViewForRole}
+                onReturnToDashboard={() => handleSelectDashboardView('overview')}
+                descriptionOverride="Secondary sample dashboard views are disabled to prevent mock data from appearing alongside live company figures."
+                stateOverride="Use the live Overview dashboard or dedicated operational workspaces and reports."
               />
-            )}
-            {dashboardViewForRole === 'analytics' && (
-              <DashboardAnalyticsView
-                data={data}
-                selectedGarage={selectedGarage}
-                onSelectRoute={handleSelectRoute}
-              />
-            )}
-            {dashboardViewForRole === 'financial' && (
-              <DashboardFinancialView
-                data={data}
-                activities={activities}
-                selectedGarage={selectedGarage}
-                onOpenFormModal={(type, ctx) =>
-                  setFormModalState({ isOpen: true, type, context: ctx })
-                }
-                onSelectRoute={handleSelectRoute}
-                onSelectActivity={(item) =>
-                  showStatusMessage('info', `Selected ${item.code}: ${item.title}`, undefined, 2500)
-                }
-              />
-            )}
-          </React.Suspense>
+            </React.Suspense>
+          )}
         </div>
       ) : activeRoute === 'Quick Entry' && !investorOnly ? (
         <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Quick Entry Hub…</div>}>

@@ -1385,3 +1385,20 @@ New Stock Vehicle Loss and Running-Capital Loss impacts remain manual under 01 a
 - A valid partial payout remains supported. The rejected direct-write case is checked for rollback of the payment, Accounting event, and account movement; populated and empty period SQL fingerprints match Python.
 - Focused Owner/Exit/Loss regression checks passed on disposable PostgreSQL 15 with Django 5.2.18. Local Django, migration-state, and diff checks passed.
 - Source changes remain local to `codex/audit` until its push is verified. No deployment or production database was involved.
+
+### ADDITION — Company Expense Register & Accounting Result Parity (`W6-DEC-04`, Wave 6 Reconciliation, 2026-12-16)
+
+**Status:** APPROVED BUSINESS DECISION & IMPLEMENTATION VERIFICATION (Wave 6 Audit)
+**Effective documentation state:** Current V2 addition
+
+**Rule**
+- Include `VEHICLE_COMPANY_LOSS` and post-settlement Stock Vehicle expense events (`VEHICLE_PAYMENT`, `VEHICLE_PAYMENT_REVERSAL`, and `VEHICLE_REFUND_IN` applied amount where `expense.is_post_settlement == True`) in the `company-expenses` (`Expense Register`) report, matching `profit_event_expressions()`, so `Expense Register` reconciles 100% with `company-result`, `company-consolidated`, and `AccountingResultView` under identical Company, Branch, and date filters.
+
+**Scope**
+- `company-expenses` (`Expense Register`) alignment with recognized Company Accounting expenses (`profit_event_expressions()`).
+
+**Preserve unchanged**
+- Pre-settlement Stock Vehicle purchase/expense costs remain separate from Company Operational Expense (contributing via `VEHICLE_COMPANY_SHARE` / `VEHICLE_COMPANY_LOSS`); Cash/Bank accounts remain Company-wide in portal readouts; Opening Balance, Transfers, and Owner Distribution remain excluded from Company Profit/Loss.
+
+**Implementation verification**
+- Verified on local disposable PostgreSQL 15 (`apps.tenants.tests.test_reports.PopulatedReportsReconciliationTests.test_w6_company_expenses_running_capital_loss_and_sold_at_override` confirming exact `company-expenses` vs `company-result` total parity; `35/35` Wave 6 PostgreSQL tests passing). Production (`main` / `neondb`) untouched.

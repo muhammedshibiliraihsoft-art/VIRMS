@@ -2131,3 +2131,24 @@ Eligible normal Investor Profit paid while Active remains valid history and cann
 **Implementation verification**
 - Verified on local disposable PostgreSQL 15 (`vehicles.0030` forward/rollback-to-`0029`/re-apply clean; `manage.py check` and `makemigrations --check --dry-run` clean; Wave 1 targeted regression suite `47/48` passing including `8/8` new `test_wave1_audit_fixes` and `5/5` `test_phase_c_flexibility`). Production (`main` / `neondb`) untouched.
 
+### ADDITION — Reports, Running Capital Loss, Investor Fund & Vehicle Cost Semantics (`W6-DEC-01`–`W6-DEC-03`, `W6-DEC-05`, Wave 6 Reconciliation, 2026-12-16)
+
+**Status:** APPROVED BUSINESS DECISIONS & IMPLEMENTATION VERIFICATION (Wave 6 Audit)
+**Effective documentation state:** Current V2 addition
+
+**Rule**
+- **Running Capital Confirmed Loss Classification (`W6-DEC-01`):** When a Company Running Capital Stock Vehicle has a confirmed net Loss (`VehicleResultConfirmation.result_kind == "LOSS"`), classify any unrecovered Running Capital shortfall as `Confirmed Loss` (`status = "Confirmed Loss"`) and set `Active Outstanding` to `0.00` instead of leaving unrecoverable losses in `Active Outstanding`.
+- **Running Capital Date Filter Scope (`W6-DEC-02`, Option A):** When `from_date` / `to_date` bounds are supplied to `running-capital`, filter `VehiclePurchase.purchased_at`, non-post-settlement `VehicleExpense.effective_at`, and active `VehicleCapitalRecovery.created_at` consistently within `[starts_at, ends_at]`.
+- **Investor Fund Report Date & Branch Semantics (`W6-DEC-03`):** When date bounds are applied to `investor-fund-report`, compute `Credited`, `Currently Spent`, `Returned`, and recoveries as period activity within `[starts_at, ends_at]`, while computing `Available` as the cumulative Company-wide pool balance up to `ends_at` (incorporating `VehicleCompanyLossFundAllocation`, `InvestorFundCreditCorrectionReconciliation`, and `InvestorExitOverdraftAllocation` alongside credits, uses, recoveries, non-reversed refund debits, refills, and exit losses). When `branch_id` is passed, clearly label the pool balance as `Company-wide` (`Available Fund (Company-wide)`) while keeping vehicle counts Branch-filtered.
+- **Authoritative Vehicle Expense Cost on Partial Non-Inventory Cash Refund (`W6-DEC-05`):** Keep `vehicle-cost` (`net_expenses`) at the committed effective expense amount (matching `vehicle_register_projection` and `get_vehicle_financial_position`), because a partial non-inventory cash refund restores unpaid payable rather than reducing committed Vehicle expense cost.
+- **Multi-Batch FIFO, Sale Date Overrides & Export Bounds:** Report projections (`inventory-issues`, `product-margin`) and Vehicle/Garage print documents use exact `StockMovementBatchAllocation` / authoritative FIFO purchase totals rather than weighted average unit price multiplication; `sales` and `buyer-receivables` apply `VehicleSaleCorrection(has_sold_at_override=True)` consistently; and multi-section report exports enforce the `2000`-row export cap alongside search KPI recalculation.
+
+**Scope**
+- Tenant Financial & Operational Reports (`running-capital`, `investor-fund-report`, `investor-fund-utilization`, `vehicle-cost`, `sales`, `buyer-receivables`, `inventory-issues`, `product-margin`) and Owner/Vehicle/Garage report & print views.
+
+**Preserve unchanged**
+- Authoritative Vehicle financial position hashing (`source_version`), Company-first Mixed-Funding recovery order (`W2-BDR-01`), Investor-only portal isolation, and append-only ledger truth.
+
+**Implementation verification**
+- Verified on local disposable PostgreSQL 15 (`manage.py check` `0 issues`; `makemigrations --check --dry-run` `No changes detected`; `35/35` passing across `apps.tenants.tests.test_reports`, `apps.vehicles.tests.test_register_projection`, `apps.investment.tests.test_pool_summary_and_portal_running_capital`, `apps.garage.tests.test_company_pool_summary`; `0` TS errors in modified `demo/react` files and `34/34` passing across the 7 report/dashboard/print Vitest suites). Production (`main` / `neondb`) untouched.
+

@@ -3,7 +3,6 @@ import { ApiError } from '../api/apiError';
 import { authApi } from '../api/authApi';
 import { useAuth } from './AuthContext';
 import { CarWashLoader } from '../components/shared/CarWashLoader';
-import { useLanguage } from '../i18n/LanguageContext';
 
 function authErrorMessage(error: unknown, login = false): string {
   if (error instanceof Error && error.message === 'A single authorized Company context could not be verified.') {

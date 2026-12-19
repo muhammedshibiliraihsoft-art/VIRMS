@@ -23,6 +23,7 @@ import {
 import { useCanPresentBusinessWriteActions } from '../../auth/RolePresentationContext';
 import { DemoBadge } from './DemoBadge';
 import { getFormDataSourceStatus } from '../../data/navigationRegistry';
+import { istDateString, istDateTimeLocal } from '../../utils/istDate';
 
 export type FormModalType =
   | 'vehicle'
@@ -82,7 +83,7 @@ export const SharedFormModal: React.FC<SharedFormModalProps> = ({
   useEffect(() => {
     if (!isOpen || !type || !canPresentWriteActions) return;
     setError(null);
-    const today = new Date().toISOString().slice(0, 10);
+    const today = istDateString();
     const defaultGarage = initialContext.garageId || data.garages[0]?.id || 'g-1';
 
     switch (type) {
@@ -307,7 +308,7 @@ export const SharedFormModal: React.FC<SharedFormModalProps> = ({
             audit: [
               {
                 id: 'aud-' + Date.now(),
-                date: new Date().toISOString().slice(0, 10),
+                date: istDateString(),
                 action: 'Vehicle registered',
                 detail: `${newVeh.number} · ${newVeh.model}`,
               },
@@ -339,7 +340,7 @@ export const SharedFormModal: React.FC<SharedFormModalProps> = ({
             statusHistory: [
               {
                 id: 'sh-' + Date.now(),
-                timestamp: new Date().toISOString().slice(0, 16).replace('T', ' '),
+                timestamp: istDateTimeLocal().replace('T', ' '),
                 from: 'Draft',
                 to: 'Open',
                 actor: 'Technician',

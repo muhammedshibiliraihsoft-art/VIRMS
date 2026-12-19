@@ -24,16 +24,20 @@ from apps.garage.models import (
     LabourPayment,
 )
 from apps.inventory.models import InventoryProduct, StockBatch, StockMovement
+from apps.inventory.services import _exact_out_movement_purchase_total
 from apps.investment.models import (
     Investor,
     InvestorExitLossAllocation,
+    InvestorExitOverdraftAllocation,
     InvestorFundCredit,
+    InvestorFundCreditCorrectionReconciliation,
     InvestorFundUseAdjustment,
     InvestorFundUseAllocation,
     InvestorPrincipalReturnAllocation,
     InvestorProfitOverdraftRefill,
     VehicleCapitalRecovery,
     VehicleCapitalRecoveryCreditAllocation,
+    VehicleCompanyLossFundAllocation,
     VehiclePrincipalRefundDebit,
     VehicleResultConfirmation,
 )
@@ -51,6 +55,7 @@ from apps.vehicles.models import (
     VehiclePurchase,
     VehiclePurchaseCorrection,
     VehicleSale,
+    VehicleSaleCorrection,
     VehicleSaleReceipt,
     VehicleSaleRefund,
 )
@@ -171,10 +176,30 @@ def _filter_search(rows: list[dict], search: str) -> list[dict]:
     ]
 
 
+EXPORT_ROW_CAP = 2000
+
+
+def cap_export_sections(sections: list[dict], *, limit: int = EXPORT_ROW_CAP) -> list[dict]:
+    """Enforce the same global row cap across multi-section payloads as _paginate_rows."""
+    remaining = limit
+    capped_sections = []
+    for sec in sections:
+        if remaining <= 0:
+            break
+        sec_rows = sec.get("rows") or []
+        if len(sec_rows) > remaining:
+            capped_sections.append({**sec, "rows": sec_rows[:remaining]})
+            remaining = 0
+        else:
+            capped_sections.append(sec)
+            remaining -= len(sec_rows)
+    return capped_sections
+
+
 def _paginate_rows(rows: list[dict], *, page: int, page_size: int, export: bool):
     total_count = len(rows)
     if export:
-        capped = rows[:2000]
+        capped = rows[:EXPORT_ROW_CAP]
         return capped, {
             "page": 1,
             "page_size": len(capped),
@@ -262,12 +287,14 @@ def build_report(
     totals = meta.get("totals")
     term = (search or "").strip().lower()
     if term:
-        # Recompute totals from filtered_rows for currency columns
+        # Recompute totals from filtered_rows for currency and summable number columns
         if isinstance(totals, dict):
             new_totals = dict(totals)
             for col in meta["columns"]:
-                if col.get("format") == "currency":
-                    col_key = col["key"]
+                col_key = col["key"]
+                col_fmt = col.get("format")
+                existing_total = totals.get(col_key)
+                if col_fmt == "currency" or (col_fmt == "number" and existing_total not in (None, "")):
                     col_sum = Decimal("0.00")
                     for r in filtered_rows:
                         raw_v = r.get(col_key)
@@ -276,17 +303,37 @@ def build_report(
                                 col_sum += _q2(raw_v)
                             except Exception:
                                 pass
-                    new_totals[col_key] = _fmt(col_sum)
+                    if isinstance(existing_total, int) or (
+                        isinstance(existing_total, str) and existing_total.lstrip("-").isdigit()
+                    ):
+                        new_totals[col_key] = int(col_sum)
+                    else:
+                        new_totals[col_key] = _fmt(col_sum)
             totals = new_totals
-        # Update matching currency/count KPI cards when search filters rows
-        new_summary = []
-        for card in summary:
-            lbl = (card.get("label") or "").lower()
-            if "entries" in lbl or "vehicles" in lbl or "records" in lbl:
-                new_summary.append({"label": card["label"], "value": str(len(filtered_rows))})
-            else:
-                new_summary.append(card)
-        summary = new_summary
+
+    filtered_sections = None
+    if meta.get("sections") is not None:
+        if term:
+            filtered_sections = []
+            for sec in meta["sections"]:
+                title_match = term in (sec.get("title") or "").lower() or term in (sec.get("subtitle") or "").lower()
+                sec_rows = sec["rows"] if title_match else _filter_search(sec["rows"], search)
+                if sec_rows:
+                    filtered_sections.append({**sec, "rows": sec_rows})
+        else:
+            filtered_sections = meta["sections"]
+
+    if term:
+        custom_updater = meta.get("search_summary_builder")
+        if callable(custom_updater):
+            summary = custom_updater(filtered_rows, totals, filtered_sections)
+        else:
+            summary = _recompute_search_summary(
+                report_key=key,
+                summary=summary,
+                filtered_rows=filtered_rows,
+                totals=totals,
+            )
 
     response_payload = {
         "report_key": key,
@@ -310,18 +357,121 @@ def build_report(
         "totals": totals,
         "pagination": pagination,
     }
-    if meta.get("sections") is not None:
-        if term:
-            filtered_sections = []
-            for sec in meta["sections"]:
-                title_match = term in (sec.get("title") or "").lower() or term in (sec.get("subtitle") or "").lower()
-                sec_rows = sec["rows"] if title_match else _filter_search(sec["rows"], search)
-                if sec_rows:
-                    filtered_sections.append({**sec, "rows": sec_rows})
-            response_payload["sections"] = filtered_sections
-        else:
-            response_payload["sections"] = meta["sections"]
+    if filtered_sections is not None:
+        response_payload["sections"] = cap_export_sections(filtered_sections) if export else filtered_sections
     return response_payload
+
+
+_COUNT_SUMMARY_LABELS = frozenset(
+    {"entries", "expense entries", "vehicles", "jobs in view", "products", "records"}
+)
+
+_SUMMARY_TOTAL_COLUMN_MAP = {
+    "company-consolidated": {
+        "recognized income": ("currency", "income"),
+        "recognized expense": ("currency", "expense"),
+        "net result": ("currency", "net_result"),
+        "cash inflow": ("currency", "cash_inflow"),
+        "cash outflow": ("currency", "cash_outflow"),
+    },
+    "running-capital": {
+        "total deployed": ("currency", "deployed"),
+        "total recovered": ("currency", "recovered"),
+        "active outstanding": ("currency", "outstanding"),
+        "confirmed loss": ("currency", "confirmed_loss"),
+    },
+    "owner-distribution": {
+        "confirmed distributable": ("currency", "allocated"),
+        "total paid": ("currency", "paid"),
+        "outstanding": ("currency", "outstanding"),
+    },
+    "company-expenses": {
+        "total net expenses": ("currency", "amount"),
+    },
+    "vehicle-cost": {
+        "total purchase cost": ("currency", "purchase_cost"),
+        "total net expenses": ("currency", "net_expenses"),
+        "combined cost": ("currency", "total_cost"),
+        "total sales": ("currency", "sale_price"),
+    },
+    "sales": {
+        "total sales value": ("currency", "sale_price"),
+        "net received": ("currency", "received"),
+        "balance receivable": ("currency", "balance_due"),
+    },
+    "buyer-receivables": {
+        "total sales value": ("currency", "sale_price"),
+        "net received": ("currency", "received"),
+        "balance receivable": ("currency", "balance_due"),
+    },
+    "investor-fund-report": {
+        "total fund invested": ("currency", "credited"),
+        "currently spent": ("currency", "deployed"),
+        "available fund": ("currency", "available"),
+        "available fund (company-wide)": ("currency", "available"),
+    },
+    "investor-income-expense": {
+        "total income": ("currency", "income"),
+        "total expense": ("currency", "expense"),
+    },
+    "garage-wise": {
+        "total jobs": ("number", "job_count"),
+        "garage receipts": ("currency", "receipts"),
+        "customer costs": ("currency", "customer_costs"),
+        "labour paid": ("currency", "labour_paid"),
+        "net margin": ("currency", "net_margin"),
+    },
+    "garage-jobs": {
+        "total billed": ("currency", "billed"),
+        "total received": ("currency", "received"),
+        "balance due": ("currency", "balance_due"),
+    },
+    "customer-garage-receivables": {
+        "total billed": ("currency", "billed"),
+        "total received": ("currency", "received"),
+        "balance due": ("currency", "balance_due"),
+    },
+    "inventory-current-stock": {
+        "total units": ("number", "stock_qty"),
+        "total fifo stock value": ("currency", "fifo_value"),
+    },
+    "inventory-purchases": {
+        "total quantity": ("number", "quantity"),
+        "total fifo cost": ("currency", "total_cost"),
+    },
+    "inventory-issues": {
+        "total quantity": ("number", "quantity"),
+        "total fifo cost": ("currency", "total_cost"),
+    },
+    "product-margin": {
+        "issued qty": ("number", "issued_qty"),
+        "total fifo cost": ("currency", "fifo_cost"),
+        "total retail value": ("currency", "retail_value"),
+        "realized margin": ("currency", "margin"),
+    },
+}
+
+
+def _recompute_search_summary(*, report_key: str, summary: list[dict], filtered_rows: list[dict], totals: dict | None):
+    col_map = _SUMMARY_TOTAL_COLUMN_MAP.get(report_key, {})
+    new_summary = []
+    for card in summary:
+        lbl = (card.get("label") or "").strip().lower()
+        if lbl in _COUNT_SUMMARY_LABELS:
+            new_summary.append({"label": card["label"], "value": str(len(filtered_rows))})
+        elif lbl == "net balance" and isinstance(totals, dict) and "income" in totals and "expense" in totals:
+            net_bal = _q2(totals.get("income")) - _q2(totals.get("expense"))
+            new_summary.append({"label": card["label"], "value": _inr(net_bal)})
+        elif lbl in col_map and isinstance(totals, dict) and col_map[lbl][1] in totals:
+            fmt_kind, total_key = col_map[lbl]
+            raw_val = totals.get(total_key)
+            if fmt_kind == "currency":
+                new_summary.append({"label": card["label"], "value": _inr(raw_val)})
+            else:
+                new_summary.append({"label": card["label"], "value": str(raw_val)})
+        else:
+            new_summary.append(card)
+    return new_summary
 
 
 def _apply_date_range(qs, field: str, starts_at, ends_at):
@@ -490,6 +640,22 @@ def _build_company_result(*, company, scope, branch, starts_at, ends_at):
         for row in by_type
         if _q2(row["net"]) != Decimal("0.00")
     ]
+    def _company_result_search_summary(filtered_rows, _totals, _sections):
+        income_types = set(_INCOME_EVENT_TYPES)
+        f_inc = f_exp = Decimal("0.00")
+        for r in filtered_rows:
+            amt = _q2(r.get("net_amount"))
+            if r.get("event_type") in income_types:
+                f_inc += amt
+            else:
+                f_exp += -amt
+        f_res = _q2(f_inc - f_exp)
+        return [
+            {"label": "Recognized Income", "value": _inr(f_inc)},
+            {"label": "Recognized Expense", "value": _inr(f_exp)},
+            {"label": "Net Accounting Result", "value": _inr(f_res)},
+        ]
+
     return {
         "name": "Operational Cash Result",
         "description": "Operating cash flow and margin components by event type",
@@ -498,6 +664,7 @@ def _build_company_result(*, company, scope, branch, starts_at, ends_at):
             {"label": "Recognized Expense", "value": _inr(exp)},
             {"label": "Net Accounting Result", "value": _inr(res)},
         ],
+        "search_summary_builder": _company_result_search_summary,
         "columns": [
             {"key": "event_type", "label": "Event Type", "align": "left", "format": "text"},
             {"key": "net_amount", "label": "Net Amount", "align": "right", "format": "currency"},
@@ -526,6 +693,8 @@ def _build_running_capital(*, company, scope, branch, starts_at, ends_at):
         )
     )
     purchases = _apply_date_range(purchases, "purchased_at", starts_at, ends_at)
+    purchase_list = list(purchases.order_by("-purchased_at"))
+    vehicle_ids = [p.vehicle_id for p in purchase_list]
 
     returned_exp_qs = StockMovement.objects.filter(
         vehicle_expense_id=OuterRef("pk"),
@@ -536,10 +705,15 @@ def _build_running_capital(*, company, scope, branch, starts_at, ends_at):
         .order_by("-version", "-id")
         .values("running_capital_amount")[:1]
     )
-    exp_by_vehicle = dict(
+    exp_qs = _apply_date_range(
         VehicleExpense.objects.filter(tenant=company, reversal__isnull=True, is_post_settlement=False)
-        .filter(~Exists(returned_exp_qs))
-        .annotate(
+        .filter(~Exists(returned_exp_qs)),
+        "effective_at",
+        starts_at,
+        ends_at,
+    )
+    exp_by_vehicle = dict(
+        exp_qs.annotate(
             effective_rc=Coalesce(
                 Subquery(latest_exp_rc, output_field=DEC_FIELD),
                 F("running_capital_amount"),
@@ -549,30 +723,61 @@ def _build_running_capital(*, company, scope, branch, starts_at, ends_at):
         .annotate(total=Sum("effective_rc"))
         .values_list("vehicle_id", "total")
     )
+    rec_qs = _apply_date_range(
+        VehicleCapitalRecovery.objects.filter(tenant=company, reversal__isnull=True),
+        "created_at",
+        starts_at,
+        ends_at,
+    )
     rec_by_vehicle = dict(
-        VehicleCapitalRecovery.objects.filter(tenant=company, reversal__isnull=True)
-        .values("sale__vehicle_id")
+        rec_qs.values("sale__vehicle_id")
         .annotate(total=Sum("running_capital"))
         .values_list("sale__vehicle_id", "total")
     )
 
+    conf_by_vehicle = {}
+    if vehicle_ids:
+        for conf in (
+            VehicleResultConfirmation.objects.filter(
+                tenant=company, vehicle_id__in=vehicle_ids, sale__reversal__isnull=True
+            )
+            .order_by("vehicle_id", "-version", "-id")
+        ):
+            conf_by_vehicle.setdefault(conf.vehicle_id, conf)
+
     rows = []
-    tot_deployed = tot_recovered = tot_outstanding = Decimal("0.00")
-    for p in purchases.order_by("-purchased_at"):
+    tot_deployed = tot_recovered = tot_outstanding = tot_confirmed_loss = Decimal("0.00")
+    for p in purchase_list:
         deployed = _q2(p.effective_running_capital) + _q2(exp_by_vehicle.get(p.vehicle_id))
         recovered = _q2(rec_by_vehicle.get(p.vehicle_id))
-        outstanding = _q2(max(Decimal("0.00"), deployed - recovered))
+        raw_shortfall = _q2(max(Decimal("0.00"), deployed - recovered))
+        conf = conf_by_vehicle.get(p.vehicle_id)
+        is_confirmed_loss = (
+            conf is not None
+            and conf.result_kind == VehicleResultConfirmation.ResultKind.LOSS
+            and raw_shortfall > Decimal("0.00")
+        )
+        confirmed_loss = raw_shortfall if is_confirmed_loss else Decimal("0.00")
+        outstanding = Decimal("0.00") if is_confirmed_loss else raw_shortfall
+        status_label = (
+            "Confirmed Loss"
+            if is_confirmed_loss
+            else ("Settled" if outstanding == Decimal("0.00") else "Active")
+        )
         tot_deployed += deployed
         tot_recovered += recovered
         tot_outstanding += outstanding
+        tot_confirmed_loss += confirmed_loss
         rows.append(
             {
                 "vehicle": f"{p.vehicle.registration} — {p.vehicle.model}",
                 "branch_name": p.branch.name,
                 "purchased_at": p.purchased_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d"),
+                "status": status_label,
                 "deployed": _fmt(deployed),
                 "recovered": _fmt(recovered),
                 "outstanding": _fmt(outstanding),
+                "confirmed_loss": _fmt(confirmed_loss),
             }
         )
     return {
@@ -582,23 +787,28 @@ def _build_running_capital(*, company, scope, branch, starts_at, ends_at):
             {"label": "Total Deployed", "value": _inr(tot_deployed)},
             {"label": "Total Recovered", "value": _inr(tot_recovered)},
             {"label": "Active Outstanding", "value": _inr(tot_outstanding)},
+            {"label": "Confirmed Loss", "value": _inr(tot_confirmed_loss)},
         ],
         "columns": [
             {"key": "vehicle", "label": "Vehicle", "align": "left", "format": "text"},
             {"key": "branch_name", "label": "Branch", "align": "left", "format": "text"},
             {"key": "purchased_at", "label": "Purchased", "align": "center", "format": "text"},
+            {"key": "status", "label": "Status", "align": "center", "format": "text"},
             {"key": "deployed", "label": "Deployed", "align": "right", "format": "currency"},
             {"key": "recovered", "label": "Recovered", "align": "right", "format": "currency"},
             {"key": "outstanding", "label": "Outstanding", "align": "right", "format": "currency"},
+            {"key": "confirmed_loss", "label": "Confirmed Loss", "align": "right", "format": "currency"},
         ],
         "rows": rows,
         "totals": {
             "vehicle": "Total",
             "branch_name": "",
             "purchased_at": "",
+            "status": "",
             "deployed": _fmt(tot_deployed),
             "recovered": _fmt(tot_recovered),
             "outstanding": _fmt(tot_outstanding),
+            "confirmed_loss": _fmt(tot_confirmed_loss),
         },
     }
 
@@ -677,16 +887,38 @@ def _build_company_expenses(*, company, scope, branch, starts_at, ends_at):
     qs = (
         AccountingEvent.objects.filter(
             tenant=company,
-            event_type__in=(
-                AccountingEvent.EventType.EXPENSE,
-                AccountingEvent.EventType.GARAGE_COST_PAYMENT,
-                AccountingEvent.EventType.LABOUR_PAYMENT,
-                AccountingEvent.EventType.GARAGE_COST_REFUND,
-            ),
             **_branch_filter_kwargs(scope, branch, "branch_id"),
         )
+        .filter(
+            Q(
+                event_type__in=(
+                    AccountingEvent.EventType.EXPENSE,
+                    AccountingEvent.EventType.GARAGE_COST_PAYMENT,
+                    AccountingEvent.EventType.LABOUR_PAYMENT,
+                    AccountingEvent.EventType.VEHICLE_COMPANY_LOSS,
+                    AccountingEvent.EventType.GARAGE_COST_REFUND,
+                )
+            )
+            | Q(
+                event_type=AccountingEvent.EventType.VEHICLE_PAYMENT,
+                source_link__vehicle_expense_payment__expense__is_post_settlement=True,
+            )
+            | Q(
+                event_type=AccountingEvent.EventType.VEHICLE_PAYMENT_REVERSAL,
+                source_link__reversed_vehicle_expense_payment__expense__is_post_settlement=True,
+            )
+            | Q(
+                event_type=AccountingEvent.EventType.VEHICLE_REFUND_IN,
+                source_link__vehicle_expense_refund__expense__is_post_settlement=True,
+            )
+        )
         .exclude(owner_distribution_payment__isnull=False)
-        .select_related("branch", "category", "garage_customer_cost_refund")
+        .select_related(
+            "branch",
+            "category",
+            "garage_customer_cost_refund",
+            "source_link__vehicle_expense_refund",
+        )
     )
     qs = _apply_date_range(qs, "effective_at", starts_at, ends_at).order_by("-effective_at")
 
@@ -699,6 +931,15 @@ def _build_company_expenses(*, company, scope, branch, starts_at, ends_at):
             net = _q2(-(applied * ev.effect_sign))
             if net == Decimal("0.00"):
                 continue
+        elif ev.event_type == AccountingEvent.EventType.VEHICLE_REFUND_IN:
+            link = getattr(ev, "source_link", None)
+            refund = getattr(link, "vehicle_expense_refund", None) if link is not None else None
+            applied = refund.applied_amount if refund is not None else Decimal("0.00")
+            net = _q2(-(applied * ev.effect_sign))
+            if net == Decimal("0.00"):
+                continue
+        elif ev.event_type == AccountingEvent.EventType.VEHICLE_PAYMENT_REVERSAL:
+            net = _q2(-(ev.amount * ev.effect_sign))
         else:
             net = _q2(ev.amount * ev.effect_sign)
         total += net
@@ -1022,6 +1263,15 @@ def _build_vehicle_cost(
 
 
 def _build_sales_and_receivables(*, company, scope, branch, starts_at, ends_at, only_receivables: bool, include_reversed: bool = False):
+    latest_sold_at_sq = (
+        VehicleSaleCorrection.objects.filter(
+            sale_id=OuterRef("pk"),
+            has_sold_at_override=True,
+            new_sold_at__isnull=False,
+        )
+        .order_by("-version", "-id")
+        .values("new_sold_at")[:1]
+    )
     sales = VehicleSale.objects.filter(
         tenant=company, **_branch_filter_kwargs(scope, branch, "branch_id")
     )
@@ -1030,8 +1280,9 @@ def _build_sales_and_receivables(*, company, scope, branch, starts_at, ends_at, 
     sales = (
         sales.select_related("vehicle", "branch", "reversal")
         .prefetch_related("corrections")
+        .annotate(effective_sold_at=Coalesce(Subquery(latest_sold_at_sq), F("sold_at")))
     )
-    sales = _apply_date_range(sales, "sold_at", starts_at, ends_at).order_by("-sold_at")
+    sales = _apply_date_range(sales, "effective_sold_at", starts_at, ends_at).order_by("-effective_sold_at")
 
     rec_map = dict(
         VehicleSaleReceipt.objects.filter(tenant=company)
@@ -1051,8 +1302,15 @@ def _build_sales_and_receivables(*, company, scope, branch, starts_at, ends_at, 
     tot_sale = tot_rec = tot_bal = Decimal("0.00")
     for s in sales:
         is_rev = getattr(s, "reversal", None) is not None
-        s_corr = max(s.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
+        corrs = list(s.corrections.all())
+        s_corr = max(corrs, key=lambda row: (row.version, str(row.pk)), default=None)
+        s_sold_corr = max(
+            (r for r in corrs if getattr(r, "has_sold_at_override", False) and r.new_sold_at is not None),
+            key=lambda row: (row.version, str(row.pk)),
+            default=None,
+        )
         effective_sale_price = _q2(s_corr.sale_price if s_corr else s.sale_price)
+        effective_sold_at = s_sold_corr.new_sold_at if s_sold_corr else s.sold_at
         net_rec = _q2(_q2(rec_map.get(s.pk)) - _q2(ref_map.get(s.pk)))
         bal = Decimal("0.00") if is_rev else _q2(max(Decimal("0.00"), effective_sale_price - net_rec))
         if only_receivables and bal <= 0:
@@ -1061,7 +1319,7 @@ def _build_sales_and_receivables(*, company, scope, branch, starts_at, ends_at, 
             tot_sale += effective_sale_price
             tot_rec += net_rec
             tot_bal += bal
-        sold_date = s.sold_at.astimezone(LOCAL_TZ).date()
+        sold_date = effective_sold_at.astimezone(LOCAL_TZ).date()
         row = {
             "sold_at": sold_date.isoformat(),
             "vehicle": f"{s.vehicle.registration} — {s.vehicle.model}",
@@ -1128,20 +1386,28 @@ def _sum_credit_movements_by_owner(qs, credit_field: str, amount_field: str, own
     return totals
 
 
-def _build_investor_fund_report(
-    *, company, scope, branch, starts_at, ends_at, investor_id=None, detail_mode="summary"
-):
-    investors = Investor.objects.filter(tenant=company).order_by("name")
-    if investor_id and investor_id not in ("all", "company"):
-        investors = investors.filter(pk=investor_id)
-    credits_all = list(
-        with_effective_fund_credit_state(
-            exclude_reversed_fund_credits(
-                InvestorFundCredit.objects.filter(tenant=company).select_related("investor", "branch")
-            )
+def _active_company_loss_restored_qs(*, company):
+    newer_loss_res = VehicleResultConfirmation.objects.filter(
+        tenant=company,
+        vehicle_id=OuterRef("result_confirmation__vehicle_id"),
+    ).filter(
+        Q(version__gt=OuterRef("result_confirmation__version"))
+        | (
+            Q(version=OuterRef("result_confirmation__version"))
+            & Q(id__gt=OuterRef("result_confirmation_id"))
         )
     )
-    credit_owner_map = {row.pk: row.current_investor_id for row in credits_all}
+    return (
+        VehicleCompanyLossFundAllocation.objects.filter(
+            tenant=company,
+            recovery__reversal__isnull=True,
+            result_confirmation__sale__reversal__isnull=True,
+        )
+        .filter(~Exists(newer_loss_res))
+    )
+
+
+def _investor_fund_movements_by_owner(*, company, credits_all, credit_owner_map, starts_at, ends_at):
     credit_map = {}
     for row in credits_all:
         if starts_at is not None and row.effective_effective_at < starts_at:
@@ -1198,7 +1464,9 @@ def _build_investor_fund_report(
     )
     debit_map = _sum_credit_movements_by_owner(
         _apply_date_range(
-            VehiclePrincipalRefundDebit.objects.filter(tenant=company),
+            VehiclePrincipalRefundDebit.objects.filter(
+                tenant=company, recovery_allocation__recovery__reversal__isnull=True
+            ),
             "created_at",
             starts_at,
             ends_at,
@@ -1228,6 +1496,114 @@ def _build_investor_fund_report(
         "credit_id",
         "amount",
         credit_owner_map,
+    )
+    loss_restored_map = _sum_credit_movements_by_owner(
+        _apply_date_range(
+            _active_company_loss_restored_qs(company=company),
+            "created_at",
+            starts_at,
+            ends_at,
+        ),
+        "credit_id",
+        "amount",
+        credit_owner_map,
+    )
+    corr_recon_plus_map = _sum_credit_movements_by_owner(
+        _apply_date_range(
+            InvestorFundCreditCorrectionReconciliation.objects.filter(tenant=company),
+            "created_at",
+            starts_at,
+            ends_at,
+        ),
+        "credit_id",
+        "credit_adjustment_amount",
+        credit_owner_map,
+    )
+    corr_recon_minus_map = _sum_credit_movements_by_owner(
+        _apply_date_range(
+            InvestorFundCreditCorrectionReconciliation.objects.filter(
+                tenant=company, compensating_credit__isnull=False
+            ),
+            "created_at",
+            starts_at,
+            ends_at,
+        ),
+        "compensating_credit_id",
+        "credit_adjustment_amount",
+        credit_owner_map,
+    )
+    exit_od_map = _sum_credit_movements_by_owner(
+        _apply_date_range(
+            InvestorExitOverdraftAllocation.objects.filter(tenant=company),
+            "settlement__effective_at",
+            starts_at,
+            ends_at,
+        ),
+        "credit_id",
+        "amount",
+        credit_owner_map,
+    )
+    return {
+        "credit_map": credit_map,
+        "return_map": return_map,
+        "use_map": use_map,
+        "adj_map": adj_map,
+        "rec_map": rec_map,
+        "debit_map": debit_map,
+        "exit_loss_map": exit_loss_map,
+        "refill_map": refill_map,
+        "loss_restored_map": loss_restored_map,
+        "corr_recon_plus_map": corr_recon_plus_map,
+        "corr_recon_minus_map": corr_recon_minus_map,
+        "exit_od_map": exit_od_map,
+    }
+
+
+def _net_deployed_from_movements(movements: dict, inv_id) -> Decimal:
+    u_amt = movements["use_map"].get(inv_id, Decimal("0.00"))
+    adj_amt = movements["adj_map"].get(inv_id, Decimal("0.00"))
+    rec_amt = movements["rec_map"].get(inv_id, Decimal("0.00"))
+    debit_amt = movements["debit_map"].get(inv_id, Decimal("0.00"))
+    refill_amt = movements["refill_map"].get(inv_id, Decimal("0.00"))
+    loss_res_amt = movements["loss_restored_map"].get(inv_id, Decimal("0.00"))
+    corr_plus = movements["corr_recon_plus_map"].get(inv_id, Decimal("0.00"))
+    corr_minus = movements["corr_recon_minus_map"].get(inv_id, Decimal("0.00"))
+    exit_od = movements["exit_od_map"].get(inv_id, Decimal("0.00"))
+    return u_amt + adj_amt - rec_amt + debit_amt - refill_amt - loss_res_amt - corr_plus + corr_minus - exit_od
+
+
+def _build_investor_fund_report(
+    *, company, scope, branch, starts_at, ends_at, investor_id=None, detail_mode="summary"
+):
+    investors = Investor.objects.filter(tenant=company).order_by("name")
+    if investor_id and investor_id not in ("all", "company"):
+        investors = investors.filter(pk=investor_id)
+    credits_all = list(
+        with_effective_fund_credit_state(
+            exclude_reversed_fund_credits(
+                InvestorFundCredit.objects.filter(tenant=company).select_related("investor", "branch")
+            )
+        )
+    )
+    credit_owner_map = {row.pk: row.current_investor_id for row in credits_all}
+    period = _investor_fund_movements_by_owner(
+        company=company,
+        credits_all=credits_all,
+        credit_owner_map=credit_owner_map,
+        starts_at=starts_at,
+        ends_at=ends_at,
+    )
+    # W6-DEC-03: Pool available balance is always cumulative up to ends_at (not clipped at starts_at)
+    cumulative = (
+        period
+        if starts_at is None
+        else _investor_fund_movements_by_owner(
+            company=company,
+            credits_all=credits_all,
+            credit_owner_map=credit_owner_map,
+            starts_at=None,
+            ends_at=ends_at,
+        )
     )
 
     # Vehicle counts & full lifecycle data per Investor (using has_investor_override)
@@ -1270,17 +1646,16 @@ def _build_investor_fund_report(
     tot_cred = tot_ret = tot_dep = tot_avail = Decimal("0.00")
     tot_veh = tot_in_stock = tot_sold = 0
     for inv in investors:
-        c_amt = credit_map.get(inv.pk, Decimal("0.00"))
-        r_amt = return_map.get(inv.pk, Decimal("0.00"))
-        u_amt = use_map.get(inv.pk, Decimal("0.00"))
-        adj_amt = adj_map.get(inv.pk, Decimal("0.00"))
-        rec_amt = rec_map.get(inv.pk, Decimal("0.00"))
-        debit_amt = debit_map.get(inv.pk, Decimal("0.00"))
-        loss_amt = exit_loss_map.get(inv.pk, Decimal("0.00"))
-        refill_amt = refill_map.get(inv.pk, Decimal("0.00"))
-        raw_deployed = u_amt + adj_amt - rec_amt + debit_amt - refill_amt
+        c_amt = period["credit_map"].get(inv.pk, Decimal("0.00"))
+        r_amt = period["return_map"].get(inv.pk, Decimal("0.00"))
+        raw_deployed = _net_deployed_from_movements(period, inv.pk)
         deployed = _q2(max(Decimal("0.00"), raw_deployed))
-        available = _q2(c_amt - r_amt - raw_deployed - loss_amt)
+
+        cum_c = cumulative["credit_map"].get(inv.pk, Decimal("0.00"))
+        cum_r = cumulative["return_map"].get(inv.pk, Decimal("0.00"))
+        cum_raw_deployed = _net_deployed_from_movements(cumulative, inv.pk)
+        cum_loss = cumulative["exit_loss_map"].get(inv.pk, Decimal("0.00"))
+        available = _q2(cum_c - cum_r - cum_raw_deployed - cum_loss)
         cnt = veh_counts_by_inv.get(inv.pk, {"total": 0, "in_stock": 0, "sold": 0})
         tot_cred += c_amt
         tot_ret += r_amt
@@ -1302,6 +1677,8 @@ def _build_investor_fund_report(
                 "available": _fmt(available),
             }
         )
+    available_col_label = "Available (Company-wide)" if branch is not None else "Available"
+    available_kpi_label = "Available Fund (Company-wide)" if branch is not None else "Available Fund"
     summary_columns = [
         {"key": "investor", "label": "Investor", "align": "left", "format": "text"},
         {"key": "status", "label": "Status", "align": "center", "format": "text"},
@@ -1311,7 +1688,7 @@ def _build_investor_fund_report(
         {"key": "sold_count", "label": "Sold", "align": "right", "format": "number"},
         {"key": "deployed", "label": "Currently Spent", "align": "right", "format": "currency"},
         {"key": "returned", "label": "Returned", "align": "right", "format": "currency"},
-        {"key": "available", "label": "Available", "align": "right", "format": "currency"},
+        {"key": "available", "label": available_col_label, "align": "right", "format": "currency"},
     ]
     summary_totals = {
         "investor": "Total",
@@ -1328,13 +1705,28 @@ def _build_investor_fund_report(
         {"label": "Total Fund Invested", "value": _inr(tot_cred)},
         {"label": "Vehicles (Stock / Sold)", "value": f"{tot_veh} ({tot_in_stock} / {tot_sold})"},
         {"label": "Currently Spent", "value": _inr(tot_dep)},
-        {"label": "Available Fund", "value": _inr(tot_avail)},
+        {"label": available_kpi_label, "value": _inr(tot_avail)},
     ]
+
+    def _fund_report_search_summary(filtered_rows, filtered_totals, _sections):
+        if not isinstance(filtered_totals, dict):
+            return summary_kpis
+        s_in = sum((int(r.get("in_stock_count") or 0) for r in filtered_rows), 0)
+        s_sold = sum((int(r.get("sold_count") or 0) for r in filtered_rows), 0)
+        s_veh = sum((int(r.get("vehicles_count") or 0) for r in filtered_rows), 0)
+        return [
+            {"label": "Total Fund Invested", "value": _inr(filtered_totals.get("credited"))},
+            {"label": "Vehicles (Stock / Sold)", "value": f"{s_veh} ({s_in} / {s_sold})"},
+            {"label": "Currently Spent", "value": _inr(filtered_totals.get("deployed"))},
+            {"label": available_kpi_label, "value": _inr(filtered_totals.get("available"))},
+        ]
+
+    scope_note = f" | Pool: Company-wide · Vehicles: {branch.name}" if branch is not None else ""
     summary_section = {
         "title": "Investor Fund Summary",
         "subtitle": (
             f"Total Added: {_inr(tot_cred)} | Vehicles: {tot_veh} (In Stock: {tot_in_stock}, Sold: {tot_sold}) | "
-            f"Available: {_inr(tot_avail)}"
+            f"Available: {_inr(tot_avail)}{scope_note}"
         ),
         "columns": summary_columns,
         "rows": rows,
@@ -1481,6 +1873,7 @@ def _build_investor_fund_report(
             "description": "Investor capital summary and full purchase-to-sale lifecycle with expense & profit details",
             "investor_label": investor_label,
             "summary": summary_kpis,
+            "search_summary_builder": _fund_report_search_summary,
             "columns": [
                 {"key": "investor", "label": "Investor", "align": "left", "format": "text"},
                 {"key": "vehicle", "label": "Vehicle", "align": "left", "format": "text"},
@@ -1583,6 +1976,7 @@ def _build_investor_fund_report(
         "description": "Investor capital summary and per-vehicle purchase, expense, sale & profit summary",
         "investor_label": investor_label,
         "summary": summary_kpis,
+        "search_summary_builder": _fund_report_search_summary,
         "columns": summary_columns,
         "rows": rows,
         "sections": combined_sections,
@@ -1924,7 +2318,7 @@ def _active_inventory_issue_movements(*, company, scope, branch, starts_at, ends
             (Q(vehicle_expense_id__isnull=False) & Exists(ret_veh_qs))
             | (Q(garage_cost_id__isnull=False) & Exists(ret_gar_qs))
         )
-    ).select_related("product", "branch")
+    ).select_related("product", "branch").prefetch_related("batch_allocations")
     return _apply_date_range(qs, "created_at", starts_at, ends_at)
 
 
@@ -1945,11 +2339,16 @@ def _build_inventory_movements(*, company, scope, branch, starts_at, ends_at, is
     tot_qty = tot_cost = tot_retail = Decimal("0.00")
     for m in qs:
         qty = _q2(m.quantity)
-        cost_total = _q2(qty * _q2(m.unit_purchase_price))
+        if not is_purchase:
+            exact_cost = _exact_out_movement_purchase_total(m, qty, _q2(m.unit_purchase_price))
+            cost_total = _q2(exact_cost) if exact_cost is not None else _q2(qty * _q2(m.unit_purchase_price))
+        else:
+            cost_total = _q2(qty * _q2(m.unit_purchase_price))
         retail_total = _q2(qty * _q2(m.unit_retail_price))
         tot_qty += qty
         tot_cost += cost_total
         tot_retail += retail_total
+        unit_cost_display = _q2(cost_total / qty) if qty > Decimal("0.00") else _q2(m.unit_purchase_price)
         rows.append(
             {
                 "date": m.created_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d"),
@@ -1957,7 +2356,7 @@ def _build_inventory_movements(*, company, scope, branch, starts_at, ends_at, is
                 "product": m.product.name,
                 "movement_type": m.movement_type,
                 "quantity": _fmt(qty),
-                "unit_cost": _fmt(m.unit_purchase_price),
+                "unit_cost": _fmt(unit_cost_display),
                 "total_cost": _fmt(cost_total),
                 "reference": m.reference or "—",
             }
@@ -2017,8 +2416,10 @@ def _build_product_margin(*, company, scope, branch, starts_at, ends_at):
             },
         )
         qty = _q2(m.quantity)
+        exact_cost = _exact_out_movement_purchase_total(m, qty, _q2(m.unit_purchase_price))
+        cost_total = _q2(exact_cost) if exact_cost is not None else _q2(qty * _q2(m.unit_purchase_price))
         entry["issued_qty"] += qty
-        entry["fifo_cost"] += _q2(qty * _q2(m.unit_purchase_price))
+        entry["fifo_cost"] += cost_total
         entry["retail_value"] += _q2(qty * _q2(m.unit_retail_price))
 
     rows = []
@@ -2210,15 +2611,22 @@ def _build_investor_income_expense(
             "source_link",
             "source_link__vehicle_purchase_payment__purchase__investor",
             "source_link__vehicle_purchase_payment__purchase__vehicle",
+            "source_link__vehicle_purchase_payment__purchase__reversal",
             "source_link__vehicle_expense_payment__expense__investor",
             "source_link__vehicle_expense_payment__expense__vehicle",
+            "source_link__vehicle_expense_payment__expense__reversal",
             "source_link__vehicle_expense_refund__expense__investor",
             "source_link__vehicle_expense_refund__expense__vehicle",
+            "source_link__vehicle_expense_refund__expense__reversal",
             "source_link__vehicle_purchase_refund__purchase__investor",
             "source_link__vehicle_purchase_refund__purchase__vehicle",
+            "source_link__vehicle_purchase_refund__purchase__reversal",
             "source_link__vehicle_sale_receipt__sale__vehicle__purchase__investor",
+            "source_link__vehicle_sale_receipt__sale__vehicle__purchase__reversal",
             "source_link__vehicle_sale_refund__sale__vehicle__purchase__investor",
+            "source_link__vehicle_sale_refund__sale__vehicle__purchase__reversal",
             "source_link__vehicle_result_confirmation__vehicle__purchase__investor",
+            "source_link__vehicle_result_confirmation__vehicle__purchase__reversal",
             "source_link__investor_vehicle_profit_payment__investor",
             "source_link__investor_vehicle_profit_payment__result_confirmation__vehicle",
             "source_link__investor_interim_payment__investor",
@@ -2239,7 +2647,7 @@ def _build_investor_income_expense(
     exp_rev_map = {
         str(rev.pk): rev
         for rev in VehicleExpenseReversal.objects.filter(tenant=company)
-        .select_related("expense__vehicle", "expense__investor")
+        .select_related("expense__vehicle", "expense__investor", "expense__reversal")
         .prefetch_related("expense__corrections__investor")
     }
     # Chronological exact added order (oldest to newest by recorded_at, id)
@@ -2438,6 +2846,8 @@ def _build_investor_fund_utilization(
     adj_qs = InvestorFundUseAdjustment.objects.filter(tenant=company).select_related(
         "purchase_correction__purchase__vehicle",
         "purchase_correction__purchase__branch",
+        "purchase_reversal__purchase__vehicle",
+        "purchase_reversal__purchase__branch",
         "expense_correction__expense__vehicle",
         "expense_correction__expense__branch",
         "expense_reversal__expense__vehicle",
@@ -2457,6 +2867,11 @@ def _build_investor_fund_utilization(
             veh = adj.purchase_correction.purchase.vehicle
             veh_label = f"{veh.registration} — {veh.model}"
             branch_obj = adj.purchase_correction.purchase.branch
+        elif adj.purchase_reversal_id and adj.purchase_reversal:
+            veh = adj.purchase_reversal.purchase.vehicle
+            veh_label = f"{veh.registration} — {veh.model}"
+            branch_obj = adj.purchase_reversal.purchase.branch
+            desc = "Purchase reversal fund release"
         elif adj.expense_correction_id and adj.expense_correction:
             veh = adj.expense_correction.expense.vehicle
             veh_label = f"{veh.registration} — {veh.model}"
@@ -2635,8 +3050,138 @@ def _build_investor_fund_utilization(
             }
         )
 
+    tot_loss_restored = Decimal("0.00")
+    loss_res_qs = _active_company_loss_restored_qs(company=company).select_related(
+        "result_confirmation__vehicle",
+        "result_confirmation__sale__branch",
+    )
+    if branch is not None:
+        loss_res_qs = loss_res_qs.filter(result_confirmation__sale__branch_id=branch.pk)
+    loss_res_qs = _apply_date_range(loss_res_qs, "created_at", starts_at, ends_at)
+    for lres in loss_res_qs:
+        owner = credit_owner_map.get(lres.credit_id)
+        if owner is None or not _matches_investor(owner.pk):
+            continue
+        rc = lres.result_confirmation
+        veh = rc.vehicle
+        amt = _q2(lres.amount)
+        tot_loss_restored += amt
+        timeline.append(
+            {
+                "_ts": lres.created_at,
+                "_id": f"8:{lres.pk}",
+                "date": lres.created_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"),
+                "investor_name": owner.name,
+                "branch_name": rc.sale.branch.name if rc.sale and rc.sale.branch else "Company",
+                "entry_type": "Company Loss Restoration",
+                "vehicle": f"{veh.registration} — {veh.model}",
+                "description": "Company loss share restored to Investor Fund",
+                "invested_amount": _fmt(amt),
+                "used_amount": "",
+            }
+        )
+
+    tot_corr_recon_plus = Decimal("0.00")
+    tot_corr_recon_minus = Decimal("0.00")
+    corr_recon_qs = InvestorFundCreditCorrectionReconciliation.objects.filter(
+        tenant=company
+    ).select_related("credit__branch", "compensating_credit__branch")
+    corr_recon_qs = _apply_date_range(corr_recon_qs, "created_at", starts_at, ends_at)
+    for crecon in corr_recon_qs:
+        amt = _q2(crecon.credit_adjustment_amount)
+        if amt <= Decimal("0.00"):
+            continue
+        owner_plus = credit_owner_map.get(crecon.credit_id)
+        if (
+            owner_plus is not None
+            and _matches_investor(owner_plus.pk)
+            and (branch is None or (crecon.credit.branch_id == branch.pk))
+        ):
+            tot_corr_recon_plus += amt
+            timeline.append(
+                {
+                    "_ts": crecon.created_at,
+                    "_id": f"9a:{crecon.pk}",
+                    "date": crecon.created_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"),
+                    "investor_name": owner_plus.name,
+                    "branch_name": crecon.credit.branch.name if crecon.credit.branch else "Company",
+                    "entry_type": "Credit Recon Release",
+                    "vehicle": "—",
+                    "description": "Reconciled Fund credit reassignment adjustment (+)",
+                    "invested_amount": _fmt(amt),
+                    "used_amount": "",
+                }
+            )
+        if crecon.compensating_credit_id is not None:
+            owner_minus = credit_owner_map.get(crecon.compensating_credit_id)
+            if (
+                owner_minus is not None
+                and _matches_investor(owner_minus.pk)
+                and (branch is None or (crecon.compensating_credit.branch_id == branch.pk))
+            ):
+                tot_corr_recon_minus += amt
+                timeline.append(
+                    {
+                        "_ts": crecon.created_at,
+                        "_id": f"9b:{crecon.pk}",
+                        "date": crecon.created_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"),
+                        "investor_name": owner_minus.name,
+                        "branch_name": (
+                            crecon.compensating_credit.branch.name
+                            if crecon.compensating_credit.branch
+                            else "Company"
+                        ),
+                        "entry_type": "Credit Recon Charge",
+                        "vehicle": "—",
+                        "description": "Compensating Fund credit adjustment (-)",
+                        "invested_amount": "",
+                        "used_amount": _fmt(amt),
+                    }
+                )
+
+    tot_exit_od = Decimal("0.00")
+    exit_od_qs = InvestorExitOverdraftAllocation.objects.filter(tenant=company).select_related(
+        "settlement__branch"
+    )
+    if branch is not None:
+        exit_od_qs = exit_od_qs.filter(settlement__branch_id=branch.pk)
+    exit_od_qs = _apply_date_range(exit_od_qs, "settlement__effective_at", starts_at, ends_at)
+    for od_alloc in exit_od_qs:
+        owner = credit_owner_map.get(od_alloc.credit_id)
+        if owner is None or not _matches_investor(owner.pk):
+            continue
+        sett = od_alloc.settlement
+        amt = _q2(od_alloc.amount)
+        tot_exit_od += amt
+        timeline.append(
+            {
+                "_ts": sett.effective_at,
+                "_id": f"10:{od_alloc.pk}",
+                "date": sett.effective_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d %H:%M"),
+                "investor_name": owner.name,
+                "branch_name": sett.branch.name if sett.branch else "Company",
+                "entry_type": "Exit Overdraft Settlement",
+                "vehicle": "—",
+                "description": sett.reason or "Exit overdraft settled into Fund credit",
+                "invested_amount": _fmt(amt),
+                "used_amount": "",
+            }
+        )
+
     timeline.sort(key=lambda row: (row["investor_name"].lower(), row["_ts"], row["_id"]))
-    net_available = _q2(tot_invested + tot_recovered + tot_refill - tot_used - tot_returned - tot_refund_debit - tot_exit_loss)
+    net_available = _q2(
+        tot_invested
+        + tot_recovered
+        + tot_refill
+        + tot_loss_restored
+        + tot_corr_recon_plus
+        + tot_exit_od
+        - tot_used
+        - tot_returned
+        - tot_refund_debit
+        - tot_exit_loss
+        - tot_corr_recon_minus
+    )
 
     if detail_mode == "summary":
         vehicles = Vehicle.objects.filter(
@@ -2849,8 +3394,25 @@ def _build_investor_fund_utilization(
             "entry_type": "",
             "vehicle": "",
             "description": f"Net Available: {_inr(net_available)}",
-            "invested_amount": _fmt(_q2(tot_invested + tot_recovered + tot_refill)),
-            "used_amount": _fmt(_q2(tot_used + tot_returned + tot_refund_debit + tot_exit_loss)),
+            "invested_amount": _fmt(
+                _q2(
+                    tot_invested
+                    + tot_recovered
+                    + tot_refill
+                    + tot_loss_restored
+                    + tot_corr_recon_plus
+                    + tot_exit_od
+                )
+            ),
+            "used_amount": _fmt(
+                _q2(
+                    tot_used
+                    + tot_returned
+                    + tot_refund_debit
+                    + tot_exit_loss
+                    + tot_corr_recon_minus
+                )
+            ),
         },
     }
 

@@ -1,4 +1,5 @@
 import { requestApi, ApiMethod } from './client';
+import { acquireIdempotencyIntent, releaseIdempotencyIntent } from './idempotency';
 
 export type AccountingEventType =
   | 'INCOME'
@@ -9,7 +10,7 @@ export type AccountingEventType =
   | 'TRANSFER'
   | 'CAPITAL_INFLOW' | 'CAPITAL_OUTFLOW' | 'VEHICLE_PAYMENT' | 'VEHICLE_RECEIPT'
   | 'VEHICLE_REFUND_IN' | 'PURCHASE_REFUND_IN' | 'VEHICLE_SALE_RECEIPT' | 'VEHICLE_SALE_REFUND'
-  | 'VEHICLE_COMPANY_SHARE'
+  | 'VEHICLE_COMPANY_SHARE' | 'VEHICLE_COMPANY_LOSS'
   | 'GARAGE_RECEIPT' | 'GARAGE_COST_PAYMENT' | 'GARAGE_COST_REFUND' | 'LABOUR_PAYMENT'
   | 'OWNER_DISTRIBUTION_PAYMENT'
   | 'INVESTOR_PROFIT_PAYMENT' | 'INVESTOR_INTERIM_PAYMENT' | 'INVESTOR_PROFIT_RECOVERY'
@@ -151,7 +152,7 @@ const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}
 const eventTypes = new Set<AccountingEventType>([
   'INCOME', 'EXPENSE', 'RECEIPT', 'PAYMENT', 'OPENING_BALANCE', 'TRANSFER',
   'CAPITAL_INFLOW', 'CAPITAL_OUTFLOW', 'VEHICLE_PAYMENT', 'VEHICLE_RECEIPT',
-  'VEHICLE_REFUND_IN', 'PURCHASE_REFUND_IN', 'VEHICLE_SALE_RECEIPT', 'VEHICLE_SALE_REFUND', 'VEHICLE_COMPANY_SHARE', 'GARAGE_RECEIPT', 'GARAGE_COST_PAYMENT', 'GARAGE_COST_REFUND', 'LABOUR_PAYMENT', 'OWNER_DISTRIBUTION_PAYMENT',
+  'VEHICLE_REFUND_IN', 'PURCHASE_REFUND_IN', 'VEHICLE_SALE_RECEIPT', 'VEHICLE_SALE_REFUND', 'VEHICLE_COMPANY_SHARE', 'VEHICLE_COMPANY_LOSS', 'GARAGE_RECEIPT', 'GARAGE_COST_PAYMENT', 'GARAGE_COST_REFUND', 'LABOUR_PAYMENT', 'OWNER_DISTRIBUTION_PAYMENT',
   'INVESTOR_PROFIT_PAYMENT', 'INVESTOR_INTERIM_PAYMENT', 'INVESTOR_PROFIT_RECOVERY', 'INVESTOR_EXIT_LOSS_RECOVERY', 'INVESTOR_EXIT_PROFIT_PAYMENT', 'EXIT_OVERPAY_REPAY', 'EXIT_OVERPAY_REFUND', 'INVESTOR_INTERIM_REVERSAL',
 ]);
 
@@ -412,21 +413,6 @@ export async function recordOwnerDistributionPayment(companyId: string, userId: 
   return result as { id: string; confirmation_id: string; recipient_id: string; accounting_event_id: string; movement_id: string; outstanding_amount: string };
 }
 
-function randomIntentId(): string {
-  if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
-  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
-
-async function signatureFor(value: string): Promise<string> {
-  if (typeof crypto !== 'undefined' && crypto.subtle) {
-    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
-    return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
-  }
-  let hash = 2166136261;
-  for (let index = 0; index < value.length; index += 1) hash = Math.imul(hash ^ value.charCodeAt(index), 16777619);
-  return (hash >>> 0).toString(16);
-}
-
 export async function accountingMutation<T>(
   companyId: string,
   userId: string,
@@ -434,28 +420,19 @@ export async function accountingMutation<T>(
   method: Extract<ApiMethod, 'POST' | 'PATCH'>,
   body: unknown,
 ): Promise<T> {
-  const stableBody = JSON.stringify(body);
-  const signature = await signatureFor(`${companyId}\n${userId}\n${method}\n${path}\n${stableBody}`);
-  const storageKey = `virms.accounting.intent.${companyId}.${userId}.${signature}`;
-  let key: string;
-  try {
-    const existingKey = sessionStorage.getItem(storageKey);
-    key = existingKey ?? randomIntentId();
-    if (!existingKey) {
-      sessionStorage.setItem(storageKey, key);
-    }
-  } catch {
-    throw new Error('Accounting changes cannot be saved because browser retry storage is unavailable.');
-  }
+  const { key, storageKey } = await acquireIdempotencyIntent(
+    'accounting',
+    [companyId, userId],
+    method,
+    path,
+    body,
+    'Accounting changes cannot be saved because browser retry storage is unavailable.',
+  );
   const result = await requestApi<T>(companyPath(companyId, path), {
     method,
     body,
     headers: { 'Idempotency-Key': key },
   });
-  try {
-    if (sessionStorage.getItem(storageKey) === key) sessionStorage.removeItem(storageKey);
-  } catch {
-    // Storage can be unavailable; the server remains the mutation authority.
-  }
+  releaseIdempotencyIntent(storageKey, key);
   return result;
 }

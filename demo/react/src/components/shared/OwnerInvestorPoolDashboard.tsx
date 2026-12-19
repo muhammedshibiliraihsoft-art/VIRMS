@@ -448,7 +448,7 @@ export const OwnerInvestorPoolDashboard: React.FC<Props> = ({
   const [flowsInvestorId, setFlowsInvestorId] = useState<string>('all');
 
   const breakdownQuery = useQuery({
-    queryKey: queryKeys.phase5.investorPoolBreakdown(companyId, branchId),
+    queryKey: queryKeys.phase5.investorPoolBreakdown(userId, companyId, branchId),
     queryFn: ({ signal }) => phase5Api.investorPoolBreakdown(companyId, { branchId }, signal),
     enabled: Boolean(companyId),
     retry: false,
@@ -925,7 +925,7 @@ export const OwnerInvestorPoolDashboard: React.FC<Props> = ({
                   </p>
                 </div>
                 <strong className="shrink-0 tabular-nums text-rose-700 dark:text-rose-300">
-                  {String(row.receivable ?? row.outstanding ?? '—')}
+                  {String(row.balance_due ?? row.receivable ?? row.outstanding ?? '—')}
                 </strong>
               </li>
             ))}

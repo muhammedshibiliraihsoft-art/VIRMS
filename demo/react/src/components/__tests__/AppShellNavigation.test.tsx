@@ -1,6 +1,7 @@
 import React from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import { getRoleNavigation } from '../../data/roleNavigation';
 import { AppShell } from '../AppShell';
 
 function renderShell(
@@ -142,16 +143,21 @@ describe('AppShell role-filtered navigation', () => {
   it('keeps Investor navigation within own-portfolio areas and hides Company reports', () => {
     renderShell(['investor']);
 
-    const rail = screen.getByRole('navigation', { name: 'Main Navigation Rail' });
-    expect(within(rail).getByRole('button', { name: 'Vehicles' })).toBeInTheDocument();
-    expect(within(rail).getByRole('button', { name: 'Investment Management' })).toBeInTheDocument();
-    expect(within(rail).queryByRole('button', { name: 'Company Accounting' })).not.toBeInTheDocument();
-    expect(within(rail).queryByRole('button', { name: 'Reports' })).not.toBeInTheDocument();
+    // Pure Investor accounts render in the dedicated portal shell without the staff SidebarRail.
+    expect(screen.queryByRole('navigation', { name: 'Main Navigation Rail' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('navigation', { name: 'Quick section navigation' })).not.toBeInTheDocument();
 
-    fireEvent.click(within(rail).getByRole('button', { name: 'Investment Management' }));
-    expect(screen.getAllByText('Investor Fund').length).toBeGreaterThan(0);
-    expect(screen.queryByText('Vehicle Sales')).not.toBeInTheDocument();
-    expect(screen.queryByText('Collections')).not.toBeInTheDocument();
+    const investorNav = getRoleNavigation(['investor'], []);
+    const groupLabels = investorNav.map((group) => group.label);
+    const childRoutes = investorNav.flatMap((group) => group.children.map((child) => child.routeKey));
+
+    expect(groupLabels).toContain('Vehicles');
+    expect(groupLabels).toContain('Investment Management');
+    expect(groupLabels).not.toContain('Company Accounting');
+    expect(groupLabels).not.toContain('Reports');
+    expect(childRoutes).toContain('Investor Fund');
+    expect(childRoutes).not.toContain('Vehicle Sales');
+    expect(childRoutes).not.toContain('Collections');
   });
 
   it('keeps Media business routes out of the mobile menu when no Media screen exists', () => {

@@ -52,6 +52,7 @@ export interface LiveReportResponse {
 }
 
 export interface ReportQueryParams {
+  userId?: string;
   companyId: string;
   reportKey: string;
   branchId?: string;
@@ -110,6 +111,7 @@ export function useReportQuery(params: ReportQueryParams) {
   return useQuery({
     queryKey: [
       'tenants',
+      params.userId ?? 'anonymous',
       params.companyId,
       'reports',
       params.reportKey,

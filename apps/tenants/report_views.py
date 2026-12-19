@@ -12,7 +12,7 @@ from apps.common.business_scope import business_scope
 from apps.common.excel_export import build_excel_workbook
 from apps.investment.models import Investor
 from apps.tenants.models import Branch, Tenant
-from apps.tenants.reports import build_report
+from apps.tenants.reports import build_report, cap_export_sections
 
 
 class TenantReportView(APIView):
@@ -111,15 +111,18 @@ class TenantReportView(APIView):
             export=export or export_format == "xlsx",
         )
         if export_format == "xlsx":
-            sections = payload.get("sections") or [
-                {
-                    "title": payload.get("name") or report_key,
-                    "subtitle": payload.get("description") or "",
-                    "columns": payload.get("columns") or [],
-                    "rows": payload.get("rows") or [],
-                    "totals": payload.get("totals"),
-                }
-            ]
+            sections = cap_export_sections(
+                payload.get("sections")
+                or [
+                    {
+                        "title": payload.get("name") or report_key,
+                        "subtitle": payload.get("description") or "",
+                        "columns": payload.get("columns") or [],
+                        "rows": payload.get("rows") or [],
+                        "totals": payload.get("totals"),
+                    }
+                ]
+            )
             filters = payload.get("filters") or {}
             metadata = [
                 {"label": "Branch Scope", "value": filters.get("branch_name", "All Branches")},

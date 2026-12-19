@@ -323,7 +323,9 @@ function officeCopyBody(data: GaragePrintData): string {
       const purchaseUnit = isInv ? resolvePurchaseUnitPrice(cost) : null;
       const retailUnit = isInv ? resolveRetailUnitPrice(cost) : null;
       const qtyNum = Number(cost.inventory_quantity ?? '1');
-      const purchaseTotal = purchaseUnit !== null && Number.isFinite(qtyNum)
+      const purchaseTotal = isInv && cost.inventory_price_type === 'PURCHASE' && cost.amount !== null && cost.amount !== undefined
+        ? fromCents(Math.max(0, cents(cost.amount) - cents(cost.fitting_charge ?? '0.00')))
+        : purchaseUnit !== null && Number.isFinite(qtyNum)
         ? fromCents(Math.round(Number(purchaseUnit) * qtyNum * 100))
         : (isInv ? '—' : cost.amount);
       const retailTotal = retailUnit !== null && Number.isFinite(qtyNum)

@@ -35,14 +35,24 @@ export function useInventoryMovements(
   });
 }
 
+async function invalidateInventoryAndPool(
+  queryClient: ReturnType<typeof useQueryClient>,
+  userId: string,
+  companyId: string,
+) {
+  await Promise.all([
+    queryClient.invalidateQueries({ queryKey: queryKeys.inventory.base(userId, companyId) }),
+    queryClient.invalidateQueries({ queryKey: ['companies', userId, companyId, 'owner-portal', 'company-pool-summary'] }),
+    queryClient.invalidateQueries({ queryKey: ['companies', userId, companyId, 'garage', 'company-pool-summary'] }),
+  ]);
+}
+
 export function useCreateInventoryProduct(userId: string, companyId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (input: CreateInventoryProductInput) => inventoryApi.createProduct(input),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.inventory.base(userId, companyId),
-      });
+      await invalidateInventoryAndPool(queryClient, userId, companyId);
     },
   });
 }
@@ -58,9 +68,7 @@ export function useUpdateInventoryProduct(userId: string, companyId: string) {
       input: UpdateInventoryProductInput;
     }) => inventoryApi.updateProduct(companyId, productId, input),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.inventory.base(userId, companyId),
-      });
+      await invalidateInventoryAndPool(queryClient, userId, companyId);
     },
   });
 }
@@ -76,9 +84,7 @@ export function useRecordStockIn(userId: string, companyId: string) {
       input: RecordStockInInput;
     }) => inventoryApi.recordStockIn(productId, input),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({
-        queryKey: queryKeys.inventory.base(userId, companyId),
-      });
+      await invalidateInventoryAndPool(queryClient, userId, companyId);
     },
   });
 }

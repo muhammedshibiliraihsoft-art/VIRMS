@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ApiError } from '../api/apiError';
 import { authApi } from '../api/authApi';
 import { SESSION_EXPIRED_EVENT } from '../api/client';
+import { clearBrowserAuthSessionState } from '../api/idempotency';
 import { queryKeys } from '../api/queryKeys';
 import { AuthMe, CompanySummary } from '../api/types';
 import { invalidateDashboardCache } from '../services/dashboardCacheService';
@@ -92,12 +93,15 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
     setForcedAnonymous(true);
     void queryClient.cancelQueries();
     queryClient.clear();
+    invalidateDashboardCache();
+    clearBrowserAuthSessionState();
   }, [meQuery.error, queryClient]);
 
   const beginAuthSession = async (authCall: () => Promise<unknown>) => {
     await queryClient.cancelQueries();
     queryClient.clear();
     invalidateDashboardCache();
+    clearBrowserAuthSessionState();
     previousUserId.current = null;
     previousScope.current = null;
     setForcedAnonymous(true);
@@ -150,6 +154,8 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
       await authApi.logout();
       await queryClient.cancelQueries();
       queryClient.clear();
+      invalidateDashboardCache();
+      clearBrowserAuthSessionState();
       previousUserId.current = null;
       previousScope.current = null;
       setForcedAnonymous(true);
@@ -157,6 +163,8 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
       // The server outcome is unknown. Purge cached context, then let /me establish the session state.
       await queryClient.cancelQueries();
       queryClient.clear();
+      invalidateDashboardCache();
+      clearBrowserAuthSessionState();
       previousUserId.current = null;
       previousScope.current = null;
       setForcedAnonymous(false);
@@ -171,6 +179,8 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
         if (verificationError instanceof ApiError && verificationError.status === 401) {
           await queryClient.cancelQueries();
           queryClient.clear();
+          invalidateDashboardCache();
+          clearBrowserAuthSessionState();
           previousUserId.current = null;
           previousScope.current = null;
           setForcedAnonymous(true);

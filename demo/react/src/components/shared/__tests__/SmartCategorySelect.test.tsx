@@ -51,7 +51,8 @@ describe('SmartCategorySelect', () => {
       </QueryClientProvider>
     );
 
-    await user.click(screen.getByRole('button', { name: /Search or type new category/ }));
+    const combobox = screen.getByPlaceholderText('Search or type new category...');
+    await user.click(combobox);
     expect(screen.getAllByRole('option', { name: 'Denting' }).length).toBeGreaterThan(0);
 
     // Archive existing category
@@ -67,8 +68,8 @@ describe('SmartCategorySelect', () => {
     );
 
     // Type non-existent category & press Enter to create in DB
-    const searchInput = screen.getByPlaceholderText(/Search or type & press Enter/);
-    await user.type(searchInput, 'AC Gas Refill{enter}');
+    await user.click(combobox);
+    await user.type(combobox, 'AC Gas Refill{enter}');
 
     await waitFor(() =>
       expect(mutationSpy).toHaveBeenCalledWith(

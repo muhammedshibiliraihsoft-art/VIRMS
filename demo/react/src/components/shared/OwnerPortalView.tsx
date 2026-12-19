@@ -32,6 +32,7 @@ import { inventoryApi } from '../../api/inventoryApi';
 import { phase5Api } from '../../api/phase5Api';
 import { downloadTenantReportXlsx } from '../../api/reportsApi';
 import type { FormalDocumentSpec } from '../../utils/formalPrint';
+import { istDateString } from '../../utils/istDate';
 import { FormalPrintModal } from './FormalPrintModal';
 import { OwnerCompanyDashboard } from './OwnerCompanyDashboard';
 import { OwnerInvestorDetailModal, OwnerInvestorPoolDashboard } from './OwnerInvestorPoolDashboard';
@@ -108,6 +109,7 @@ export const OwnerPortalView: React.FC<Props> = ({
   const activeTab = normalizeOwnerPortalTab(routeKey);
   const branchId = selectedGarage && selectedGarage !== 'all' ? selectedGarage : undefined;
   const companyId = currentCompany?.id ?? '';
+  const userId = user?.id ?? '';
 
   const [navDirection, setNavDirection] = useState<'right' | 'left'>('right');
   const [swipeOffset, setSwipeOffset] = useState(0);
@@ -170,14 +172,14 @@ export const OwnerPortalView: React.FC<Props> = ({
   });
 
   const investorPoolQuery = useQuery({
-    queryKey: queryKeys.phase5.investorPoolSummary(companyId, branchId),
+    queryKey: queryKeys.phase5.investorPoolSummary(userId, companyId, branchId),
     queryFn: ({ signal }) => phase5Api.investorPoolSummary(companyId, { branchId }, signal),
     enabled: enabled && activeTab === 'Dashboard',
     retry: false,
   });
 
   const companyPoolQuery = useQuery({
-    queryKey: queryKeys.phase5.companyPoolSummary(companyId, branchId),
+    queryKey: queryKeys.phase5.companyPoolSummary(userId, companyId, branchId),
     queryFn: ({ signal }) => garageApi.companyPoolSummary(companyId, { branchId }, signal),
     enabled: enabled && (activeTab === 'Dashboard' || activeTab === 'Garage Jobs' || activeTab === 'Company Result'),
     retry: false,
@@ -197,7 +199,7 @@ export const OwnerPortalView: React.FC<Props> = ({
   });
 
   const tabPoolBreakdownQuery = useQuery({
-    queryKey: queryKeys.phase5.investorPoolBreakdown(companyId, branchId),
+    queryKey: queryKeys.phase5.investorPoolBreakdown(userId, companyId, branchId),
     queryFn: ({ signal }) => phase5Api.investorPoolBreakdown(companyId, { branchId }, signal),
     enabled: enabled && activeTab === 'Investor Fund',
     retry: false,
@@ -1068,7 +1070,7 @@ export const OwnerPortalView: React.FC<Props> = ({
               rows: (accountsQuery.data ?? []).map((acc: AccountingAccount) => ({
                 label: acc.label,
                 type: acc.account_type,
-                branch: branchId ? 'Selected Branch' : 'Company Wide',
+                branch: 'Company Wide',
                 balance: acc.current_balance ?? '0.00',
               })),
             },
@@ -1093,7 +1095,7 @@ export const OwnerPortalView: React.FC<Props> = ({
         return (
           <FormalPrintModal
             spec={spec}
-            csvFilename={`owner-statement-${new Date().toISOString().slice(0, 10)}`}
+            csvFilename={`owner-statement-${istDateString()}`}
             onDownloadExcel={companyId ? () => downloadTenantReportXlsx({
               companyId,
               reportKey: 'Company Consolidated',

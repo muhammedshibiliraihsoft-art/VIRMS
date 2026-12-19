@@ -55,19 +55,33 @@ function safeMessage(status: number, payload: ApiErrorPayload): string {
   return detail || 'The request could not be completed.';
 }
 
+const META_ERROR_KEYS = new Set(['detail', 'code', 'request_id', 'errors']);
+
+function appendFieldErrorEntries(
+  result: ApiFieldErrors,
+  source: Record<string, unknown>,
+  skipMeta = false,
+): void {
+  for (const [field, value] of Object.entries(source)) {
+    if (skipMeta && META_ERROR_KEYS.has(field)) continue;
+    const messages = Array.isArray(value) ? value : [value];
+    const safeMessages = messages.filter((item): item is string => typeof item === 'string' && item.length > 0);
+    if (safeMessages.length) {
+      result[field] = result[field] ? [...result[field], ...safeMessages] : safeMessages;
+    }
+  }
+}
+
 function collectFieldErrors(payload: ApiErrorPayload): ApiFieldErrors {
   const result: ApiFieldErrors = {};
   const source = payload.errors;
   if (Array.isArray(source)) {
-    const messages = source.filter((value): value is string => typeof value === 'string');
+    const messages = source.filter((value): value is string => typeof value === 'string' && value.length > 0);
     if (messages.length) result.non_field_errors = messages;
   } else if (source && typeof source === 'object') {
-    for (const [field, value] of Object.entries(source)) {
-      const messages = Array.isArray(value) ? value : [value];
-      const safeMessages = messages.filter((item): item is string => typeof item === 'string');
-      if (safeMessages.length) result[field] = safeMessages;
-    }
+    appendFieldErrorEntries(result, source as Record<string, unknown>);
   }
+  appendFieldErrorEntries(result, payload, true);
   return result;
 }
 

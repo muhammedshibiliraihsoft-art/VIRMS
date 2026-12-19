@@ -28,6 +28,7 @@ import { DemoBadge } from './DemoBadge';
 import { useAuth } from '../../auth/AuthContext';
 import { useLanguage } from '../../i18n/LanguageContext';
 import { authApi } from '../../api/authApi';
+import { istDateString } from '../../utils/istDate';
 import { ApiError } from '../../api/apiError';
 import { queryKeys } from '../../api/queryKeys';
 import { CompanyAccountSummary, ProvisionAccountInput } from '../../api/types';
@@ -101,7 +102,7 @@ export const SettingsAdminView: React.FC<SettingsAdminViewProps> = ({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `virms-snapshot-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `virms-snapshot-${istDateString()}.json`;
     a.click();
     URL.revokeObjectURL(url);
     onSuccessMessage('VIRMS snapshot downloaded successfully.');

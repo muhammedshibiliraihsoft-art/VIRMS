@@ -11,6 +11,7 @@ import {
 import { garageApi } from '../../api/garageApi';
 import { phase5Api } from '../../api/phase5Api';
 import { downloadTenantReportXlsx, fetchTenantReport } from '../../api/reportsApi';
+import type { LiveReportResponse } from '../../api/reportsApi';
 import { FormalPrintModal } from './FormalPrintModal';
 import type { FormalDocumentSpec } from '../../utils/formalPrint';
 import { formatDate, money } from './ownerPortalPrimitives';
@@ -376,6 +377,55 @@ export const OwnerReportsDrawer: React.FC<{
     initialPool === 'investor' ? 'Investor Fund Report' : 'Company Consolidated',
   );
   const [printOpen, setPrintOpen] = useState(false);
+  const [printLoading, setPrintLoading] = useState(false);
+  const [printError, setPrintError] = useState<string | null>(null);
+  const [printSpec, setPrintSpec] = useState<FormalDocumentSpec | null>(null);
+
+  const buildReportSpec = (payload: LiveReportResponse): FormalDocumentSpec => ({
+    companyName,
+    title: payload.name,
+    subtitle: payload.description,
+    documentCode: `RPT-${selectedReportKey.slice(0, 6).toUpperCase()}`,
+    orientation: 'landscape',
+    metadata: payload.summary.slice(0, 4).map((s) => ({ label: s.label, value: s.value })),
+    sections:
+      payload.sections && payload.sections.length > 0
+        ? payload.sections.map((sec) => ({
+            title: sec.title,
+            subtitle: sec.subtitle,
+            columns: sec.columns,
+            rows: sec.rows,
+            totals: sec.totals ?? null,
+          }))
+        : [
+            {
+              title: payload.name,
+              columns: payload.columns,
+              rows: payload.rows,
+              totals: payload.totals ?? null,
+            },
+          ],
+    signatures: ['Owner / Director'],
+  });
+
+  const handleOpenPrint = async () => {
+    setPrintError(null);
+    setPrintLoading(true);
+    try {
+      const full = await fetchTenantReport({
+        companyId,
+        reportKey: selectedReportKey,
+        branchId,
+        exportAll: true,
+      });
+      setPrintSpec(buildReportSpec(full));
+      setPrintOpen(true);
+    } catch (err) {
+      setPrintError(err instanceof Error ? err.message : 'Could not load full report for printing.');
+    } finally {
+      setPrintLoading(false);
+    }
+  };
 
   const visibleReports = useMemo(
     () => REPORT_CATALOG.filter((item) => item.pool === poolFilter),
@@ -436,10 +486,11 @@ export const OwnerReportsDrawer: React.FC<{
             {reportQuery.data && (
               <button
                 type="button"
-                onClick={() => setPrintOpen(true)}
-                className="virms-glass-pill inline-flex h-8 items-center gap-1 rounded-full px-3 text-[11px] font-bold text-gray-700 dark:text-gray-200 cursor-pointer"
+                disabled={printLoading}
+                onClick={() => void handleOpenPrint()}
+                className="virms-glass-pill inline-flex h-8 items-center gap-1 rounded-full px-3 text-[11px] font-bold text-gray-700 dark:text-gray-200 cursor-pointer disabled:opacity-50"
               >
-                <Printer className="h-3.5 w-3.5" /> Print
+                <Printer className="h-3.5 w-3.5" /> {printLoading ? 'Preparing…' : 'Print'}
               </button>
             )}
             <button
@@ -543,31 +594,22 @@ export const OwnerReportsDrawer: React.FC<{
           </div>
         )}
 
-        {printOpen && reportQuery.data && (() => {
-          const spec: FormalDocumentSpec = {
-            companyName,
-            title: reportQuery.data.name,
-            subtitle: reportQuery.data.description,
-            documentCode: `RPT-${selectedReportKey.slice(0, 6).toUpperCase()}`,
-            orientation: 'landscape',
-            metadata: reportQuery.data.summary.slice(0, 4).map((s) => ({ label: s.label, value: s.value })),
-            sections: [
-              {
-                title: reportQuery.data.name,
-                columns: reportQuery.data.columns,
-                rows: reportQuery.data.rows,
-              },
-            ],
-            signatures: ['Owner / Director'],
-          };
-          return (
-            <FormalPrintModal
-              spec={spec}
-              csvFilename={selectedReportKey.toLowerCase().replace(/[^a-z0-9]+/g, '-')}
-              onClose={() => setPrintOpen(false)}
-            />
-          );
-        })()}
+        {printError && (
+          <p className="text-xs font-medium text-rose-700 dark:text-rose-300" role="alert">
+            {printError}
+          </p>
+        )}
+
+        {printOpen && printSpec && (
+          <FormalPrintModal
+            spec={printSpec}
+            csvFilename={selectedReportKey.toLowerCase().replace(/[^a-z0-9]+/g, '-')}
+            onClose={() => {
+              setPrintOpen(false);
+              setPrintSpec(null);
+            }}
+          />
+        )}
       </div>
     </div>
   );

@@ -48,12 +48,12 @@ export const queryKeys = {
       ['companies', userId, companyId, 'investor-portal', 'self'] as const,
     investorPortalForOwner: (userId: string, companyId: string, investorId: string) =>
       ['companies', userId, companyId, 'owner-portal', 'investor-view', investorId] as const,
-    investorPoolSummary: (companyId: string, branchId?: string) =>
-      ['owner-portal', 'investor-pool-summary', companyId, branchId ?? 'all'] as const,
-    companyPoolSummary: (companyId: string, branchId?: string) =>
-      ['owner-portal', 'company-pool-summary', companyId, branchId ?? 'all'] as const,
-    investorPoolBreakdown: (companyId: string, branchId?: string) =>
-      ['owner-portal', 'investor-pool-breakdown', companyId, branchId ?? 'all'] as const,
+    investorPoolSummary: (userId: string, companyId: string, branchId?: string) =>
+      ['companies', userId, companyId, 'owner-portal', 'investor-pool-summary', branchId ?? 'all'] as const,
+    companyPoolSummary: (userId: string, companyId: string, branchId?: string) =>
+      ['companies', userId, companyId, 'owner-portal', 'company-pool-summary', branchId ?? 'all'] as const,
+    investorPoolBreakdown: (userId: string, companyId: string, branchId?: string) =>
+      ['companies', userId, companyId, 'owner-portal', 'investor-pool-breakdown', branchId ?? 'all'] as const,
     investorFundHistory: (userId: string, companyId: string) =>
       ['companies', userId, companyId, 'investor-portal', 'fund-history'] as const,
     investorInterimPaymentHistory: (userId: string, companyId: string) =>

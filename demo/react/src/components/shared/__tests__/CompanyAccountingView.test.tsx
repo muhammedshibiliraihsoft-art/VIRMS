@@ -247,34 +247,32 @@ describe('CompanyAccountingView backend mutations', () => {
     expect(onSuccess).toHaveBeenCalledOnce();
   });
 
-  it('posts actual Receipt and Payment through distinct resources tied to their selected obligation', async () => {
-    for (const { route, row, button, path } of [
-      { route: 'Company Income', row: incomeRow, button: 'Record Receipt', path: 'receipts/' },
-      { route: 'Company Expenses', row: expenseRow, button: 'Record Payment', path: 'payments/' },
-    ]) {
-      vi.clearAllMocks();
-      mocks.accountingMutation.mockResolvedValue({ id: ids.income });
-      const user = userEvent.setup();
-      renderView(route);
-      await openCurrentEvent(user, row);
-      await user.clear(screen.getByLabelText('Actual amount (₹)'));
-      await user.type(screen.getByLabelText('Actual amount (₹)'), '25.00');
-      await user.selectOptions(screen.getByLabelText(route === 'Company Income' ? 'Income to receive against' : 'Expense to pay against'), row.id);
-      await user.selectOptions(screen.getByLabelText('Cash / Bank account'), ids.cash);
-      await user.selectOptions(screen.getByLabelText('Branch'), ids.branch);
-      await user.clear(screen.getByLabelText('Description'));
-      await user.type(screen.getByLabelText('Description'), 'Partial cash event');
-      await user.clear(screen.getByLabelText('Receipt / payment reference'));
-      await user.type(screen.getByLabelText('Receipt / payment reference'), `CASH-${row.source_reference}`);
-      await user.click(screen.getByRole('button', { name: 'Confirm & Save' }));
-      await waitFor(() => expect(mocks.accountingMutation).toHaveBeenCalledWith(
-        ids.company,
-        ids.user,
-        path,
-        'POST',
-        expect.objectContaining({ amount: '25', target_event_id: row.id, account_id: ids.cash }),
-      ));
-    }
+  it.each([
+    { route: 'Company Income', row: incomeRow, path: 'receipts/' },
+    { route: 'Company Expenses', row: expenseRow, path: 'payments/' },
+  ])('posts actual $path through distinct resources tied to the selected obligation ($route)', async ({ route, row, path }) => {
+    vi.clearAllMocks();
+    mocks.accountingMutation.mockResolvedValue({ id: ids.income });
+    const user = userEvent.setup();
+    renderView(route);
+    await openCurrentEvent(user, row);
+    await user.clear(screen.getByLabelText('Actual amount (₹)'));
+    await user.type(screen.getByLabelText('Actual amount (₹)'), '25.00');
+    await user.selectOptions(screen.getByLabelText(route === 'Company Income' ? 'Income to receive against' : 'Expense to pay against'), row.id);
+    await user.selectOptions(screen.getByLabelText('Cash / Bank account'), ids.cash);
+    await user.selectOptions(screen.getByLabelText('Branch'), ids.branch);
+    await user.clear(screen.getByLabelText('Description'));
+    await user.type(screen.getByLabelText('Description'), 'Partial cash event');
+    await user.clear(screen.getByLabelText('Receipt / payment reference'));
+    await user.type(screen.getByLabelText('Receipt / payment reference'), `CASH-${row.source_reference}`);
+    await user.click(screen.getByRole('button', { name: 'Confirm & Save' }));
+    await waitFor(() => expect(mocks.accountingMutation).toHaveBeenCalledWith(
+      ids.company,
+      ids.user,
+      path,
+      'POST',
+      expect.objectContaining({ amount: '25', target_event_id: row.id, account_id: ids.cash }),
+    ));
   });
 
   it.each([
