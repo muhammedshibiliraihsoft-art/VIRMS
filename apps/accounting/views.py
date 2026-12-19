@@ -952,7 +952,7 @@ class BalanceBreakdownView(AccountingAPIView):
         branch_ids = None
         if branch_id is not None:
             branch_ids = [branch_id]
-        elif not scope.is_company_reader:
+        elif not scope.is_company_wide_reader:
             branch_ids = list(scope.allowed_branch_ids)
 
         payload = compute_balance_breakdown(

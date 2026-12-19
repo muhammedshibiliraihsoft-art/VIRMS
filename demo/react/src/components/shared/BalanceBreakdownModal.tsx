@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
 import { CheckCircle2, ChevronDown, ChevronRight, X } from 'lucide-react';
 import {
@@ -67,9 +68,9 @@ export const BalanceBreakdownModal: React.FC<BalanceBreakdownModalProps> = ({
   const activeItems = activeGroup?.items.filter((i) => i.status !== 'DEPLETED') ?? [];
   const depletedItems = activeGroup?.items.filter((i) => i.status === 'DEPLETED') ?? [];
 
-  return (
+  const modalContent = (
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-md"
       onClick={onClose}
     >
       <div
@@ -282,4 +283,6 @@ export const BalanceBreakdownModal: React.FC<BalanceBreakdownModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };
