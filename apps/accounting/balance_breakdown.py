@@ -14,28 +14,42 @@ from apps.accounting.models import AccountMovement, AccountingAccount, Accountin
 ZERO = Decimal("0.00")
 MONEY = Decimal("0.01")
 
+EventType = AccountingEvent.EventType
+
 INVESTOR_EVENT_TYPES = frozenset({
-    "CAPITAL_INFLOW",
-    "VEHICLE_SALE_RECEIPT",
-    "VEHICLE_PAYMENT",
-    "VEHICLE_EXPENSE_REFUND",
-    "VEHICLE_PURCHASE_REFUND",
-    "VEHICLE_SALE_REFUND",
-    "VEHICLE_PAYMENT_REVERSAL",
-    "VEHICLE_SALE_REVERSAL_REFUND",
-    "INVESTOR_INTERIM_PAYMENT",
-    "INVESTOR_INTERIM_REVERSAL",
-    "INVESTOR_VEHICLE_PROFIT_PAYMENT",
-    "INVESTOR_PROFIT_REPAYMENT",
-    "INVESTOR_PRINCIPAL_RETURN",
-    "INVESTOR_EXIT_PRINCIPAL_PAYMENT",
-    "INVESTOR_EXIT_PROFIT_PAYMENT",
-    "INVESTOR_EXIT_OVERPAYMENT_REFUND",
-    "INVESTOR_EXIT_OVERPAYMENT_REPAYMENT",
-    "FUND_CREDIT_REVERSAL",
-    "FUND_CREDIT_AMENDMENT_REVERSAL",
-    "FUND_CREDIT_AMENDMENT_REPLACEMENT",
+    EventType.CAPITAL_INFLOW,
+    EventType.CAPITAL_OUTFLOW,
+    EventType.CAPITAL_INFLOW_REVERSAL,
+    EventType.CAPITAL_INFLOW_AMENDMENT,
+    EventType.VEHICLE_SALE_RECEIPT,
+    EventType.VEHICLE_SALE_REFUND,
+    EventType.VEHICLE_PAYMENT,
+    EventType.VEHICLE_PAYMENT_REVERSAL,
+    EventType.VEHICLE_REFUND_IN,
+    EventType.PURCHASE_REFUND_IN,
+    EventType.INVESTOR_PROFIT_PAYMENT,
+    EventType.INVESTOR_INTERIM_PAYMENT,
+    EventType.INVESTOR_INTERIM_REVERSAL,
+    EventType.INVESTOR_PROFIT_RECOVERY,
+    EventType.INVESTOR_EXIT_LOSS_RECOVERY,
+    EventType.INVESTOR_EXIT_OVERDRAFT_RECOVERY,
+    EventType.INVESTOR_EXIT_PROFIT_PAYMENT,
+    EventType.EXIT_OVERPAY_REPAY,
+    EventType.EXIT_OVERPAY_REFUND,
 })
+
+COMPANY_INCOME_EVENT_TYPES = (
+    EventType.INCOME,
+    EventType.VEHICLE_COMPANY_SHARE,
+    EventType.GARAGE_RECEIPT,
+)
+
+DIRECT_COMPANY_EXPENSE_EVENT_TYPES = (
+    EventType.EXPENSE,
+    EventType.GARAGE_COST_PAYMENT,
+    EventType.LABOUR_PAYMENT,
+    EventType.VEHICLE_COMPANY_LOSS,
+)
 
 
 def _fmt(val: Decimal) -> str:
@@ -137,31 +151,84 @@ def _account_location_items(movements_qs):
     return items, total
 
 
-def _event_sum_group(events_qs, title: str, key: str, pool: str, *, negate: bool = False):
-    items = []
-    total = ZERO
-    for ev in events_qs.order_by("-effective_at", "-created_at")[:150]:
-        signed = Decimal(ev.amount) * ev.effect_sign
-        if negate:
-            signed = -signed
-        total += signed
-        items.append({
-            "id": str(ev.id),
-            "title": (ev.description or ev.event_type.replace("_", " ")).strip(),
-            "subtitle": f"{ev.event_type.replace('_', ' ')}{' · reversal' if ev.effect_sign == -1 else ''}",
-            "date": ev.effective_at.date().isoformat(),
-            "pool": pool,
-            "original_amount": _fmt(abs(signed)),
-            "used_amount": "0.00",
-            "remaining_amount": _fmt(signed),
-            "status": "DEFICIT" if signed < 0 else "AVAILABLE",
-        })
-    # Ensure total reflects ALL matching events even if > 150 rows
-    agg_total = Decimal(
-        sum((Decimal(ev.amount) * ev.effect_sign * (-1 if negate else 1) for ev in events_qs), ZERO)
+def _expense_event_signed_amount(ev) -> Decimal:
+    """Match apps.accounting.company_periods.profit_event_expressions() exactly."""
+    if ev.event_type == EventType.GARAGE_COST_REFUND:
+        refund = getattr(ev, "garage_customer_cost_refund", None)
+        applied = Decimal(refund.applied_amount) if refund is not None else ZERO
+        return -(applied * ev.effect_sign)
+    if ev.event_type == EventType.VEHICLE_REFUND_IN:
+        link = getattr(ev, "source_link", None)
+        refund = getattr(link, "vehicle_expense_refund", None) if link is not None else None
+        applied = Decimal(refund.applied_amount) if refund is not None else ZERO
+        return -(applied * ev.effect_sign)
+    if ev.event_type == EventType.VEHICLE_PAYMENT_REVERSAL:
+        return -(Decimal(ev.amount) * ev.effect_sign)
+    return Decimal(ev.amount) * ev.effect_sign
+
+
+def _company_expense_events_qs(events_qs):
+    from django.db.models import Q
+
+    return (
+        events_qs.exclude(owner_distribution_payment__isnull=False)
+        .filter(
+            Q(event_type__in=DIRECT_COMPANY_EXPENSE_EVENT_TYPES)
+            | Q(event_type=EventType.GARAGE_COST_REFUND)
+            | Q(
+                event_type=EventType.VEHICLE_PAYMENT,
+                source_link__vehicle_expense_payment__expense__is_post_settlement=True,
+            )
+            | Q(
+                event_type=EventType.VEHICLE_PAYMENT_REVERSAL,
+                source_link__reversed_vehicle_expense_payment__expense__is_post_settlement=True,
+            )
+            | Q(
+                event_type=EventType.VEHICLE_REFUND_IN,
+                source_link__vehicle_expense_refund__expense__is_post_settlement=True,
+            )
+        )
+        .select_related(
+            "garage_customer_cost_refund",
+            "source_link__vehicle_expense_refund",
+        )
     )
-    if agg_total != total:
-        diff = agg_total - total
+
+
+def _event_sum_group(
+    events_qs,
+    title: str,
+    key: str,
+    pool: str,
+    *,
+    negate: bool = False,
+    amount_fn=None,
+):
+    items = []
+    shown_total = ZERO
+    agg_total = ZERO
+    ordered_events = list(events_qs.order_by("-effective_at", "-created_at"))
+    for idx, ev in enumerate(ordered_events):
+        raw_signed = amount_fn(ev) if amount_fn is not None else (Decimal(ev.amount) * ev.effect_sign)
+        if amount_fn is not None and raw_signed == ZERO:
+            continue
+        signed = -raw_signed if negate else raw_signed
+        agg_total += signed
+        if idx < 150:
+            shown_total += signed
+            items.append({
+                "id": str(ev.id),
+                "title": (ev.description or ev.event_type.replace("_", " ")).strip(),
+                "subtitle": f"{ev.event_type.replace('_', ' ')}{' · reversal' if ev.effect_sign == -1 else ''}",
+                "date": ev.effective_at.date().isoformat(),
+                "pool": pool,
+                "original_amount": _fmt(abs(signed)),
+                "used_amount": "0.00",
+                "remaining_amount": _fmt(signed),
+                "status": "DEFICIT" if signed < 0 else "AVAILABLE",
+            })
+    if agg_total != shown_total:
+        diff = agg_total - shown_total
         items.append({
             "id": f"older-{key}",
             "title": "Earlier entries combined",
@@ -173,8 +240,7 @@ def _event_sum_group(events_qs, title: str, key: str, pool: str, *, negate: bool
             "remaining_amount": _fmt(diff),
             "status": "DEFICIT" if diff < 0 else "AVAILABLE",
         })
-        total = agg_total
-    return {"key": key, "title": title, "subtotal": _fmt(total), "items": items}, total
+    return {"key": key, "title": title, "subtotal": _fmt(agg_total), "items": items}, agg_total
 
 
 def _investor_pool_availability(*, tenant, actor, branch_id, branch_ids):
@@ -307,10 +373,25 @@ def compute_balance_breakdown(*, tenant, branch_ids=None, branch_id=None, metric
                     .aggregate(s=Coalesce(Sum("delta"), ZERO))["s"]
                 )
 
-            cap_in = _sum_types(["CAPITAL_INFLOW", "FUND_CREDIT_REVERSAL", "FUND_CREDIT_AMENDMENT_REVERSAL", "FUND_CREDIT_AMENDMENT_REPLACEMENT"])
-            sale_rcpt = _sum_types(["VEHICLE_SALE_RECEIPT", "VEHICLE_SALE_REFUND", "VEHICLE_SALE_REVERSAL_REFUND"])
-            veh_pay = _sum_types(["VEHICLE_PAYMENT", "VEHICLE_EXPENSE_REFUND", "VEHICLE_PURCHASE_REFUND", "VEHICLE_PAYMENT_REVERSAL"])
-            interim_net = _sum_types(["INVESTOR_INTERIM_PAYMENT", "INVESTOR_INTERIM_REVERSAL"])
+            cap_in = _sum_types([
+                EventType.CAPITAL_INFLOW,
+                EventType.CAPITAL_INFLOW_REVERSAL,
+                EventType.CAPITAL_INFLOW_AMENDMENT,
+            ])
+            sale_rcpt = _sum_types([
+                EventType.VEHICLE_SALE_RECEIPT,
+                EventType.VEHICLE_SALE_REFUND,
+            ])
+            veh_pay = _sum_types([
+                EventType.VEHICLE_PAYMENT,
+                EventType.VEHICLE_REFUND_IN,
+                EventType.PURCHASE_REFUND_IN,
+                EventType.VEHICLE_PAYMENT_REVERSAL,
+            ])
+            interim_net = _sum_types([
+                EventType.INVESTOR_INTERIM_PAYMENT,
+                EventType.INVESTOR_INTERIM_REVERSAL,
+            ])
 
             from apps.investment.models import InvestorFundUse
             fund_uses_qs = InvestorFundUse.objects.filter(tenant=tenant)
@@ -446,7 +527,9 @@ def compute_balance_breakdown(*, tenant, branch_ids=None, branch_id=None, metric
         }
 
     if metric == "company_income":
-        inc_qs = events_qs.filter(event_type__in=["INCOME", "VEHICLE_COMPANY_SHARE", "GARAGE_CUSTOMER_RECEIPT"])
+        inc_qs = events_qs.exclude(owner_distribution_payment__isnull=False).filter(
+            event_type__in=COMPANY_INCOME_EVENT_TYPES
+        )
         group, total = _event_sum_group(inc_qs, "Company Income Entries", "company_income", "COMPANY")
         return {
             "metric": metric,
@@ -460,8 +543,14 @@ def compute_balance_breakdown(*, tenant, branch_ids=None, branch_id=None, metric
         }
 
     if metric == "company_expense":
-        exp_qs = events_qs.filter(event_type__in=["EXPENSE", "LABOUR_PAYMENT"])
-        group, total = _event_sum_group(exp_qs, "Company Expense & Labour Entries", "company_expense", "COMPANY")
+        exp_qs = _company_expense_events_qs(events_qs)
+        group, total = _event_sum_group(
+            exp_qs,
+            "Company Expense & Labour Entries",
+            "company_expense",
+            "COMPANY",
+            amount_fn=_expense_event_signed_amount,
+        )
         return {
             "metric": metric,
             "label": "Company Expenses & Labour",
@@ -474,10 +563,19 @@ def compute_balance_breakdown(*, tenant, branch_ids=None, branch_id=None, metric
         }
 
     if metric == "company_net_result":
-        inc_qs = events_qs.filter(event_type__in=["INCOME", "VEHICLE_COMPANY_SHARE", "GARAGE_CUSTOMER_RECEIPT"])
-        exp_qs = events_qs.filter(event_type__in=["EXPENSE", "LABOUR_PAYMENT"])
+        inc_qs = events_qs.exclude(owner_distribution_payment__isnull=False).filter(
+            event_type__in=COMPANY_INCOME_EVENT_TYPES
+        )
+        exp_qs = _company_expense_events_qs(events_qs)
         inc_group, inc_total = _event_sum_group(inc_qs, "Income (+)", "income", "COMPANY")
-        exp_group, exp_total = _event_sum_group(exp_qs, "Expenses & Labour (−)", "expense", "COMPANY", negate=True)
+        exp_group, exp_total = _event_sum_group(
+            exp_qs,
+            "Expenses & Labour (−)",
+            "expense",
+            "COMPANY",
+            negate=True,
+            amount_fn=_expense_event_signed_amount,
+        )
         net = inc_total + exp_total
         return {
             "metric": metric,
