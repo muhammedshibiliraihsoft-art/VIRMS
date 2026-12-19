@@ -17,7 +17,7 @@ export const EntityViewToggle: React.FC<EntityViewToggleProps> = ({
   <div
     role="group"
     aria-label="List layout view"
-    className={`inline-flex items-center rounded-lg border border-[#e2d8ce] bg-white p-0.5 dark:border-zinc-700 dark:bg-zinc-900 ${className}`}
+    className={`hidden md:inline-flex items-center rounded-lg border border-[#e2d8ce] bg-white p-0.5 dark:border-zinc-700 dark:bg-zinc-900 ${className}`}
   >
     <button
       type="button"

@@ -46,7 +46,7 @@ describe('role-based navigation presentation', () => {
 
     for (const group of navigationRegistry) {
       expect(group.dataSourceStatus).toBe(
-        group.id === 'vehicles' || group.id === 'inventory' ? 'backend' : 'demo'
+        group.id === 'vehicles' || group.id === 'inventory' || group.id === 'garage-operations' ? 'backend' : 'demo'
       );
       for (const child of group.children) {
         expect(getRouteDataSourceStatus(child.routeKey)).toBe(
@@ -59,7 +59,7 @@ describe('role-based navigation presentation', () => {
     expect(getRouteDataSourceStatus('Vehicles')).toBe('backend');
     expect(getRouteDataSourceStatus('All Vehicles')).toBe('backend');
     expect(getRouteDataSourceStatus('Customer Vehicles')).toBe('backend');
-    expect(getRouteDataSourceStatus('Garage Job Detail')).toBe('demo');
+    expect(getRouteDataSourceStatus('Garage Job Detail')).toBe('backend');
     expect(getRouteDataSourceStatus('Overview')).toBe('demo');
     expect(getRouteDataSourceStatus('Accounting')).toBe('backend');
   });
@@ -187,7 +187,7 @@ describe('role-based navigation presentation', () => {
     expect(getRoleQuickSections(ownerNavigation).map((section) => section.key)).toEqual([
       'Overview',
       'Vehicles',
-      'Garage Jobs',
+      'Customer Vehicles',
       'Inventory',
       'Investor Fund',
       'Accounting',

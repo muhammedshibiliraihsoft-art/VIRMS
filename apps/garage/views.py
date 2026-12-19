@@ -7,8 +7,8 @@ from rest_framework.views import APIView
 from django.db.models import DecimalField, ExpressionWrapper, F, OuterRef, Prefetch, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
 
-from apps.garage import services
-from apps.garage.models import GarageCustomerCostPayment, GarageCustomerCostPaymentCorrection, GarageCustomerCostRefund, GarageJob, GarageReceiptCorrection, LabourAttendance, LabourPaymentCorrection, LabourPerson
+from apps.garage import overtime, salary_credit_operations, services
+from apps.garage.models import GarageCustomerCostPayment, GarageCustomerCostPaymentCorrection, GarageCustomerCostRefund, GarageJob, GarageReceiptCorrection, LabourAttendance, LabourPaymentCorrection, LabourPerson, LabourSalaryCreditChoice, VehicleWorkDay, VehicleWorkMember
 from apps.accounting.models import AccountMovement, AccountingApplication
 from apps.vehicles.serializers import VehicleExpenseWriteSerializer
 
@@ -164,6 +164,9 @@ class LabourBulkAttendanceEntrySerializer(serializers.Serializer):
     note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
     expected_revision_version = serializers.IntegerField(min_value=0, required=False, allow_null=True, default=None)
+    remove_linked_work_token = serializers.CharField(max_length=64, required=False, allow_blank=False, allow_null=True, default=None)
+    salary_review_token = serializers.RegexField(regex=r"^[a-f0-9]{64}$", required=False, allow_null=True, default=None)
+    salary_credit_choice = serializers.ChoiceField(choices=LabourSalaryCreditChoice.Choice.choices, required=False, allow_null=True, default=None)
 
 
 class LabourBulkAttendanceSerializer(serializers.Serializer):
@@ -171,6 +174,33 @@ class LabourBulkAttendanceSerializer(serializers.Serializer):
     branch_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     source = serializers.ChoiceField(choices=LabourAttendance.Source.choices, required=False, default=LabourAttendance.Source.MANUAL)
     entries = LabourBulkAttendanceEntrySerializer(many=True)
+
+
+class VehicleWorkDaySerializer(serializers.Serializer):
+    work_date = serializers.DateField()
+    person_ids = serializers.ListField(child=serializers.UUIDField(), max_length=500)
+    expected_version = serializers.IntegerField(min_value=0)
+
+
+class OvertimeRateSerializer(serializers.Serializer):
+    effective_on = serializers.DateField()
+    hourly_rate = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.00"))
+    expected_version = serializers.IntegerField(min_value=0)
+
+
+class OvertimeSerializer(serializers.Serializer):
+    work_date = serializers.DateField()
+    hours = serializers.DecimalField(max_digits=5, decimal_places=2, min_value=Decimal("0.01"), max_value=Decimal("24.00"))
+    hourly_rate = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.00"))
+    expected_version = serializers.IntegerField(min_value=0)
+    is_void = serializers.BooleanField(required=False, default=False)
+    reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
+    credit_choice = serializers.ChoiceField(choices=LabourSalaryCreditChoice.Choice.choices, required=False, allow_null=True, default=None)
+    credit_preview_token = serializers.RegexField(regex=r"^[a-f0-9]{64}$", required=False, allow_null=True, default=None)
+
+
+class SalaryCreditApplicationSerializer(serializers.Serializer):
+    token = serializers.RegexField(regex=r"^[a-f0-9]{64}$")
 
 
 class LabourAttendanceCheckInSerializer(serializers.Serializer):
@@ -187,6 +217,8 @@ class LabourAttendanceCheckInSerializer(serializers.Serializer):
     note = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
     expected_revision_version = serializers.IntegerField(min_value=0, required=False, allow_null=True, default=None)
+    salary_review_token = serializers.RegexField(regex=r"^[a-f0-9]{64}$", required=False, allow_null=True, default=None)
+    salary_credit_choice = serializers.ChoiceField(choices=LabourSalaryCreditChoice.Choice.choices, required=False, allow_null=True, default=None)
 
 
 class LabourPaymentSerializer(serializers.Serializer):
@@ -292,6 +324,69 @@ class LabourPersonListCreateView(GarageView):
         return Response(result.body, status=result.status)
 
 
+class VehicleWorkDayView(GarageView):
+    def get(self, request, company_id, vehicle_id):
+        if set(request.query_params) != {"date"}:
+            raise serializers.ValidationError({"date": "Choose a work date."})
+        work_date = _parse_date_query(request.query_params.get("date"), "date")
+        if work_date is None:
+            raise serializers.ValidationError({"date": "Choose a work date."})
+        return Response(services.get_vehicle_work_day(
+            actor=request.user, company_id=company_id, vehicle_id=vehicle_id, work_date=work_date,
+        ))
+
+    def post(self, request, company_id, vehicle_id):
+        serializer = VehicleWorkDaySerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.set_vehicle_work_day(
+            actor=request.user, company_id=company_id, vehicle_id=vehicle_id,
+            key=request.headers.get("Idempotency-Key"), path=request.path, **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class VehicleWorkSummaryView(GarageView):
+    def get(self, request, company_id, vehicle_id):
+        if request.query_params:
+            raise serializers.ValidationError({"query": "Unsupported query parameter."})
+        return Response(services.get_vehicle_work_summary(
+            actor=request.user, company_id=company_id, vehicle_id=vehicle_id,
+        ))
+
+
+class VehicleWorkHistoryView(GarageView):
+    def get(self, request, company_id, vehicle_id):
+        if set(request.query_params) - {"page"}:
+            raise serializers.ValidationError({"query": "Unsupported query parameter."})
+        services.get_vehicle_work_summary(actor=request.user, company_id=company_id, vehicle_id=vehicle_id)
+        active_members = VehicleWorkMember.objects.filter(is_active=True).select_related("person__branch").order_by("person__name", "person_id")
+        rows = VehicleWorkDay.objects.filter(
+            tenant_id=company_id, vehicle_id=vehicle_id, members__is_active=True,
+        ).distinct().select_related("branch").prefetch_related(Prefetch("members", queryset=active_members, to_attr="active_members")).order_by("-work_date", "-id")
+        paginator = PageNumberPagination()
+        paginator.page_size = 20
+        page = paginator.paginate_queryset(rows, request, view=self)
+        company = services.Tenant.objects.get(pk=company_id)
+        checked_vehicle_branches = set()
+        checked_worker_branches = set()
+        for row in page:
+            if row.branch_id not in checked_vehicle_branches:
+                services.require_action(request.user, "vehicle.read", company=company, branch=row.branch)
+                checked_vehicle_branches.add(row.branch_id)
+            for member in row.active_members:
+                if member.person.branch_id not in checked_worker_branches:
+                    services._require_job_action(request.user, "labour.person.read", company, member.person.branch)
+                    checked_worker_branches.add(member.person.branch_id)
+        return paginator.get_paginated_response([
+            {
+                "work_date": row.work_date.isoformat(),
+                "version": row.version,
+                "workers": [{"id": str(member.person_id), "name": member.person.name} for member in row.active_members],
+            }
+            for row in page
+        ])
+
+
 class LabourPersonAttendanceView(GarageView):
     def get(self, request, company_id, person_id):
         if set(request.query_params) - {"page", "month", "date_from", "date_to"}:
@@ -312,6 +407,83 @@ class LabourPersonAttendanceView(GarageView):
         paginator.page_size = 31
         page = paginator.paginate_queryset(rows, request, view=self)
         return paginator.get_paginated_response([services.labour_attendance_data(row) for row in page])
+
+
+class LabourOvertimeRateView(GarageView):
+    def get(self, request, company_id, person_id):
+        if set(request.query_params) - {"date"}:
+            raise serializers.ValidationError({"query": "Unsupported query parameter."})
+        on_date = _parse_date_query(request.query_params.get("date"), "date") or services.timezone.localdate(timezone=services.BUSINESS_TIME_ZONE)
+        return Response(overtime.get_rate(actor=request.user, company_id=company_id, person_id=person_id, on_date=on_date))
+
+    def post(self, request, company_id, person_id):
+        serializer = OvertimeRateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = overtime.set_rate(actor=request.user, company_id=company_id, person_id=person_id,
+                                   key=request.headers.get("Idempotency-Key"), path=request.path, **serializer.validated_data)
+        return Response(result.body, status=result.status)
+
+
+class LabourOvertimeView(GarageView):
+    def get(self, request, company_id, person_id):
+        if set(request.query_params) - {"date", "page"}:
+            raise serializers.ValidationError({"query": "Unsupported query parameter."})
+        work_date = _parse_date_query(request.query_params.get("date"), "date")
+        rows = overtime.list_overtime(actor=request.user, company_id=company_id, person_id=person_id, work_date=work_date)
+        paginator = PageNumberPagination()
+        paginator.page_size = 20
+        page = paginator.paginate_queryset(rows, request, view=self)
+        return paginator.get_paginated_response([overtime.overtime_data(row) for row in page])
+
+    def post(self, request, company_id, person_id, overtime_id=None):
+        serializer = OvertimeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = overtime.save_overtime(actor=request.user, company_id=company_id, person_id=person_id, overtime_id=overtime_id,
+                                        key=request.headers.get("Idempotency-Key"), path=request.path, **serializer.validated_data)
+        return Response(result.body, status=result.status)
+
+
+class LabourOvertimeCreditPreviewView(GarageView):
+    def post(self, request, company_id, person_id, overtime_id):
+        serializer = OvertimeSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        if data["credit_choice"] is not None or data["credit_preview_token"] is not None:
+            raise serializers.ValidationError({"credit_choice": "Choose how to handle credit after reviewing."})
+        return Response(overtime.preview_overtime_credit(
+            actor=request.user, company_id=company_id, person_id=person_id, overtime_id=overtime_id,
+            work_date=data["work_date"], hours=data["hours"], hourly_rate=data["hourly_rate"],
+            expected_version=data["expected_version"], is_void=data["is_void"],
+        ))
+
+
+class LabourOpenCreditView(GarageView):
+    def get(self, request, company_id, person_id):
+        if set(request.query_params) - {"page"}:
+            raise serializers.ValidationError({"query": "Unsupported query parameter."})
+        rows = salary_credit_operations.list_open_credits(actor=request.user, company_id=company_id, person_id=person_id)
+        paginator = PageNumberPagination()
+        paginator.page_size = 20
+        page = paginator.paginate_queryset(rows, request, view=self)
+        return paginator.get_paginated_response([salary_credit_operations.credit_data(row) for row in page])
+
+
+class LabourCreditApplicationView(GarageView):
+    def get(self, request, company_id, person_id, credit_id):
+        if request.query_params:
+            raise serializers.ValidationError({"query": "Unsupported query parameter."})
+        return Response(salary_credit_operations.preview_credit_application(
+            actor=request.user, company_id=company_id, person_id=person_id, credit_id=credit_id,
+        ))
+
+    def post(self, request, company_id, person_id, credit_id):
+        serializer = SalaryCreditApplicationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = salary_credit_operations.apply_open_credit(
+            actor=request.user, company_id=company_id, person_id=person_id, credit_id=credit_id,
+            key=request.headers.get("Idempotency-Key"), path=request.path, **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
 
 
 class LabourDailyAttendanceView(GarageView):
@@ -344,6 +516,47 @@ class LabourBulkAttendanceView(GarageView):
             **serializer.validated_data,
         )
         return Response(result.body, status=result.status)
+
+
+class LabourAbsencePreviewView(GarageView):
+    def get(self, request, company_id):
+        if set(request.query_params) - {"date", "person_id"}:
+            raise serializers.ValidationError({"query": "Unsupported query parameter."})
+        attendance_date = _parse_date_query(request.query_params.get("date"), "date")
+        raw_ids = request.query_params.getlist("person_id")
+        if attendance_date is None or not raw_ids:
+            raise serializers.ValidationError({"query": "Choose a date and workers."})
+        person_ids = [_parse_uuid_query(value, "person_id") for value in raw_ids]
+        if any(value is None for value in person_ids):
+            raise serializers.ValidationError({"person_id": "Choose valid workers."})
+        return Response(services.preview_absence_links(
+            actor=request.user, company_id=company_id,
+            attendance_date=attendance_date, person_ids=person_ids,
+        ))
+
+
+class LabourAttendanceSalaryPreviewView(GarageView):
+    def post(self, request, company_id):
+        serializer = LabourBulkAttendanceSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        if any(item.get("remove_linked_work_token") or item.get("salary_review_token") or item.get("salary_credit_choice") for item in data["entries"]):
+            raise serializers.ValidationError({"entries": "Review salary before choosing credit."})
+        return Response(services.preview_attendance_salary(
+            actor=request.user, company_id=company_id, attendance_date=data["attendance_date"],
+            branch_id=data["branch_id"], entries=data["entries"],
+        ))
+
+
+class LabourAttendanceCheckInSalaryPreviewView(GarageView):
+    def post(self, request, company_id):
+        serializer = LabourAttendanceCheckInSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        if serializer.validated_data.get("salary_review_token") or serializer.validated_data.get("salary_credit_choice"):
+            raise serializers.ValidationError({"salary_review_token": "Review salary before choosing credit."})
+        return Response(services.preview_checkin_salary(
+            actor=request.user, company_id=company_id, **serializer.validated_data,
+        ))
 
 
 class LabourAttendanceCheckInView(GarageView):
@@ -575,7 +788,7 @@ class JobPrintView(GarageView):
         job = services.get_job(actor=request.user, company_id=company_id, job_id=job_id)
         if job.context != GarageJob.Context.EXTERNAL_CUSTOMER:
             raise serializers.ValidationError({"context": "Only external customer Jobs can be printed."})
-        return Response(services.job_print_data(job))
+        return Response(services.job_print_data(job, actor=request.user))
 
 
 class JobWorkView(GarageView):

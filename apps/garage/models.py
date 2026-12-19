@@ -445,6 +445,84 @@ class LabourWageChange(TimestampedUUIDModel):
         raise ValidationError("Labour wage history is retained.")
 
 
+class LabourOvertimeRate(TimestampedUUIDModel):
+    person = models.ForeignKey(LabourPerson, on_delete=models.PROTECT, related_name="overtime_rates")
+    version = models.PositiveIntegerField()
+    effective_on = models.DateField()
+    hourly_rate = models.DecimalField(max_digits=12, decimal_places=2)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("person", "version"), name="labour_overtime_rate_ver_uq"),
+            models.CheckConstraint(condition=Q(version__gt=0), name="labour_overtime_rate_ver_ck"),
+            models.CheckConstraint(condition=Q(hourly_rate__gte=0), name="labour_overtime_rate_amt_ck"),
+        ]
+        indexes = [models.Index(fields=("person", "effective_on", "version"), name="labour_ot_rate_effective_idx")]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Overtime rate history is append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Overtime rate history is retained.")
+
+
+class LabourOvertime(TimestampedUUIDModel):
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT)
+    branch = models.ForeignKey("tenants.Branch", on_delete=models.PROTECT)
+    person = models.ForeignKey(LabourPerson, on_delete=models.PROTECT, related_name="overtime_entries")
+    work_date = models.DateField()
+    hours = models.DecimalField(max_digits=5, decimal_places=2)
+    hourly_rate = models.DecimalField(max_digits=12, decimal_places=2)
+    earned_amount = models.DecimalField(max_digits=14, decimal_places=2)
+    version = models.PositiveIntegerField(default=1)
+    is_void = models.BooleanField(default=False)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="labour_overtime_created")
+    updated_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="labour_overtime_updated")
+    module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(condition=Q(hours__gt=0, hours__lte=Decimal("24.00")), name="labour_ot_hours_ck"),
+            models.CheckConstraint(condition=Q(hourly_rate__gte=0, earned_amount__gte=0), name="labour_ot_amount_ck"),
+            models.CheckConstraint(condition=Q(version__gt=0), name="labour_ot_version_ck"),
+        ]
+        indexes = [models.Index(fields=("tenant", "branch", "work_date", "person"), name="labour_ot_scope_date_idx")]
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Overtime history is retained.")
+
+
+class LabourOvertimeRevision(TimestampedUUIDModel):
+    overtime = models.ForeignKey(LabourOvertime, on_delete=models.PROTECT, related_name="revisions")
+    version = models.PositiveIntegerField()
+    hours = models.DecimalField(max_digits=5, decimal_places=2)
+    hourly_rate = models.DecimalField(max_digits=12, decimal_places=2)
+    earned_amount = models.DecimalField(max_digits=14, decimal_places=2)
+    is_void = models.BooleanField(default=False)
+    reason = models.CharField(max_length=500, blank=True, default="")
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("overtime", "version"), name="labour_ot_revision_uq"),
+            models.CheckConstraint(condition=Q(version__gt=0), name="labour_ot_revision_ver_ck"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Overtime history is append-only.")
+        self.reason = self.reason.strip()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Overtime history is retained.")
+
+
 class LabourAttendance(TimestampedUUIDModel):
     class Status(models.TextChoices):
         PRESENT = "PRESENT", "Present"
@@ -523,6 +601,125 @@ class LabourAttendanceRevision(TimestampedUUIDModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError("Labour attendance revision history is retained.")
+
+
+class LabourSalaryCreditChoice(TimestampedUUIDModel):
+    class Choice(models.TextChoices):
+        NEXT_SALARY = "NEXT_SALARY", "Credit next salary"
+        OPEN = "OPEN", "Keep open credit"
+
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT)
+    branch = models.ForeignKey("tenants.Branch", on_delete=models.PROTECT)
+    person = models.ForeignKey(LabourPerson, on_delete=models.PROTECT, related_name="salary_credit_choices")
+    overtime_revision = models.OneToOneField(
+        LabourOvertimeRevision, on_delete=models.PROTECT, null=True, blank=True, related_name="salary_credit_choice",
+    )
+    attendance_revision = models.OneToOneField(
+        LabourAttendanceRevision, on_delete=models.PROTECT, null=True, blank=True, related_name="salary_credit_choice",
+    )
+    choice = models.CharField(max_length=16, choices=Choice.choices)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=(Q(overtime_revision__isnull=False, attendance_revision__isnull=True)
+                           | Q(overtime_revision__isnull=True, attendance_revision__isnull=False)),
+                name="labour_credit_one_source_ck",
+            ),
+            models.CheckConstraint(condition=Q(choice__in=("NEXT_SALARY", "OPEN")), name="labour_credit_choice_ck"),
+            models.CheckConstraint(condition=Q(amount__gt=0), name="labour_credit_positive_ck"),
+        ]
+        indexes = [models.Index(fields=("tenant", "branch", "person"), name="labour_credit_scope_idx")]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Salary credit decisions are retained.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Salary credit decisions are retained.")
+
+
+class LabourSalaryCreditApplication(TimestampedUUIDModel):
+    credit = models.OneToOneField(LabourSalaryCreditChoice, on_delete=models.PROTECT, related_name="application")
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT)
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Salary credit applications are retained.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Salary credit applications are retained.")
+
+
+class VehicleWorkDay(TimestampedUUIDModel):
+    """The shared worker list for a vehicle on a calendar day."""
+
+    tenant = models.ForeignKey("tenants.Tenant", on_delete=models.PROTECT)
+    branch = models.ForeignKey("tenants.Branch", on_delete=models.PROTECT)
+    vehicle = models.ForeignKey("vehicles.Vehicle", on_delete=models.PROTECT, related_name="labour_work_days")
+    work_date = models.DateField()
+    version = models.PositiveIntegerField(default=0)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="vehicle_work_days_created")
+    module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("tenant", "vehicle", "work_date"), name="vehicle_work_day_uq"),
+        ]
+        indexes = [
+            models.Index(fields=("tenant", "branch", "work_date"), name="vehicle_work_scope_date_idx"),
+        ]
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Vehicle work history is retained.")
+
+
+class VehicleWorkMember(TimestampedUUIDModel):
+    work_day = models.ForeignKey(VehicleWorkDay, on_delete=models.PROTECT, related_name="members")
+    person = models.ForeignKey(LabourPerson, on_delete=models.PROTECT, related_name="vehicle_work_memberships")
+    is_active = models.BooleanField(default=True)
+    version = models.PositiveIntegerField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("work_day", "person"), name="vehicle_work_member_uq"),
+            models.CheckConstraint(condition=Q(version__gt=0), name="vehicle_work_member_version_ck"),
+        ]
+        indexes = [
+            models.Index(fields=("person", "is_active"), name="vehicle_work_person_active_idx"),
+        ]
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Vehicle work history is retained.")
+
+
+class VehicleWorkRevision(TimestampedUUIDModel):
+    work_day = models.ForeignKey(VehicleWorkDay, on_delete=models.PROTECT, related_name="revisions")
+    version = models.PositiveIntegerField()
+    person = models.ForeignKey(LabourPerson, on_delete=models.PROTECT)
+    is_active = models.BooleanField()
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("work_day", "version", "person"), name="vehicle_work_revision_uq"),
+            models.CheckConstraint(condition=Q(version__gt=0), name="vehicle_work_revision_positive_ck"),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Vehicle work revisions are append-only.")
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Vehicle work revisions are retained.")
 
 
 class LabourStatusChange(TimestampedUUIDModel):

@@ -22,10 +22,10 @@ describe('FormalPrintModal', () => {
     const { rerender } = render(
       <FormalPrintModal spec={null} isLoading onClose={() => {}} />,
     );
-    expect(screen.getByRole('button', { name: /Portrait/i })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'A5 Landscape' })).toHaveAttribute('aria-pressed', 'true');
 
     rerender(<FormalPrintModal spec={landscapeSpec} isLoading={false} onClose={() => {}} />);
-    expect(screen.getByRole('button', { name: /Landscape/i })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'A5 Landscape' })).toHaveAttribute('aria-pressed', 'true');
   });
 
   it('triggers onDownloadExcel and displays error if Excel export fails', async () => {

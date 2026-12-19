@@ -2,6 +2,8 @@ from datetime import date, datetime, time, timedelta
 from decimal import Decimal, ROUND_HALF_UP, localcontext
 from uuid import uuid4
 from zoneinfo import ZoneInfo
+import hashlib
+import json
 
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.db import IntegrityError, transaction
@@ -14,7 +16,8 @@ from apps.accounts.audit import record_event
 from apps.accounts.policy import require_action
 from apps.common.business_scope import business_scope
 from apps.common.domain_mutations import DomainConflict, DomainMutationResult, execute_domain_mutation
-from apps.garage.models import GarageCustomerCharge, GarageCustomerCost, GarageCustomerCostCancellation, GarageCustomerCostCorrection, GarageCustomerCostPayment, GarageCustomerCostPaymentCorrection, GarageCustomerCostRefund, GarageCustomerReceipt, GarageReceiptCorrection, GarageJob, GarageJobStatusChange, GarageStockCostLink, GarageWorkEntry, LabourAttendance, LabourAttendanceRevision, LabourPayment, LabourPaymentCorrection, LabourPerson, LabourStatusChange, LabourWageChange, normalize_voucher_reference
+from apps.garage.models import GarageCustomerCharge, GarageCustomerCost, GarageCustomerCostCancellation, GarageCustomerCostCorrection, GarageCustomerCostPayment, GarageCustomerCostPaymentCorrection, GarageCustomerCostRefund, GarageCustomerReceipt, GarageReceiptCorrection, GarageJob, GarageJobStatusChange, GarageStockCostLink, GarageWorkEntry, LabourAttendance, LabourAttendanceRevision, LabourOvertime, LabourOvertimeRevision, LabourPayment, LabourPaymentCorrection, LabourPerson, LabourSalaryCreditChoice, LabourStatusChange, LabourWageChange, VehicleWorkDay, VehicleWorkMember, VehicleWorkRevision, normalize_voucher_reference
+from apps.garage.salary_credit import absence_credit_preview, attendance_salary_preview
 from apps.accounting.models import AccountingAccount, AccountingApplication, AccountingCategory, AccountingEvent, AccountMovement
 from apps.accounting.services import _event_row, _reverse_event
 from apps.tenants.models import Branch, BranchAssignment, CompanyModuleCode, CompanyModuleState, Tenant
@@ -267,6 +270,9 @@ def _labour_salary_totals_map(*, person_ids, start_date=None, end_date=None, sta
             "period_half_days": 0,
             "period_absent": 0,
             "period_hours": Decimal("0.00"),
+            "overtime_earned": Decimal("0.00"),
+            "period_overtime_earned": Decimal("0.00"),
+            "open_salary_credit": Decimal("0.00"),
         }
         for pid in person_ids
     }
@@ -309,6 +315,17 @@ def _labour_salary_totals_map(*, person_ids, start_date=None, end_date=None, sta
             entry["period_half_days"] = int(row["half_cnt"] or 0)
             entry["period_absent"] = int(row["absent_cnt"] or 0)
 
+    overtime = LabourOvertime.objects.filter(person_id__in=person_ids, is_void=False)
+    for row in overtime.values("person_id").annotate(total=Coalesce(Sum("earned_amount"), Decimal("0.00"))):
+        entry = result[row["person_id"]]
+        entry["overtime_earned"] = Decimal(row["total"])
+        entry["earned_total"] += entry["overtime_earned"]
+    if start_date is not None and end_date is not None:
+        for row in overtime.filter(work_date__gte=start_date, work_date__lte=end_date).values("person_id").annotate(total=Coalesce(Sum("earned_amount"), Decimal("0.00"))):
+            entry = result[row["person_id"]]
+            entry["period_overtime_earned"] = Decimal(row["total"])
+            entry["period_earned"] += entry["period_overtime_earned"]
+
     payments = (
         LabourPayment.objects.filter(person_id__in=person_ids)
         .select_related("event")
@@ -333,10 +350,19 @@ def _labour_salary_totals_map(*, person_ids, start_date=None, end_date=None, sta
             if start_dt is not None and end_dt is not None and start_dt <= active_event.effective_at <= end_dt:
                 entry["period_paid"] += amt
 
+    held_credits = (
+        LabourSalaryCreditChoice.objects.filter(
+            person_id__in=person_ids, choice=LabourSalaryCreditChoice.Choice.OPEN, application__isnull=True,
+        )
+        .values("person_id").annotate(total=Coalesce(Sum("amount"), Decimal("0.00")))
+    )
+    for row in held_credits:
+        result[row["person_id"]]["open_salary_credit"] = Decimal(row["total"])
+
     for entry in result.values():
         with localcontext() as ctx:
             ctx.prec = 80
-            entry["balance_due"] = entry["earned_total"] - entry["paid_total"]
+            entry["balance_due"] = entry["earned_total"] - entry["paid_total"] + entry["open_salary_credit"]
     return result
 
 
@@ -355,6 +381,8 @@ def labour_person_data(person, *, totals=None, include_period=False):
         "face_enrolled": person.face_enrolled,
         "face_subject_ref": person.face_subject_ref,
         "earned_total": format(totals["earned_total"], ".2f"),
+        "overtime_earned": format(totals["overtime_earned"], ".2f"),
+        "open_salary_credit": format(totals["open_salary_credit"], ".2f"),
         "paid_total": format(totals["paid_total"], ".2f"),
         "balance_due": format(totals["balance_due"], ".2f"),
         "is_active": person.is_active,
@@ -366,6 +394,7 @@ def labour_person_data(person, *, totals=None, include_period=False):
         data.update(
             {
                 "period_earned": format(totals["period_earned"], ".2f"),
+                "period_overtime_earned": format(totals["period_overtime_earned"], ".2f"),
                 "period_paid": format(totals["period_paid"], ".2f"),
                 "period_days_present": totals["period_days_present"],
                 "period_half_days": totals["period_half_days"],
@@ -699,6 +728,7 @@ def _apply_attendance_upsert(
     reason="",
     expected_revision_version=None,
     allow_open_checkin=False,
+    salary_reviewed=False,
     actor,
     revision,
 ):
@@ -707,6 +737,25 @@ def _apply_attendance_upsert(
         raise ValidationError({"attendance_date": "Attendance date cannot be in the future."})
     if not branch.is_active:
         raise DomainConflict("Selected Branch is inactive.", code="GARAGE_BRANCH_INACTIVE")
+
+    if status == LabourAttendance.Status.ABSENT and VehicleWorkMember.objects.filter(
+        work_day__tenant=company,
+        work_day__work_date=attendance_date,
+        person=person,
+        is_active=True,
+    ).exists():
+        raise DomainConflict(
+            "Remove this worker from vehicle work before marking them absent.",
+            code="LABOUR_VEHICLE_WORK_EXISTS",
+        )
+
+    if status == LabourAttendance.Status.ABSENT and LabourOvertime.objects.filter(
+        tenant=company, person=person, work_date=attendance_date, is_void=False,
+    ).exists():
+        raise DomainConflict(
+            "Remove overtime before marking this worker absent.",
+            code="LABOUR_OVERTIME_EXISTS",
+        )
 
     existing = (
         LabourAttendance.objects.select_for_update()
@@ -778,6 +827,10 @@ def _apply_attendance_upsert(
         check_out_at=eff_out,
         allow_open_checkin=allow_open_checkin,
     )
+    if earned != existing.earned_amount and not salary_reviewed:
+        totals = _labour_salary_totals_map(person_ids=[person.pk])[person.pk]
+        if totals["paid_total"] > 0:
+            raise DomainConflict("Review previous payments before changing attendance.", code="LABOUR_ATTENDANCE_CREDIT_REVIEW")
     existing.status = status
     existing.worked_hours = hours
     existing.check_in_at = eff_in
@@ -827,6 +880,7 @@ def list_labour_daily_attendance(*, actor, company_id, attendance_date=None, bra
     require_action(current, "labour.person.read", company=company)
     target_date = attendance_date or timezone.localdate(timezone=BUSINESS_TIME_ZONE)
     people = list(list_labour_people(actor=current, company_id=company_id, branch_id=branch_id, is_active=is_active))
+    totals_by_person = _labour_salary_totals_map(person_ids=[person.pk for person in people])
     att_by_person = {
         row.person_id: row
         for row in LabourAttendance.objects.filter(
@@ -839,7 +893,7 @@ def list_labour_daily_attendance(*, actor, company_id, attendance_date=None, bra
         "attendance_date": target_date.isoformat(),
         "results": [
             {
-                "person": labour_person_data(p),
+                "person": labour_person_data(p, totals=totals_by_person[p.pk]),
                 "attendance": labour_attendance_data(att_by_person[p.pk]) if p.pk in att_by_person else None,
             }
             for p in people
@@ -863,6 +917,336 @@ def list_person_attendance(*, actor, company_id, person_id, date_from=None, date
     return qs.order_by("-attendance_date", "-id")
 
 
+def _absence_token(*, person_id, attendance_date, attendance, salary, members, overtime_rows):
+    content = {
+        "person_id": str(person_id),
+        "attendance_date": attendance_date.isoformat(),
+        "attendance_version": attendance.revision_version if attendance else 0,
+        "salary": salary,
+        "vehicle_work": sorted((str(row.pk), row.work_day.version) for row in members),
+        "overtime": sorted((str(row.pk), row.version) for row in overtime_rows),
+    }
+    return hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def preview_attendance_salary(*, actor, company_id, attendance_date, entries, branch_id=None):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    current = require_action(actor, "labour.attendance.mark", company=company)
+    if attendance_date > timezone.localdate(timezone=BUSINESS_TIME_ZONE):
+        raise ValidationError({"attendance_date": "Attendance date cannot be in the future."})
+    by_id = {}
+    for item in entries:
+        person_id = str(item["person_id"])
+        if person_id in by_id:
+            raise ValidationError({"entries": "Duplicate person_id in attendance batch."})
+        if item["status"] == LabourAttendance.Status.ABSENT:
+            raise ValidationError({"entries": "Review Absent attendance separately."})
+        by_id[person_id] = item
+    if not by_id:
+        raise ValidationError({"entries": "Choose workers to review."})
+    people = list(LabourPerson.objects.filter(tenant=company, pk__in=by_id).select_related("branch"))
+    if len(people) != len(by_id):
+        raise NotFound("One or more workers were not found.")
+    attendance_rows = {
+        str(row.person_id): row for row in LabourAttendance.objects.filter(
+            tenant=company, person_id__in=by_id, attendance_date=attendance_date,
+        )
+    }
+    totals = _labour_salary_totals_map(person_ids=[person.pk for person in people])
+    results = []
+    for person in people:
+        if branch_id is not None and person.branch_id != branch_id:
+            raise NotFound("One or more workers were not found.")
+        _require_job_action(current, "labour.attendance.mark", company, person.branch, person)
+        item = by_id[str(person.pk)]
+        attendance = attendance_rows.get(str(person.pk))
+        expected = item.get("expected_revision_version")
+        if expected is not None and expected != (attendance.revision_version if attendance else 0):
+            raise DomainConflict("Attendance changed. Reload and try again.", code="LABOUR_ATTENDANCE_CONFLICT")
+        hours = Decimal(item["worked_hours"]) if item.get("worked_hours") is not None else None
+        _, earned = _compute_attendance_metrics(
+            wage_type=attendance.wage_type_snapshot if attendance else person.wage_type,
+            wage_rate=attendance.wage_rate_snapshot if attendance else person.wage_rate,
+            status=item["status"], worked_hours=hours,
+            check_in_at=attendance.check_in_at if attendance else None,
+            check_out_at=attendance.check_out_at if attendance else None,
+        )
+        preview = attendance_salary_preview(
+            person_id=person.pk, attendance_date=attendance_date, attendance=attendance,
+            status=item["status"], worked_hours=hours, earned=earned, totals=totals[person.pk],
+        )
+        results.append({
+            "person_id": str(person.pk), "name": person.name, "kind": "SALARY",
+            "token": preview["token"], "requires_review": preview["requires_review"],
+            "vehicles": [], "overtime": [],
+            "salary": {field: preview[field] for field in (
+                "paid_total", "earned_total", "open_credit", "before_balance", "after_balance", "additional_credit",
+            )},
+        })
+    return {"attendance_date": attendance_date.isoformat(), "results": results}
+
+
+def preview_absence_links(*, actor, company_id, attendance_date, person_ids):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    current = require_action(actor, "labour.attendance.mark", company=company)
+    ids = sorted(set(str(person_id) for person_id in person_ids))
+    people = list(LabourPerson.objects.filter(tenant=company, pk__in=ids).select_related("branch"))
+    if len(people) != len(ids):
+        raise NotFound("One or more workers were not found.")
+    for person in people:
+        _require_job_action(current, "labour.attendance.mark", company, person.branch, person)
+    members = list(VehicleWorkMember.objects.filter(
+        work_day__tenant=company, work_day__work_date=attendance_date,
+        person_id__in=ids, is_active=True,
+    ).select_related("work_day__vehicle", "work_day__branch").order_by("work_day_id", "pk"))
+    overtime_rows = list(LabourOvertime.objects.filter(
+        tenant=company, person_id__in=ids, work_date=attendance_date, is_void=False,
+    ).select_related("branch").order_by("pk"))
+    attendance_by_person = {
+        row.person_id: row for row in LabourAttendance.objects.filter(
+            tenant=company, person_id__in=ids, attendance_date=attendance_date,
+        )
+    }
+    totals_by_person = _labour_salary_totals_map(person_ids=[person.pk for person in people])
+    checked_branches = set()
+    for member in members:
+        branch = member.work_day.branch
+        if branch.pk not in checked_branches:
+            _require_job_action(current, "labour.vehicle_work.manage", company, branch)
+            require_action(current, "vehicle.read", company=company, branch=branch)
+            checked_branches.add(branch.pk)
+    for row in overtime_rows:
+        require_action(current, "labour.overtime.manage", company=company, branch=row.branch)
+    result = []
+    for person in people:
+        person_members = [row for row in members if row.person_id == person.pk]
+        person_overtime = [row for row in overtime_rows if row.person_id == person.pk]
+        attendance = attendance_by_person.get(person.pk)
+        salary = absence_credit_preview(
+            totals=totals_by_person[person.pk],
+            attendance_amount=attendance.earned_amount if attendance else Decimal("0.00"),
+            overtime_amount=sum((row.earned_amount for row in person_overtime), Decimal("0.00")),
+        )
+        result.append({
+            "person_id": str(person.pk),
+            "name": person.name,
+            "kind": "ABSENCE",
+            "requires_review": bool(totals_by_person[person.pk]["paid_total"] > 0 and
+                                    ((attendance.earned_amount if attendance else Decimal("0.00")) +
+                                     sum((row.earned_amount for row in person_overtime), Decimal("0.00"))) > 0),
+            "token": _absence_token(person_id=person.pk, attendance_date=attendance_date, attendance=attendance,
+                                    salary=salary, members=person_members, overtime_rows=person_overtime),
+            "salary": salary,
+            "vehicles": [
+                {"vehicle_id": str(row.work_day.vehicle_id), "registration": row.work_day.vehicle.registration,
+                 "branch": row.work_day.branch.name}
+                for row in person_members
+            ],
+            "overtime": [
+                {"id": str(row.pk), "hours": format(row.hours, ".2f"), "earned_amount": format(row.earned_amount, ".2f")}
+                for row in person_overtime
+            ],
+        })
+    return {"attendance_date": attendance_date.isoformat(), "results": result}
+
+
+def _remove_absence_links(*, actor, company, person, attendance_date, revision):
+    members = list(VehicleWorkMember.objects.select_for_update().filter(
+        work_day__tenant=company, work_day__work_date=attendance_date, person=person, is_active=True,
+    ).select_related("work_day__branch").order_by("work_day_id", "pk"))
+    overtime_rows = list(LabourOvertime.objects.select_for_update().filter(
+        tenant=company, person=person, work_date=attendance_date, is_void=False,
+    ).select_related("branch").order_by("pk"))
+    for member in members:
+        _require_job_action(actor, "labour.vehicle_work.manage", company, member.work_day.branch)
+    for row in overtime_rows:
+        require_action(actor, "labour.overtime.manage", company=company, branch=row.branch, resource=person)
+    for member in members:
+        day = VehicleWorkDay.objects.select_for_update().get(pk=member.work_day_id)
+        day.version += 1
+        day.save(update_fields=("version", "updated_at"))
+        member.is_active = False
+        member.version = day.version
+        member.save(update_fields=("is_active", "version", "updated_at"))
+        VehicleWorkRevision.objects.create(
+            work_day=day, version=day.version, person=person, is_active=False,
+            actor=actor, module_revision=revision,
+        )
+        record_event(
+            action="labour.vehicle_work.manage", actor=actor, subject=actor, company=company, branch=day.branch,
+            metadata={"vehicle_id": str(day.vehicle_id), "work_date": attendance_date.isoformat(), "worker_count": day.members.filter(is_active=True).count()},
+        )
+    for row in overtime_rows:
+        row.is_void = True
+        row.version += 1
+        row.updated_by = actor
+        row.save(update_fields=("is_void", "version", "updated_by", "updated_at"))
+        LabourOvertimeRevision.objects.create(
+            overtime=row, version=row.version, hours=row.hours, hourly_rate=row.hourly_rate,
+            earned_amount=row.earned_amount, is_void=True, reason="Attendance changed to Absent",
+            actor=actor, module_revision=revision,
+        )
+        record_event(
+            action="labour.overtime.manage", actor=actor, subject=actor, company=company, branch=row.branch,
+            resource=person, metadata={"labour_person_id": str(person.pk), "overtime_id": str(row.pk),
+            "work_date": attendance_date.isoformat(), "overtime_hours": format(row.hours, ".2f"),
+            "overtime_rate": format(row.hourly_rate, ".2f"), "earned_amount": format(row.earned_amount, ".2f")},
+        )
+
+
+def get_vehicle_work_day(*, actor, company_id, vehicle_id, work_date):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    vehicle = Vehicle.objects.select_related("current_branch").filter(
+        tenant=company, pk=vehicle_id,
+    ).first()
+    if vehicle is None:
+        raise NotFound("Vehicle not found.")
+    current = require_action(actor, "vehicle.read", company=company, branch=vehicle.current_branch)
+    require_action(current, "labour.person.read", company=company)
+    day = VehicleWorkDay.objects.filter(tenant=company, vehicle=vehicle, work_date=work_date).first()
+    if day is None:
+        return {"vehicle_id": str(vehicle.pk), "work_date": work_date.isoformat(), "version": 0, "workers": []}
+    require_action(current, "vehicle.read", company=company, branch=day.branch)
+    members = list(day.members.filter(is_active=True).select_related("person__branch").order_by("person__name", "person_id"))
+    for member in members:
+        _require_job_action(current, "labour.person.read", company, member.person.branch, member.person)
+    return {
+        "vehicle_id": str(vehicle.pk),
+        "work_date": work_date.isoformat(),
+        "version": day.version,
+        "workers": [{"id": str(member.person_id), "name": member.person.name} for member in members],
+    }
+
+
+def get_vehicle_work_summary(*, actor, company_id, vehicle_id):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    vehicle = Vehicle.objects.select_related("current_branch").filter(tenant=company, pk=vehicle_id).first()
+    if vehicle is None:
+        raise NotFound("Vehicle not found.")
+    current = require_action(actor, "vehicle.read", company=company, branch=vehicle.current_branch)
+    require_action(current, "labour.person.read", company=company)
+    members = VehicleWorkMember.objects.filter(
+        work_day__tenant=company, work_day__vehicle=vehicle, is_active=True,
+    )
+    work_branch_ids = members.values_list("work_day__branch_id", flat=True).distinct()
+    worker_branch_ids = members.values_list("person__branch_id", flat=True).distinct()
+    branches = {branch.pk: branch for branch in Branch.objects.filter(
+        tenant=company, pk__in=set(work_branch_ids) | set(worker_branch_ids),
+    )}
+    for branch_id in work_branch_ids:
+        require_action(current, "vehicle.read", company=company, branch=branches[branch_id])
+    for branch_id in worker_branch_ids:
+        require_action(current, "labour.person.read", company=company, branch=branches[branch_id])
+    totals = members.aggregate(
+        workers=Count("person_id", distinct=True),
+        days=Count("work_day__work_date", distinct=True),
+        worker_days=Count("id"),
+    )
+    return {
+        "vehicle_id": str(vehicle.pk),
+        "worker_count": totals["workers"],
+        "work_days": totals["days"],
+        "worker_days": totals["worker_days"],
+    }
+
+
+def set_vehicle_work_day(*, actor, company_id, vehicle_id, work_date, person_ids, expected_version, key, path):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    vehicle = Vehicle.objects.select_related("current_branch").filter(tenant=company, pk=vehicle_id).first()
+    if vehicle is None:
+        raise NotFound("Vehicle not found.")
+    if work_date > timezone.localdate(timezone=BUSINESS_TIME_ZONE):
+        raise ValidationError({"work_date": "Work date cannot be in the future."})
+    ids = sorted(str(person_id) for person_id in person_ids)
+    if len(set(ids)) != len(ids):
+        raise ValidationError({"person_ids": "Each worker can be selected once."})
+
+    def authorize(current, scoped_company, branch):
+        require_action(current, "vehicle.read", company=scoped_company, branch=branch)
+        people = list(LabourPerson.objects.filter(tenant=scoped_company, pk__in=ids).select_related("branch"))
+        if len(people) != len(ids):
+            raise NotFound("One or more workers were not found.")
+        for person in people:
+            _require_job_action(current, "labour.person.read", scoped_company, person.branch, person)
+
+    def operation(scoped_company, branch, revisions, current):
+        locked_vehicle = Vehicle.objects.select_for_update().filter(tenant=scoped_company, pk=vehicle_id).first()
+        if locked_vehicle is None or locked_vehicle.current_branch_id != branch.pk:
+            raise DomainConflict("Vehicle location changed. Reload and try again.", code="VEHICLE_BRANCH_CHANGED")
+        day = VehicleWorkDay.objects.select_for_update().filter(
+            tenant=scoped_company, vehicle=locked_vehicle, work_date=work_date,
+        ).first()
+        if day is not None and day.branch_id != branch.pk:
+            _require_job_action(current, "labour.vehicle_work.manage", scoped_company, day.branch)
+        actual_version = day.version if day else 0
+        if expected_version != actual_version:
+            raise DomainConflict("The worker list changed. Reload and try again.", code="VEHICLE_WORK_CONFLICT")
+        people = list(LabourPerson.objects.select_for_update().filter(tenant=scoped_company, pk__in=ids).order_by("pk"))
+        eligible = set(str(value) for value in LabourAttendance.objects.filter(
+            tenant=scoped_company, person__in=people, attendance_date=work_date,
+            status__in=(LabourAttendance.Status.PRESENT, LabourAttendance.Status.HALF_DAY),
+        ).values_list("person_id", flat=True))
+        if any(not person.is_active or str(person.pk) not in eligible for person in people):
+            raise ValidationError({"person_ids": "Choose workers with attendance for this date."})
+        if day is None:
+            day = VehicleWorkDay.objects.create(
+                tenant=scoped_company, branch=branch, vehicle=locked_vehicle, work_date=work_date,
+                created_by=current, module_revision=revisions[CompanyModuleCode.LABOUR],
+            )
+        existing = {
+            str(row.person_id): row
+            for row in day.members.select_for_update().select_related("person__branch")
+        }
+        for member in existing.values():
+            if member.is_active:
+                _require_job_action(current, "labour.person.read", scoped_company, member.person.branch, member.person)
+        desired = set(ids)
+        changes = [(person_id, row, person_id in desired) for person_id, row in existing.items() if row.is_active != (person_id in desired)]
+        changes.extend((person_id, None, True) for person_id in ids if person_id not in existing)
+        if changes:
+            day.version += 1
+            day.save(update_fields=("version", "updated_at"))
+            for person_id, member, active in changes:
+                if member is None:
+                    VehicleWorkMember.objects.create(work_day=day, person_id=person_id, is_active=True, version=day.version)
+                else:
+                    member.is_active = active
+                    member.version = day.version
+                    member.save(update_fields=("is_active", "version", "updated_at"))
+                VehicleWorkRevision.objects.create(
+                    work_day=day, version=day.version, person_id=person_id, is_active=active,
+                    actor=current, module_revision=revisions[CompanyModuleCode.LABOUR],
+                )
+            record_event(
+                action="labour.vehicle_work.manage", actor=current, subject=current,
+                company=scoped_company, branch=branch,
+                metadata={"vehicle_id": str(vehicle_id), "work_date": work_date.isoformat(), "worker_count": len(ids)},
+            )
+        return DomainMutationResult(200, {
+            "vehicle_id": str(vehicle_id), "work_date": work_date.isoformat(),
+            "version": day.version, "person_ids": ids,
+        })
+
+    return execute_domain_mutation(
+        actor=actor, company_id=company_id, method="POST", path=path, key=key,
+        body={"vehicle_id": str(vehicle_id), "work_date": work_date.isoformat(), "person_ids": ids, "expected_version": expected_version},
+        action="labour.vehicle_work.manage",
+        module_codes=(CompanyModuleCode.LABOUR, CompanyModuleCode.VEHICLE_MANAGEMENT),
+        idempotency_model=VehicleIdempotencyRecord, operation=operation,
+        branch_id=vehicle.current_branch_id, authorize_replay=authorize,
+    )
+
+
 def bulk_mark_labour_attendance(*, actor, company_id, attendance_date, entries, source=LabourAttendance.Source.MANUAL, branch_id=None, key, path):
     if not entries:
         raise ValidationError({"entries": "Provide at least one worker attendance entry."})
@@ -878,14 +1262,27 @@ def bulk_mark_labour_attendance(*, actor, company_id, attendance_date, entries, 
         if pid in seen:
             raise ValidationError({"entries": "Duplicate person_id in attendance batch."})
         seen.add(pid)
-        normalized_entries.append({
+        normalized = {
             "person_id": pid,
             "status": item["status"],
             "worked_hours": format(Decimal(item.get("worked_hours") or "0.00"), ".2f") if item.get("worked_hours") is not None else None,
             "note": (item.get("note") or "").strip(),
             "reason": (item.get("reason") or "").strip(),
             "expected_revision_version": item.get("expected_revision_version"),
-        })
+        }
+        if item.get("remove_linked_work_token"):
+            normalized["remove_linked_work_token"] = item["remove_linked_work_token"]
+        if item.get("salary_review_token"):
+            normalized["salary_review_token"] = item["salary_review_token"]
+        if item.get("salary_credit_choice"):
+            normalized["salary_credit_choice"] = item["salary_credit_choice"]
+        normalized_entries.append(normalized)
+        if item.get("remove_linked_work_token") and item["status"] != LabourAttendance.Status.ABSENT:
+            raise ValidationError({"entries": "Work can only be removed when marking Absent."})
+        if item.get("salary_review_token") and item["status"] == LabourAttendance.Status.ABSENT:
+            raise ValidationError({"entries": "Review Absent attendance separately."})
+        if item.get("salary_credit_choice") and not (item.get("remove_linked_work_token") or item.get("salary_review_token")):
+            raise ValidationError({"entries": "Review previous payments before choosing a credit."})
     normalized_entries.sort(key=lambda row: row["person_id"])
 
     body = {
@@ -900,6 +1297,15 @@ def bulk_mark_labour_attendance(*, actor, company_id, attendance_date, entries, 
             _require_job_action(current, "labour.attendance.mark", company, branch)
         else:
             require_action(current, "labour.attendance.mark", company=company)
+        scoped_people = list(LabourPerson.objects.filter(
+            tenant=company, pk__in=[item["person_id"] for item in normalized_entries],
+        ).select_related("branch"))
+        if len(scoped_people) != len(normalized_entries):
+            raise NotFound("One or more workers were not found in scope.")
+        for person in scoped_people:
+            if branch is not None and person.branch_id != branch.pk:
+                raise NotFound("One or more workers were not found in scope.")
+            _require_job_action(current, "labour.attendance.mark", company, person.branch, person)
 
     def operation(company, branch, revisions, current):
         ordered_ids = [item["person_id"] for item in normalized_entries]
@@ -910,10 +1316,47 @@ def bulk_mark_labour_attendance(*, actor, company_id, attendance_date, entries, 
         if len(people_map) != len(ordered_ids):
             raise NotFound("One or more Labour people were not found in scope.")
 
+        confirmed_absence = [item for item in normalized_entries if item.get("remove_linked_work_token")]
+        confirmed_salary = [item for item in normalized_entries if item.get("salary_review_token")]
+        confirmed = confirmed_absence + confirmed_salary
+        preview_by_person = {}
+        if confirmed_absence:
+            previews = preview_absence_links(
+                actor=current, company_id=company.pk, attendance_date=attendance_date,
+                person_ids=[item["person_id"] for item in confirmed_absence],
+            )
+            preview_by_person.update({row["person_id"]: row for row in previews["results"]})
+            if any(preview_by_person.get(item["person_id"], {}).get("token") != item["remove_linked_work_token"] for item in confirmed_absence):
+                raise DomainConflict("Work changed. Review it again before saving.", code="LABOUR_ABSENCE_LINKS_CHANGED")
+        if confirmed_salary:
+            previews = preview_attendance_salary(
+                actor=current, company_id=company.pk, attendance_date=attendance_date,
+                branch_id=branch_id, entries=confirmed_salary,
+            )
+            preview_by_person.update({row["person_id"]: row for row in previews["results"]})
+            if any(preview_by_person.get(item["person_id"], {}).get("token") != item["salary_review_token"] for item in confirmed_salary):
+                raise DomainConflict("Salary changed. Review it again before saving.", code="LABOUR_ATTENDANCE_REVIEW_CHANGED")
+        if confirmed:
+            for item in confirmed:
+                person = people_map[item["person_id"]]
+                credit_amount = Decimal(preview_by_person[item["person_id"]]["salary"]["additional_credit"])
+                choice = item.get("salary_credit_choice")
+                if credit_amount > 0:
+                    if choice not in LabourSalaryCreditChoice.Choice.values:
+                        raise ValidationError({"salary_credit_choice": "Choose how to handle the extra payment."})
+                    require_action(current, "labour.salary_credit.manage", company=company, branch=person.branch, resource=person)
+                elif choice:
+                    raise ValidationError({"salary_credit_choice": "There is no new extra payment to choose."})
+
         marked = []
         for item in normalized_entries:
             person = people_map[item["person_id"]]
             _require_job_action(current, "labour.attendance.mark", company, person.branch, person)
+            if item.get("remove_linked_work_token"):
+                _remove_absence_links(
+                    actor=current, company=company, person=person, attendance_date=attendance_date,
+                    revision=revisions[CompanyModuleCode.LABOUR],
+                )
             att = _apply_attendance_upsert(
                 company=company,
                 branch=person.branch,
@@ -925,9 +1368,24 @@ def bulk_mark_labour_attendance(*, actor, company_id, attendance_date, entries, 
                 note=item["note"],
                 reason=item["reason"],
                 expected_revision_version=item["expected_revision_version"],
+                salary_reviewed=bool(item.get("remove_linked_work_token") or item.get("salary_review_token")),
                 actor=current,
                 revision=revisions[CompanyModuleCode.LABOUR],
             )
+            if item.get("salary_credit_choice"):
+                credit_amount = Decimal(preview_by_person[item["person_id"]]["salary"]["additional_credit"])
+                attendance_revision = att.revisions.get(version=att.revision_version)
+                LabourSalaryCreditChoice.objects.create(
+                    tenant=company, branch=person.branch, person=person, attendance_revision=attendance_revision,
+                    choice=item["salary_credit_choice"], amount=credit_amount, actor=current,
+                    module_revision=revisions[CompanyModuleCode.LABOUR],
+                )
+                record_event(
+                    action="labour.salary_credit.manage", actor=current, subject=current, company=company,
+                    branch=person.branch, resource=person,
+                    metadata={"labour_person_id": str(person.pk), "attendance_date": attendance_date.isoformat(),
+                              "salary_credit_choice": item["salary_credit_choice"], "salary_credit_amount": format(credit_amount, ".2f")},
+                )
             marked.append(labour_attendance_data(att))
 
         record_event(
@@ -944,6 +1402,11 @@ def bulk_mark_labour_attendance(*, actor, company_id, attendance_date, entries, 
         )
         return DomainMutationResult(200, {"attendance_date": attendance_date.isoformat(), "marked_count": len(marked), "results": marked})
 
+    confirmed_ids = [item["person_id"] for item in normalized_entries if item.get("remove_linked_work_token")]
+    needs_vehicle_module = bool(confirmed_ids) and VehicleWorkMember.objects.filter(
+        work_day__tenant_id=company_id, work_day__work_date=attendance_date,
+        person_id__in=confirmed_ids, is_active=True,
+    ).exists()
     return execute_domain_mutation(
         actor=actor,
         company_id=company_id,
@@ -952,13 +1415,96 @@ def bulk_mark_labour_attendance(*, actor, company_id, attendance_date, entries, 
         key=key,
         body=body,
         action="labour.attendance.mark",
-        module_codes=(CompanyModuleCode.LABOUR,),
+        module_codes=(CompanyModuleCode.LABOUR, CompanyModuleCode.VEHICLE_MANAGEMENT) if needs_vehicle_module else (CompanyModuleCode.LABOUR,),
         idempotency_model=VehicleIdempotencyRecord,
         operation=operation,
         branch_id=branch_id,
         require_active_branch=False,
         authorize_replay=authorize,
     )
+
+
+def _checkin_person(*, actor, company, person_id, face_subject_ref):
+    if person_id is not None:
+        return _preview_scoped_labour_person(actor=actor, company_id=company.pk, person_id=person_id, action="labour.attendance.mark")
+    if not face_subject_ref:
+        raise ValidationError({"person_id": "Provide person_id or face_subject_ref."})
+    scope = business_scope(actor=actor, company=company)
+    qs = LabourPerson.objects.filter(tenant=company, face_subject_ref=face_subject_ref.strip())
+    if not scope.is_company_accountant:
+        qs = qs.filter(branch_id__in=scope.allowed_branch_ids)
+    matches = list(qs[:2])
+    if not matches:
+        raise NotFound("No Labour person matched that face reference.")
+    if len(matches) > 1:
+        raise DomainConflict("Multiple workers matched this face reference.", code="LABOUR_FACE_REF_AMBIGUOUS")
+    return matches[0]
+
+
+def _checkin_effective_values(*, action, status, check_in_at, check_out_at, now):
+    if action == "CHECK_IN":
+        return status or LabourAttendance.Status.PRESENT, check_in_at or now, check_out_at, True
+    if action == "CHECK_OUT":
+        return status or LabourAttendance.Status.PRESENT, check_in_at, check_out_at or now, False
+    if not status:
+        raise ValidationError({"status": "Attendance status is required."})
+    return status, check_in_at, check_out_at, False
+
+
+def _checkin_salary_review(*, person, attendance_date, action, status, worked_hours,
+                           check_in_at, check_out_at, allow_open, expected_revision_version):
+    if status == LabourAttendance.Status.ABSENT:
+        raise ValidationError({"status": "Review Absent attendance on the attendance page."})
+    attendance = LabourAttendance.objects.filter(tenant=person.tenant, person=person, attendance_date=attendance_date).first()
+    if expected_revision_version is not None and expected_revision_version != (attendance.revision_version if attendance else 0):
+        raise DomainConflict("Attendance changed. Reload and try again.", code="LABOUR_ATTENDANCE_CONFLICT")
+    effective_in = check_in_at if check_in_at is not None else (attendance.check_in_at if attendance else None)
+    effective_out = check_out_at if check_out_at is not None else (attendance.check_out_at if attendance else None)
+    _, earned = _compute_attendance_metrics(
+        wage_type=attendance.wage_type_snapshot if attendance else person.wage_type,
+        wage_rate=attendance.wage_rate_snapshot if attendance else person.wage_rate,
+        status=status, worked_hours=worked_hours, check_in_at=effective_in,
+        check_out_at=effective_out, allow_open_checkin=allow_open,
+    )
+    totals = _labour_salary_totals_map(person_ids=[person.pk])[person.pk]
+    preview = attendance_salary_preview(
+        person_id=person.pk, attendance_date=attendance_date, attendance=attendance,
+        status=status, worked_hours=worked_hours, earned=earned, totals=totals,
+    )
+    # Bind the review to timestamps and action as well as its salary calculation.
+    content = {
+        "salary_token": preview["token"], "action": action,
+        "check_in_at": check_in_at.astimezone(ZoneInfo("UTC")).isoformat() if check_in_at else None,
+        "check_out_at": check_out_at.astimezone(ZoneInfo("UTC")).isoformat() if check_out_at else None,
+    }
+    preview["token"] = hashlib.sha256(json.dumps(content, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    return preview
+
+
+def preview_checkin_salary(*, actor, company_id, person_id=None, face_subject_ref=None,
+                           attendance_date=None, action="MARK", status=None, worked_hours=None,
+                           check_in_at=None, check_out_at=None, expected_revision_version=None, **_unused):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    current = require_action(actor, "labour.attendance.mark", company=company)
+    person = _checkin_person(actor=current, company=company, person_id=person_id, face_subject_ref=face_subject_ref)
+    _require_job_action(current, "labour.attendance.mark", company, person.branch, person)
+    now = timezone.now()
+    status, effective_in, effective_out, allow_open = _checkin_effective_values(
+        action=action, status=status, check_in_at=check_in_at, check_out_at=check_out_at, now=now,
+    )
+    date = attendance_date or timezone.localdate(effective_in or effective_out or now, BUSINESS_TIME_ZONE)
+    if date > timezone.localdate(timezone=BUSINESS_TIME_ZONE):
+        raise ValidationError({"attendance_date": "Attendance date cannot be in the future."})
+    preview = _checkin_salary_review(
+        person=person, attendance_date=date, action=action, status=status, worked_hours=worked_hours,
+        check_in_at=effective_in, check_out_at=effective_out, allow_open=allow_open,
+        expected_revision_version=expected_revision_version,
+    )
+    return {**preview, "attendance_date": date.isoformat(),
+            "check_in_at": effective_in.isoformat() if effective_in else None,
+            "check_out_at": effective_out.isoformat() if effective_out else None}
 
 
 def check_in_labour_attendance(
@@ -978,6 +1524,8 @@ def check_in_labour_attendance(
     note="",
     reason="",
     expected_revision_version=None,
+    salary_review_token=None,
+    salary_credit_choice=None,
     key,
     path,
 ):
@@ -985,21 +1533,11 @@ def check_in_labour_attendance(
     if company is None:
         raise NotFound("Company not found.")
     current = require_action(actor, "labour.attendance.mark", company=company)
-    if person_id is not None:
-        person_preview = _preview_scoped_labour_person(actor=current, company_id=company_id, person_id=person_id, action="labour.attendance.mark")
-    elif face_subject_ref:
-        scope = business_scope(actor=current, company=company)
-        qs = LabourPerson.objects.filter(tenant=company, face_subject_ref=face_subject_ref.strip())
-        if not scope.is_company_accountant:
-            qs = qs.filter(branch_id__in=scope.allowed_branch_ids)
-        matches = list(qs[:2])
-        if not matches:
-            raise NotFound("No Labour person matched that face reference.")
-        if len(matches) > 1:
-            raise DomainConflict("Multiple workers matched this face reference.", code="LABOUR_FACE_REF_AMBIGUOUS")
-        person_preview = matches[0]
-    else:
-        raise ValidationError({"person_id": "Provide person_id or face_subject_ref."})
+    person_preview = _checkin_person(actor=current, company=company, person_id=person_id, face_subject_ref=face_subject_ref)
+    if salary_credit_choice and not salary_review_token:
+        raise ValidationError({"salary_credit_choice": "Review previous payments before choosing a credit."})
+    if salary_review_token and ((action == "CHECK_IN" and not check_in_at) or (action == "CHECK_OUT" and not check_out_at)):
+        raise ValidationError({"salary_review_token": "Use the time returned by the salary review."})
 
     eff_date = attendance_date or timezone.localdate(check_in_at or check_out_at or timezone.now(), BUSINESS_TIME_ZONE)
     if eff_date > timezone.localdate(timezone=BUSINESS_TIME_ZONE):
@@ -1019,27 +1557,35 @@ def check_in_labour_attendance(
         "reason": (reason or "").strip(),
         "expected_revision_version": expected_revision_version,
     }
+    if salary_review_token:
+        body["salary_review_token"] = salary_review_token
+    if salary_credit_choice:
+        body["salary_credit_choice"] = salary_credit_choice
 
     def operation(company, branch, revisions, locked_actor):
         person = LabourPerson.objects.select_for_update().select_related("branch").filter(tenant=company, branch=branch, pk=person_preview.pk).first()
         if person is None:
             raise NotFound("Labour person not found.")
         _require_job_action(locked_actor, "labour.attendance.mark", company, branch, person)
-        now = timezone.now()
-        eff_in = check_in_at
-        eff_out = check_out_at
-        eff_status = status
-        allow_open = False
-        if action == "CHECK_IN":
-            eff_in = check_in_at or now
-            eff_status = status or LabourAttendance.Status.PRESENT
-            allow_open = True
-        elif action == "CHECK_OUT":
-            eff_out = check_out_at or now
-            eff_status = status or LabourAttendance.Status.PRESENT
-        else:
-            if not eff_status:
-                raise ValidationError({"status": "Attendance status is required."})
+        eff_status, eff_in, eff_out, allow_open = _checkin_effective_values(
+            action=action, status=status, check_in_at=check_in_at, check_out_at=check_out_at, now=timezone.now(),
+        )
+        credit_amount = Decimal("0.00")
+        if salary_review_token:
+            preview = _checkin_salary_review(
+                person=person, attendance_date=eff_date, action=action, status=eff_status,
+                worked_hours=worked_hours, check_in_at=eff_in, check_out_at=eff_out,
+                allow_open=allow_open, expected_revision_version=expected_revision_version,
+            )
+            if preview["token"] != salary_review_token:
+                raise DomainConflict("Salary changed. Review it again before saving.", code="LABOUR_ATTENDANCE_REVIEW_CHANGED")
+            credit_amount = Decimal(preview["additional_credit"])
+            if credit_amount > 0:
+                if salary_credit_choice not in LabourSalaryCreditChoice.Choice.values:
+                    raise ValidationError({"salary_credit_choice": "Choose how to handle the extra payment."})
+                require_action(locked_actor, "labour.salary_credit.manage", company=company, branch=branch, resource=person)
+            elif salary_credit_choice:
+                raise ValidationError({"salary_credit_choice": "There is no new extra payment to choose."})
         att = _apply_attendance_upsert(
             company=company,
             branch=branch,
@@ -1055,9 +1601,23 @@ def check_in_labour_attendance(
             reason=reason,
             expected_revision_version=expected_revision_version,
             allow_open_checkin=allow_open,
+            salary_reviewed=bool(salary_review_token),
             actor=locked_actor,
             revision=revisions[CompanyModuleCode.LABOUR],
         )
+        if salary_credit_choice:
+            LabourSalaryCreditChoice.objects.create(
+                tenant=company, branch=branch, person=person,
+                attendance_revision=att.revisions.get(version=att.revision_version),
+                choice=salary_credit_choice, amount=credit_amount, actor=locked_actor,
+                module_revision=revisions[CompanyModuleCode.LABOUR],
+            )
+            record_event(
+                action="labour.salary_credit.manage", actor=locked_actor, subject=locked_actor,
+                company=company, branch=branch, resource=person,
+                metadata={"labour_person_id": str(person.pk), "attendance_date": eff_date.isoformat(),
+                          "salary_credit_choice": salary_credit_choice, "salary_credit_amount": format(credit_amount, ".2f")},
+            )
         record_event(
             action="labour.attendance.mark",
             actor=locked_actor,
@@ -1328,7 +1888,7 @@ def job_detail(job):
     return data
 
 
-def job_print_data(job):
+def job_print_data(job, actor=None):
     """Read-only projection for printed Garage documents.
 
     Printing must never create or change a financial record; every value here is
@@ -1374,6 +1934,20 @@ def job_print_data(job):
         row["account_label"] = account.label if account else ""
         row["account_type"] = account.account_type if account else ""
         data["receipts"].append(row)
+    work_summary = None
+    if actor is not None:
+        from django.core.exceptions import PermissionDenied as _DjangoPermissionDenied
+        from django.http import Http404 as _Http404
+        from rest_framework.exceptions import NotFound as _NotFound, PermissionDenied as _DRFPermissionDenied
+        try:
+            work_summary = get_vehicle_work_summary(
+                actor=actor,
+                company_id=job.tenant_id,
+                vehicle_id=job.vehicle_id,
+            )
+        except (_DjangoPermissionDenied, _DRFPermissionDenied, _Http404, _NotFound):
+            work_summary = None
+    data["work_summary"] = work_summary
     return data
 
 

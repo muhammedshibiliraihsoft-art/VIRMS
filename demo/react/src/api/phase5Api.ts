@@ -1142,6 +1142,9 @@ export interface VehicleRegisterRow extends Phase5Vehicle {
   customer_charge_total: string | null;
   customer_received_total: string | null;
   customer_outstanding_total: string | null;
+  worker_count?: number | null;
+  work_days?: number | null;
+  worker_days?: number | null;
 }
 
 export interface VehicleRegisterPage extends ApiPage<VehicleRegisterRow> {

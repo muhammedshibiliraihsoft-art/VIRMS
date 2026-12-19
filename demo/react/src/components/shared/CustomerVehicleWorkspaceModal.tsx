@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Printer, RefreshCw, X } from 'lucide-react';
+import { Plus, Printer, RefreshCw, Users, X } from 'lucide-react';
 import { GaragePrintModal } from './GaragePrintModal';
+import { GarageReceiptCorrection } from './GarageReceiptCorrection';
+import { VehicleWorkModal } from './VehicleWorkModal';
 import {
   garageApi,
   GarageCustomerCost,
@@ -154,6 +156,8 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
   const [excessDesc, setExcessDesc] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [printOpen, setPrintOpen] = useState(false);
+  const [workersOpen, setWorkersOpen] = useState(false);
+  const [receiptBusy, setReceiptBusy] = useState(false);
 
   const jobsQuery = useQuery({
     queryKey: ['garage', userId, companyId, 'customer-vehicle-jobs', vehicle.id],
@@ -172,6 +176,10 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
     );
     return matching.find((job) => job.status === 'OPEN') ?? matching[0] ?? null;
   }, [jobsQuery.data, vehicle.id]);
+
+  const jobOpen = activeJob?.status === 'OPEN';
+  const canSettle = canWrite && accountingModuleOn;
+  const canManageJob = canWrite && garageModuleOn;
 
   const costsQuery = useQuery({
     queryKey: ['garage', userId, companyId, 'job-customer-costs', activeJob?.id ?? 'none'],
@@ -319,6 +327,10 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
   const inlineMutation = useMutation({
     mutationFn: async () => {
       if (!activeJob || !inlineAction) throw new Error('Select an action first.');
+      const isSettlement = inlineAction.kind === 'pay' || inlineAction.kind === 'receipt';
+      if (isSettlement ? !canSettle : !canManageJob || !jobOpen) {
+        throw new Error('This action is unavailable for the current job.');
+      }
       switch (inlineAction.kind) {
         case 'pay':
           return garageApi.payCustomerCost(companyId, userId, activeJob.id, inlineAction.cost.id, {
@@ -421,7 +433,6 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
   const activeCostsTotalPaise = costs
     .filter((c) => !c.is_cancelled)
     .reduce((sum, c) => sum + (parseStrictPaise(c.amount) ?? 0n), 0n);
-  const jobOpen = activeJob?.status === 'OPEN';
   const refundNetPaid = (() => {
     if (inlineAction?.kind !== 'refund') return '0.00';
     const paidPaise = parseStrictPaise(inlineAction.cost.paid) ?? 0n;
@@ -480,7 +491,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
             </div>
 
             <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-              {activeJob && canWrite && garageModuleOn && (
+              {activeJob && canManageJob && (
                 <>
                   <button
                     type="button"
@@ -504,14 +515,6 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                   </button>
                   <button
                     type="button"
-                    disabled={!jobOpen || !accountingModuleOn}
-                    onClick={() => openInlineAction({ kind: 'receipt' })}
-                    className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-200 cursor-pointer"
-                  >
-                    Add Receipt
-                  </button>
-                  <button
-                    type="button"
                     disabled={statusMutation.isPending}
                     onClick={() => statusMutation.mutate(jobOpen ? 'COMPLETED' : 'OPEN')}
                     className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-700 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-300 cursor-pointer"
@@ -520,6 +523,24 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                   </button>
                 </>
               )}
+              {activeJob && canSettle && (
+                <button
+                  type="button"
+                  disabled={(parseStrictPaise(activeJob.outstanding) ?? 0n) <= 0n}
+                  onClick={() => openInlineAction({ kind: 'receipt' })}
+                  className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-200 cursor-pointer"
+                >
+                  Add Receipt
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setWorkersOpen(true)}
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <Users className="h-3.5 w-3.5" />
+                Workers
+              </button>
               {activeJob && (
                 <button
                   type="button"
@@ -597,7 +618,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
 
           {activeJob && !jobOpen && (
             <div role="status" className="rounded-xl border border-blue-100 bg-blue-50/70 px-3 py-2 text-xs text-blue-800 dark:border-blue-900 dark:bg-blue-950/20 dark:text-blue-200">
-              This Customer Vehicle is marked Completed. Click Reopen above to add new expenses or receipts.
+              This Customer Vehicle is marked Completed. Reopen it to add new expenses.
             </div>
           )}
 
@@ -1039,9 +1060,9 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                             </span>
                           </td>
                           <td className="whitespace-nowrap px-3.5 py-2.5 text-right">
-                            {!cost.is_cancelled && !cost.stock_returned && canWrite && jobOpen && (
+                            {!cost.is_cancelled && !cost.stock_returned && (canSettle || (canManageJob && jobOpen)) && (
                               <div className="inline-flex items-center gap-1">
-                                {payablePaise > 0n && accountingModuleOn && (
+                                {payablePaise > 0n && canSettle && (
                                   <button
                                     type="button"
                                     onClick={() => openInlineAction({ kind: 'pay', cost })}
@@ -1050,7 +1071,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                                     Pay
                                   </button>
                                 )}
-                                {accountingModuleOn && (
+                                {canManageJob && jobOpen && accountingModuleOn && (
                                   <button
                                     type="button"
                                     onClick={() => openInlineAction({ kind: 'refund', cost })}
@@ -1059,14 +1080,16 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                                     Refund
                                   </button>
                                 )}
-                                <button
-                                  type="button"
-                                  onClick={() => openInlineAction({ kind: 'correct', cost })}
-                                  className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold dark:border-zinc-700 cursor-pointer"
-                                >
-                                  Correct
-                                </button>
-                                {paidPaise === 0n && (
+                                {canManageJob && jobOpen && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openInlineAction({ kind: 'correct', cost })}
+                                    className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold dark:border-zinc-700 cursor-pointer"
+                                  >
+                                    Correct
+                                  </button>
+                                )}
+                                {canManageJob && jobOpen && paidPaise === 0n && (
                                   <button
                                     type="button"
                                     onClick={() => openInlineAction({ kind: 'cancel', cost })}
@@ -1099,14 +1122,29 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
               </h3>
               <div className="divide-y divide-[#efe7df] rounded-xl border border-[#efe7df] dark:divide-zinc-800 dark:border-zinc-800">
                 {receipts.map((rec) => (
-                  <div key={rec.id} className="flex items-center justify-between px-3.5 py-2 text-xs">
-                    <div>
-                      <div className="font-bold text-gray-900 dark:text-white">{rec.reference}</div>
-                      <div className="text-[10px] text-gray-400">{formatDateTime(rec.effective_at)}</div>
+                  <div key={rec.id} className="space-y-1.5 px-3.5 py-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="font-bold text-gray-900 dark:text-white">
+                          {rec.is_void ? 'Voided · ' : ''}{rec.reference}
+                        </div>
+                        <div className="text-[10px] text-gray-400">{formatDateTime(rec.effective_at)}</div>
+                      </div>
+                      <div className={`font-extrabold tabular-nums ${rec.is_void ? 'line-through text-gray-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
+                        {formatMoney(rec.amount)}
+                      </div>
                     </div>
-                    <div className="font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400">
-                      {formatMoney(rec.amount)}
-                    </div>
+                    {activeJob && canWrite && !rec.is_void && (
+                      <GarageReceiptCorrection
+                        companyId={companyId}
+                        userId={userId}
+                        jobId={activeJob.id}
+                        receipt={rec}
+                        canCorrect={canSettle}
+                        disabled={receiptBusy}
+                        onBusyChange={setReceiptBusy}
+                      />
+                    )}
                   </div>
                 ))}
               </div>
@@ -1114,6 +1152,15 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
           )}
         </div>
       </div>
+      {workersOpen && (
+        <VehicleWorkModal
+          companyId={companyId}
+          userId={userId}
+          canWrite={canWrite}
+          initialVehicle={vehicle}
+          onClose={() => setWorkersOpen(false)}
+        />
+      )}
       {printOpen && activeJob && (
         <GaragePrintModal
           companyId={companyId}

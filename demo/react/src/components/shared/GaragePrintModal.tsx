@@ -31,7 +31,7 @@ export const GaragePrintModal: React.FC<Props> = ({ companyId = '', userId = '',
   const html = useMemo(() => payload ? buildGarageDocument(payload, document, { layout, receiptId, ...(allowCopySelector ? { copy } : {}) }) : '', [payload, document, layout, receiptId, allowCopySelector, copy]);
   const receiptMissing = !allowCopySelector && document === 'receipt' && !!payload && selectReceipt(payload, receiptId) === null;
   return <div className="fixed inset-0 z-[60] flex items-start justify-center overflow-y-auto bg-black/50 p-3 pt-6 backdrop-blur-[1px] sm:items-center sm:p-6" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) onClose(); }}>
-    <section role="dialog" aria-modal="true" aria-label={title} className="w-full max-w-3xl space-y-3 rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
+    <section role="dialog" aria-modal="true" aria-label={title} className="w-full max-w-5xl space-y-3 rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
       <div className="flex items-start justify-between gap-3">
         <div><h2 className="text-sm font-bold">{title}</h2><p className="text-xs text-gray-500">Choose a paper size, check the preview, then print. Printing does not change any amount.</p></div>
         <button type="button" onClick={onClose} className="text-xs">Close</button>
@@ -57,7 +57,7 @@ export const GaragePrintModal: React.FC<Props> = ({ companyId = '', userId = '',
       {data === undefined && print.isPending && <p role="status" className="text-xs">Loading the document…</p>}
       {data === undefined && print.isError && <p role="alert" className="text-xs text-red-600">{print.error instanceof Error ? print.error.message : 'The document could not be loaded.'}</p>}
       {receiptMissing && <p role="alert" className="text-xs text-amber-700 dark:text-amber-500">No recorded receipt can be printed for this job. Record the receipt first.</p>}
-      {html && <iframe title="Print preview" srcDoc={html} className="h-[420px] w-full rounded border border-gray-200 bg-white dark:border-zinc-800" />}
+      {html && <iframe title="Print preview" srcDoc={html} className="h-[500px] w-full rounded border border-gray-200 bg-white dark:border-zinc-800" />}
       <div className="flex flex-wrap gap-2 text-xs">
         <button type="button" disabled={!html || receiptMissing} onClick={() => printHtml(html)} className="rounded bg-[var(--theme-primary)] px-3 py-2 text-xs text-white disabled:opacity-40">Print</button>
         <button type="button" onClick={onClose} className="rounded border border-gray-300 px-3 py-2 text-xs">Cancel</button>

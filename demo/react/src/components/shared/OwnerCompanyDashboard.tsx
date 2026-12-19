@@ -18,9 +18,11 @@ import {
   type AccountingAccount,
   type AccountingMonthlyTrend,
   type AccountingResult,
+  type BalanceBreakdownMetric,
   type CompanyPeriodConfirmation,
   accountingEvents,
 } from '../../api/accountingApi';
+import { BalanceBreakdownModal } from './BalanceBreakdownModal';
 import {
   type CompanyPoolSummary,
   type GarageJob,
@@ -103,6 +105,7 @@ export const OwnerCompanyDashboard: React.FC<Props> = ({
   const [auditOpen, setAuditOpen] = useState(false);
   const [modulesOpen, setModulesOpen] = useState(false);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [breakdownMetric, setBreakdownMetric] = useState<BalanceBreakdownMetric | null>(null);
 
   const companyIncomeExpenseQuery = useQuery({
     queryKey: ['owner-portal', 'company-income-expense', companyId, branchId ?? 'all'],
@@ -209,14 +212,6 @@ export const OwnerCompanyDashboard: React.FC<Props> = ({
         tone: 'indigo',
       });
     }
-    if (overdraftPaise > 0n) {
-      list.push({
-        id: 'inv-od',
-        label: 'Investor Overdraft (Refill 1st)',
-        value: money(companyPool?.investor_overdraft_outstanding),
-        tone: 'rose',
-      });
-    }
     if (lowStockCount > 0) {
       list.push({ id: 'low-stock', label: 'Low-Stock Parts', value: String(lowStockCount), tone: 'amber' });
     }
@@ -241,7 +236,7 @@ export const OwnerCompanyDashboard: React.FC<Props> = ({
       });
     }
     return list;
-  }, [companyPool, garageRevenueSummary, overdraftPaise, lowStockCount, ownerDistributionSummary, accountingResult]);
+  }, [companyPool, garageRevenueSummary, lowStockCount, ownerDistributionSummary, accountingResult]);
 
   const flaggedAuditEvents = useMemo(
     () =>
@@ -270,25 +265,36 @@ export const OwnerCompanyDashboard: React.FC<Props> = ({
               </button>
             )}
           </div>
-          <p className="text-[10px] font-bold uppercase tracking-widest text-gray-500 dark:text-gray-400 pt-0.5">
-            Cash &amp; Bank Balance ({activeAccounts.length} active)
-          </p>
-          <p className="truncate text-2xl sm:text-3xl font-black tracking-tight tabular-nums text-gray-950 dark:text-white">
-            {money(totalCashBankBalance)}
-          </p>
-          {investorPool && (
-            <p className="text-[11px] font-medium text-gray-600 dark:text-gray-300">
-              Includes Pool Available {money(investorPool.available_amount)} · Company liquidity{' '}
-              <span className="font-bold tabular-nums">{money(exPoolLiquidity)}</span>
+          <button
+            type="button"
+            onClick={() => setBreakdownMetric('company_liquidity')}
+            className="block w-full rounded-xl px-1.5 py-0.5 -mx-1.5 text-left transition hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+          >
+            <p className="text-[10px] font-bold uppercase tracking-widest text-gray-500 dark:text-gray-400 pt-0.5">
+              Company Liquidity (Excl. Investor Pool)
             </p>
-          )}
+            <p className="truncate text-2xl sm:text-3xl font-black tracking-tight tabular-nums text-gray-950 dark:text-white">
+              {investorPoolLoading && !investorPool
+                ? 'Loading…'
+                : exPoolLiquidity !== null
+                  ? money(exPoolLiquidity)
+                  : 'Unavailable'}
+            </p>
+          </button>
+          <p className="text-[11px] font-medium text-gray-600 dark:text-gray-300">
+            Company &amp; Garage operations only · {activeAccounts.length} active accounts
+          </p>
           <p className="text-[10px] text-gray-500 dark:text-gray-400 truncate">
             Signed in as {loginId || 'Owner'}
           </p>
         </div>
 
         <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-3 gap-2 min-w-0">
-          <div className="virms-glass-subcard rounded-xl p-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setBreakdownMetric('company_net_result')}
+            className="virms-glass-subcard rounded-xl p-2.5 min-w-0 text-left transition hover:ring-1 hover:ring-[var(--theme-primary)]/40 cursor-pointer"
+          >
             <p className="truncate text-[10px] font-bold uppercase text-gray-500 dark:text-gray-400">
               Company Net Result
             </p>
@@ -304,7 +310,7 @@ export const OwnerCompanyDashboard: React.FC<Props> = ({
             <p className="truncate text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">
               Profit &amp; Loss
             </p>
-          </div>
+          </button>
           <div className="virms-glass-subcard rounded-xl p-2.5 min-w-0">
             <p className="truncate text-[10px] font-bold uppercase text-gray-500 dark:text-gray-400">
               Company Income / Exp
@@ -564,7 +570,7 @@ export const OwnerCompanyDashboard: React.FC<Props> = ({
 
       <CollapsibleCard
         title="Cash & Bank Accounts"
-        summaryText={`Total ${money(totalCashBankBalance)} across ${activeAccounts.length} accounts`}
+        summaryText={`${activeAccounts.length} active accounts (Bank ledger total ${money(totalCashBankBalance)})`}
         count={activeAccounts.length}
         icon={<Landmark className="h-4 w-4 text-blue-600 dark:text-blue-400" />}
       >
@@ -777,25 +783,26 @@ export const OwnerCompanyDashboard: React.FC<Props> = ({
         </div>
       </CollapsibleCard>
 
-      {/* 5. ISOLATED INVESTOR POOL BRIDGE */}
-      <SectionHeader title="Investor Pool Bridge" subtitle="Overall status snapshot (tap to switch)" />
-
+      {/* 5. COMPACT INVESTOR POOL LINK CARD (details live in Investor Pool Dashboard) */}
       <section
-        className="virms-glass-card rounded-2xl p-4 ring-1 ring-blue-500/20 dark:ring-blue-400/25 space-y-3"
+        className="virms-glass-card rounded-2xl p-4 ring-1 ring-blue-500/20 dark:ring-blue-400/25"
         aria-label="Overall Investor Pool Status"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <span className="rounded-xl bg-blue-500/12 p-2 text-blue-600 dark:bg-blue-500/20 dark:text-blue-300 shrink-0">
               <Wallet className="h-4 w-4" />
             </span>
             <div className="min-w-0">
               <h2 className="text-sm font-extrabold text-gray-950 dark:text-white truncate">
-                Investor Pool Status (Overall)
+                Investor Pool
               </h2>
               <p className="text-[11px] text-gray-500 dark:text-gray-400 truncate">
-                Separate capital pool · {investorPool?.active_investor_count ?? 0} active investors ·{' '}
-                {pendingExitCount} pending exits
+                {investorPoolLoading && !investorPool
+                  ? 'Loading Investor Pool summary…'
+                  : investorPool
+                    ? `${investorPool.active_investor_count} active investors · ${pendingExitCount} pending exits · View full Investor flow separately`
+                    : 'View full Investor Pool details in a separate dashboard'}
               </p>
             </div>
           </div>
@@ -803,77 +810,22 @@ export const OwnerCompanyDashboard: React.FC<Props> = ({
           <button
             type="button"
             onClick={onSwitchToInvestorPool}
-            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-full bg-blue-600 px-3 text-[11px] font-bold text-white shadow-xs hover:bg-blue-700 active:scale-95 transition cursor-pointer"
+            className="inline-flex h-9 shrink-0 items-center gap-1 rounded-full bg-blue-600 px-3.5 text-xs font-bold text-white shadow-xs hover:bg-blue-700 active:scale-95 transition cursor-pointer"
           >
             <span>Open Investor Pool</span>
             <ArrowUpRight className="h-3.5 w-3.5" />
           </button>
         </div>
-
-        {investorPoolLoading && !investorPool ? (
-          <p className="text-xs text-gray-500 dark:text-gray-400">Loading Investor Pool summary…</p>
-        ) : !investorPool ? (
-          <p className="text-xs text-amber-700 dark:text-amber-300">
-            Investor Pool summary is currently unavailable.
-          </p>
-        ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-            <div className="virms-glass-subcard rounded-xl p-2.5 min-w-0">
-              <p className="truncate text-[10px] font-bold uppercase text-gray-500 dark:text-gray-400">
-                Pool Credited
-              </p>
-              <p className="truncate text-xs sm:text-sm font-extrabold tabular-nums text-gray-950 dark:text-white mt-0.5">
-                {money(investorPool.credit_total)}
-              </p>
-            </div>
-            <div className="virms-glass-subcard rounded-xl p-2.5 min-w-0">
-              <p className="truncate text-[10px] font-bold uppercase text-gray-500 dark:text-gray-400">
-                Deployed in Stock
-              </p>
-              <p className="truncate text-xs sm:text-sm font-extrabold tabular-nums text-indigo-700 dark:text-indigo-300 mt-0.5">
-                {money(investorPool.used_total)}
-              </p>
-            </div>
-            <div className="virms-glass-subcard rounded-xl p-2.5 min-w-0">
-              <p className="truncate text-[10px] font-bold uppercase text-gray-500 dark:text-gray-400">
-                Pool Available
-              </p>
-              <p className="truncate text-xs sm:text-sm font-extrabold tabular-nums text-blue-700 dark:text-blue-300 mt-0.5">
-                {money(investorPool.available_amount)}
-              </p>
-            </div>
-            <div className="virms-glass-subcard rounded-xl p-2.5 min-w-0">
-              <p className="truncate text-[10px] font-bold uppercase text-gray-500 dark:text-gray-400">
-                Stock Unsold / Sold
-              </p>
-              <p className="truncate text-xs sm:text-sm font-extrabold tabular-nums text-gray-950 dark:text-white mt-0.5">
-                {investorPool.unsold_stock_count} / {investorPool.sold_stock_count}
-              </p>
-            </div>
-            <div className="virms-glass-subcard rounded-xl p-2.5 min-w-0">
-              <p className="truncate text-[10px] font-bold uppercase text-gray-500 dark:text-gray-400">
-                Buyer Receivable
-              </p>
-              <p className="truncate text-xs sm:text-sm font-extrabold tabular-nums text-rose-700 dark:text-rose-300 mt-0.5">
-                {money(investorPool.stock_buyer_receivable)}
-              </p>
-            </div>
-            <div className="virms-glass-subcard rounded-xl p-2.5 min-w-0">
-              <p className="truncate text-[10px] font-bold uppercase text-gray-500 dark:text-gray-400">
-                Profit &amp; Interim Due
-              </p>
-              <p className="truncate text-xs sm:text-sm font-extrabold tabular-nums text-amber-700 dark:text-amber-300 mt-0.5">
-                {money(
-                  paiseToMoneyString(
-                    moneyPaise(investorPool.investor_profit_payable) +
-                      moneyPaise(investorPool.interim_due_total),
-                  ),
-                )}
-              </p>
-            </div>
-          </div>
-        )}
       </section>
+
+      {breakdownMetric && (
+        <BalanceBreakdownModal
+          companyId={companyId}
+          metric={breakdownMetric}
+          branchId={branchId}
+          onClose={() => setBreakdownMetric(null)}
+        />
+      )}
 
       {selectedJobId && (
         <OwnerGarageJobDetailModal

@@ -67,6 +67,32 @@ def visible_branches(user, company_id, at=None):
     from apps.accounts.models import CompanyRoleGrant
     from apps.tenants.models import BranchAssignment
 
+    # Company-wide readers (active grant with branch=NULL) can list all active
+    # Branches in the Company without requiring a manual BranchAssignment row
+    # for each newly added Branch, matching AccountingBranchListView and
+    # Phase5BranchListView.
+    if not platform:
+        has_company_wide_grant = (
+            CompanyRoleGrant.objects.filter(
+                membership__user=user,
+                membership__tenant_id=company_id,
+                membership__tenant__is_active=True,
+                membership__effective_from__lte=at,
+                branch__isnull=True,
+                role__in=READ_ROLES,
+            )
+            .filter(current_interval(at))
+            .filter(
+                Q(membership__effective_until__isnull=True)
+                | Q(membership__effective_until__gt=at)
+            )
+            .exists()
+        )
+        if has_company_wide_grant:
+            return Branch.objects.filter(tenant_id=company_id, is_active=True).order_by(
+                "name", "id"
+            )
+
     grant = (
         CompanyRoleGrant.objects.filter(
             membership_id=OuterRef("membership_id"), role__in=READ_ROLES

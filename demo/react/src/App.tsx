@@ -68,11 +68,6 @@ const AllVehiclesView = React.lazy(() =>
     default: module.AllVehiclesView,
   }))
 );
-const GarageWorkspaceView = React.lazy(() =>
-  import('./components/shared/GarageWorkspaceView').then((module) => ({
-    default: module.GarageWorkspaceView,
-  }))
-);
 const LabourWorkspace = React.lazy(() =>
   import('./components/shared/LabourWorkspace').then((module) => ({
     default: module.LabourWorkspace,
@@ -160,6 +155,13 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         return candidate;
       }
     } catch {}
+    if (
+      typeof window !== 'undefined' &&
+      window.innerWidth < 1024 &&
+      isRoleRouteVisible(nav, 'Quick Entry', companyWideRoles)
+    ) {
+      return 'Quick Entry';
+    }
     return defaultRoute;
   });
   const [activeTab, setActiveTab] = useState<string>(() =>
@@ -541,7 +543,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         <React.Suspense key="investor-portal" fallback={<div role="status" className="rounded-xl border border-gray-200 bg-white p-4 text-xs text-gray-500 dark:border-zinc-800 dark:bg-zinc-900">Loading your private Investor workspace…</div>}>
           <InvestorPortalView routeKey={activeRoute === 'All Vehicles' ? 'Stock / Investor' : activeRoute} onNavigateRoute={handleSelectRoute} />
         </React.Suspense>
-      ) : ownerOnly ? (
+      ) : ownerOnly && activeRoute !== 'Quick Entry' ? (
         <React.Suspense key="owner-portal" fallback={<div role="status" className="rounded-xl border border-gray-200 bg-white p-4 text-xs text-gray-500 dark:border-zinc-800 dark:bg-zinc-900">Loading Owner Portal…</div>}>
           <OwnerPortalView
             routeKey={activeRoute}
@@ -606,8 +608,15 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
           />
         </React.Suspense>
       ) : isGarageJobsView ? (
-        <React.Suspense key="garage-jobs" fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Garage workspace…</div>}>
-          <GarageWorkspaceView />
+        <React.Suspense key="customer-vehicles-redirect" fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Customer Vehicles…</div>}>
+          <AllVehiclesView
+            mode="customer"
+            onSelectRoute={handleSelectRoute}
+            onRegisterVehicle={() => {
+              handleSelectRoute('Stock / Investor');
+              setOpenVehicleRegistration(true);
+            }}
+          />
         </React.Suspense>
       ) : activeRoute === 'Labour' ? (
         <React.Suspense key="labour" fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Labour workspace…</div>}>
@@ -712,7 +721,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         </React.Suspense>
       ) : activeRoute === 'Garage Revenue' ? (
         <React.Suspense fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Garage Revenue…</div>}>
-          <GarageRevenueView onOpenGarageJobs={() => handleSelectRoute('Garage Jobs')} />
+          <GarageRevenueView onOpenGarageJobs={() => handleSelectRoute('Customer Vehicles')} />
         </React.Suspense>
       ) : activeRoute === 'Garages / Branches' ||
         activeRoute === 'Demo Data' ||

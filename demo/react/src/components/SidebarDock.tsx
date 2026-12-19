@@ -81,10 +81,10 @@ export const SidebarDock: React.FC<SidebarDockProps> = ({
         </button>
 
         <button
-          onClick={() => onSelectNav('Garage Jobs')}
-          title="Garage Jobs & Work"
+          onClick={() => onSelectNav('Customer Vehicles')}
+          title="Customer Vehicles & Garage"
           className={`w-9 h-9 rounded-xl flex items-center justify-center transition-all cursor-pointer ${
-            activeNav === 'Garage Jobs'
+            activeNav === 'Customer Vehicles'
               ? 'bg-[#18181b] text-white shadow-xs'
               : 'text-gray-500 hover:text-black dark:text-gray-400 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-zinc-700'
           }`}

@@ -436,3 +436,55 @@ export async function accountingMutation<T>(
   releaseIdempotencyIntent(storageKey, key);
   return result;
 }
+
+export type BalanceBreakdownMetric =
+  | 'total_balance'
+  | 'company_liquidity'
+  | 'investor_pool_available'
+  | 'company_income'
+  | 'company_expense'
+  | 'company_net_result';
+
+export interface BalanceBreakdownItem {
+  id: string;
+  title: string;
+  subtitle: string;
+  date: string | null;
+  pool: 'INVESTOR' | 'COMPANY' | 'ACCOUNT';
+  original_amount: string;
+  used_amount: string;
+  remaining_amount: string;
+  status: 'AVAILABLE' | 'PARTIAL' | 'DEPLETED' | 'DEFICIT';
+}
+
+export interface BalanceBreakdownGroup {
+  key: string;
+  title: string;
+  subtotal: string;
+  items: BalanceBreakdownItem[];
+}
+
+export interface BalanceBreakdownResponse {
+  metric: BalanceBreakdownMetric;
+  label: string;
+  method: string;
+  as_of: string;
+  total_amount: string;
+  items_sum: string;
+  reconciled: boolean;
+  groups: BalanceBreakdownGroup[];
+}
+
+export async function accountingBalanceBreakdown(
+  companyId: string,
+  metric: BalanceBreakdownMetric,
+  branchId?: string,
+  signal?: AbortSignal,
+): Promise<BalanceBreakdownResponse> {
+  const params = new URLSearchParams({ metric });
+  if (branchId) params.set('branch_id', branchId);
+  return requestApi<BalanceBreakdownResponse>(
+    `${companyPath(companyId, 'balance-breakdown/')}?${params.toString()}`,
+    { signal },
+  );
+}

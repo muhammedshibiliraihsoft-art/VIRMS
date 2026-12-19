@@ -1,6 +1,6 @@
 import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LabourWorkspace } from '../LabourWorkspace';
 import { garageApi } from '../../../api/garageApi';
@@ -44,6 +44,8 @@ vi.mock('../../../api/garageApi', () => ({
     dailyAttendance: vi.fn(),
     personAttendance: vi.fn(),
     bulkMarkAttendance: vi.fn(),
+    previewAbsence: vi.fn(),
+    previewAttendanceSalary: vi.fn(),
     salarySummary: vi.fn(),
   },
 }));
@@ -192,5 +194,98 @@ describe('Labour attendance & salary workspace', () => {
       ),
     );
     expect(await screen.findByText(/Saved attendance for 2 workers/)).toBeInTheDocument();
+  });
+
+  it('asks before removing linked work and submits the reviewed version only after confirmation', async () => {
+    const token = 'a'.repeat(64);
+    vi.mocked(garageApi.previewAbsence).mockImplementation(async (_company, date) => ({
+      attendance_date: date,
+      results: [{
+        person_id: dailyWorker.id, name: dailyWorker.name, token, kind: 'ABSENCE' as const,
+        vehicles: [{ vehicle_id: 'vehicle-1', registration: 'KL 01 AB 1234', branch: 'Central' }],
+        overtime: [{ id: 'overtime-1', hours: '2.00', earned_amount: '300.00' }],
+        salary: { paid_total: '0.00', earned_total: '300.00', open_credit: '0.00', before_balance: '300.00', after_balance: '0.00', additional_credit: '0.00' },
+      }],
+    }));
+    vi.mocked(garageApi.bulkMarkAttendance).mockResolvedValue({ attendance_date: '2026-12-14', marked_count: 1, results: [] });
+    renderView();
+    fireEvent.click(await screen.findByRole('button', { name: 'Daily Attendance' }));
+    await screen.findByRole('region', { name: 'Daily attendance roll-call' });
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Absent' }))[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Attendance (1)' }));
+    let dialog = await screen.findByRole('dialog', { name: 'Review attendance changes' });
+    expect(within(dialog).getByText(/KL 01 AB 1234/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/2.00 hours/)).toBeInTheDocument();
+    expect(garageApi.bulkMarkAttendance).not.toHaveBeenCalled();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(garageApi.bulkMarkAttendance).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Save Attendance (1)' }));
+    dialog = await screen.findByRole('dialog', { name: 'Review attendance changes' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm and save' }));
+    await waitFor(() => expect(garageApi.bulkMarkAttendance).toHaveBeenCalledWith(
+      'company', 'user', expect.objectContaining({ entries: [
+        expect.objectContaining({ person_id: dailyWorker.id, status: 'ABSENT', remove_linked_work_token: token }),
+      ] }),
+    ));
+  });
+
+  it('asks how to handle the extra payment before saving an absence', async () => {
+    const token = 'b'.repeat(64);
+    vi.mocked(garageApi.previewAbsence).mockImplementation(async (_company, date) => ({
+      attendance_date: date,
+      results: [{
+        person_id: dailyWorker.id, name: dailyWorker.name, token, kind: 'ABSENCE' as const, requires_review: true, vehicles: [], overtime: [],
+        salary: { paid_total: '1000.00', earned_total: '1000.00', open_credit: '0.00', before_balance: '0.00', after_balance: '-800.00', additional_credit: '800.00' },
+      }],
+    }));
+    vi.mocked(garageApi.bulkMarkAttendance).mockResolvedValue({ attendance_date: '2026-12-14', marked_count: 1, results: [] });
+    renderView();
+    fireEvent.click(await screen.findByRole('button', { name: 'Daily Attendance' }));
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Absent' }))[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Attendance (1)' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Review attendance changes' });
+    expect(within(dialog).getByText('Paid so far: ₹1000.00')).toBeInTheDocument();
+    const confirm = within(dialog).getByRole('button', { name: 'Confirm and save' });
+    expect(confirm).toBeDisabled();
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'Keep as open credit' }));
+    fireEvent.click(confirm);
+    await waitFor(() => expect(garageApi.bulkMarkAttendance).toHaveBeenCalledWith(
+      'company', 'user', expect.objectContaining({ entries: [
+        expect.objectContaining({ person_id: dailyWorker.id, remove_linked_work_token: token, salary_credit_choice: 'OPEN' }),
+      ] }),
+    ));
+  });
+
+  it('reviews a paid attendance correction before saving Half Day', async () => {
+    const token = 'c'.repeat(64);
+    vi.mocked(garageApi.dailyAttendance).mockResolvedValue({
+      attendance_date: '2026-12-14',
+      results: [
+        { person: dailyWorker, attendance: { status: 'PRESENT', worked_hours: '0.00', note: '', source: 'MANUAL', earned_amount: '800.00', revision_version: 1 } },
+        { person: hourlyWorker, attendance: null },
+      ],
+    } as never);
+    vi.mocked(garageApi.previewAttendanceSalary).mockImplementation(async (_company, body) => ({
+      attendance_date: body.attendance_date,
+      results: [{
+        person_id: dailyWorker.id, name: dailyWorker.name, token, kind: 'SALARY' as const, requires_review: true,
+        vehicles: [], overtime: [],
+        salary: { paid_total: '800.00', earned_total: '800.00', open_credit: '0.00', before_balance: '0.00', after_balance: '-400.00', additional_credit: '400.00' },
+      }],
+    }));
+    vi.mocked(garageApi.bulkMarkAttendance).mockResolvedValue({ attendance_date: '2026-12-14', marked_count: 1, results: [] });
+    renderView();
+    fireEvent.click(await screen.findByRole('button', { name: 'Daily Attendance' }));
+    fireEvent.click((await screen.findAllByRole('button', { name: 'Half Day' }))[0]);
+    fireEvent.click(screen.getByRole('button', { name: 'Save Attendance (1)' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Review attendance changes' });
+    expect(within(dialog).getByText('Paid so far: ₹800.00')).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('radio', { name: 'Credit the next salary' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm and save' }));
+    await waitFor(() => expect(garageApi.bulkMarkAttendance).toHaveBeenCalledWith(
+      'company', 'user', expect.objectContaining({ entries: [
+        expect.objectContaining({ person_id: dailyWorker.id, status: 'HALF_DAY', salary_review_token: token, salary_credit_choice: 'NEXT_SALARY' }),
+      ] }),
+    ));
   });
 });

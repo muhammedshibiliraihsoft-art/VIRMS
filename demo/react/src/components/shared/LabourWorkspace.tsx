@@ -6,6 +6,7 @@ import { authApi } from '../../api/authApi';
 import {
   garageApi,
   LabourAttendanceStatus,
+  LabourAbsencePreview,
   LabourPerson,
   LabourWageType,
 } from '../../api/garageApi';
@@ -14,6 +15,9 @@ import { hasCompanyBranchReadRole, useCompanyModuleStates } from '../../api/quer
 import { useAuth } from '../../auth/AuthContext';
 import { LabourPaymentCorrection } from './LabourPaymentCorrection';
 import { istDateString, istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
+import { OvertimeModal } from './OvertimeModal';
+import { AbsenceReviewDialog } from './AbsenceReviewDialog';
+import { SalaryCreditList } from './SalaryCreditList';
 
 function currentLocalTime(): string {
   return istDateTimeLocal();
@@ -47,6 +51,8 @@ interface DraftMark {
   expected_revision_version?: number | null;
 }
 
+type AttendanceSubmission = Parameters<typeof garageApi.bulkMarkAttendance>[2];
+
 export const LabourWorkspace: React.FC = () => {
   const { user, status, currentCompany } = useAuth();
   const client = useQueryClient();
@@ -69,9 +75,11 @@ export const LabourWorkspace: React.FC = () => {
   const [attendanceDate, setAttendanceDate] = useState(currentLocalDate);
   const [draftMarks, setDraftMarks] = useState<Record<string, DraftMark>>({});
   const [attendanceSavedMsg, setAttendanceSavedMsg] = useState<string | null>(null);
+  const [absenceReview, setAbsenceReview] = useState<{ preview: LabourAbsencePreview; submission: AttendanceSubmission } | null>(null);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedFallback, setSelectedFallback] = useState<LabourPerson | null>(null);
+  const [overtimePerson, setOvertimePerson] = useState<LabourPerson | null>(null);
   const [creating, setCreating] = useState(false);
   const [paying, setPaying] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -318,29 +326,61 @@ export const LabourWorkspace: React.FC = () => {
   });
 
   const saveBulkAttendance = useMutation({
-    mutationFn: () => {
-      const entries = Object.entries(draftMarks).map(([personId, mark]) => ({
+    mutationFn: (submission: AttendanceSubmission) => garageApi.bulkMarkAttendance(companyId, userId, submission),
+    onSuccess: async res => {
+      setDraftMarks({});
+      setAbsenceReview(null);
+      setAttendanceSavedMsg(`Saved attendance for ${res.marked_count} worker${res.marked_count === 1 ? '' : 's'} on ${res.attendance_date}.`);
+      await Promise.all([
+        invalidateLabourAll(),
+        client.invalidateQueries({ queryKey: ['vehicle-work', userId, companyId] }),
+        client.invalidateQueries({ queryKey: ['overtime', userId, companyId] }),
+      ]);
+    },
+  });
+
+  const reviewAbsence = useMutation({
+    mutationFn: async (submission: AttendanceSubmission) => {
+      const absentIds = submission.entries.filter(entry => entry.status === 'ABSENT').map(entry => entry.person_id);
+      const salaryEntries = submission.entries.filter(entry => entry.status !== 'ABSENT' && (entry.expected_revision_version ?? 0) > 0);
+      const reviews = await Promise.all([
+        ...(absentIds.length ? [garageApi.previewAbsence(companyId, submission.attendance_date, absentIds)] : []),
+        ...(salaryEntries.length ? [garageApi.previewAttendanceSalary(companyId, {
+          attendance_date: submission.attendance_date, branch_id: submission.branch_id, entries: salaryEntries,
+        })] : []),
+      ]);
+      return { attendance_date: submission.attendance_date, results: reviews.flatMap(review => review.results) };
+    },
+    onSuccess: (preview, submission) => {
+      if (preview.results.some(row => row.requires_review || row.vehicles.length > 0 || row.overtime.length > 0)) {
+        setAbsenceReview({ preview, submission });
+      } else {
+        saveBulkAttendance.mutate(submission);
+      }
+    },
+  });
+
+  const beginAttendanceSave = () => {
+    setAttendanceSavedMsg(null);
+    saveBulkAttendance.reset();
+    reviewAbsence.reset();
+    const submission: AttendanceSubmission = {
+      attendance_date: attendanceDate,
+      branch_id: filterBranchId || null,
+      source: 'MANUAL',
+      entries: Object.entries(draftMarks).map(([personId, mark]) => ({
         person_id: personId,
         status: mark.status,
         worked_hours: mark.status === 'ABSENT' ? '0.00' : (mark.worked_hours ? Number(mark.worked_hours).toFixed(2) : undefined),
         note: mark.note.trim(),
-        expected_revision_version: mark.expected_revision_version ?? null,
-      }));
-      return garageApi.bulkMarkAttendance(companyId, userId, {
-        attendance_date: attendanceDate,
-        branch_id: filterBranchId || null,
-        source: 'MANUAL',
-        entries,
-      });
-    },
-    onSuccess: async res => {
-      setDraftMarks({});
-      setAttendanceSavedMsg(`Saved attendance for ${res.marked_count} worker${res.marked_count === 1 ? '' : 's'} on ${res.attendance_date}.`);
-      await invalidateLabourAll();
-    },
-  });
+        expected_revision_version: mark.expected_revision_version ?? 0,
+      })),
+    };
+    if (submission.entries.some(entry => entry.status === 'ABSENT' || (entry.expected_revision_version ?? 0) > 0)) reviewAbsence.mutate(submission);
+    else saveBulkAttendance.mutate(submission);
+  };
 
-  const busy = correctionBusy || create.isPending || update.isPending || changeStatus.isPending || payment.isPending || saveBulkAttendance.isPending;
+  const busy = correctionBusy || create.isPending || update.isPending || changeStatus.isPending || payment.isPending || saveBulkAttendance.isPending || reviewAbsence.isPending || Boolean(absenceReview);
 
   useEffect(() => {
     setSelectedId(null);
@@ -408,6 +448,7 @@ export const LabourWorkspace: React.FC = () => {
             <div className="inline-flex rounded-full border border-[#e5ddd4] bg-[#faf7f4] p-0.5 text-xs dark:border-zinc-700 dark:bg-zinc-900">
               <button
                 type="button"
+                disabled={busy}
                 onClick={() => setActiveTab('workers')}
                 className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
                   activeTab === 'workers'
@@ -420,6 +461,7 @@ export const LabourWorkspace: React.FC = () => {
               </button>
               <button
                 type="button"
+                disabled={busy}
                 onClick={() => setActiveTab('attendance')}
                 className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
                   activeTab === 'attendance'
@@ -526,6 +568,7 @@ export const LabourWorkspace: React.FC = () => {
           )}
           <select
             aria-label="Filter by branch"
+            disabled={busy}
             value={filterBranchId}
             onChange={e => { setFilterBranchId(e.target.value); setPage(1); }}
             className="rounded-lg border border-gray-300 bg-white px-2.5 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
@@ -551,6 +594,7 @@ export const LabourWorkspace: React.FC = () => {
               <input
                 type="date"
                 aria-label="Attendance date"
+                disabled={busy}
                 max={currentLocalDate()}
                 value={attendanceDate}
                 onChange={e => { if (e.target.value) setAttendanceDate(e.target.value); }}
@@ -811,7 +855,7 @@ export const LabourWorkspace: React.FC = () => {
                 Roll-Call for {attendanceDate}
               </h3>
               <p className="text-[11px] text-gray-500">
-                Mark Present / Half Day / Absent (or Hours for hourly workers). Future Face Recognition syncs into this same sheet.
+                Mark Present / Half Day / Absent manually (no Face ID needed). Face Recognition syncs into this same sheet when enabled.
               </p>
             </div>
             {canWrite && dailyAttendance.isSuccess && dailyAttendance.data.results.length > 0 && (
@@ -840,7 +884,7 @@ export const LabourWorkspace: React.FC = () => {
                 <button
                   type="button"
                   disabled={busy || Object.keys(draftMarks).length === 0}
-                  onClick={() => { setAttendanceSavedMsg(null); saveBulkAttendance.mutate(); }}
+                  onClick={beginAttendanceSave}
                   className="rounded-lg bg-[var(--theme-primary)] px-3.5 py-1.5 text-[11px] font-bold text-white disabled:opacity-40 cursor-pointer"
                 >
                   {saveBulkAttendance.isPending ? 'Saving…' : `Save Attendance (${Object.keys(draftMarks).length})`}
@@ -859,6 +903,9 @@ export const LabourWorkspace: React.FC = () => {
             <p role="alert" className="text-xs text-red-600">
               {saveBulkAttendance.error instanceof Error ? saveBulkAttendance.error.message : 'Attendance could not be saved.'}
             </p>
+          )}
+          {reviewAbsence.isError && (
+            <p role="alert" className="text-xs text-red-600">{reviewAbsence.error instanceof Error ? reviewAbsence.error.message : 'Could not review work. Try again.'}</p>
           )}
 
           {dailyAttendance.isPending && <p role="status" className="text-xs">Loading roll-call…</p>}
@@ -1021,6 +1068,9 @@ export const LabourWorkspace: React.FC = () => {
                 </div>
               </div>
             )}
+            {selected.open_salary_credit && Number(selected.open_salary_credit) > 0 && (
+              <SalaryCreditList key={selected.id} companyId={companyId} userId={userId} personId={selected.id} canApply={!!canWrite} />
+            )}
 
             {canWrite && (
               <div className="flex flex-wrap gap-2">
@@ -1036,6 +1086,9 @@ export const LabourWorkspace: React.FC = () => {
                   </button>
                 )}
               </div>
+            )}
+            {labourOn && currentCompany?.roles?.some(role => role === 'owner' || role === 'accountant') && (
+              <button type="button" disabled={busy} onClick={() => setOvertimePerson(selected)} className="min-h-10 rounded-lg border border-gray-300 px-3 text-xs font-bold dark:border-zinc-700">Overtime</button>
             )}
             {changeStatus.isError && <p role="alert" className="text-xs text-red-600">{changeStatus.error instanceof Error ? changeStatus.error.message : 'Status change failed.'}</p>}
 
@@ -1224,6 +1277,29 @@ export const LabourWorkspace: React.FC = () => {
             )}
           </section>
         </div>
+      )}
+      {overtimePerson && companyId && userId && (
+        <OvertimeModal companyId={companyId} userId={userId} canManageCredit={Boolean(currentCompany?.roles?.includes('accountant'))} initialPerson={{ id: overtimePerson.id, name: overtimePerson.name }} onClose={() => setOvertimePerson(null)} />
+      )}
+      {absenceReview && (
+        <AbsenceReviewDialog
+          preview={absenceReview.preview}
+          busy={saveBulkAttendance.isPending}
+          error={saveBulkAttendance.isError ? (saveBulkAttendance.error instanceof Error ? saveBulkAttendance.error.message : 'Attendance could not be saved.') : null}
+          onCancel={() => { setAbsenceReview(null); saveBulkAttendance.reset(); }}
+          onConfirm={choices => {
+            const reviews = new Map(absenceReview.preview.results.filter(row => row.requires_review || row.vehicles.length > 0 || row.overtime.length > 0).map(row => [row.person_id, row]));
+            saveBulkAttendance.mutate({
+              ...absenceReview.submission,
+              entries: absenceReview.submission.entries.map(entry => {
+                const review = reviews.get(entry.person_id);
+                return review ? { ...entry,
+                  ...(review.kind === 'ABSENCE' ? { remove_linked_work_token: review.token } : { salary_review_token: review.token }),
+                  ...(choices[entry.person_id] ? { salary_credit_choice: choices[entry.person_id] } : {}) } : entry;
+              }),
+            });
+          }}
+        />
       )}
     </div>
   );

@@ -24,6 +24,7 @@ import {
 import { queryKeys } from '../../api/queryKeys';
 import { fetchTenantReport } from '../../api/reportsApi';
 import { OwnerVehicleDetailModal } from './OwnerReadOnlyDrawers';
+import { BalanceBreakdownModal } from './BalanceBreakdownModal';
 import {
   type AttentionAlert,
   AttentionRadar,
@@ -446,6 +447,7 @@ export const OwnerInvestorPoolDashboard: React.FC<Props> = ({
   const [interimOpen, setInterimOpen] = useState(false);
   const [exitsOpen, setExitsOpen] = useState(false);
   const [flowsInvestorId, setFlowsInvestorId] = useState<string>('all');
+  const [poolBreakdownOpen, setPoolBreakdownOpen] = useState(false);
 
   const breakdownQuery = useQuery({
     queryKey: queryKeys.phase5.investorPoolBreakdown(userId, companyId, branchId),
@@ -605,12 +607,18 @@ export const OwnerInvestorPoolDashboard: React.FC<Props> = ({
               </button>
             )}
           </div>
-          <p className="text-[10px] font-bold uppercase tracking-widest text-gray-500 dark:text-gray-400 pt-0.5">
-            Pool Available ({investorPool?.active_investor_count ?? 0} active investors)
-          </p>
-          <p className="truncate text-2xl sm:text-3xl font-black tracking-tight tabular-nums text-blue-700 dark:text-blue-300">
-            {investorPoolLoading && !investorPool ? 'Loading…' : money(investorPool?.available_amount)}
-          </p>
+          <button
+            type="button"
+            onClick={() => setPoolBreakdownOpen(true)}
+            className="block w-full rounded-xl px-1.5 py-0.5 -mx-1.5 text-left transition hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+          >
+            <p className="text-[10px] font-bold uppercase tracking-widest text-gray-500 dark:text-gray-400 pt-0.5">
+              Pool Available ({investorPool?.active_investor_count ?? 0} active investors)
+            </p>
+            <p className="truncate text-2xl sm:text-3xl font-black tracking-tight tabular-nums text-blue-700 dark:text-blue-300">
+              {investorPoolLoading && !investorPool ? 'Loading…' : money(investorPool?.available_amount)}
+            </p>
+          </button>
           {onBackToCompany && (
             <button
               type="button"
@@ -1071,6 +1079,15 @@ export const OwnerInvestorPoolDashboard: React.FC<Props> = ({
           </ul>
         )}
       </CollapsibleCard>
+
+      {poolBreakdownOpen && (
+        <BalanceBreakdownModal
+          companyId={companyId}
+          metric="investor_pool_available"
+          branchId={branchId}
+          onClose={() => setPoolBreakdownOpen(false)}
+        />
+      )}
 
       {selectedInvestorId && (
         <OwnerInvestorDetailModal

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { SidebarRail } from './SidebarRail';
 import { MobileDrawer } from './MobileDrawer';
+import { MobileBottomNav } from './MobileBottomNav';
 import { TopBar } from './TopBar';
 import { StatusMessageLayer } from './StatusMessageLayer';
 import { Garage } from '../types';
@@ -154,7 +155,7 @@ export const AppShell: React.FC<AppShellProps> = ({
             />
 
             {/* Main Content Area: flex-1 expands to fill available vertical space */}
-            <main className="flex-1 min-w-0 flex flex-col gap-1.5 sm:gap-2 pt-0">
+            <main className={`flex-1 min-w-0 flex flex-col gap-1.5 sm:gap-2 pt-0 ${!isPortalOnly ? 'pb-20 lg:pb-0' : ''}`}>
               {children}
             </main>
 
@@ -181,6 +182,17 @@ export const AppShell: React.FC<AppShellProps> = ({
 
         {/* 7. Post-Login PWA Update Notice & Install Prompt */}
         <PwaPrompts />
+
+        {/* 7b. Mobile Bottom Navigation (non-portal roles, < lg) */}
+        {!isPortalOnly && (
+          <MobileBottomNav
+            navigationGroups={navigationGroups}
+            activeRoute={activeRoute}
+            onSelectRoute={onSelectRoute}
+            onOpenMore={() => setMobileDrawerOpen(true)}
+            moreOpen={mobileDrawerOpen}
+          />
+        )}
 
         {/* 8. Malayalam Accountant Assistant (all non-portal pages) */}
         {!isPortalOnly && (

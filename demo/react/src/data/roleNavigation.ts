@@ -19,8 +19,8 @@ interface QuickSectionDefinition extends RoleQuickSection {
 const ROLE_NAVIGATION: Record<BusinessRole, RoleNavigationPolicy> = {
   accountant: {
     dashboard: ['Dashboard', 'Quick Entry'],
-    vehicles: ['Stock / Investor', 'Sold Vehicles', 'Customer Vehicles'],
-    'garage-operations': ['Garage Jobs', 'Labour'],
+    vehicles: ['Stock / Investor', 'Sold Vehicles'],
+    'garage-operations': ['Customer Vehicles', 'Labour'],
     inventory: ['Inventory'],
     'investment-management': [
       'Investor Fund',
@@ -53,8 +53,8 @@ const ROLE_NAVIGATION: Record<BusinessRole, RoleNavigationPolicy> = {
   },
   owner: {
     dashboard: ['Dashboard', 'Quick Entry'],
-    vehicles: ['Stock / Investor', 'Sold Vehicles', 'Customer Vehicles'],
-    'garage-operations': ['Garage Jobs', 'Labour'],
+    vehicles: ['Stock / Investor', 'Sold Vehicles'],
+    'garage-operations': ['Customer Vehicles', 'Labour'],
     inventory: ['Inventory'],
     'investment-management': [
       'Investor Fund',
@@ -101,8 +101,8 @@ const ROLE_NAVIGATION: Record<BusinessRole, RoleNavigationPolicy> = {
 
 const QUICK_SECTIONS: QuickSectionDefinition[] = [
   { key: 'Overview', label: 'Overview', groupId: 'dashboard' },
-  { key: 'Vehicles', label: 'Vehicles', groupId: 'vehicles' },
-  { key: 'Garage Jobs', label: 'Garage Jobs', shortLabel: 'Jobs', groupId: 'garage-operations' },
+  { key: 'Vehicles', label: 'Investor Vehicles', shortLabel: 'Vehicles', groupId: 'vehicles' },
+  { key: 'Customer Vehicles', label: 'Customer Vehicles', shortLabel: 'Customers', groupId: 'garage-operations' },
   { key: 'Inventory', label: 'Inventory', groupId: 'inventory' },
   { key: 'Investor Fund', label: 'Investor Fund', shortLabel: 'Fund', groupId: 'investment-management' },
   { key: 'Accounting', label: 'Accounting', groupId: 'company-accounting' },
@@ -131,7 +131,7 @@ export function getRoleNavigation(
     const garageGroup = navigationRegistry.find((group) => group.id === 'garage-operations');
     if (garageGroup) {
       const children = garageGroup.children
-        .filter((child) => child.routeKey === 'Garage Jobs' || child.routeKey === 'Labour')
+        .filter((child) => child.routeKey === 'Customer Vehicles' || child.routeKey === 'Labour')
         .map((child) => ({ ...child }));
       if (children.length) {
         groups.push({ ...garageGroup, primaryRouteKey: children[0].routeKey, children });
@@ -258,6 +258,6 @@ export function isRoleRouteVisible(
     if (!companyWideRoles || isInvestorOnlyRole(companyWideRoles)) return false;
     return visibleRouteKeys.has('Stock / Investor') || visibleRouteKeys.has('Customer Vehicles');
   }
-  if (routeKey === 'Garage Job Detail') return visibleRouteKeys.has('Garage Jobs');
+  if (routeKey === 'Garage Jobs' || routeKey === 'Garage Job Detail') return visibleRouteKeys.has('Customer Vehicles');
   return visibleRouteKeys.has(routeKey);
 }
