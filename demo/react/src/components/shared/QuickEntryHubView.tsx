@@ -1,8 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
   Building2,
+  CalendarCheck2,
   Car,
   CheckCircle2,
   Package,
@@ -30,6 +32,7 @@ import type { CompanyModuleCode } from '../../api/types';
 import { GarageNewJob } from './GarageNewJob';
 import { VehicleWorkModal } from './VehicleWorkModal';
 import { OvertimeModal } from './OvertimeModal';
+import { ManualAttendanceModal } from './ManualAttendanceModal';
 import {
   EMPTY_INVENTORY_ATTACHMENT,
   InventoryAttachmentSection,
@@ -282,33 +285,78 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
   const [searchText, setSearchText] = useState('');
   const [vehicleWorkOpen, setVehicleWorkOpen] = useState(false);
   const [overtimeOpen, setOvertimeOpen] = useState(false);
+  const [attendanceOpen, setAttendanceOpen] = useState(false);
   const [mobileMore, setMobileMore] = useState(false);
   const [mobileOptionalOpen, setMobileOptionalOpen] = useState(false);
   const [mobileChoice, setMobileChoice] = useState<'vehicle' | 'expense' | 'view' | null>(null);
   const [mobileFormOpen, setMobileFormOpen] = useState(false);
+  const [keepOpenAfterSave, setKeepOpenAfterSave] = useState(false);
   const [mobile, setMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth < 640);
   const [jobBusy, setJobBusy] = useState(false);
   const mobileDialog = useRef<HTMLDivElement>(null);
   const mobileClose = useRef<HTMLButtonElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const recentStorageKey = userId && companyId ? `virms:quick-recent:${userId}:${companyId}` : '';
+  const defaultsStorageKey = userId && companyId ? `virms:quick-defaults:${userId}:${companyId}` : '';
+  const [recentActions, setRecentActions] = useState<EntryActionId[]>(() => {
+    try {
+      if (!userId || !companyId) return [];
+      const raw = window.sessionStorage.getItem(`virms:quick-recent:${userId}:${companyId}`);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed.slice(0, 3) : [];
+    } catch {
+      return [];
+    }
+  });
   useEffect(() => {
     const resize = () => setMobile(window.innerWidth < 640);
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
   }, []);
   useEffect(() => {
-    if (!mobile || !mobileFormOpen) return;
+    const onGlobalKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      const isTyping = target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setMobileMore(true);
+        window.setTimeout(() => searchInputRef.current?.focus(), 0);
+        return;
+      }
+      if (!isTyping && !mobileFormOpen && !vehicleWorkOpen && !overtimeOpen && !attendanceOpen && event.key === '/') {
+        event.preventDefault();
+        setMobileMore(true);
+        window.setTimeout(() => searchInputRef.current?.focus(), 0);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, [mobileFormOpen, vehicleWorkOpen, overtimeOpen, attendanceOpen]);
+  useEffect(() => {
+    if (!mobileFormOpen) return;
     const previous = document.activeElement as HTMLElement | null;
     mobileClose.current?.focus();
     return () => previous?.focus();
-  }, [mobile, mobileFormOpen]);
-  const [form, setForm] = useState<Record<string, string>>(() => ({
-    effective_at: localDateTime(),
-    purchased_at: localDateTime(),
-    sold_at: localDateTime(),
-    unit: 'pcs',
-    default_fitting_charge: '0.00',
-    opening_stock: '0.00',
-  }));
+  }, [mobileFormOpen]);
+  const [form, setForm] = useState<Record<string, string>>(() => {
+    let savedDefaults: { branch_id?: string; account_id?: string } = {};
+    try {
+      if (userId && companyId) {
+        const raw = window.sessionStorage.getItem(`virms:quick-defaults:${userId}:${companyId}`);
+        if (raw) savedDefaults = JSON.parse(raw) ?? {};
+      }
+    } catch {}
+    return {
+      ...(savedDefaults.branch_id ? { branch_id: savedDefaults.branch_id } : {}),
+      ...(savedDefaults.account_id ? { account_id: savedDefaults.account_id } : {}),
+      effective_at: localDateTime(),
+      purchased_at: localDateTime(),
+      sold_at: localDateTime(),
+      unit: 'pcs',
+      default_fitting_charge: '0.00',
+      opening_stock: '0.00',
+    };
+  });
   const [invAttachment, setInvAttachment] = useState<InventoryAttachmentState>(EMPTY_INVENTORY_ATTACHMENT);
   const [statusBanner, setStatusBanner] = useState<{
     tone: 'success' | 'error';
@@ -776,12 +824,23 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
       }
       setStatusBanner({ tone: 'success', text: msg, nextSteps });
       onSuccess?.('Saved from Quick Entry', msg);
+      if (defaultsStorageKey) {
+        try {
+          window.sessionStorage.setItem(
+            defaultsStorageKey,
+            JSON.stringify({ branch_id: form.branch_id || undefined, account_id: form.account_id || undefined }),
+          );
+        } catch {}
+      }
       setInvAttachment(EMPTY_INVENTORY_ATTACHMENT);
+      const keepVehicle = keepOpenAfterSave;
+      setKeepOpenAfterSave(false);
       setForm((prev) => ({
         branch_id: prev.branch_id,
         account_id: prev.account_id,
-        investor_id: actionId === 'fund_credit' ? prev.investor_id : '',
-        effective_at: localDateTime(),
+        vehicle_id: keepVehicle ? prev.vehicle_id : '',
+        investor_id: actionId === 'fund_credit' || keepVehicle ? prev.investor_id : '',
+        effective_at: keepVehicle ? prev.effective_at : localDateTime(),
         purchased_at: localDateTime(),
         sold_at: localDateTime(),
         unit: 'pcs',
@@ -811,23 +870,52 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
     const spec = ENTRY_ACTIONS.find((item) => item.id === id);
     if (!spec) return;
     if (actionId !== id) selectAction(spec);
+    setRecentActions((prev) => {
+      const next = [id, ...prev.filter((item) => item !== id)].slice(0, 3);
+      if (recentStorageKey) {
+        try {
+          window.sessionStorage.setItem(recentStorageKey, JSON.stringify(next));
+        } catch {}
+      }
+      return next;
+    });
     setMobileOptionalOpen(false);
     setMobileChoice(null);
     setMobileFormOpen(true);
   };
-  const mobileTile = 'group flex h-full min-h-0 w-full flex-col items-center justify-center gap-1.5 rounded-3xl border-[1.5px] border-white/95 bg-white/55 px-2 py-2 text-center text-[11px] font-extrabold leading-tight tracking-tight text-gray-900 shadow-[inset_0_2px_2px_rgba(255,255,255,0.95),inset_0_-1px_2px_rgba(255,255,255,0.5),0_10px_26px_rgba(15,23,42,0.10)] backdrop-blur-2xl ring-1 ring-sky-200/35 transition-all hover:bg-white/75 active:scale-[0.97] dark:border-white/25 dark:bg-zinc-800/55 dark:text-white dark:ring-white/10 dark:shadow-[inset_0_1.5px_1.5px_rgba(255,255,255,0.18),0_10px_26px_rgba(0,0,0,0.4)] cursor-pointer';
+  const mobileTile = 'group flex h-full min-h-0 w-full flex-col items-center justify-center gap-1.5 rounded-3xl border-[1.5px] border-white/95 bg-white/55 px-2 py-2 text-center text-[11px] font-extrabold leading-tight tracking-tight text-gray-900 shadow-[inset_0_2px_2px_rgba(255,255,255,0.95),inset_0_-1px_2px_rgba(255,255,255,0.5),0_10px_26px_rgba(15,23,42,0.10)] backdrop-blur-2xl ring-1 ring-sky-200/35 transition-all hover:bg-white/75 active:scale-[0.97] sm:min-h-[120px] sm:gap-2.5 sm:p-4 sm:text-xs dark:border-white/25 dark:bg-zinc-800/55 dark:text-white dark:ring-white/10 dark:shadow-[inset_0_1.5px_1.5px_rgba(255,255,255,0.18),0_10px_26px_rgba(0,0,0,0.4)] cursor-pointer';
 
   const ownerOnly = Boolean(currentCompany?.company_wide_roles?.includes('owner') && !canPresentWriteActions);
   if (ownerOnly) {
     return (
-      <div className="space-y-3 pb-10">
-        <header className="flex items-center justify-between gap-2 border-b border-[#f2ebe5] pb-2.5 dark:border-zinc-800">
+      <div className="space-y-4 pb-10">
+        <header className="flex items-center justify-between gap-2 border-b border-[#f2ebe5]/80 pb-3 dark:border-zinc-800">
           <h1 className="text-lg font-extrabold text-gray-950 dark:text-white sm:text-xl">Quick Entry</h1>
-          <button type="button" onClick={() => onNavigateRoute('Dashboard')} className="min-h-11 rounded-lg px-3 text-xs font-bold text-gray-700 dark:text-gray-200">Back to dashboard</button>
+          <button
+            type="button"
+            onClick={() => onNavigateRoute('Dashboard')}
+            className="min-h-10 rounded-full border border-white/85 bg-white/75 px-4 text-xs font-bold text-gray-800 shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),0_2px_10px_rgba(15,23,42,0.06)] backdrop-blur-xl transition hover:bg-white dark:border-white/15 dark:bg-zinc-800/80 dark:text-gray-100 cursor-pointer"
+          >
+            Back to dashboard
+          </button>
         </header>
-        <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
-          {moduleEnabled('labour') && <button type="button" className={mobileTile} onClick={() => setOvertimeOpen(true)}><Clock className="h-5 w-5 text-[var(--theme-primary)]" />Add overtime</button>}
-          {canRead && moduleEnabled('labour') && moduleEnabled('vehicle_management') && <button type="button" className={mobileTile} onClick={() => setVehicleWorkOpen(true)}><Users className="h-5 w-5 text-[var(--theme-primary)]" />Vehicle workers</button>}
+        <div className="grid max-w-2xl grid-cols-2 gap-3.5 sm:grid-cols-3">
+          {moduleEnabled('labour') && (
+            <button type="button" className={mobileTile} onClick={() => setOvertimeOpen(true)}>
+              <span className="flex h-11 w-11 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10">
+                <Clock className="h-5 w-5 text-[var(--theme-primary)]" />
+              </span>
+              <span>Add overtime</span>
+            </button>
+          )}
+          {canRead && moduleEnabled('labour') && moduleEnabled('vehicle_management') && (
+            <button type="button" className={mobileTile} onClick={() => setVehicleWorkOpen(true)}>
+              <span className="flex h-11 w-11 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10">
+                <Users className="h-5 w-5 text-[var(--theme-primary)]" />
+              </span>
+              <span>Vehicle workers</span>
+            </button>
+          )}
         </div>
         {vehicleWorkOpen && companyId && userId && <VehicleWorkModal companyId={companyId} userId={userId} canWrite={false} onClose={() => setVehicleWorkOpen(false)} />}
         {overtimeOpen && companyId && userId && <OvertimeModal companyId={companyId} userId={userId} canManageCredit={false} onClose={() => setOvertimeOpen(false)} />}
@@ -838,43 +926,78 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
   return (
     <div className={`${mobileMore ? 'space-y-3 pb-10' : 'space-y-3 pb-10 max-sm:flex max-sm:h-[calc(100dvh-134px-env(safe-area-inset-top)-env(safe-area-inset-bottom))] max-sm:flex-col max-sm:space-y-2 max-sm:overflow-hidden max-sm:pb-1'}`}>
       {/* Header */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#f2ebe5] pb-2 dark:border-zinc-800 sm:pb-2.5">
-        <div>
-          <div className="hidden items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-widest text-[var(--theme-primary)] sm:flex">
-            <Zap className="h-3.5 w-3.5" />
-            <span>Centralized Entry Workspace · Backend Synced</span>
-          </div>
-          <h1 className="mt-0.5 text-lg font-extrabold text-gray-950 dark:text-white sm:text-xl">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#f2ebe5]/80 pb-2 dark:border-zinc-800 sm:pb-3">
+        <div className="min-w-0">
+          <h1 className="text-lg font-extrabold tracking-tight text-gray-950 dark:text-white sm:text-xl">
             Quick Entry Hub
           </h1>
-          <p className="hidden text-[11px] text-gray-500 dark:text-gray-400 sm:block">
-            All Investor Pool, Company / Garage & Shared Inventory entries in one Excel-style workflow — same V2 business rules & audit safety.
-          </p>
         </div>
 
-        {/* Search across all entry types */}
-        <label className={`${mobileMore ? 'relative' : 'relative max-sm:hidden'} min-w-[220px] sm:w-72`}>
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
+        {/* Search across all entry types (Ctrl+K / /) */}
+        <label className="relative hidden min-w-[240px] sm:block sm:w-80">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
           <input
+            ref={searchInputRef}
             type="text"
             value={searchText}
-            onChange={(e) => setSearchText(e.target.value)}
-            placeholder="Search entry type... (e.g. vandi, expense, rent, fund)"
-            className="h-9 w-full rounded-full border border-[#e2d8ce] bg-white pl-8 pr-3 text-xs outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+            onChange={(e) => {
+              setSearchText(e.target.value);
+              if (e.target.value.trim()) setMobileMore(true);
+            }}
+            placeholder="Search actions… (e.g. vandi, expense, fund)"
+            className="h-10 w-full rounded-full border border-white/85 bg-white/75 pl-9 pr-14 text-xs font-medium text-gray-900 shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.95),0_4px_14px_rgba(15,23,42,0.06)] backdrop-blur-2xl outline-none focus:border-[var(--theme-primary)] dark:border-white/15 dark:bg-zinc-900/80 dark:text-white"
           />
+          <kbd className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md border border-[#e2d8ce] bg-white/80 px-1.5 py-0.5 font-sans text-[10px] font-bold text-gray-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-400">
+            Ctrl K
+          </kbd>
         </label>
       </header>
 
-      <section className={`${mobileMore ? 'shrink-0 space-y-2.5 sm:hidden' : 'flex min-h-0 flex-1 flex-col sm:hidden'}`} aria-label="Quick actions">
-        <div className={`mx-auto grid w-full max-w-sm grid-cols-2 gap-2.5 ${mobileMore ? '' : 'min-h-0 flex-1 grid-rows-4 pb-1'}`}>
-          {canPresentWriteActions && moduleEnabled('vehicle_management') && <button type="button" className={mobileTile} onClick={() => setMobileChoice('vehicle')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Car className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Add vehicle</span></button>}
-          {canRead && moduleEnabled('labour') && moduleEnabled('vehicle_management') && <button type="button" className={mobileTile} onClick={() => setVehicleWorkOpen(true)}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Users className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Vehicle workers</span></button>}
-          {(currentCompany?.roles?.some(role => role === 'owner' || role === 'accountant') || companyAccountant) && moduleEnabled('labour') && <button type="button" className={mobileTile} onClick={() => setOvertimeOpen(true)}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Clock className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Add overtime</span></button>}
-          {canPresentWriteActions && <button type="button" className={mobileTile} onClick={() => setMobileChoice('expense')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Receipt className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Add expense</span></button>}
-          {canRead && <button type="button" className={mobileTile} onClick={() => setMobileChoice('view')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Search className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>View expenses</span></button>}
-          {canPresentWriteActions && moduleEnabled('garage') && <button type="button" className={mobileTile} onClick={() => openMobileAction('garage_job')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Wrench className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Garage job</span></button>}
-          {canPresentWriteActions && moduleEnabled('garage') && <button type="button" className={mobileTile} onClick={() => openMobileAction('garage_receipt')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><CheckCircle2 className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Customer receipt</span></button>}
-          <button type="button" className={mobileTile} aria-expanded={mobileMore} onClick={() => { setMobileMore(value => !value); setMobileChoice(null); }}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Package className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>{mobileMore ? 'Hide more' : 'More'}</span></button>
+      {/* Recent Actions Strip (Desktop) */}
+      {recentActions.length > 0 && !searchText.trim() && (
+        <div className="hidden flex-wrap items-center gap-1.5 sm:flex">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Recent:</span>
+          {recentActions.map((id) => {
+            const spec = ENTRY_ACTIONS.find((item) => item.id === id);
+            if (!spec) return null;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => openMobileAction(id)}
+                className="inline-flex h-7 items-center gap-1 rounded-full border border-white/85 bg-white/70 px-3 text-[11px] font-bold text-gray-700 shadow-[inset_0_1px_1px_rgba(255,255,255,0.9)] backdrop-blur-xl transition hover:bg-white hover:text-[var(--theme-primary)] dark:border-white/15 dark:bg-zinc-800/70 dark:text-gray-200 cursor-pointer"
+              >
+                <span>{spec.title.split('·')[0].trim()}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      <section className={`${mobileMore ? 'shrink-0 space-y-3' : 'flex min-h-0 flex-1 flex-col sm:block'}`} aria-label="Quick actions">
+        <div className={`mx-auto grid w-full max-w-sm grid-cols-2 gap-2.5 sm:max-w-none sm:grid-cols-4 sm:gap-3.5 ${mobileMore ? '' : 'min-h-0 flex-1 grid-rows-4 pb-1 sm:grid-rows-none sm:pb-0'}`}>
+          {canPresentWriteActions && moduleEnabled('vehicle_management') && <button type="button" className={mobileTile} onClick={() => setMobileChoice('vehicle')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl sm:h-12 sm:w-12 dark:border-white/15 dark:bg-white/10"><Car className="h-5 w-5 text-[var(--theme-primary)] sm:h-6 sm:w-6" /></span><span>Add vehicle</span></button>}
+          {canPresentWriteActions && <button type="button" className={mobileTile} onClick={() => setMobileChoice('expense')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl sm:h-12 sm:w-12 dark:border-white/15 dark:bg-white/10"><Receipt className="h-5 w-5 text-[var(--theme-primary)] sm:h-6 sm:w-6" /></span><span>Add expense</span></button>}
+          {canRead && moduleEnabled('labour') && moduleEnabled('vehicle_management') && <button type="button" className={mobileTile} onClick={() => setVehicleWorkOpen(true)}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl sm:h-12 sm:w-12 dark:border-white/15 dark:bg-white/10"><Users className="h-5 w-5 text-[var(--theme-primary)] sm:h-6 sm:w-6" /></span><span>Vehicle workers</span></button>}
+          {(currentCompany?.roles?.some(role => role === 'owner' || role === 'accountant') || companyAccountant) && moduleEnabled('labour') && <button type="button" className={mobileTile} onClick={() => setOvertimeOpen(true)}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl sm:h-12 sm:w-12 dark:border-white/15 dark:bg-white/10"><Clock className="h-5 w-5 text-[var(--theme-primary)] sm:h-6 sm:w-6" /></span><span>Add overtime</span></button>}
+          {canPresentWriteActions && moduleEnabled('labour') && <button type="button" className={mobileTile} onClick={() => setAttendanceOpen(true)}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl sm:h-12 sm:w-12 dark:border-white/15 dark:bg-white/10"><CalendarCheck2 className="h-5 w-5 text-[var(--theme-primary)] sm:h-6 sm:w-6" /></span><span>Manual attendance</span></button>}
+          {canPresentWriteActions && moduleEnabled('garage') && <button type="button" className={mobileTile} onClick={() => openMobileAction('garage_job')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl sm:h-12 sm:w-12 dark:border-white/15 dark:bg-white/10"><Wrench className="h-5 w-5 text-[var(--theme-primary)] sm:h-6 sm:w-6" /></span><span>Garage job</span></button>}
+          {canPresentWriteActions && moduleEnabled('garage') && <button type="button" className={mobileTile} onClick={() => openMobileAction('garage_receipt')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl sm:h-12 sm:w-12 dark:border-white/15 dark:bg-white/10"><CheckCircle2 className="h-5 w-5 text-[var(--theme-primary)] sm:h-6 sm:w-6" /></span><span>Customer receipt</span></button>}
+          {canRead && <button type="button" className={`${mobileTile} hidden sm:flex`} onClick={() => setMobileChoice('view')}><span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Search className="h-6 w-6 text-[var(--theme-primary)]" /></span><span>View expenses</span></button>}
+          <button type="button" className={`${mobileTile} sm:hidden`} aria-expanded={mobileMore} onClick={() => { setMobileMore(value => !value); setMobileChoice(null); }}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Package className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>{mobileMore ? 'Hide more' : 'More'}</span></button>
+        </div>
+
+        {/* Desktop collapsible toggle for all 18 entries & recent ledger */}
+        <div className="hidden items-center justify-between pt-1 sm:flex">
+          <button
+            type="button"
+            aria-expanded={mobileMore}
+            onClick={() => setMobileMore((value) => !value)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-full border border-white/85 bg-white/70 px-4 text-xs font-bold text-gray-800 shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),0_2px_10px_rgba(15,23,42,0.06)] backdrop-blur-xl transition hover:bg-white dark:border-white/15 dark:bg-zinc-800/75 dark:text-gray-100 cursor-pointer"
+          >
+            <Package className="h-3.5 w-3.5 text-[var(--theme-primary)]" />
+            <span>{mobileMore ? 'Hide all entries & recent ledger' : 'All entries & recent ledger (18)'}</span>
+          </button>
         </div>
         {mobileChoice && (
           <div
@@ -938,7 +1061,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
       </section>
 
       {/* Pool Switcher Tabs */}
-      <div className={`${mobileMore ? 'flex' : 'hidden sm:flex'} flex-wrap items-center gap-2`}>
+      <div className={`${mobileMore ? 'flex' : 'hidden'} flex-wrap items-center gap-2`}>
         {(
           [
             { id: 'investor', label: 'Investor & Vehicle Pool', icon: Car },
@@ -972,7 +1095,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
       </div>
 
       {/* Action Selector Cards */}
-      <div className={`${mobileMore ? 'grid' : 'hidden sm:grid'} grid-cols-2 gap-2 lg:grid-cols-4`}>
+      <div className={`${mobileMore ? 'grid' : 'hidden'} grid-cols-2 gap-2 lg:grid-cols-4`}>
         {currentCompany?.roles?.some(role => role === 'owner' || role === 'accountant') && moduleEnabled('labour') && !searchText.trim() && pool === 'investor' && (
           <button type="button" onClick={() => setOvertimeOpen(true)} className="hidden min-h-11 flex-col items-start justify-center gap-1 rounded-xl border border-[#e5ddd4] bg-white p-2.5 text-left transition hover:border-gray-400 dark:border-zinc-800 dark:bg-zinc-900 sm:flex sm:p-3">
             <Clock className="h-4 w-4 text-[var(--theme-primary)]" />
@@ -993,7 +1116,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             <button
               key={item.id}
               type="button"
-              onClick={() => { if (mobile) openMobileAction(item.id); else selectAction(item); }}
+              onClick={() => openMobileAction(item.id)}
               className={`flex min-w-0 flex-col justify-between rounded-xl border p-2.5 text-left transition cursor-pointer max-sm:backdrop-blur-xl sm:p-3 ${
                 selected
                   ? 'border-[var(--theme-primary)] bg-[var(--theme-primary-soft)] shadow-xs ring-1 ring-[var(--theme-primary)]'
@@ -1021,17 +1144,26 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
       {overtimeOpen && companyId && userId && (
         <OvertimeModal companyId={companyId} userId={userId} canManageCredit={Boolean(currentCompany?.roles?.includes('accountant'))} onClose={() => setOvertimeOpen(false)} />
       )}
+      {attendanceOpen && companyId && userId && (
+        <ManualAttendanceModal companyId={companyId} userId={userId} onClose={() => setAttendanceOpen(false)} />
+      )}
 
-      {/* Active Entry Form */}
+      {/* Active Entry Form (centered liquid-glass modal on mobile & desktop) */}
+      {mobileFormOpen && typeof document !== 'undefined' && createPortal(
       <div
         ref={mobileDialog}
-        role={mobile && mobileFormOpen ? 'dialog' : undefined}
-        aria-modal={mobile && mobileFormOpen ? true : undefined}
-        aria-label={mobile && mobileFormOpen ? activeSpec.title : undefined}
-        className={mobileFormOpen ? 'fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-md sm:contents' : 'hidden sm:contents'}
+        role="dialog"
+        aria-modal="true"
+        aria-label={activeSpec.title}
+        className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-md"
+        onClick={() => { if (!submitMutation.isPending && !jobBusy) setMobileFormOpen(false); }}
         onKeyDown={(event) => {
-          if (!mobile || !mobileFormOpen) return;
           if (event.key === 'Escape' && !submitMutation.isPending && !jobBusy) { event.preventDefault(); setMobileFormOpen(false); }
+          if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && actionId !== 'garage_job' && !submitMutation.isPending) {
+            event.preventDefault();
+            setKeepOpenAfterSave(false);
+            submitMutation.mutate();
+          }
           if (event.key !== 'Tab') return;
           const items = Array.from(mobileDialog.current?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])') ?? []);
           if (!items.length) return;
@@ -1039,7 +1171,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
           else if (!event.shiftKey && document.activeElement === items[items.length - 1]) { event.preventDefault(); items[0].focus(); }
         }}
       >
-      <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-3xl sm:contents">
+      <div className="max-h-[90dvh] w-full max-w-xl overflow-y-auto rounded-3xl" onClick={(event) => event.stopPropagation()}>
       {actionId === 'garage_job' ? (
         <div className="rounded-2xl border border-[#e2d8ce] bg-white p-4 shadow-xs max-sm:rounded-3xl max-sm:border-white/85 max-sm:bg-white/85 max-sm:shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.95),0_24px_60px_rgba(15,23,42,0.22)] max-sm:backdrop-blur-2xl dark:border-zinc-800 dark:bg-zinc-900 dark:max-sm:border-white/15 dark:max-sm:bg-zinc-900/88">
           <GarageNewJob
@@ -1063,7 +1195,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             e.preventDefault();
             if (!submitMutation.isPending) submitMutation.mutate();
           }}
-          className="space-y-3 rounded-2xl border border-[#e2d8ce] bg-white p-4 shadow-xs max-sm:rounded-3xl max-sm:border-white/85 max-sm:bg-white/85 max-sm:shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.95),0_24px_60px_rgba(15,23,42,0.22)] max-sm:backdrop-blur-2xl dark:border-zinc-800 dark:bg-zinc-900 dark:max-sm:border-white/15 dark:max-sm:bg-zinc-900/88 sm:p-5"
+          className="space-y-3 rounded-3xl border border-white/85 bg-white/90 p-4 shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.95),0_24px_60px_rgba(15,23,42,0.22)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/92 sm:p-5"
         >
           <div className="flex items-start justify-between gap-2 border-b border-[#f0e7df] pb-2.5 dark:border-zinc-800">
             <div className="min-w-0">
@@ -1080,7 +1212,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                 aria-label="Close"
                 disabled={submitMutation.isPending || jobBusy}
                 onClick={() => setMobileFormOpen(false)}
-                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/85 bg-white/75 text-gray-700 shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),0_2px_8px_rgba(15,23,42,0.08)] backdrop-blur-xl transition active:scale-95 disabled:opacity-50 dark:border-white/15 dark:bg-zinc-800/80 dark:text-gray-200 sm:hidden cursor-pointer"
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/85 bg-white/75 text-gray-700 shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),0_2px_8px_rgba(15,23,42,0.08)] backdrop-blur-xl transition active:scale-95 disabled:opacity-50 dark:border-white/15 dark:bg-zinc-800/80 dark:text-gray-200 cursor-pointer"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1167,86 +1299,80 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
           <div className={actionId === 'vehicle_expense' && !form.vehicle_id ? 'hidden' : 'grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3'}>
             {/* Common Branch Field where needed */}
             {['fund_credit', 'return_principal', 'register_vehicle', 'customer_vehicle', 'company_income', 'company_expense', 'account_transfer', 'add_product'].includes(actionId) && (
-              <label className={labelClass}>
+              <div className={labelClass}>
                 <span>Branch {['company_income', 'company_expense', 'account_transfer'].includes(actionId) ? '(optional)' : '*'}</span>
-                <select
-                  required={!['company_income', 'company_expense', 'account_transfer'].includes(actionId)}
-                  value={form.branch_id ?? branches[0]?.id ?? ''}
-                  onChange={(e) => updateField('branch_id', e.target.value)}
-                  className={inputClass}
-                >
-                  {['company_income', 'company_expense', 'account_transfer'].includes(actionId) && (
-                    <option value="">Company-wide</option>
-                  )}
-                  {branches.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                <GlassSelect
+                  ariaLabel="Branch"
+                  placeholder={['company_income', 'company_expense', 'account_transfer'].includes(actionId) ? 'Company-wide' : 'Select branch...'}
+                  value={form.branch_id ?? (['company_income', 'company_expense', 'account_transfer'].includes(actionId) ? '' : branches[0]?.id ?? '')}
+                  placement="inline"
+                  options={branches.map((b) => ({ value: b.id, label: b.name }))}
+                  onChange={(nextId) => updateField('branch_id', nextId)}
+                />
+              </div>
             )}
 
             {actionId === 'vehicle_expense' && companyAccountant && (
-              <label className={labelClass}>
+              <div className={labelClass}>
                 <span>Funding Source</span>
-                <select
+                <GlassSelect
+                  ariaLabel="Funding Source"
+                  placeholder="Investor Fund first (Default)"
                   value={form.funding_mode ?? 'FUND_FIRST'}
-                  onChange={(e) => {
-                    const mode = e.target.value;
+                  placement="inline"
+                  options={[
+                    { value: 'FUND_FIRST', label: 'Investor Fund first (Default)' },
+                    { value: 'COMPANY_ONLY', label: 'Company Running Capital only' },
+                  ]}
+                  onChange={(mode) => {
+                    const nextMode = mode || 'FUND_FIRST';
                     setForm((prev) => ({
                       ...prev,
-                      funding_mode: mode,
-                      ...(mode === 'COMPANY_ONLY' ? { investor_id: '' } : {}),
+                      funding_mode: nextMode,
+                      ...(nextMode === 'COMPANY_ONLY' ? { investor_id: '' } : {}),
                     }));
                   }}
-                  className={inputClass}
-                >
-                  <option value="FUND_FIRST">Investor Fund first (Default)</option>
-                  <option value="COMPANY_ONLY">Company Running Capital only</option>
-                </select>
-              </label>
+                />
+              </div>
             )}
 
             {/* Investor Field */}
             {(['fund_credit', 'return_principal', 'register_vehicle'].includes(actionId) ||
               (actionId === 'vehicle_expense' && form.funding_mode !== 'COMPANY_ONLY')) &&
               moduleEnabled('investment') && (
-                <label className={labelClass}>
+                <div className={labelClass}>
                   <span>Investor {actionId === 'fund_credit' || actionId === 'return_principal' ? '*' : '(optional)'}</span>
-                  <select
-                    required={actionId === 'fund_credit' || actionId === 'return_principal'}
+                  <GlassSelect
+                    ariaLabel="Investor"
+                    placeholder={actionId === 'fund_credit' || actionId === 'return_principal' ? 'Select investor...' : 'None / Decide later'}
                     value={form.investor_id ?? ''}
-                    onChange={(e) => updateField('investor_id', e.target.value)}
-                    className={inputClass}
-                  >
-                    <option value="">{actionId === 'fund_credit' || actionId === 'return_principal' ? 'Select investor...' : 'None / Decide later'}</option>
-                    {activeInvestors.map((inv) => (
-                      <option key={inv.id} value={inv.id}>
-                        {inv.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    placement="inline"
+                    searchable={activeInvestors.length > 4}
+                    searchPlaceholder="Search investor..."
+                    options={activeInvestors.map((inv) => ({ value: inv.id, label: inv.name }))}
+                    onChange={(nextId) => updateField('investor_id', nextId)}
+                  />
+                </div>
               )}
 
             {/* Vehicle Select (vehicle_expense uses Step 1 GlassSelect above) */}
             {['pay_seller', 'confirm_sale'].includes(actionId) && (
-              <label className={labelClass}>
+              <div className={labelClass}>
                 <span>Vehicle *</span>
-                <select
-                  required
+                <GlassSelect
+                  ariaLabel="Vehicle"
+                  placeholder="Select vehicle..."
                   value={form.vehicle_id ?? ''}
-                  onChange={(e) => updateField('vehicle_id', e.target.value)}
-                  className={inputClass}
-                >
-                  <option value="">Select vehicle...</option>
-                  {(actionId === 'confirm_sale' ? stockVehicles : allVehicles).map((v) => (
-                    <option key={v.id} value={v.id}>
-                      {v.registration} · {v.model} ({v.branch_name}){v.is_sold ? ' · SOLD' : ''}
-                    </option>
-                  ))}
-                </select>
+                  placement="inline"
+                  searchable
+                  searchPlaceholder="Search vehicle number or model..."
+                  options={(actionId === 'confirm_sale' ? stockVehicles : allVehicles).map((v) => ({
+                    value: v.id,
+                    label: `${v.registration} · ${v.model}`,
+                    sublabel: `${v.branch_name}${v.is_sold ? ' · SOLD' : ''}`,
+                  }))}
+                  onChange={(nextId) => updateField('vehicle_id', nextId)}
+                />
                 {actionId === 'pay_seller' && form.vehicle_id && purchaseForSelectedVehicle && (
                   <span className="text-[10px] font-semibold text-sky-700 dark:text-sky-300">
                     Seller: {purchaseForSelectedVehicle.seller_name} · Payable {formatMoney(purchaseForSelectedVehicle.seller_payable)}
@@ -1256,47 +1382,47 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                     })()}
                   </span>
                 )}
-              </label>
+              </div>
             )}
 
             {/* Sale Select */}
             {actionId === 'buyer_receipt' && (
-              <label className={labelClass}>
+              <div className={labelClass}>
                 <span>Vehicle Sale *</span>
-                <select
-                  required
+                <GlassSelect
+                  ariaLabel="Vehicle Sale"
+                  placeholder="Select sale..."
                   value={form.sale_id ?? ''}
-                  onChange={(e) => updateField('sale_id', e.target.value)}
-                  className={inputClass}
-                >
-                  <option value="">Select sale...</option>
-                  {salesList.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.vehicle_registration} · {s.buyer_name} · Due {formatMoney(s.receivable)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  placement="inline"
+                  searchable={salesList.length > 4}
+                  searchPlaceholder="Search sale..."
+                  options={salesList.map((s) => ({
+                    value: s.id,
+                    label: `${s.vehicle_registration} · ${s.buyer_name} · Due ${formatMoney(s.receivable)}`,
+                  }))}
+                  onChange={(nextId) => updateField('sale_id', nextId)}
+                />
+              </div>
             )}
 
             {/* Garage Job Select */}
             {['garage_cost', 'garage_charge', 'garage_receipt'].includes(actionId) && (
-              <label className={labelClass}>
+              <div className={labelClass}>
                 <span>Open Garage Job *</span>
-                <select
-                  required
+                <GlassSelect
+                  ariaLabel="Open Garage Job"
+                  placeholder="Select open job..."
                   value={form.job_id ?? ''}
-                  onChange={(e) => updateField('job_id', e.target.value)}
-                  className={inputClass}
-                >
-                  <option value="">Select open job...</option>
-                  {openJobs.map((j) => (
-                    <option key={j.id} value={j.id}>
-                      {j.vehicle_registration} · {j.vehicle_model} ({j.context === 'STOCK' ? 'Stock' : j.contact_name || 'Customer'})
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  placement="inline"
+                  searchable={openJobs.length > 4}
+                  searchPlaceholder="Search open job..."
+                  options={openJobs.map((j) => ({
+                    value: j.id,
+                    label: `${j.vehicle_registration} · ${j.vehicle_model} (${j.context === 'STOCK' ? 'Stock' : j.contact_name || 'Customer'})`,
+                  }))}
+                  onChange={(nextId) => updateField('job_id', nextId)}
+                />
+              </div>
             )}
 
             {/* Labour Staff Select + Inline Quick Add Staff */}
@@ -1315,19 +1441,19 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                     {inlineStaffOpen ? 'Close staff form' : '+ Add Staff'}
                   </button>
                 </div>
-                <select
-                  required={!inlineStaffOpen}
+                <GlassSelect
+                  ariaLabel="Staff / Mechanic"
+                  placeholder="Select mechanic / staff..."
                   value={form.person_id ?? ''}
-                  onChange={(e) => updateField('person_id', e.target.value)}
-                  className={inputClass}
-                >
-                  <option value="">Select mechanic / staff...</option>
-                  {activeStaff.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.branch_name})
-                    </option>
-                  ))}
-                </select>
+                  placement="inline"
+                  searchable={activeStaff.length > 4}
+                  searchPlaceholder="Search staff..."
+                  options={activeStaff.map((p) => ({
+                    value: p.id,
+                    label: `${p.name} (${p.branch_name})`,
+                  }))}
+                  onChange={(nextId) => updateField('person_id', nextId)}
+                />
                 {inlineStaffOpen && (
                   <div className="mt-1 space-y-1.5 rounded-lg border border-[#e2d8ce] bg-[#faf8f6] p-2 dark:border-zinc-700 dark:bg-zinc-900">
                     <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -1385,22 +1511,22 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
 
             {/* Inventory Product Select */}
             {actionId === 'stock_in' && (
-              <label className={labelClass}>
+              <div className={labelClass}>
                 <span>Inventory Product *</span>
-                <select
-                  required
+                <GlassSelect
+                  ariaLabel="Inventory Product"
+                  placeholder="Select product..."
                   value={form.product_id ?? ''}
-                  onChange={(e) => updateField('product_id', e.target.value)}
-                  className={inputClass}
-                >
-                  <option value="">Select product...</option>
-                  {activeProducts.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} ({p.stock_qty} {p.unit} in stock)
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  placement="inline"
+                  searchable={activeProducts.length > 4}
+                  searchPlaceholder="Search product..."
+                  options={activeProducts.map((p) => ({
+                    value: p.id,
+                    label: `${p.name} (${p.stock_qty} ${p.unit} in stock)`,
+                  }))}
+                  onChange={(nextId) => updateField('product_id', nextId)}
+                />
+              </div>
             )}
 
             {/* Register Vehicle + Purchase / Customer Vehicle fields */}
@@ -1516,21 +1642,22 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
               return (
                 <>
                   {moduleEnabled('investment') && !purchaseForSelectedVehicle.investor_id && (
-                    <label className={labelClass}>
+                    <div className={labelClass}>
                       <span>Investor (if allocating Investor Fund)</span>
-                      <select
+                      <GlassSelect
+                        ariaLabel="Investor (if allocating Investor Fund)"
+                        placeholder="None"
                         value={form.investor_id ?? ''}
-                        onChange={(e) => updateField('investor_id', e.target.value)}
-                        className={inputClass}
-                      >
-                        <option value="">None</option>
-                        {activeInvestors.map((inv) => (
-                          <option key={inv.id} value={inv.id}>
-                            {inv.name}
-                          </option>
-                        ))}
-                      </select>
-                    </label>
+                        placement="inline"
+                        searchable={activeInvestors.length > 4}
+                        searchPlaceholder="Search investor..."
+                        options={[
+                          { value: '', label: 'None' },
+                          ...activeInvestors.map((inv) => ({ value: inv.id, label: inv.name })),
+                        ]}
+                        onChange={(nextId) => updateField('investor_id', nextId)}
+                      />
+                    </div>
                   )}
                   {moduleEnabled('investment') && (
                     <label className={labelClass}>
@@ -1668,20 +1795,17 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                     className={inputClass}
                   />
                 </label>
-                <label className={labelClass}>
+                <div className={labelClass}>
                   <span>Unit</span>
-                  <select
+                  <GlassSelect
+                    ariaLabel="Unit"
+                    placeholder="Select unit..."
                     value={form.unit ?? 'pcs'}
-                    onChange={(e) => updateField('unit', e.target.value)}
-                    className={inputClass}
-                  >
-                    {INVENTORY_UNITS.map((u) => (
-                      <option key={u} value={u}>
-                        {u}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    placement="inline"
+                    options={INVENTORY_UNITS.map((u) => ({ value: u, label: u }))}
+                    onChange={(nextVal) => updateField('unit', nextVal)}
+                  />
+                </div>
                 <label className={labelClass}>
                   <span>Purchase Price (₹) *</span>
                   <input
@@ -1833,31 +1957,34 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                     </button>
                   )}
                 </div>
-                <select
-                  required={!inlineAccountOpen}
+                <GlassSelect
+                  ariaLabel="Cash / Bank Account"
+                  placeholder="Select account..."
                   value={form.account_id ?? activeAccounts[0]?.id ?? ''}
-                  onChange={(e) => updateField('account_id', e.target.value)}
-                  className={inputClass}
-                >
-                  <option value="">Select account...</option>
-                  {activeAccounts.map((acc) => (
-                    <option key={acc.id} value={acc.id}>
-                      {acc.label} ({acc.account_type})
-                    </option>
-                  ))}
-                </select>
+                  placement="inline"
+                  searchable={activeAccounts.length > 4}
+                  searchPlaceholder="Search account..."
+                  options={activeAccounts.map((acc) => ({
+                    value: acc.id,
+                    label: `${acc.label} (${acc.account_type})`,
+                  }))}
+                  onChange={(nextId) => updateField('account_id', nextId)}
+                />
                 {inlineAccountOpen && companyAccountant && (
                   <div className="mt-1 space-y-1.5 rounded-lg border border-[#e2d8ce] bg-[#faf8f6] p-2 dark:border-zinc-700 dark:bg-zinc-900">
-                    <div className="grid grid-cols-[95px_minmax(0,1fr)_auto] gap-1.5">
-                      <select
-                        aria-label="Quick account type"
+                    <div className="grid grid-cols-[110px_minmax(0,1fr)_auto] gap-1.5">
+                      <GlassSelect
+                        ariaLabel="Quick account type"
+                        placeholder="Type"
+                        compact
+                        placement="inline"
                         value={inlineAccountType}
-                        onChange={(e) => setInlineAccountType(e.target.value as 'CASH' | 'BANK')}
-                        className={inputClass}
-                      >
-                        <option value="CASH">Cash</option>
-                        <option value="BANK">Bank</option>
-                      </select>
+                        options={[
+                          { value: 'CASH', label: 'Cash' },
+                          { value: 'BANK', label: 'Bank' },
+                        ]}
+                        onChange={(nextType) => setInlineAccountType(nextType as 'CASH' | 'BANK')}
+                      />
                       <input
                         type="text"
                         aria-label="Quick account name"
@@ -1901,40 +2028,40 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             {/* Transfer From / To Accounts */}
             {actionId === 'account_transfer' && (
               <>
-                <label className={labelClass}>
+                <div className={labelClass}>
                   <span>From Account *</span>
-                  <select
-                    required
+                  <GlassSelect
+                    ariaLabel="From Account"
+                    placeholder="Select source..."
                     value={form.from_account_id ?? ''}
-                    onChange={(e) => updateField('from_account_id', e.target.value)}
-                    className={inputClass}
-                  >
-                    <option value="">Select source...</option>
-                    {activeAccounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.label} ({acc.account_type})
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className={labelClass}>
+                    placement="inline"
+                    searchable={activeAccounts.length > 4}
+                    searchPlaceholder="Search source account..."
+                    options={activeAccounts.map((acc) => ({
+                      value: acc.id,
+                      label: `${acc.label} (${acc.account_type})`,
+                    }))}
+                    onChange={(nextId) => updateField('from_account_id', nextId)}
+                  />
+                </div>
+                <div className={labelClass}>
                   <span>To Account *</span>
-                  <select
-                    required
+                  <GlassSelect
+                    ariaLabel="To Account"
+                    placeholder="Select destination..."
                     value={form.to_account_id ?? ''}
-                    onChange={(e) => updateField('to_account_id', e.target.value)}
-                    className={inputClass}
-                  >
-                    <option value="">Select destination...</option>
-                    {activeAccounts
+                    placement="inline"
+                    searchable={activeAccounts.length > 4}
+                    searchPlaceholder="Search destination account..."
+                    options={activeAccounts
                       .filter((a) => a.id !== form.from_account_id)
-                      .map((acc) => (
-                        <option key={acc.id} value={acc.id}>
-                          {acc.label} ({acc.account_type})
-                        </option>
-                      ))}
-                  </select>
-                </label>
+                      .map((acc) => ({
+                        value: acc.id,
+                        label: `${acc.label} (${acc.account_type})`,
+                      }))}
+                    onChange={(nextId) => updateField('to_account_id', nextId)}
+                  />
+                </div>
               </>
             )}
 
@@ -2035,6 +2162,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                   required
                   type="datetime-local"
                   value={form.purchased_at ?? localDateTime()}
+                  onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch {} }}
                   onChange={(e) => updateField('purchased_at', e.target.value)}
                   className={inputClass}
                 />
@@ -2047,6 +2175,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                   required
                   type="datetime-local"
                   value={form.sold_at ?? localDateTime()}
+                  onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch {} }}
                   onChange={(e) => updateField('sold_at', e.target.value)}
                   className={inputClass}
                 />
@@ -2059,6 +2188,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                   required
                   type="datetime-local"
                   value={form.effective_at ?? localDateTime()}
+                  onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch {} }}
                   onChange={(e) => updateField('effective_at', e.target.value)}
                   className={inputClass}
                 />
@@ -2066,14 +2196,23 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             )}
           </div>
 
-          <div className={`${actionId === 'vehicle_expense' && !form.vehicle_id ? 'hidden' : 'flex'} flex-wrap items-center justify-between gap-2 border-t border-[#efe7df] pt-3 mt-3 dark:border-zinc-800 sm:border-t-0 sm:pt-2 sm:mt-0`}>
-            <span className="hidden text-[11px] text-gray-500 dark:text-gray-400 sm:inline">
-              Need full edit/reversal tools? Open the target workspace anytime from the table below.
-            </span>
+          <div className={`${actionId === 'vehicle_expense' && !form.vehicle_id ? 'hidden' : 'flex'} flex-wrap items-center justify-end gap-2 border-t border-[#efe7df] pt-3 mt-3 dark:border-zinc-800`}>
+            <button
+              type="button"
+              disabled={submitMutation.isPending}
+              onClick={() => {
+                setKeepOpenAfterSave(true);
+                submitMutation.mutate();
+              }}
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-full border border-[#e2d8ce] bg-white/80 px-4 text-xs font-bold text-gray-800 transition hover:bg-white disabled:opacity-50 max-sm:min-h-11 max-sm:flex-1 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-100 cursor-pointer"
+            >
+              <span>Save &amp; Add Another</span>
+            </button>
             <button
               type="submit"
               disabled={submitMutation.isPending}
-              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#18181b] px-5 text-xs font-extrabold text-white transition hover:bg-black disabled:opacity-50 max-sm:min-h-11 max-sm:w-full max-sm:justify-center dark:bg-white dark:text-black cursor-pointer"
+              onClick={() => setKeepOpenAfterSave(false)}
+              className="inline-flex h-10 items-center justify-center gap-2 rounded-full bg-[#18181b] px-5 text-xs font-extrabold text-white transition hover:bg-black disabled:opacity-50 max-sm:min-h-11 max-sm:flex-1 dark:bg-white dark:text-black cursor-pointer"
             >
               {submitMutation.isPending ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5" />}
               <span>
@@ -2088,10 +2227,11 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
         </form>
       )}
       </div>
-      </div>
+      </div>,
+      document.body)}
 
       {/* Live Ledger / Recent Entries Preview (Excel-style bottom view + 1-click Edit in Workspace) */}
-      <div className={`${mobileMore ? '' : 'max-sm:hidden'} rounded-2xl border border-[#e5ddd4] bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900`}>
+      <div className={`${mobileMore ? '' : 'hidden'} rounded-2xl border border-[#e5ddd4] bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900`}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-gray-800 dark:text-gray-200">
