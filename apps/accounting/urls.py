@@ -4,6 +4,7 @@ from .views import (
     AccountingBranchListView,
     AccountingMonthlyTrendView,
     AccountingResultView,
+    BalanceBreakdownView,
     AccountArchiveView,
     AccountListCreateView,
     ApplicationReallocationView,
@@ -31,6 +32,7 @@ from .views import (
 app_name = "accounting"
 
 urlpatterns = [
+    path("balance-breakdown/", BalanceBreakdownView.as_view(), name="balance-breakdown"),
     path("reports/accounting-monthly-trend/", AccountingMonthlyTrendView.as_view(), name="accounting-monthly-trend"),
     path("branches/", AccountingBranchListView.as_view(), name="accounting-branch-list"),
     path("accounts/", AccountListCreateView.as_view(), name="account-list-create"),

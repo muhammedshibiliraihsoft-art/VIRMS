@@ -18,9 +18,11 @@ import {
   type AccountingAccount,
   type AccountingMonthlyTrend,
   type AccountingResult,
+  type BalanceBreakdownMetric,
   type CompanyPeriodConfirmation,
   accountingEvents,
 } from '../../api/accountingApi';
+import { BalanceBreakdownModal } from './BalanceBreakdownModal';
 import {
   type CompanyPoolSummary,
   type GarageJob,
@@ -103,6 +105,7 @@ export const OwnerCompanyDashboard: React.FC<Props> = ({
   const [auditOpen, setAuditOpen] = useState(false);
   const [modulesOpen, setModulesOpen] = useState(false);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [breakdownMetric, setBreakdownMetric] = useState<BalanceBreakdownMetric | null>(null);
 
   const companyIncomeExpenseQuery = useQuery({
     queryKey: ['owner-portal', 'company-income-expense', companyId, branchId ?? 'all'],
@@ -262,12 +265,18 @@ export const OwnerCompanyDashboard: React.FC<Props> = ({
               </button>
             )}
           </div>
-          <p className="text-[10px] font-bold uppercase tracking-widest text-gray-500 dark:text-gray-400 pt-0.5">
-            Company Liquidity (Excl. Investor Pool)
-          </p>
-          <p className="truncate text-2xl sm:text-3xl font-black tracking-tight tabular-nums text-gray-950 dark:text-white">
-            {money(exPoolLiquidity ?? totalCashBankBalance)}
-          </p>
+          <button
+            type="button"
+            onClick={() => setBreakdownMetric('company_liquidity')}
+            className="block w-full rounded-xl px-1.5 py-0.5 -mx-1.5 text-left transition hover:bg-black/5 dark:hover:bg-white/5 cursor-pointer"
+          >
+            <p className="text-[10px] font-bold uppercase tracking-widest text-gray-500 dark:text-gray-400 pt-0.5">
+              Company Liquidity (Excl. Investor Pool)
+            </p>
+            <p className="truncate text-2xl sm:text-3xl font-black tracking-tight tabular-nums text-gray-950 dark:text-white">
+              {money(exPoolLiquidity ?? totalCashBankBalance)}
+            </p>
+          </button>
           <p className="text-[11px] font-medium text-gray-600 dark:text-gray-300">
             Company &amp; Garage operations only · {activeAccounts.length} active accounts
           </p>
@@ -277,7 +286,11 @@ export const OwnerCompanyDashboard: React.FC<Props> = ({
         </div>
 
         <div className="lg:col-span-7 grid grid-cols-2 sm:grid-cols-3 gap-2 min-w-0">
-          <div className="virms-glass-subcard rounded-xl p-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setBreakdownMetric('company_net_result')}
+            className="virms-glass-subcard rounded-xl p-2.5 min-w-0 text-left transition hover:ring-1 hover:ring-[var(--theme-primary)]/40 cursor-pointer"
+          >
             <p className="truncate text-[10px] font-bold uppercase text-gray-500 dark:text-gray-400">
               Company Net Result
             </p>
@@ -293,7 +306,7 @@ export const OwnerCompanyDashboard: React.FC<Props> = ({
             <p className="truncate text-[10px] text-gray-500 dark:text-gray-400 mt-0.5">
               Profit &amp; Loss
             </p>
-          </div>
+          </button>
           <div className="virms-glass-subcard rounded-xl p-2.5 min-w-0">
             <p className="truncate text-[10px] font-bold uppercase text-gray-500 dark:text-gray-400">
               Company Income / Exp
@@ -800,6 +813,15 @@ export const OwnerCompanyDashboard: React.FC<Props> = ({
           </button>
         </div>
       </section>
+
+      {breakdownMetric && (
+        <BalanceBreakdownModal
+          companyId={companyId}
+          metric={breakdownMetric}
+          branchId={branchId}
+          onClose={() => setBreakdownMetric(null)}
+        />
+      )}
 
       {selectedJobId && (
         <OwnerGarageJobDetailModal

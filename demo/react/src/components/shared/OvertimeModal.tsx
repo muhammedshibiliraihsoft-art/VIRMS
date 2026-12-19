@@ -6,6 +6,7 @@ import { istDateString } from '../../utils/istDate';
 import { formatPaiseDecimal, parseStrictPaise } from '../../utils/money';
 import { SalaryCreditReviewDialog } from './SalaryCreditReviewDialog';
 import { GlassSelect } from './GlassSelect';
+import { ManualAttendanceModal } from './ManualAttendanceModal';
 
 interface Props {
   companyId: string;
@@ -31,6 +32,7 @@ export function OvertimeModal({ companyId, userId, initialPerson = null, canMana
   const [rateOpen, setRateOpen] = useState(false);
   const [page, setPage] = useState(1);
   const [message, setMessage] = useState('');
+  const [attendanceModalOpen, setAttendanceModalOpen] = useState(false);
   const [creditReview, setCreditReview] = useState<{ preview: OvertimeCreditPreview; change: OvertimeChange } | null>(null);
   const attendance = useQuery({
     queryKey: ['overtime', userId, companyId, 'attendance', date],
@@ -124,7 +126,19 @@ export function OvertimeModal({ companyId, userId, initialPerson = null, canMana
           {attendance.isPending && <p role="status" className="text-xs">Loading workers…</p>}
           {attendance.isError && <p role="alert" className="text-xs text-red-600">Workers could not be loaded. <button type="button" className="underline" onClick={() => void attendance.refetch()}>Try again</button></p>}
           {initialPerson ? <p className="text-xs"><strong>{initialPerson.name}</strong></p> : <>
-            <label className="block text-xs font-bold" htmlFor="overtime-person">Worker</label>
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-bold" htmlFor="overtime-person">Worker</label>
+              {canManageCredit && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setAttendanceModalOpen(true)}
+                  className="rounded-full border border-[#e2d8ce] bg-white/80 px-2.5 py-1 text-[10px] font-bold text-[var(--theme-primary)] transition active:scale-95 dark:border-zinc-700 dark:bg-zinc-800 cursor-pointer"
+                >
+                  + Mark attendance
+                </button>
+              )}
+            </div>
             <GlassSelect
               id="overtime-person"
               ariaLabel="Worker"
@@ -187,6 +201,14 @@ export function OvertimeModal({ companyId, userId, initialPerson = null, canMana
           ...(choice ? { credit_choice: choice } : {}),
         } })}
       />}
+      {attendanceModalOpen && (
+        <ManualAttendanceModal
+          companyId={companyId}
+          userId={userId}
+          initialDate={date}
+          onClose={() => setAttendanceModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

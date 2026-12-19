@@ -855,7 +855,7 @@ export const LabourWorkspace: React.FC = () => {
                 Roll-Call for {attendanceDate}
               </h3>
               <p className="text-[11px] text-gray-500">
-                Mark Present / Half Day / Absent (or Hours for hourly workers). Future Face Recognition syncs into this same sheet.
+                Mark Present / Half Day / Absent manually (no Face ID needed). Face Recognition syncs into this same sheet when enabled.
               </p>
             </div>
             {canWrite && dailyAttendance.isSuccess && dailyAttendance.data.results.length > 0 && (

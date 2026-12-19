@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeftRight, ArrowUpRight, Plus, X } from 'lucide-react';
 import type { AccountingAccount } from '../api/accountingApi';
+import { useOptionalAuth } from '../auth/AuthContext';
 import { useCanPresentBusinessWriteActions } from '../auth/RolePresentationContext';
 import { useLanguage } from '../i18n/LanguageContext';
+import { BalanceBreakdownModal } from './shared/BalanceBreakdownModal';
 
 interface PrimaryBalanceCardProps {
   accounts?: AccountingAccount[];
@@ -21,18 +23,23 @@ export const PrimaryBalanceCard: React.FC<PrimaryBalanceCardProps> = ({
   onNewSale,
   onOpenAccounts,
 }) => {
+  const currentCompany = useOptionalAuth()?.currentCompany;
   const canPresentWriteActions = useCanPresentBusinessWriteActions();
   const { t } = useLanguage();
   const [selectedAccount, setSelectedAccount] = useState<AccountingAccount | null>(null);
+  const [balanceListOpen, setBalanceListOpen] = useState(false);
 
   useEffect(() => {
-    if (!selectedAccount) return undefined;
+    if (!selectedAccount && !balanceListOpen) return undefined;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setSelectedAccount(null);
+      if (event.key === 'Escape') {
+        if (selectedAccount) setSelectedAccount(null);
+        else setBalanceListOpen(false);
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [selectedAccount]);
+  }, [selectedAccount, balanceListOpen]);
   const formatCurrency = (val: number) =>
     '₹' + val.toLocaleString('en-IN', { maximumFractionDigits: 0 });
   const cashBankAccounts = hasError ? [] : accounts?.filter((account) => account.account_type === 'CASH' || account.account_type === 'BANK') ?? [];
@@ -54,13 +61,20 @@ export const PrimaryBalanceCard: React.FC<PrimaryBalanceCardProps> = ({
           </div>
         </div>
 
-      {/* Current persisted fund availability */}
-        <div className="mt-2">
+      {/* Current persisted fund availability (clickable to view full account breakdown) */}
+        <button
+          type="button"
+          onClick={() => setBalanceListOpen(true)}
+          aria-label="View full balance breakdown"
+          className="mt-2 -mx-2 block w-[calc(100%+1rem)] rounded-2xl px-2 py-1 text-left transition hover:bg-gray-100/70 active:scale-[0.99] focus:outline-none focus:ring-2 focus:ring-[var(--theme-primary)]/30 dark:hover:bg-zinc-800/60 cursor-pointer"
+        >
           <div className="text-2xl sm:text-3xl font-extrabold text-gray-950 dark:text-white tracking-tight">
             {isLoading ? 'Loading…' : hasError || balanceUnavailable ? 'Unavailable' : formatCurrency(totalBalance)}
           </div>
-          <p className="text-[11px] text-gray-400 dark:text-gray-500 font-medium mt-1.5">Authorized scope · INR</p>
-        </div>
+          <p className="text-[11px] text-gray-400 dark:text-gray-500 font-medium mt-1">
+            Authorized scope · INR · Tap for breakdown
+          </p>
+        </button>
 
         {/* Action Buttons */}
         {canPresentWriteActions && (
@@ -121,6 +135,108 @@ export const PrimaryBalanceCard: React.FC<PrimaryBalanceCardProps> = ({
           )}
         </div>
       </div>
+
+      {balanceListOpen && currentCompany?.id && (
+        <BalanceBreakdownModal
+          companyId={currentCompany.id}
+          metric="total_balance"
+          fallbackTitle={t('dash.totalBalance')}
+          onClose={() => setBalanceListOpen(false)}
+        />
+      )}
+      {balanceListOpen && !currentCompany?.id && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-md"
+          onClick={() => setBalanceListOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="balance-breakdown-dialog-title"
+            className="flex max-h-[85dvh] w-full max-w-md flex-col rounded-3xl border-[1.5px] border-white/90 bg-white/88 shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.95),0_24px_60px_rgba(15,23,42,0.22)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/90"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-[#e5ddd4]/60 px-5 py-4 dark:border-white/10">
+              <div className="min-w-0">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400">
+                  {t('dash.totalBalance')}
+                </p>
+                <h4
+                  id="balance-breakdown-dialog-title"
+                  className="mt-0.5 text-2xl font-extrabold tracking-tight tabular-nums text-gray-950 dark:text-white"
+                >
+                  {isLoading ? 'Loading…' : hasError || balanceUnavailable ? 'Unavailable' : formatCurrency(totalBalance)}
+                </h4>
+              </div>
+              <button
+                type="button"
+                aria-label="Close balance breakdown"
+                onClick={() => setBalanceListOpen(false)}
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/85 bg-white/75 text-gray-700 shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),0_2px_8px_rgba(15,23,42,0.08)] backdrop-blur-xl transition active:scale-95 dark:border-white/15 dark:bg-zinc-800/80 dark:text-gray-200 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-2 overflow-y-auto p-4">
+              {isLoading ? (
+                <p className="py-6 text-center text-xs text-gray-500">Loading accounts…</p>
+              ) : hasError ? (
+                <p className="py-6 text-center text-xs text-red-600">Accounts unavailable.</p>
+              ) : cashBankAccounts.length === 0 ? (
+                <p className="py-6 text-center text-xs text-gray-500">No Cash / Bank accounts found.</p>
+              ) : (
+                cashBankAccounts.map((account, index) => (
+                  <button
+                    key={account.id}
+                    type="button"
+                    onClick={() => {
+                      setBalanceListOpen(false);
+                      setSelectedAccount(account);
+                    }}
+                    className="flex w-full items-center justify-between gap-3 rounded-2xl border border-white/85 bg-white/75 p-3 text-left shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),0_2px_10px_rgba(15,23,42,0.05)] transition hover:bg-white dark:border-white/10 dark:bg-zinc-800/70 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span
+                        className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-[10px] font-extrabold text-white ${
+                          index % 3 === 0 ? 'bg-[var(--theme-primary)]' : index % 3 === 1 ? 'bg-blue-600' : 'bg-emerald-600'
+                        }`}
+                      >
+                        {account.account_type === 'BANK' ? 'B' : 'C'}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-extrabold text-gray-950 dark:text-white">{account.label}</p>
+                        <p className="text-[10px] text-gray-500 dark:text-gray-400">
+                          {account.account_type === 'BANK' ? 'Bank' : 'Cash'} · {account.is_active ? 'Active' : 'Inactive'}
+                        </p>
+                      </div>
+                    </div>
+                    <span className="shrink-0 text-sm font-extrabold tabular-nums text-gray-950 dark:text-white">
+                      {balanceUnavailable ? 'Unavailable' : formatValue(account.current_balance)}
+                    </span>
+                  </button>
+                ))
+              )}
+            </div>
+
+            {onOpenAccounts && (
+              <div className="border-t border-[#e5ddd4]/60 p-3.5 dark:border-white/10">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBalanceListOpen(false);
+                    onOpenAccounts();
+                  }}
+                  className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-full bg-[#18181b] px-4 text-xs font-bold text-white shadow-xs transition hover:bg-black dark:bg-white dark:text-zinc-950 dark:hover:bg-gray-200 cursor-pointer"
+                >
+                  <span>Go to Cash / Bank Accounts</span>
+                  <ArrowUpRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {selectedAccount && (
         <div

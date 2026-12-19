@@ -5,6 +5,7 @@ import { garageApi, VehicleWorkDay } from '../../api/garageApi';
 import { phase5Api, VehicleRegisterRow } from '../../api/phase5Api';
 import { istDateString } from '../../utils/istDate';
 import { GlassSelect } from './GlassSelect';
+import { ManualAttendanceModal } from './ManualAttendanceModal';
 
 type WorkVehicle = Pick<VehicleRegisterRow, 'id' | 'registration' | 'model' | 'branch_name'>;
 
@@ -24,7 +25,7 @@ interface EditorProps {
   onBusyChange: (busy: boolean) => void;
 }
 
-function WorkerEditor({ day, companyId, userId, canWrite, onBusyChange }: EditorProps) {
+function WorkerEditor({ day, companyId, userId, canWrite, onBusyChange, onOpenAttendance }: EditorProps & { onOpenAttendance: () => void }) {
   const queryClient = useQueryClient();
   const [selected, setSelected] = useState(() => new Set(day.workers.map(worker => worker.id)));
   const attendance = useQuery({
@@ -53,11 +54,35 @@ function WorkerEditor({ day, companyId, userId, canWrite, onBusyChange }: Editor
     <section className="space-y-2" aria-label="Workers">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-bold">Workers</h3>
-        <span className="text-xs text-gray-500">{selected.size} selected</span>
+        <div className="flex items-center gap-2">
+          {canWrite && (
+            <button
+              type="button"
+              onClick={onOpenAttendance}
+              className="rounded-full border border-[#e2d8ce] bg-white/80 px-2.5 py-1 text-[10px] font-bold text-[var(--theme-primary)] transition active:scale-95 dark:border-zinc-700 dark:bg-zinc-800 cursor-pointer"
+            >
+              + Mark attendance
+            </button>
+          )}
+          <span className="text-xs text-gray-500">{selected.size} selected</span>
+        </div>
       </div>
       {attendance.isPending && <p role="status" className="text-xs">Loading workers…</p>}
       {attendance.isError && <p role="alert" className="text-xs text-red-600">Workers could not be loaded. <button type="button" className="underline" onClick={() => void attendance.refetch()}>Try again</button></p>}
-      {attendance.isSuccess && workers.length === 0 && missing.length === 0 && <p className="text-xs text-gray-500">No workers have attendance for this day.</p>}
+      {attendance.isSuccess && workers.length === 0 && missing.length === 0 && (
+        <div className="rounded-2xl border border-dashed border-[#e2d8ce] bg-white/60 p-3 text-center text-xs text-gray-600 dark:border-zinc-700 dark:bg-zinc-800/50 dark:text-gray-300">
+          <p>No workers have attendance for this day.</p>
+          {canWrite && (
+            <button
+              type="button"
+              onClick={onOpenAttendance}
+              className="mt-2 inline-flex min-h-9 items-center justify-center rounded-full bg-[var(--theme-primary)] px-3.5 text-[11px] font-bold text-white cursor-pointer"
+            >
+              Mark manual attendance
+            </button>
+          )}
+        </div>
+      )}
       {attendance.isSuccess && missing.length > 0 && <p role="alert" className="text-xs text-amber-700 dark:text-amber-300">Some saved workers are unavailable. Remove them before saving.</p>}
       {attendance.isSuccess && [...workers.map(row => ({ id: row.person.id, name: row.person.name, branch: row.person.branch_name })), ...missing.map(worker => ({ ...worker, branch: '' }))].map(worker => (
         <label key={worker.id} className="flex min-h-11 items-center gap-3 rounded-lg border border-[#e5ddd4] px-3 py-2 text-xs dark:border-zinc-700">
@@ -93,6 +118,7 @@ export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle =
   const [historyPage, setHistoryPage] = useState(1);
   const [showHistory, setShowHistory] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [attendanceModalOpen, setAttendanceModalOpen] = useState(false);
   const vehicles = useQuery({
     queryKey: ['vehicle-work', userId, companyId, 'search', search, page],
     queryFn: ({ signal }) => phase5Api.vehicleRegister(companyId, { page, search, context: 'all' }, signal),
@@ -180,7 +206,7 @@ export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle =
             <input id="vehicle-work-date" type="date" max={istDateString()} value={date} disabled={busy} onChange={event => setDate(event.target.value)} className="h-10 w-full rounded-lg border border-gray-300 px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950" />
             {date && day.isPending && <p role="status" className="text-xs">Loading work…</p>}
             {day.isError && <p role="alert" className="text-xs text-red-600">Work could not be loaded. <button type="button" className="underline" onClick={() => void day.refetch()}>Try again</button></p>}
-            {day.data && <WorkerEditor key={`${day.data.vehicle_id}:${day.data.work_date}:${day.data.version}`} day={day.data} companyId={companyId} userId={userId} canWrite={canWrite} onBusyChange={setBusy} />}
+            {day.data && <WorkerEditor key={`${day.data.vehicle_id}:${day.data.work_date}:${day.data.version}`} day={day.data} companyId={companyId} userId={userId} canWrite={canWrite} onBusyChange={setBusy} onOpenAttendance={() => setAttendanceModalOpen(true)} />}
             <button type="button" className="min-h-10 text-xs font-bold underline" onClick={() => setShowHistory(previous => !previous)}>{showHistory ? 'Hide work history' : 'View work history'}</button>
             {showHistory && history.isPending && <p role="status" className="text-xs">Loading history…</p>}
             {showHistory && history.isError && <p role="alert" className="text-xs text-red-600">History could not be loaded.</p>}
@@ -188,6 +214,14 @@ export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle =
           </>}
         </div>
       </div>
+      {attendanceModalOpen && (
+        <ManualAttendanceModal
+          companyId={companyId}
+          userId={userId}
+          initialDate={date}
+          onClose={() => setAttendanceModalOpen(false)}
+        />
+      )}
     </div>
   );
 }

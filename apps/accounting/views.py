@@ -922,6 +922,47 @@ class OwnerDistributionPaymentView(AccountingAPIView):
         return Response(result.body, status=result.status)
 
 
+class BalanceBreakdownView(AccountingAPIView):
+    """Read-only FIFO balance & KPI breakdown endpoint."""
+
+    ALLOWED_METRICS = frozenset({
+        "total_balance",
+        "company_liquidity",
+        "investor_pool_available",
+        "company_income",
+        "company_expense",
+        "company_net_result",
+    })
+
+    def get(self, request, company_id):
+        from .balance_breakdown import compute_balance_breakdown
+
+        metric = (request.query_params.get("metric") or "total_balance").strip()
+        if metric not in self.ALLOWED_METRICS:
+            raise ValidationError({"metric": "Unsupported balance breakdown metric."})
+        branch_id_raw = (request.query_params.get("branch_id") or "").strip() or None
+        branch_id = None
+        if branch_id_raw:
+            try:
+                branch_id = UUID(branch_id_raw)
+            except ValueError as error:
+                raise ValidationError({"branch_id": "Invalid branch id."}) from error
+
+        scope = self.scope(request, company_id, branch_id=branch_id)
+        branch_ids = None
+        if branch_id is not None:
+            branch_ids = [branch_id]
+        elif not scope.is_company_reader:
+            branch_ids = list(scope.allowed_branch_ids)
+
+        payload = compute_balance_breakdown(
+            tenant=scope.company,
+            branch_ids=branch_ids,
+            metric=metric,
+        )
+        return Response(payload)
+
+
 def _period_bounds(period, year, month=None):
     if period == "monthly":
         local_start = datetime(year, month, 1, tzinfo=COMPANY_TIMEZONE)
