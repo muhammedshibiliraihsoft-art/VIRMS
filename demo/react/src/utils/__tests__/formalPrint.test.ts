@@ -32,7 +32,7 @@ describe('formalPrint', () => {
       'landscape',
     );
 
-    expect(html).toContain('@page { size: A4 landscape; margin: 12mm; }');
+    expect(html).toContain('@page { size: A4 landscape; margin: 8mm; }');
     expect(html).toContain('background: #ffffff;');
     expect(html).toContain('1px solid #000000');
     expect(html).toContain("font-family: 'Outfit', 'Noto Sans Malayalam'");

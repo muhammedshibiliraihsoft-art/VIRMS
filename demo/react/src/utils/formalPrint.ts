@@ -203,7 +203,7 @@ export function buildFormalDocumentHtml(
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Malayalam:wght@400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <style>
-    @page { size: A4 ${orientation}; margin: 12mm; }
+    @page { size: A4 ${orientation}; margin: 8mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
     html, body {
       margin: 0;
@@ -211,71 +211,101 @@ export function buildFormalDocumentHtml(
       background: #ffffff;
       color: #000000;
       font-family: 'Outfit', 'Noto Sans Malayalam', system-ui, -apple-system, sans-serif;
-      font-size: 11px;
-      line-height: 1.4;
+      font-size: 10.5px;
+      line-height: 1.38;
     }
     .sheet {
       width: 100%;
       background: #ffffff;
       color: #000000;
-      padding: 4px 2px;
+      border: 1.5px solid #000000;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
     }
     .doc-header {
-      display: flex;
-      justify-content: space-between;
+      display: grid;
+      grid-template-columns: 32% 1fr;
       align-items: center;
-      gap: 16px;
+      padding: 12px 20px 10px;
       border-bottom: 1.5px solid #000000;
-      padding-bottom: 10px;
-      margin-bottom: 10px;
     }
-    .brand-left {
+    .logo-wrap {
       display: flex;
       align-items: center;
-      gap: 14px;
+      justify-content: flex-start;
     }
     .header-logo {
-      height: 54px;
+      max-height: 82px;
+      max-width: 100%;
       width: auto;
       object-fit: contain;
       filter: contrast(1.06);
     }
+    .company-center {
+      text-align: center;
+      padding-right: 12%;
+    }
     .company-name {
-      font-size: 20px;
+      font-size: 26px;
       font-weight: 800;
       letter-spacing: 0.03em;
       text-transform: uppercase;
       margin: 0;
+      line-height: 1.08;
     }
     .branch-sub {
       font-size: 11px;
-      font-weight: 600;
-      margin-top: 2px;
-    }
-    .doc-title-block {
-      text-align: right;
-    }
-    .doc-title {
-      font-size: 15px;
-      font-weight: 800;
-      margin: 0;
-    }
-    .doc-subtitle {
-      font-size: 10px;
-      margin: 2px 0 0;
-      color: #18181b;
-    }
-    .doc-code {
-      font-size: 9.5px;
-      font-weight: 700;
+      font-weight: 500;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: #27272a;
       margin-top: 3px;
+    }
+    .meta-bar {
+      display: grid;
+      grid-template-columns: 1.2fr 1.1fr 0.9fr;
+      border-bottom: 1.5px solid #000000;
+      font-size: 10.5px;
+    }
+    .meta-bar-cell {
+      padding: 7px 12px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+    }
+    .meta-bar-cell.meta-bar-center {
+      justify-content: center;
+      text-align: center;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      border-left: 1px solid #000000;
+      border-right: 1px solid #000000;
+    }
+    .meta-bar-cell.meta-bar-right {
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .meta-bar-label {
+      font-size: 8px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: #52525b;
+    }
+    .meta-bar-value {
+      font-weight: 700;
+      color: #09090b;
       font-variant-numeric: tabular-nums;
     }
     .meta-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-      border: 1px solid #000000;
-      margin-bottom: 10px;
+      grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+      border-bottom: 1px solid #d4d4d8;
+      background: #ffffff;
     }
     .meta-cell {
       padding: 5px 8px;
@@ -332,13 +362,13 @@ export function buildFormalDocumentHtml(
     ${
       colorMode === 'color'
         ? `
-    .doc-header { border-bottom-color: #0f172a; }
-    .company-name { color: #991b1b; }
-    .branch-sub { color: #1e3a8a; }
-    .kpi-box { border-color: #cbd5e1; background: #f8fafc; border-radius: 6px; }
-    .kpi-label { color: #475569; }
-    .kpi-value { color: #0f172a; }
-    .section-title { color: #0f172a; border-left: 3px solid #2563eb; padding-left: 6px; }
+    .doc-header { border-bottom-color: #000000; }
+    .company-name { color: #000000; }
+    .branch-sub { color: #27272a; }
+    .kpi-box { border-color: #d4d4d8; background: #fafafa; border-radius: 0; }
+    .kpi-label { color: #52525b; }
+    .kpi-value { color: #09090b; }
+    .section-title { color: #09090b; border-left: none; padding-left: 0; }
     `
         : ''
     }
@@ -391,47 +421,57 @@ export function buildFormalDocumentHtml(
     .notes-box p { margin: 2px 0; }
     .sig-grid {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
       gap: 24px;
-      margin-top: 28px;
+      padding: 26px 22px 14px;
+      border-top: 1px solid #d4d4d8;
       break-inside: avoid;
     }
     .sig-box { text-align: center; }
     .sig-line {
-      border-top: 1px solid #000000;
-      margin-bottom: 4px;
+      border-top: 1px solid #a1a1aa;
+      margin: 0 auto 5px;
+      width: 68%;
     }
     .sig-label {
       font-size: 9.5px;
-      font-weight: 700;
+      font-weight: 600;
+      color: #3f3f46;
     }
     .doc-footer {
-      margin-top: 14px;
-      padding-top: 6px;
-      border-top: 1px solid #000000;
+      padding: 6px 14px;
+      border-top: 1px solid #e4e4e7;
+      background: #fafafa;
       display: flex;
       justify-content: space-between;
-      font-size: 9px;
+      font-size: 8.5px;
+      color: #52525b;
     }
   </style>
 </head>
 <body>
   <main class="sheet">
     <header class="doc-header">
-      <div class="brand-left">
+      <div class="logo-wrap">
         <img class="header-logo" src="${escapeHtml(logoSrc)}" alt="${escapeHtml(spec.companyName)}" />
-        <div>
-          <h1 class="company-name">${escapeHtml(spec.companyName)}</h1>
-          ${spec.investorName ? `<div class="branch-sub">Investor: ${escapeHtml(spec.investorName)}</div>` : ''}
-          ${spec.branchName ? `<div class="branch-sub">Branch: ${escapeHtml(spec.branchName)}</div>` : ''}
-        </div>
       </div>
-      <div class="doc-title-block">
-        <div class="doc-title">${escapeHtml(spec.title)}</div>
-        ${spec.subtitle ? `<div class="doc-subtitle">${escapeHtml(spec.subtitle)}</div>` : ''}
-        ${spec.documentCode ? `<div class="doc-code">Ref: ${escapeHtml(spec.documentCode)}</div>` : ''}
+      <div class="company-center">
+        <h1 class="company-name">${escapeHtml(spec.companyName)}</h1>
+        ${spec.branchName ? `<div class="branch-sub">BRANCH: ${escapeHtml(spec.branchName)}</div>` : ''}
+        ${spec.investorName ? `<div class="branch-sub">INVESTOR: ${escapeHtml(spec.investorName)}</div>` : ''}
       </div>
     </header>
+    <div class="meta-bar">
+      <div class="meta-bar-cell">
+        <span class="meta-bar-label">Details</span>
+        <span class="meta-bar-value">${escapeHtml(spec.subtitle || spec.branchName || spec.companyName)}</span>
+      </div>
+      <div class="meta-bar-cell meta-bar-center">${escapeHtml(spec.title)}</div>
+      <div class="meta-bar-cell meta-bar-right">
+        <div><div class="meta-bar-label">Ref No</div><div class="meta-bar-value">${escapeHtml(spec.documentCode || '—')}</div></div>
+        <div><div class="meta-bar-label">Date</div><div class="meta-bar-value">${escapeHtml(generatedLabel.split(',')[0])}</div></div>
+      </div>
+    </div>
     ${metadataHtml}
     ${kpiHtml}
     ${sectionsHtml}
@@ -652,7 +692,7 @@ export function buildVehicleOfficePrintSpec(input: VehicleDualPrintInput): Forma
     title: 'Vehicle Cost & Financial Position (Office / Internal Copy)',
     subtitle: `${vehicle.model} · ${vehicle.registration}`,
     documentCode: `OFF-${vehicle.id.slice(0, 8).toUpperCase()}`,
-    orientation: 'portrait',
+    orientation: 'landscape',
     metadata: [
       { label: 'Registration', value: vehicle.registration },
       { label: 'Model', value: vehicle.model },
@@ -803,7 +843,7 @@ export function buildVehicleCustomerPrintSpec(input: VehicleDualPrintInput): For
     title: sale ? 'Vehicle Sale & Accessories Statement (Customer Copy)' : 'Vehicle Accessories Statement (Customer Copy)',
     subtitle: `${vehicle.model} · ${vehicle.registration}`,
     documentCode: sale ? `CUST-${sale.id.slice(0, 8).toUpperCase()}` : `CUST-${vehicle.id.slice(0, 8).toUpperCase()}`,
-    orientation: 'portrait',
+    orientation: 'landscape',
     metadata,
     kpis,
     sections,
@@ -852,7 +892,7 @@ export function buildSellerPurchaseReceiptSpec(input: {
     title: 'Seller Purchase Payment Receipt',
     subtitle: `${vehicle.model} · ${vehicle.registration} · Seller: ${purchase.seller_name}`,
     documentCode: `SPAY-${purchase.id.slice(0, 8).toUpperCase()}`,
-    orientation: 'portrait',
+    orientation: 'landscape',
     metadata: [
       { label: 'Registration', value: vehicle.registration },
       { label: 'Model', value: vehicle.model },

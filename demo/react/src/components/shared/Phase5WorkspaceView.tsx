@@ -2713,6 +2713,7 @@ export const Phase5WorkspaceView: React.FC<{
         />
       ) : (
         <VehiclePanel
+          companyName={currentCompany?.name}
           routeKey={routeKey}
           vehicles={vehicles}
           selectedVehicle={selectedVehicle}
@@ -4304,6 +4305,7 @@ function FundPanel(props: {
 }
 
 function VehiclePanel(props: {
+  companyName?: string;
   onViewWorkers?: (vehicle: Phase5Vehicle) => void;
   onCapitalRecovery: () => void;
   onPrincipalRefundReview: () => void;
@@ -4945,6 +4947,7 @@ function VehiclePanel(props: {
       {!props.canVehicleWrite && <Notice>Vehicle Management is OFF. Existing backend records are read-only, except permitted pre-existing payables when Accounting is ON.</Notice>}
       {vehiclePrintOpen && props.selectedVehicle && (() => {
         const printInput = {
+          companyName: props.companyName,
           vehicle: props.selectedVehicle,
           purchase: props.purchase,
           financialPosition: props.financialPosition,
