@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, ChevronLeft, ChevronRight, Plus, Printer, RefreshCw, X } from 'lucide-react';
+import { Bell, ChevronLeft, ChevronRight, Plus, Printer, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
 import { FormalPrintModal } from './FormalPrintModal';
 import { buildSellerPurchaseReceiptSpec, buildVehicleCustomerPrintSpec, buildVehicleOfficePrintSpec } from '../../utils/formalPrint';
 import { useAuth } from '../../auth/AuthContext';
+import { useCanPresentBusinessWriteActions } from '../../auth/RolePresentationContext';
+import { VehicleWorkModal } from './VehicleWorkModal';
+import { GlassSelect } from './GlassSelect';
 import { accountingAccounts, accountingCategories, AccountingAccount, AccountingCategory } from '../../api/accountingApi';
 import { authApi } from '../../api/authApi';
 import { queryKeys } from '../../api/queryKeys';
@@ -607,6 +610,7 @@ export const Phase5WorkspaceView: React.FC<{
   onOpenVehicleWorkspace?: (vehicleId: string) => void;
 }> = ({ routeKey, initialVehicleId = null, openRegistration = false, onRegistrationClose, onSelectRoute, onOpenVehicleWorkspace }) => {
   const { status, user, currentCompany } = useAuth();
+  const canPresentWriteActions = useCanPresentBusinessWriteActions();
   const queryClient = useQueryClient();
   const moduleQuery = useCompanyModuleStates();
   const canRead = status === 'authenticated' && Boolean(currentCompany) && hasCompanyBranchReadRole(user);
@@ -618,6 +622,7 @@ export const Phase5WorkspaceView: React.FC<{
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedVehicleId, setSelectedVehicleId] = useState<string | null>(initialVehicleId);
+  const [workersVehicle, setWorkersVehicle] = useState<Phase5Vehicle | null>(null);
   const [investorFilterId, setInvestorFilterId] = useState('');
   const [formAction, setFormAction] = useState<FormAction | null>(null);
   const [formValues, setFormValues] = useState<Record<string, string>>({});
@@ -684,11 +689,16 @@ export const Phase5WorkspaceView: React.FC<{
     retry: false,
   });
   const branches = useMemo<Array<BranchSummary | BranchListItem>>(
-    () => (
-      companyAccountant || currentCompany?.branches_truncated
-        ? branchQuery.data ?? []
-        : currentCompany?.branches ?? []
-    ),
+    () => {
+      const raw = companyAccountant || currentCompany?.branches_truncated
+        ? branchQuery.data
+        : currentCompany?.branches;
+      if (Array.isArray(raw)) return raw;
+      if (raw && typeof raw === 'object' && Array.isArray((raw as { results?: unknown }).results)) {
+        return (raw as { results: Array<BranchSummary | BranchListItem> }).results;
+      }
+      return [];
+    },
     [branchQuery.data, companyAccountant, currentCompany?.branches, currentCompany?.branches_truncated],
   );
   const branchOptions: FieldOption[] = branches.map((branch) => ({ value: branch.id, label: branch.name }));
@@ -1599,7 +1609,7 @@ export const Phase5WorkspaceView: React.FC<{
       && financialPositionQuery.data.confirmed_result.result_kind === 'LOSS',
   );
   const headerCopy: Record<RouteKey, { title: string; subtitle: string }> = {
-    'Stock / Investor': { title: 'Stock / Investor Vehicles', subtitle: 'Backend vehicle register, purchase funding, direct vehicle costs and sales.' },
+    'Stock / Investor': { title: 'Stock / Investor Vehicles', subtitle: '' },
     'Sold Vehicles': { title: 'Sold Vehicles', subtitle: 'Sold stock vehicles, sale settlements, expenses and result confirmations.' },
     'Investor Fund': { title: 'Investor Fund', subtitle: 'Company-wide investor profiles and branch-tagged fund records.' },
     'Vehicle Sales': { title: 'Vehicle Sales', subtitle: 'Confirmed sales and the current buyer balance for each vehicle.' },
@@ -2624,6 +2634,11 @@ export const Phase5WorkspaceView: React.FC<{
         />
       )}
 
+      {workersVehicle && currentCompany && user && (
+        <VehicleWorkModal companyId={currentCompany.id} userId={user.id} canWrite={canPresentWriteActions}
+          initialVehicle={workersVehicle} onClose={() => setWorkersVehicle(null)} />
+      )}
+
       {isFundRoute ? (
         <FundPanel
           companyId={currentCompany?.id ?? ''}
@@ -2701,6 +2716,7 @@ export const Phase5WorkspaceView: React.FC<{
           routeKey={routeKey}
           vehicles={vehicles}
           selectedVehicle={selectedVehicle}
+          onViewWorkers={moduleOn('labour') ? setWorkersVehicle : undefined}
           purchase={purchase}
           expenses={expenses}
           sale={saleDetailQuery.data ?? null}
@@ -3347,25 +3363,33 @@ function Notice({ children, tone = 'info' }: { children: React.ReactNode; tone?:
 function BranchFilter({ branches, value, onChange }: { branches: Array<BranchSummary | BranchListItem>; value: string; onChange: (value: string) => void }) {
   if (branches.length <= 1) return null;
   return (
-    <label className="flex items-center gap-2 text-[11px] font-bold text-gray-500">
-      Branch
-      <select value={value} onChange={(event) => onChange(event.target.value)} className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs font-semibold text-gray-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white">
-        <option value="">All authorized Branches</option>
-        {branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
-      </select>
-    </label>
+    <div className="min-w-0 flex-1 sm:w-44 sm:flex-initial">
+      <GlassSelect
+        ariaLabel="Filter by Branch"
+        placeholder="All Branches"
+        value={value}
+        placement="overlay"
+        compact
+        options={branches.map((branch) => ({ value: branch.id, label: branch.name }))}
+        onChange={onChange}
+      />
+    </div>
   );
 }
 
 function InvestorFilter({ investors, value, onChange }: { investors: Phase5Investor[]; value: string; onChange: (value: string) => void }) {
   if (!investors.length) return null;
   return (
-    <div className="flex items-center gap-2 text-[11px] font-bold text-gray-500">
-      <span>Investor</span>
-      <select aria-label="Filter by Investor" value={value} onChange={(event) => onChange(event.target.value)} className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs font-semibold text-gray-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white">
-        <option value="">All Investors</option>
-        {investors.map((investor) => <option key={investor.id} value={investor.id}>{investor.name}</option>)}
-      </select>
+    <div className="min-w-0 flex-1 sm:w-48 sm:flex-initial">
+      <GlassSelect
+        ariaLabel="Filter by Investor"
+        placeholder="All Investors"
+        value={value}
+        placement="overlay"
+        compact
+        options={investors.map((investor) => ({ value: investor.id, label: investor.name }))}
+        onChange={onChange}
+      />
     </div>
   );
 }
@@ -4280,6 +4304,7 @@ function FundPanel(props: {
 }
 
 function VehiclePanel(props: {
+  onViewWorkers?: (vehicle: Phase5Vehicle) => void;
   onCapitalRecovery: () => void;
   onPrincipalRefundReview: () => void;
   onOpenGarageJobs?: () => void;
@@ -4302,18 +4327,114 @@ function VehiclePanel(props: {
   const hideRegisterButton = runningView || props.routeKey === 'Sold Vehicles';
   const [viewMode, setViewMode] = useState<EntityViewMode>('cards');
   const [vehiclePrintOpen, setVehiclePrintOpen] = useState(false);
+  const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
+  const hasActiveFilter = Boolean(props.branchId || props.investorId);
   return (
     <>
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-1 flex-wrap items-center gap-2">
-          <label className="relative min-w-[190px] flex-1 sm:max-w-xs"><span className="sr-only">Search vehicles</span><input value={props.search} onChange={(event) => props.onSearch(event.target.value)} placeholder="Search registration or model" className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white" /></label>
-          <BranchFilter branches={props.branches} value={props.branchId} onChange={props.onBranch} />
-          <InvestorFilter investors={props.investors} value={props.investorId} onChange={props.onInvestor} />
+          <label className="relative w-full min-w-[160px] flex-1 sm:max-w-xs"><span className="sr-only">Search vehicles</span><input value={props.search} onChange={(event) => props.onSearch(event.target.value)} placeholder="Search registration or model" className="h-9 w-full rounded-full border border-white/85 bg-white/75 px-4 text-xs shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.95),0_4px_14px_rgba(15,23,42,0.06)] backdrop-blur-2xl outline-none focus:border-[var(--theme-primary)] dark:border-white/15 dark:bg-zinc-950/70 dark:text-white sm:rounded-lg sm:border-[#e2d8ce] sm:bg-white sm:shadow-none sm:backdrop-blur-none" /></label>
+          <div className="hidden items-center gap-2 sm:flex sm:w-auto">
+            <BranchFilter branches={props.branches} value={props.branchId} onChange={props.onBranch} />
+            <InvestorFilter investors={props.investors} value={props.investorId} onChange={props.onInvestor} />
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="hidden items-center gap-2 sm:flex sm:flex-wrap">
           <EntityViewToggle value={viewMode} onChange={setViewMode} />
           {!hideRegisterButton && <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={props.onAddVehicle} className="inline-flex h-9 items-center justify-center gap-1 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"><Plus className="h-3.5 w-3.5" /> Register Vehicle</button>}
         </div>
+      </div>
+
+      {/* Mobile bottom-right floating glass Filter (above) + Register (below) buttons */}
+      <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-3 z-40 flex flex-col items-end gap-2.5 sm:hidden">
+        {(props.branches.length > 1 || props.investors.length > 0) && (
+          <div className="relative">
+            {mobileFilterOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-30"
+                  aria-hidden="true"
+                  onClick={() => setMobileFilterOpen(false)}
+                />
+                <div
+                  role="menu"
+                  aria-label="Filter vehicles"
+                  className="absolute bottom-full right-0 z-40 mb-2.5 w-max min-w-[210px] max-w-[82vw] max-h-64 overflow-y-auto overscroll-contain rounded-2xl border-[1.5px] border-white/95 bg-white/90 p-2 shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.95),0_16px_44px_rgba(15,23,42,0.2)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/92"
+                >
+                  {props.branches.length > 1 && (
+                    <div className="mb-2 border-b border-[#e5ddd4]/60 pb-2 dark:border-white/10">
+                      <span className="block px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wide text-gray-400">Branch</span>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => { props.onBranch(''); setMobileFilterOpen(false); }}
+                        className={`flex min-h-9 w-full items-center justify-between gap-3 rounded-xl px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${!props.branchId ? 'bg-[var(--theme-primary-soft)] font-bold text-[var(--theme-primary)]' : 'text-gray-800 hover:bg-gray-100/80 dark:text-gray-100 dark:hover:bg-zinc-800'}`}
+                      >
+                        <span className="whitespace-nowrap">All Branches</span>
+                      </button>
+                      {props.branches.map((branch) => (
+                        <button
+                          key={branch.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => { props.onBranch(branch.id); setMobileFilterOpen(false); }}
+                          className={`flex min-h-9 w-full items-center justify-between gap-3 rounded-xl px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${props.branchId === branch.id ? 'bg-[var(--theme-primary-soft)] font-bold text-[var(--theme-primary)]' : 'text-gray-800 hover:bg-gray-100/80 dark:text-gray-100 dark:hover:bg-zinc-800'}`}
+                        >
+                          <span className="break-words">{branch.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {props.investors.length > 0 && (
+                    <div>
+                      <span className="block px-2.5 pb-1 text-[10px] font-bold uppercase tracking-wide text-gray-400">Investor</span>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => { props.onInvestor(''); setMobileFilterOpen(false); }}
+                        className={`flex min-h-9 w-full items-center justify-between gap-3 rounded-xl px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${!props.investorId ? 'bg-[var(--theme-primary-soft)] font-bold text-[var(--theme-primary)]' : 'text-gray-800 hover:bg-gray-100/80 dark:text-gray-100 dark:hover:bg-zinc-800'}`}
+                      >
+                        <span className="whitespace-nowrap">All Investors</span>
+                      </button>
+                      {props.investors.map((investor) => (
+                        <button
+                          key={investor.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => { props.onInvestor(investor.id); setMobileFilterOpen(false); }}
+                          className={`flex min-h-9 w-full items-center justify-between gap-3 rounded-xl px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${props.investorId === investor.id ? 'bg-[var(--theme-primary-soft)] font-bold text-[var(--theme-primary)]' : 'text-gray-800 hover:bg-gray-100/80 dark:text-gray-100 dark:hover:bg-zinc-800'}`}
+                        >
+                          <span className="break-words">{investor.name}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+            <button
+              type="button"
+              aria-label="Filter vehicles"
+              aria-expanded={mobileFilterOpen}
+              onClick={() => setMobileFilterOpen((open) => !open)}
+              className="relative z-40 flex h-12 w-12 items-center justify-center rounded-full border-[1.5px] border-white/95 bg-white/75 text-gray-800 shadow-[inset_0_1.5px_2px_rgba(255,255,255,0.95),0_8px_24px_rgba(15,23,42,0.16)] backdrop-blur-2xl transition active:scale-95 dark:border-white/20 dark:bg-zinc-900/80 dark:text-white cursor-pointer"
+            >
+              <SlidersHorizontal className="h-5 w-5" />
+              {hasActiveFilter && <span className="absolute right-2.5 top-2.5 h-2 w-2 rounded-full bg-[var(--theme-primary)] ring-2 ring-white dark:ring-zinc-900" />}
+            </button>
+          </div>
+        )}
+        {!hideRegisterButton && (
+          <button
+            type="button"
+            aria-label="Register vehicle"
+            disabled={!props.canVehicleWrite || !props.canAccountingWrite}
+            onClick={props.onAddVehicle}
+            className="flex h-12 w-12 items-center justify-center rounded-full bg-[#18181b] text-white shadow-[0_8px_24px_rgba(15,23,42,0.28)] transition active:scale-95 disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
+          >
+            <Plus className="h-5 w-5" />
+          </button>
+        )}
       </div>
       <div>
         {props.loading ? <div role="status" className="rounded-xl border border-[#eee6de] bg-white p-5 text-center text-xs text-gray-500 dark:border-zinc-800 dark:bg-zinc-900">Loading vehicle records…</div> : props.vehicles.length ? (
@@ -4359,7 +4480,7 @@ function VehiclePanel(props: {
                       Open
                     </button>
                     {props.companyAccountant && (
-                      <button type="button" disabled={!props.canVehicleWrite} onClick={() => props.onMove(vehicle)} className="h-7 flex-1 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold text-gray-800 transition hover:bg-gray-50 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer">
+                      <button type="button" disabled={!props.canVehicleWrite} onClick={() => props.onMove(vehicle)} className="min-h-8 flex-1 whitespace-nowrap rounded-lg border border-[#e2d8ce] px-2 py-1 text-[10px] font-bold leading-tight text-gray-800 transition hover:bg-gray-50 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer">
                         Move Branch
                       </button>
                     )}
@@ -4444,20 +4565,20 @@ function VehiclePanel(props: {
 
       {props.selectedVehicle && (
         <div
-          className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/45 p-3 pt-6 backdrop-blur-[1px] sm:items-center sm:p-6"
+          className="fixed inset-0 z-40 max-sm:z-[45] flex items-start justify-center overflow-y-auto bg-black/45 p-3 pt-6 backdrop-blur-[1px] sm:items-center sm:p-6"
           onClick={() => props.onSelectVehicle(props.selectedVehicle!)}
         >
           <div
             role="dialog"
             aria-modal="true"
             aria-label="Vehicle workspace"
-            className="my-auto flex max-h-[94vh] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-[#e5ddd4] bg-white shadow-2xl dark:border-zinc-700 dark:bg-zinc-900"
+            className="my-auto flex max-h-[94vh] max-sm:max-h-[94dvh] w-full max-w-4xl flex-col overflow-hidden rounded-lg border border-[#e5ddd4] bg-white shadow-2xl dark:border-zinc-700 dark:bg-zinc-900"
             onClick={(event) => event.stopPropagation()}
           >
             {/* Sticky Clear Header */}
             <div className="shrink-0 border-b border-[#efe7df] bg-white px-4 py-2 dark:border-zinc-800 dark:bg-zinc-900 sm:px-5">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex min-w-0 items-center gap-3">
+              <div className="flex items-start justify-between gap-3 max-sm:flex-wrap">
+                <div className="flex min-w-0 items-center gap-3 max-sm:w-full">
                   <VehicleImageSlot
                     imageUrl={props.selectedVehicle.image_url}
                     alt={`${props.selectedVehicle.registration} ${props.selectedVehicle.model}`}
@@ -4494,7 +4615,7 @@ function VehiclePanel(props: {
                         );
                       })()}
                     </div>
-                    <h2 className="mt-0.5 truncate text-sm font-extrabold text-gray-950 dark:text-white">{props.selectedVehicle.model} · {props.selectedVehicle.registration} <span className="text-xs font-medium text-gray-500">· {props.selectedVehicle.branch_name}</span></h2>
+                    <h2 className="mt-0.5 truncate max-sm:whitespace-normal max-sm:overflow-visible max-sm:break-words text-sm font-extrabold text-gray-950 dark:text-white">{props.selectedVehicle.model} · {props.selectedVehicle.registration} <span className="text-xs font-medium text-gray-500">· {props.selectedVehicle.branch_name}</span></h2>
                     {(props.selectedVehicle.created_at || props.selectedVehicle.updated_at) && (
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[10px] text-gray-500 dark:text-gray-400">
                         {props.selectedVehicle.created_at && <span>Added {displayDateTime(props.selectedVehicle.created_at)}</span>}
@@ -4505,7 +4626,7 @@ function VehiclePanel(props: {
                     )}
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1.5 shrink-0 max-sm:w-full max-sm:flex-wrap">
                   <button
                     type="button"
                     onClick={() => setVehiclePrintOpen(true)}
@@ -4550,7 +4671,7 @@ function VehiclePanel(props: {
                       Deactivate Vehicle
                     </button>
                   )}
-                  <button type="button" onClick={() => props.onSelectVehicle(props.selectedVehicle!)} aria-label="Close vehicle details" className="shrink-0 rounded-full border border-[#e2d8ce] p-1.5 text-gray-600 hover:bg-gray-100 dark:border-zinc-700 dark:text-gray-300 dark:hover:bg-zinc-800 cursor-pointer"><X className="h-4 w-4" /></button>
+                  <button type="button" onClick={() => props.onSelectVehicle(props.selectedVehicle!)} aria-label="Close vehicle details" className="shrink-0 max-sm:min-h-11 max-sm:min-w-11 max-sm:ml-auto max-sm:flex max-sm:items-center max-sm:justify-center rounded-full border border-[#e2d8ce] p-1.5 text-gray-600 hover:bg-gray-100 dark:border-zinc-700 dark:text-gray-300 dark:hover:bg-zinc-800 cursor-pointer"><X className="h-4 w-4" /></button>
                 </div>
               </div>
               {(props.canConfirmResult && props.financialPosition?.sale_id) && (
@@ -4573,6 +4694,7 @@ function VehiclePanel(props: {
 
             {/* Scrollable Body */}
             <div className="flex-1 space-y-2 overflow-y-auto p-2.5 sm:p-3">
+            {props.onViewWorkers && <button type="button" onClick={() => props.onViewWorkers?.(props.selectedVehicle!)} className="min-h-10 rounded-lg border border-[#e2d8ce] px-3 text-xs font-bold dark:border-zinc-700">Vehicle workers</button>}
             {props.detailLoading ? <div role="status" className="py-5 text-center text-xs text-gray-500">Loading purchase and expense records…</div> : (
               <>
                 {props.financialPosition && <VehicleFinancialPositionCard position={props.financialPosition} canConfirm={props.canConfirmResult} isConfirming={props.confirmingResult} confirmError={props.resultConfirmationError} onConfirm={props.onConfirmResult} canPayInvestorProfit={props.canPayInvestorProfit} onPayInvestorProfit={props.onPayInvestorProfit} investorOverdraftAmount={props.investorOverdraftAmount} onApplyProfitToOverdraft={props.onApplyProfitToOverdraft} canCreateInvestorLossOffset={props.canCreateInvestorLossOffset} lossOffsetOptions={props.lossOffsetOptions} lossOffsetOptionsLoading={props.lossOffsetOptionsLoading} lossOffsetOptionsError={props.lossOffsetOptionsError} creatingInvestorLossOffset={props.creatingInvestorLossOffset} investorLossOffsetError={props.investorLossOffsetError} onCreateInvestorLossOffset={props.onCreateInvestorLossOffset} canEndResponsibility={props.canEndResponsibility} endingResponsibility={props.endingResponsibility} endResponsibilityError={props.endResponsibilityError} onEndResponsibility={props.onEndResponsibility} onPaySellerDue={props.purchase ? () => { if (moneyCents(props.purchase!.seller_payable) > 0n) props.onPurchasePayment(props.purchase!); else props.onPurchaseCorrection(props.purchase!); } : undefined} />}

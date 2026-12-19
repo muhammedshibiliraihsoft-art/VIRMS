@@ -67,7 +67,7 @@ export const AccountantAssistant: React.FC<AccountantAssistantProps> = ({
         onClick={handleOpen}
         aria-label="അക്കൗണ്ടന്റ് സഹായി തുറക്കുക"
         title="അക്കൗണ്ടന്റ് സഹായി (Malayalam Guide)"
-        className="fixed bottom-4 right-4 z-40 inline-flex items-center gap-2 rounded-full border border-sky-200/80 bg-white/95 px-3.5 py-2 text-xs font-extrabold text-gray-900 shadow-lg backdrop-blur-md transition hover:scale-[1.03] hover:border-sky-300 hover:shadow-xl active:scale-[0.98] dark:border-sky-500/30 dark:bg-zinc-900/95 dark:text-white cursor-pointer"
+        className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] left-3 z-40 inline-flex items-center gap-2 rounded-full border border-sky-200/80 bg-white/95 px-3 py-1.5 text-xs font-extrabold text-gray-900 shadow-lg backdrop-blur-md transition hover:scale-[1.03] hover:border-sky-300 hover:shadow-xl active:scale-[0.98] dark:border-sky-500/30 dark:bg-zinc-900/95 dark:text-white cursor-pointer lg:bottom-4 lg:left-auto lg:right-4 lg:px-3.5 lg:py-2"
       >
         <span className="flex h-6 w-6 items-center justify-center rounded-full bg-gradient-to-br from-sky-500 to-blue-600 text-white shadow-xs">
           <HelpCircle className="h-3.5 w-3.5" />

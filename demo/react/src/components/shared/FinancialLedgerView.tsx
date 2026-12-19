@@ -575,8 +575,55 @@ export const FinancialLedgerView: React.FC<FinancialLedgerViewProps> = ({
           </div>
         </div>
 
-        {/* Table */}
-        <div className="overflow-x-auto">
+        {/* Mobile Card View */}
+        <div className="divide-y divide-[#f5ede5] dark:divide-zinc-800/60 md:hidden">
+          {filteredRows.length === 0 ? (
+            <div className="py-10 px-4 text-center text-xs font-medium text-gray-500 dark:text-gray-400">
+              No records found in this view.
+            </div>
+          ) : (
+            filteredRows.map((r, idx) => (
+              <div key={r.id || idx} className="space-y-2 p-3.5 text-xs">
+                <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+                  {columns
+                    .filter((col) => col.key !== 'actions')
+                    .map((col) => (
+                      <div key={col.key} className="min-w-0">
+                        <span className="block text-[10px] font-bold uppercase tracking-wider text-gray-400 dark:text-gray-500">
+                          {col.label}
+                        </span>
+                        <div className={`mt-0.5 break-words font-medium text-gray-900 dark:text-gray-100 ${col.align === 'right' ? 'font-mono font-semibold' : ''}`}>
+                          {r[col.key]}
+                        </div>
+                      </div>
+                    ))}
+                </div>
+                {canPresentWriteActions && r.actionType && (
+                  <div className="flex justify-end pt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onOpenFormModal(r.actionType, {
+                          saleId: r.id,
+                          jobId: r.id,
+                          vehicleId: r.id,
+                          investorId: r.id,
+                        })
+                      }
+                      className="inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-[#e5ddd4] bg-[var(--theme-primary-soft)] px-3 text-xs font-bold text-[var(--theme-primary)] dark:border-zinc-700"
+                    >
+                      <span>{r.actionLabel || 'Action'}</span>
+                      {getFormDataSourceStatus(r.actionType) === 'demo' && <DemoBadge size="compact" />}
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))
+          )}
+        </div>
+
+        {/* Desktop Table */}
+        <div className="hidden overflow-x-auto md:block">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
               <tr className="border-b border-[#f0e7df] dark:border-zinc-800 bg-gray-50/50 dark:bg-zinc-800/30">

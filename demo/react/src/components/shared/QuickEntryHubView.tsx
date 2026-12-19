@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   ArrowRight,
@@ -10,9 +10,13 @@ import {
   Search,
   Sparkles,
   Wrench,
+  Users,
+  Clock,
+  X,
   Zap,
 } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
+import { useCanPresentBusinessWriteActions } from '../../auth/RolePresentationContext';
 import { accountingAccounts, accountingCategories, accountingEvents, accountingMutation } from '../../api/accountingApi';
 import { authApi } from '../../api/authApi';
 import { ApiError } from '../../api/apiError';
@@ -23,6 +27,8 @@ import { useCompanyModuleStates, hasCompanyBranchReadRole } from '../../api/quer
 import { queryKeys } from '../../api/queryKeys';
 import type { CompanyModuleCode } from '../../api/types';
 import { GarageNewJob } from './GarageNewJob';
+import { VehicleWorkModal } from './VehicleWorkModal';
+import { OvertimeModal } from './OvertimeModal';
 import {
   EMPTY_INVENTORY_ATTACHMENT,
   InventoryAttachmentSection,
@@ -262,6 +268,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
   onSuccess,
 }) => {
   const { user, currentCompany } = useAuth();
+  const canPresentWriteActions = useCanPresentBusinessWriteActions();
   const queryClient = useQueryClient();
   const companyId = currentCompany?.id ?? '';
   const userId = user?.id ?? '';
@@ -271,6 +278,27 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
   const [pool, setPool] = useState<PoolKey>('investor');
   const [actionId, setActionId] = useState<EntryActionId>('fund_credit');
   const [searchText, setSearchText] = useState('');
+  const [vehicleWorkOpen, setVehicleWorkOpen] = useState(false);
+  const [overtimeOpen, setOvertimeOpen] = useState(false);
+  const [mobileMore, setMobileMore] = useState(false);
+  const [mobileOptionalOpen, setMobileOptionalOpen] = useState(false);
+  const [mobileChoice, setMobileChoice] = useState<'vehicle' | 'expense' | 'view' | null>(null);
+  const [mobileFormOpen, setMobileFormOpen] = useState(false);
+  const [mobile, setMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth < 640);
+  const [jobBusy, setJobBusy] = useState(false);
+  const mobileDialog = useRef<HTMLDivElement>(null);
+  const mobileClose = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const resize = () => setMobile(window.innerWidth < 640);
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, []);
+  useEffect(() => {
+    if (!mobile || !mobileFormOpen) return;
+    const previous = document.activeElement as HTMLElement | null;
+    mobileClose.current?.focus();
+    return () => previous?.focus();
+  }, [mobile, mobileFormOpen]);
   const [form, setForm] = useState<Record<string, string>>(() => ({
     effective_at: localDateTime(),
     purchased_at: localDateTime(),
@@ -766,7 +794,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
 
   const activeSpec = ENTRY_ACTIONS.find((a) => a.id === actionId) ?? ENTRY_ACTIONS[0];
   const inputClass =
-    'h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white';
+    'h-10 w-full rounded-xl border border-[#e2d8ce] bg-white/90 px-3 py-0 text-xs font-medium leading-normal text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white';
   const labelClass = 'flex min-w-0 flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300';
 
   const selectedVehicleBranch =
@@ -777,26 +805,53 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
 
   const purchaseForSelectedVehicle = selectedVehiclePurchaseQuery.data?.results?.[0] ?? null;
   const futurePurchaseDateWarning = actionId === 'register_vehicle' && isFutureDateTime(form.purchased_at);
+  const openMobileAction = (id: EntryActionId) => {
+    const spec = ENTRY_ACTIONS.find((item) => item.id === id);
+    if (!spec) return;
+    if (actionId !== id) selectAction(spec);
+    setMobileOptionalOpen(false);
+    setMobileChoice(null);
+    setMobileFormOpen(true);
+  };
+  const mobileTile = 'group flex h-full min-h-0 w-full flex-col items-center justify-center gap-1.5 rounded-3xl border-[1.5px] border-white/95 bg-white/55 px-2 py-2 text-center text-[11px] font-extrabold leading-tight tracking-tight text-gray-900 shadow-[inset_0_2px_2px_rgba(255,255,255,0.95),inset_0_-1px_2px_rgba(255,255,255,0.5),0_10px_26px_rgba(15,23,42,0.10)] backdrop-blur-2xl ring-1 ring-sky-200/35 transition-all hover:bg-white/75 active:scale-[0.97] dark:border-white/25 dark:bg-zinc-800/55 dark:text-white dark:ring-white/10 dark:shadow-[inset_0_1.5px_1.5px_rgba(255,255,255,0.18),0_10px_26px_rgba(0,0,0,0.4)] cursor-pointer';
+
+  const ownerOnly = Boolean(currentCompany?.company_wide_roles?.includes('owner') && !canPresentWriteActions);
+  if (ownerOnly) {
+    return (
+      <div className="space-y-3 pb-10">
+        <header className="flex items-center justify-between gap-2 border-b border-[#f2ebe5] pb-2.5 dark:border-zinc-800">
+          <h1 className="text-lg font-extrabold text-gray-950 dark:text-white sm:text-xl">Quick Entry</h1>
+          <button type="button" onClick={() => onNavigateRoute('Dashboard')} className="min-h-11 rounded-lg px-3 text-xs font-bold text-gray-700 dark:text-gray-200">Back to dashboard</button>
+        </header>
+        <div className="grid grid-cols-2 gap-2 lg:grid-cols-4">
+          {moduleEnabled('labour') && <button type="button" className={mobileTile} onClick={() => setOvertimeOpen(true)}><Clock className="h-5 w-5 text-[var(--theme-primary)]" />Add overtime</button>}
+          {canRead && moduleEnabled('labour') && moduleEnabled('vehicle_management') && <button type="button" className={mobileTile} onClick={() => setVehicleWorkOpen(true)}><Users className="h-5 w-5 text-[var(--theme-primary)]" />Vehicle workers</button>}
+        </div>
+        {vehicleWorkOpen && companyId && userId && <VehicleWorkModal companyId={companyId} userId={userId} canWrite={false} onClose={() => setVehicleWorkOpen(false)} />}
+        {overtimeOpen && companyId && userId && <OvertimeModal companyId={companyId} userId={userId} canManageCredit={false} onClose={() => setOvertimeOpen(false)} />}
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-3 pb-10">
+    <div className={`${mobileMore ? 'space-y-3 pb-10' : 'space-y-3 pb-10 max-sm:flex max-sm:h-[calc(100dvh-134px-env(safe-area-inset-top)-env(safe-area-inset-bottom))] max-sm:flex-col max-sm:space-y-2 max-sm:overflow-hidden max-sm:pb-1'}`}>
       {/* Header */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f2ebe5] pb-2.5 dark:border-zinc-800">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[#f2ebe5] pb-2 dark:border-zinc-800 sm:pb-2.5">
         <div>
-          <div className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-widest text-[var(--theme-primary)]">
+          <div className="hidden items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-widest text-[var(--theme-primary)] sm:flex">
             <Zap className="h-3.5 w-3.5" />
             <span>Centralized Entry Workspace · Backend Synced</span>
           </div>
           <h1 className="mt-0.5 text-lg font-extrabold text-gray-950 dark:text-white sm:text-xl">
             Quick Entry Hub
           </h1>
-          <p className="text-[11px] text-gray-500 dark:text-gray-400">
+          <p className="hidden text-[11px] text-gray-500 dark:text-gray-400 sm:block">
             All Investor Pool, Company / Garage & Shared Inventory entries in one Excel-style workflow — same V2 business rules & audit safety.
           </p>
         </div>
 
         {/* Search across all entry types */}
-        <label className="relative min-w-[220px] sm:w-72">
+        <label className={`${mobileMore ? 'relative' : 'relative max-sm:hidden'} min-w-[220px] sm:w-72`}>
           <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
           <input
             type="text"
@@ -808,8 +863,80 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
         </label>
       </header>
 
+      <section className={`${mobileMore ? 'shrink-0 space-y-2.5 sm:hidden' : 'flex min-h-0 flex-1 flex-col sm:hidden'}`} aria-label="Quick actions">
+        <div className={`mx-auto grid w-full max-w-sm grid-cols-2 gap-2.5 ${mobileMore ? '' : 'min-h-0 flex-1 grid-rows-4 pb-1'}`}>
+          {canPresentWriteActions && moduleEnabled('vehicle_management') && <button type="button" className={mobileTile} onClick={() => setMobileChoice('vehicle')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Car className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Add vehicle</span></button>}
+          {canRead && moduleEnabled('labour') && moduleEnabled('vehicle_management') && <button type="button" className={mobileTile} onClick={() => setVehicleWorkOpen(true)}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Users className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Vehicle workers</span></button>}
+          {(currentCompany?.roles?.some(role => role === 'owner' || role === 'accountant') || companyAccountant) && moduleEnabled('labour') && <button type="button" className={mobileTile} onClick={() => setOvertimeOpen(true)}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Clock className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Add overtime</span></button>}
+          {canPresentWriteActions && <button type="button" className={mobileTile} onClick={() => setMobileChoice('expense')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Zap className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Add expense</span></button>}
+          {canRead && <button type="button" className={mobileTile} onClick={() => setMobileChoice('view')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Search className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>View expenses</span></button>}
+          {canPresentWriteActions && moduleEnabled('garage') && <button type="button" className={mobileTile} onClick={() => openMobileAction('garage_job')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Wrench className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Garage job</span></button>}
+          {canPresentWriteActions && moduleEnabled('garage') && <button type="button" className={mobileTile} onClick={() => openMobileAction('garage_receipt')}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><CheckCircle2 className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>Customer receipt</span></button>}
+          <button type="button" className={mobileTile} aria-expanded={mobileMore} onClick={() => { setMobileMore(value => !value); setMobileChoice(null); }}><span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/90 bg-white/70 shadow-[inset_0_1px_1px_rgba(255,255,255,0.95),0_4px_12px_rgba(14,165,233,0.14)] backdrop-blur-xl dark:border-white/15 dark:bg-white/10"><Package className="h-5 w-5 text-[var(--theme-primary)]" /></span><span>{mobileMore ? 'Hide more' : 'More'}</span></button>
+        </div>
+        {mobileChoice && (
+          <div
+            className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-md"
+            onClick={() => setMobileChoice(null)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') setMobileChoice(null);
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label={mobileChoice === 'vehicle' ? 'Choose vehicle type' : mobileChoice === 'expense' ? 'Choose expense type' : 'Choose where to look'}
+              className="w-full max-w-lg space-y-3.5 rounded-3xl border border-white/85 bg-white/85 p-4 shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.95),0_24px_60px_rgba(15,23,42,0.22)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/88"
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-extrabold text-gray-950 dark:text-white">
+                  {mobileChoice === 'vehicle' ? 'Choose vehicle type' : mobileChoice === 'expense' ? 'Choose expense type' : 'Choose where to look'}
+                </h2>
+                <button
+                  type="button"
+                  aria-label="Close"
+                  onClick={() => setMobileChoice(null)}
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-white/80 bg-white/75 text-gray-700 shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),0_2px_8px_rgba(15,23,42,0.08)] backdrop-blur-xl transition active:scale-95 dark:border-white/15 dark:bg-zinc-800/80 dark:text-gray-200 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  className={mobileTile}
+                  onClick={() => {
+                    const choice = mobileChoice;
+                    setMobileChoice(null);
+                    if (choice === 'view') onNavigateRoute('Garage Jobs');
+                    else openMobileAction(choice === 'vehicle' ? 'customer_vehicle' : 'garage_cost');
+                  }}
+                >
+                  <Wrench className="h-5 w-5 text-[var(--theme-primary)]" />
+                  <span>Customer</span>
+                </button>
+                <button
+                  type="button"
+                  className={mobileTile}
+                  onClick={() => {
+                    const choice = mobileChoice;
+                    setMobileChoice(null);
+                    if (choice === 'view') onNavigateRoute('Stock / Investor');
+                    else openMobileAction(choice === 'vehicle' ? 'register_vehicle' : 'vehicle_expense');
+                  }}
+                >
+                  <Car className="h-5 w-5 text-[var(--theme-primary)]" />
+                  <span>Investor / Stock</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Pool Switcher Tabs */}
-      <div className="flex flex-wrap items-center gap-2">
+      <div className={`${mobileMore ? 'flex' : 'hidden sm:flex'} flex-wrap items-center gap-2`}>
         {(
           [
             { id: 'investor', label: 'Investor & Vehicle Pool', icon: Car },
@@ -843,18 +970,32 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
       </div>
 
       {/* Action Selector Cards */}
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+      <div className={`${mobileMore ? 'grid' : 'hidden sm:grid'} grid-cols-2 gap-2 lg:grid-cols-4`}>
+        {currentCompany?.roles?.some(role => role === 'owner' || role === 'accountant') && moduleEnabled('labour') && !searchText.trim() && pool === 'investor' && (
+          <button type="button" onClick={() => setOvertimeOpen(true)} className="hidden min-h-11 flex-col items-start justify-center gap-1 rounded-xl border border-[#e5ddd4] bg-white p-2.5 text-left transition hover:border-gray-400 dark:border-zinc-800 dark:bg-zinc-900 sm:flex sm:p-3">
+            <Clock className="h-4 w-4 text-[var(--theme-primary)]" />
+            <span className="text-xs font-extrabold text-gray-950 dark:text-white">Add overtime</span>
+            <span className="text-[11px] text-gray-500 dark:text-gray-400">Record extra hours</span>
+          </button>
+        )}
+        {canRead && moduleEnabled('labour') && moduleEnabled('vehicle_management') && !searchText.trim() && pool === 'investor' && (
+          <button type="button" onClick={() => setVehicleWorkOpen(true)} className="hidden min-h-11 flex-col items-start justify-center gap-1 rounded-xl border border-[#e5ddd4] bg-white p-2.5 text-left transition hover:border-gray-400 dark:border-zinc-800 dark:bg-zinc-900 sm:flex sm:p-3">
+            <Users className="h-4 w-4 text-[var(--theme-primary)]" />
+            <span className="text-xs font-extrabold text-gray-950 dark:text-white">Vehicle workers</span>
+            <span className="text-[11px] text-gray-500 dark:text-gray-400">Add workers or view work</span>
+          </button>
+        )}
         {filteredActions.map((item) => {
           const selected = actionId === item.id;
           return (
             <button
               key={item.id}
               type="button"
-              onClick={() => selectAction(item)}
-              className={`flex flex-col justify-between rounded-xl border p-3 text-left transition cursor-pointer ${
+              onClick={() => { if (mobile) openMobileAction(item.id); else selectAction(item); }}
+              className={`flex min-w-0 flex-col justify-between rounded-xl border p-2.5 text-left transition cursor-pointer max-sm:backdrop-blur-xl sm:p-3 ${
                 selected
                   ? 'border-[var(--theme-primary)] bg-[var(--theme-primary-soft)] shadow-xs ring-1 ring-[var(--theme-primary)]'
-                  : 'border-[#e5ddd4] bg-white hover:border-gray-400 dark:border-zinc-800 dark:bg-zinc-900'
+                  : 'border-[#e5ddd4] bg-white hover:border-gray-400 max-sm:bg-white/80 max-sm:shadow-[inset_0_1px_1px_rgba(255,255,255,0.7),0_2px_8px_rgba(15,23,42,0.06)] dark:border-zinc-800 dark:bg-zinc-900 dark:max-sm:bg-zinc-900/90'
               }`}
             >
               <div>
@@ -872,13 +1013,38 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
         })}
       </div>
 
+      {vehicleWorkOpen && companyId && userId && (
+        <VehicleWorkModal companyId={companyId} userId={userId} canWrite={canPresentWriteActions} onClose={() => setVehicleWorkOpen(false)} />
+      )}
+      {overtimeOpen && companyId && userId && (
+        <OvertimeModal companyId={companyId} userId={userId} canManageCredit={Boolean(currentCompany?.roles?.includes('accountant'))} onClose={() => setOvertimeOpen(false)} />
+      )}
+
       {/* Active Entry Form */}
+      <div
+        ref={mobileDialog}
+        role={mobile && mobileFormOpen ? 'dialog' : undefined}
+        aria-modal={mobile && mobileFormOpen ? true : undefined}
+        aria-label={mobile && mobileFormOpen ? activeSpec.title : undefined}
+        className={mobileFormOpen ? 'fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-md sm:contents' : 'hidden sm:contents'}
+        onKeyDown={(event) => {
+          if (!mobile || !mobileFormOpen) return;
+          if (event.key === 'Escape' && !submitMutation.isPending && !jobBusy) { event.preventDefault(); setMobileFormOpen(false); }
+          if (event.key !== 'Tab') return;
+          const items = Array.from(mobileDialog.current?.querySelectorAll<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [href], [tabindex]:not([tabindex="-1"])') ?? []);
+          if (!items.length) return;
+          if (event.shiftKey && document.activeElement === items[0]) { event.preventDefault(); items[items.length - 1].focus(); }
+          else if (!event.shiftKey && document.activeElement === items[items.length - 1]) { event.preventDefault(); items[0].focus(); }
+        }}
+      >
+      <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-3xl sm:contents">
       {actionId === 'garage_job' ? (
-        <div className="rounded-2xl border border-[#e2d8ce] bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+        <div className="rounded-2xl border border-[#e2d8ce] bg-white p-4 shadow-xs max-sm:rounded-3xl max-sm:border-white/85 max-sm:bg-white/85 max-sm:shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.95),0_24px_60px_rgba(15,23,42,0.22)] max-sm:backdrop-blur-2xl dark:border-zinc-800 dark:bg-zinc-900 dark:max-sm:border-white/15 dark:max-sm:bg-zinc-900/88">
           <GarageNewJob
             companyId={companyId}
             userId={userId}
-            onClose={() => selectAction(ENTRY_ACTIONS.find((a) => a.id === 'garage_cost')!)}
+            onClose={() => mobile ? setMobileFormOpen(false) : selectAction(ENTRY_ACTIONS.find((a) => a.id === 'garage_cost')!)}
+            onBusyChange={setJobBusy}
             onCreated={async (created) => {
               await invalidateAllQuickCaches();
               setStatusBanner({
@@ -895,16 +1061,28 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             e.preventDefault();
             if (!submitMutation.isPending) submitMutation.mutate();
           }}
-          className="space-y-3 rounded-2xl border border-[#e2d8ce] bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900 sm:p-5"
+          className="space-y-3 rounded-2xl border border-[#e2d8ce] bg-white p-4 shadow-xs max-sm:rounded-3xl max-sm:border-white/85 max-sm:bg-white/85 max-sm:shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.95),0_24px_60px_rgba(15,23,42,0.22)] max-sm:backdrop-blur-2xl dark:border-zinc-800 dark:bg-zinc-900 dark:max-sm:border-white/15 dark:max-sm:bg-zinc-900/88 sm:p-5"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#f0e7df] pb-2.5 dark:border-zinc-800">
-            <div>
+          <div className="flex items-start justify-between gap-2 border-b border-[#f0e7df] pb-2.5 dark:border-zinc-800">
+            <div className="min-w-0">
               <h2 className="text-sm font-extrabold text-gray-950 dark:text-white">{activeSpec.title}</h2>
               <p className="text-[11px] text-gray-500 dark:text-gray-400">{activeSpec.subtitle}</p>
             </div>
-            <span className="rounded-full bg-[#fcfaf8] px-2.5 py-1 text-[10px] font-bold text-gray-500 border border-[#e2d8ce] dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-300">
-              {activeSpec.badge}
-            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="hidden rounded-full bg-[#fcfaf8] px-2.5 py-1 text-[10px] font-bold text-gray-500 border border-[#e2d8ce] dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-300 sm:inline-block">
+                {activeSpec.badge}
+              </span>
+              <button
+                ref={mobileClose}
+                type="button"
+                aria-label="Close"
+                disabled={submitMutation.isPending || jobBusy}
+                onClick={() => setMobileFormOpen(false)}
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/85 bg-white/75 text-gray-700 shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),0_2px_8px_rgba(15,23,42,0.08)] backdrop-blur-xl transition active:scale-95 disabled:opacity-50 dark:border-white/15 dark:bg-zinc-800/80 dark:text-gray-200 sm:hidden cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
 
           {statusBanner && (
@@ -1767,7 +1945,20 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             )}
 
             {['labour_payment', 'add_product', 'stock_in'].includes(actionId) && (
-              <label className={labelClass}>
+              <div className="sm:hidden col-span-full">
+                <button
+                  type="button"
+                  aria-expanded={mobileOptionalOpen}
+                  onClick={() => setMobileOptionalOpen((open) => !open)}
+                  className="min-h-10 rounded-lg border border-[#e5ddd4] bg-gray-50 px-3 text-xs font-bold text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200"
+                >
+                  {mobileOptionalOpen ? 'Hide more options' : 'More options (optional)'}
+                </button>
+              </div>
+            )}
+
+            {['labour_payment', 'add_product', 'stock_in'].includes(actionId) && (
+              <label className={`${labelClass} ${mobileOptionalOpen ? '' : 'max-sm:hidden'}`}>
                 <span>Note (optional)</span>
                 <input
                   maxLength={300}
@@ -1778,24 +1969,40 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
               </label>
             )}
 
-            {['fund_credit', 'return_principal', 'pay_seller', 'buyer_receipt', 'garage_charge', 'garage_cost', 'garage_receipt', 'company_income', 'company_expense', 'account_transfer', 'add_product', 'stock_in'].includes(actionId) && (
-              <label className={labelClass}>
-                <span>
-                  Reference / Voucher{' '}
-                  {['fund_credit', 'return_principal', 'buyer_receipt', 'garage_cost', 'garage_receipt', 'company_income', 'company_expense', 'account_transfer'].includes(actionId)
-                    ? '*'
-                    : '(optional)'}
-                </span>
-                <input
-                  required={['fund_credit', 'return_principal', 'buyer_receipt', 'garage_cost', 'garage_receipt', 'company_income', 'company_expense', 'account_transfer'].includes(actionId)}
-                  maxLength={200}
-                  value={form.reference ?? ''}
-                  onChange={(e) => updateField('reference', e.target.value)}
-                  placeholder="Voucher / receipt / ref no."
-                  className={inputClass}
-                />
-              </label>
-            )}
+            {['fund_credit', 'return_principal', 'pay_seller', 'buyer_receipt', 'garage_charge', 'garage_cost', 'garage_receipt', 'company_income', 'company_expense', 'account_transfer', 'add_product', 'stock_in'].includes(actionId) && (() => {
+              const refRequired = ['fund_credit', 'return_principal', 'buyer_receipt', 'garage_cost', 'garage_receipt', 'company_income', 'company_expense', 'account_transfer'].includes(actionId);
+              const showToggleOnlyForOptional = !refRequired && !['labour_payment', 'add_product', 'stock_in'].includes(actionId);
+              return (
+                <>
+                  {showToggleOnlyForOptional && (
+                    <div className="sm:hidden col-span-full">
+                      <button
+                        type="button"
+                        aria-expanded={mobileOptionalOpen}
+                        onClick={() => setMobileOptionalOpen((open) => !open)}
+                        className="min-h-10 rounded-lg border border-[#e5ddd4] bg-gray-50 px-3 text-xs font-bold text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200"
+                      >
+                        {mobileOptionalOpen ? 'Hide more options' : 'More options (optional)'}
+                      </button>
+                    </div>
+                  )}
+                  <label className={`${labelClass} ${!refRequired && !mobileOptionalOpen ? 'max-sm:hidden' : ''}`}>
+                    <span>
+                      Reference / Voucher{' '}
+                      {refRequired ? '*' : '(optional)'}
+                    </span>
+                    <input
+                      required={refRequired}
+                      maxLength={200}
+                      value={form.reference ?? ''}
+                      onChange={(e) => updateField('reference', e.target.value)}
+                      placeholder="Voucher / receipt / ref no."
+                      className={inputClass}
+                    />
+                  </label>
+                </>
+              );
+            })()}
 
             {/* Date Picker */}
             {actionId === 'register_vehicle' && (
@@ -1836,14 +2043,14 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-            <span className="text-[11px] text-gray-500 dark:text-gray-400">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#efe7df] pt-3 mt-3 dark:border-zinc-800 sm:border-t-0 sm:pt-2 sm:mt-0">
+            <span className="hidden text-[11px] text-gray-500 dark:text-gray-400 sm:inline">
               Need full edit/reversal tools? Open the target workspace anytime from the table below.
             </span>
             <button
               type="submit"
               disabled={submitMutation.isPending}
-              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#18181b] px-5 text-xs font-extrabold text-white transition hover:bg-black disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-[#18181b] px-5 text-xs font-extrabold text-white transition hover:bg-black disabled:opacity-50 max-sm:min-h-11 max-sm:w-full max-sm:justify-center dark:bg-white dark:text-black cursor-pointer"
             >
               {submitMutation.isPending ? <RefreshCw className="h-3.5 w-3.5 animate-spin" /> : <Zap className="h-3.5 w-3.5" />}
               <span>
@@ -1857,9 +2064,11 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
           </div>
         </form>
       )}
+      </div>
+      </div>
 
       {/* Live Ledger / Recent Entries Preview (Excel-style bottom view + 1-click Edit in Workspace) */}
-      <div className="rounded-2xl border border-[#e5ddd4] bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+      <div className={`${mobileMore ? '' : 'max-sm:hidden'} rounded-2xl border border-[#e5ddd4] bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900`}>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-gray-800 dark:text-gray-200">
@@ -2033,6 +2242,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                   onClick={() => {
                     selectAction(ENTRY_ACTIONS.find((a) => a.id === 'stock_in')!);
                     updateField('product_id', p.id);
+                    if (mobile) setMobileFormOpen(true);
                   }}
                   className="shrink-0 rounded-lg border border-[#e2d8ce] px-2.5 py-1 text-[10px] font-bold hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer"
                 >

@@ -102,7 +102,7 @@ export const TopBar: React.FC<TopBarProps> = ({
           aria-expanded={mobileDrawerOpen}
           aria-controls="mobile-navigation-dialog"
           aria-haspopup="dialog"
-          className="lg:hidden p-1.5 rounded-xl text-gray-600 hover:text-black dark:text-gray-300 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-zinc-800 transition cursor-pointer"
+          className="hidden p-1.5 rounded-xl text-gray-600 hover:text-black dark:text-gray-300 dark:hover:text-white hover:bg-gray-100 dark:hover:bg-zinc-800 transition cursor-pointer"
           aria-label="Open mobile navigation menu"
         >
           <Menu className="w-4 h-4" />
@@ -124,7 +124,7 @@ export const TopBar: React.FC<TopBarProps> = ({
               alt="Mullas Garage"
               className="w-8 h-8 rounded-full shadow-xs shrink-0"
             />
-            <span className="truncate font-extrabold text-sm sm:text-base tracking-tight text-gray-950 dark:text-white">
+            <span className="hidden sm:inline truncate font-extrabold text-sm sm:text-base tracking-tight text-gray-950 dark:text-white">
               Mullas Garage
             </span>
           </button>
@@ -207,13 +207,13 @@ export const TopBar: React.FC<TopBarProps> = ({
       )}
 
       {/* 3. Right: Quick Entry Trigger + Unified Glass Quick-Actions Trigger + Branch Selector */}
-      <div className="flex items-center gap-2 shrink-0">
-        {!isPortalOnly && navigationGroups.some((g) => g.children.some((c) => c.routeKey === 'Quick Entry')) && (
+      <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+        {!isInvestorOnly && navigationGroups.some((g) => g.children.some((c) => c.routeKey === 'Quick Entry')) && (
           <button
             type="button"
             onClick={() => onSelectTab('Quick Entry')}
             title="Open Centralized Quick Entry Hub"
-            className={`inline-flex h-9 items-center gap-1.5 rounded-full px-3 text-[11px] font-extrabold transition cursor-pointer ${
+            className={`hidden lg:inline-flex h-9 items-center gap-1 rounded-full px-2.5 sm:gap-1.5 sm:px-3 text-[11px] font-extrabold transition cursor-pointer ${
               activeTab === 'Quick Entry'
                 ? 'bg-[#18181b] text-white shadow-xs dark:bg-white dark:text-black'
                 : 'border border-sky-300/70 bg-sky-50/90 text-sky-700 hover:bg-sky-100 dark:border-sky-500/30 dark:bg-sky-950/50 dark:text-sky-300'
@@ -224,7 +224,7 @@ export const TopBar: React.FC<TopBarProps> = ({
             <span className="sm:hidden">Entry</span>
           </button>
         )}
-        {dataSourceBadge}
+        <span className="hidden sm:contents">{dataSourceBadge}</span>
 
         {/* Unified Quick-Actions Glass Trigger */}
         <button

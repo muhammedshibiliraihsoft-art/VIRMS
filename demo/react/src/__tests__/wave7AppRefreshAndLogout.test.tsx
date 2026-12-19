@@ -12,11 +12,35 @@ vi.mock('../auth/AuthContext', () => ({ useAuth: mocks.useAuth }));
 vi.mock('../components/shared/OwnerPortalView', () => ({
   OwnerPortalView: () => <div>Owner Portal Ready</div>,
 }));
+vi.mock('../components/shared/QuickEntryHubView', () => ({
+  QuickEntryHubView: ({ onNavigateRoute }: { onNavigateRoute: (route: string) => void }) => (
+    <div>Owner Quick Entry Ready<button onClick={() => onNavigateRoute('Dashboard')}>Back to dashboard</button></div>
+  ),
+}));
 
 describe('Wave 7 TopBar refresh and browser session cleanup', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     sessionStorage.clear();
+    window.history.replaceState({}, '', '/');
+  });
+
+  it('lets an owner enter Quick Entry and return to the owner portal', async () => {
+    const company = {
+      id: '22222222-2222-4222-8222-222222222222', name: 'Alpha Motors', roles: ['owner'],
+      company_wide_roles: ['owner'], branches: [],
+    };
+    mocks.useAuth.mockReturnValue({
+      status: 'authenticated', user: { id: '11111111-1111-4111-8111-111111111111', companies: [company], company_context_truncated: false },
+      currentCompany: company, error: null, login: vi.fn(), changePassword: vi.fn(), logout: vi.fn(), retryBootstrap: vi.fn(),
+    });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(<QueryClientProvider client={queryClient}><App companyWideRoles={['owner']} loginId="owner-user" /></QueryClientProvider>);
+    expect(await screen.findByText('Owner Portal Ready')).toBeInTheDocument();
+    fireEvent.click(screen.getByTitle('Open Centralized Quick Entry Hub'));
+    expect(await screen.findByText('Owner Quick Entry Ready')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to dashboard' }));
+    expect(await screen.findByText('Owner Portal Ready')).toBeInTheDocument();
   });
 
   it('invalidates TanStack Query caches on TopBar Refresh when authenticated', async () => {

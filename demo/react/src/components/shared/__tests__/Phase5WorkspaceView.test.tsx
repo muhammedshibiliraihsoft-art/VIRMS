@@ -63,6 +63,11 @@ vi.mock('../../../api/accountingApi', () => ({
   accountingCategories: mocks.accountingCategories,
 }));
 vi.mock('../../../api/phase5Api', () => ({ phase5Api: mocks.phase5Api, phase5Mutation: mocks.phase5Mutation }));
+vi.mock('../VehicleWorkModal', () => ({
+  VehicleWorkModal: ({ initialVehicle, onClose }: { initialVehicle: { registration: string }; onClose: () => void }) => (
+    <div role="dialog" aria-label="Vehicle workers">Workers for {initialVehicle.registration}<button onClick={onClose}>Close workers</button></div>
+  ),
+}));
 
 const branch = { id: ids.branch, tenant_id: ids.company, name: 'Central' };
 const baseVehicles = {
@@ -159,6 +164,20 @@ beforeEach(() => {
 });
 
 describe('Phase 5 Vehicle API workspace', () => {
+  it('opens worker details for the selected stock vehicle', async () => {
+    mocks.useCompanyModuleStates.mockReturnValue({ data: { modules: [
+      { code: 'vehicle_management', state: 'enabled' }, { code: 'investment', state: 'enabled' },
+      { code: 'accounting', state: 'enabled' }, { code: 'labour', state: 'enabled' },
+    ] }, isLoading: false });
+    const user = userEvent.setup();
+    renderView('Stock / Investor');
+    await user.click(await screen.findByRole('button', { name: /KL 11 P 5050/ }));
+    await user.click(await screen.findByRole('button', { name: 'Vehicle workers' }));
+    expect(screen.getByRole('dialog', { name: 'Vehicle workers' })).toHaveTextContent('Workers for KL 11 P 5050');
+    await user.click(screen.getByRole('button', { name: 'Close workers' }));
+    expect(screen.queryByRole('dialog', { name: 'Vehicle workers' })).not.toBeInTheDocument();
+    expect(screen.getByRole('dialog', { name: 'Vehicle workspace' })).toBeInTheDocument();
+  });
   it('fills Running Capital KPIs from the scoped server summary', async () => {
     renderView('Running Capital');
     expect(await screen.findByLabelText('Actual Contributed: ₹35,000.00')).toBeInTheDocument();

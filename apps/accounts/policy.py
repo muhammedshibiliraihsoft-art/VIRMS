@@ -144,6 +144,10 @@ BUSINESS_WRITE_ACTIONS = {
     "labour.person.update",
     "labour.person.status",
     "labour.attendance.mark",
+    "labour.vehicle_work.manage",
+    "labour.overtime.manage",
+    "labour.overtime.rate",
+    "labour.salary_credit.manage",
     "labour.payment.create",
     "labour.payment.correct",
     "vehicle.edit",
@@ -203,6 +207,7 @@ BUSINESS_COMPANY_ONLY_ACTIONS = {
     "garage.job.post_completion_correction",
 }
 BUSINESS_ACTIONS = BUSINESS_READ_ACTIONS | BUSINESS_WRITE_ACTIONS
+BUSINESS_OWNER_WRITE_ACTIONS = {"labour.overtime.manage", "labour.overtime.rate"}
 
 
 def _is_main_company_accountant(current, membership, *, at=None):
@@ -460,7 +465,7 @@ def _require_business_action(current, *, membership, company, action, branch):
     ).exists()
     allowed_roles = (
         (CompanyRoleGrant.Role.OWNER, CompanyRoleGrant.Role.ACCOUNTANT)
-        if action in BUSINESS_READ_ACTIONS
+        if action in BUSINESS_READ_ACTIONS or action in BUSINESS_OWNER_WRITE_ACTIONS
         else (CompanyRoleGrant.Role.ACCOUNTANT,)
     )
     if action in BUSINESS_COMPANY_ONLY_ACTIONS and not company_accountant:

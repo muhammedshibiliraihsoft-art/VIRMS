@@ -10,6 +10,55 @@ const job = { id, branch_id: id, vehicle_id: id, vehicle_registration: 'KL01AB12
 beforeEach(() => { sessionStorage.clear(); vi.clearAllMocks(); });
 
 describe('Garage API', () => {
+  it('checks the worker and date on a check-in salary review', async () => {
+    const preview = {
+      person_id: id, attendance_date: '2026-12-18', check_in_at: null,
+      check_out_at: '2026-12-18T10:00:00Z', requires_review: true,
+      token: 'a'.repeat(64), paid_total: '800.00', earned_total: '800.00',
+      open_credit: '0.00', before_balance: '0.00', after_balance: '-400.00', additional_credit: '400.00',
+    };
+    const body = { person_id: id, attendance_date: '2026-12-18', action: 'CHECK_OUT' as const };
+    request.mockResolvedValueOnce(preview).mockResolvedValueOnce({ ...preview, person_id: '22222222-2222-4222-8222-222222222222' });
+    await expect(garageApi.previewCheckInSalary(id, body)).resolves.toEqual(preview);
+    await expect(garageApi.previewCheckInSalary(id, body)).rejects.toThrow('Invalid check-in review');
+  });
+  it('checks the worker identity when applying a reviewed salary credit', async () => {
+    const other = '22222222-2222-4222-8222-222222222222';
+    request.mockResolvedValueOnce({
+      credit_id: id, person_id: other, applied_amount: '100.00',
+      balance_due: '0.00', open_salary_credit: '0.00', applied_at: '2026-12-18T10:00:00Z',
+    });
+    await expect(garageApi.applySalaryCredit(id, id, id, id, 'a'.repeat(64))).rejects.toThrow('The change may have been saved');
+  });
+  it('rejects an overtime salary review for a different edited rate', async () => {
+    request.mockResolvedValueOnce({
+      overtime_id: id, version: 1, hours: '1.00', hourly_rate: '180.00', is_void: false,
+      earned_total: '1100.00', paid_total: '1100.00', open_credit: '0.00',
+      before_balance: '0.00', after_balance: '-120.00', additional_credit: '120.00', token: 'a'.repeat(64),
+    });
+    await expect(garageApi.previewOvertimeCredit(id, id, id, {
+      work_date: '2026-12-18', hours: '1.00', hourly_rate: '150.00', expected_version: 1,
+    })).rejects.toThrow('did not match');
+  });
+  it('rejects an absence review that omits a selected worker', async () => {
+    request.mockResolvedValueOnce({ attendance_date: '2026-12-18', results: [] });
+    await expect(garageApi.previewAbsence(id, '2026-12-18', [id])).rejects.toThrow('did not match');
+  });
+  it('reads vehicle workers and preserves the save retry key after an invalid response', async () => {
+    const day = { vehicle_id: id, work_date: '2026-12-18', version: 2, workers: [{ id, name: 'Worker' }] };
+    request.mockResolvedValueOnce(day);
+    await expect(garageApi.vehicleWorkDay(id, id, day.work_date)).resolves.toEqual(day);
+    expect(request).toHaveBeenCalledWith(`tenants/${id}/labour/vehicles/${id}/work-day/?date=2026-12-18`, { signal: undefined });
+
+    const body = { work_date: day.work_date, person_ids: [id], expected_version: 2 };
+    const saved = { vehicle_id: id, work_date: day.work_date, version: 3, person_ids: [id] };
+    request.mockResolvedValueOnce({ ...saved, version: 'bad' }).mockResolvedValueOnce(saved);
+    await expect(garageApi.saveVehicleWorkDay(id, id, id, body)).rejects.toThrow('The change may have been saved');
+    await expect(garageApi.saveVehicleWorkDay(id, id, id, body)).resolves.toEqual(saved);
+    const first = request.mock.calls[1][1]?.headers as Record<string, string>;
+    const retry = request.mock.calls[2][1]?.headers as Record<string, string>;
+    expect(retry['Idempotency-Key']).toBe(first['Idempotency-Key']);
+  });
   it('accepts an empty summary and rejects invalid counts', async () => {
     const summary = { company_id: id, branch_id: null, total_jobs: 0, open_jobs: 0, completed_jobs: 0, external_customer_jobs: 0 };
     request.mockResolvedValueOnce(summary);

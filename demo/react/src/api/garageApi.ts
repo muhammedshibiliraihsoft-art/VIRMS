@@ -1,5 +1,6 @@
 import { requestApi } from './client';
 import { ApiPage, phase5Mutation } from './phase5Api';
+import { parseStrictPaise } from '../utils/money';
 
 export interface GarageJob {
   id: string; vehicle_id: string; branch_id: string;
@@ -51,10 +52,53 @@ export interface CompanyPoolSummary {
 }
 
 export interface GarageWork { id: string; description: string; actor_id: string; created_at: string }
+export interface VehicleWorker { id: string; name: string }
+export interface VehicleWorkDay { vehicle_id: string; work_date: string; version: number; workers: VehicleWorker[] }
+export interface VehicleWorkSummary { vehicle_id: string; worker_count: number; work_days: number; worker_days: number }
+export interface VehicleWorkHistory { work_date: string; version: number; workers: VehicleWorker[] }
+export interface VehicleWorkSaved { vehicle_id: string; work_date: string; version: number; person_ids: string[] }
+export interface LabourOvertimeRate { person_id: string; date: string; hourly_rate: string | null; effective_on: string | null; version: number }
+export interface LabourOvertimeEntry { id: string; person_id: string; branch_id: string; work_date: string; hours: string; hourly_rate: string; earned_amount: string; version: number; is_void: boolean; updated_at: string }
+export type SalaryCreditChoice = 'NEXT_SALARY' | 'OPEN';
+export interface OvertimeCreditPreview {
+  overtime_id: string; version: number; hours: string; hourly_rate: string; is_void: boolean;
+  earned_total: string; paid_total: string; open_credit: string; before_balance: string;
+  after_balance: string; additional_credit: string; token: string;
+}
+export interface OpenSalaryCredit { id: string; person_id: string; amount: string; created_at: string; source: 'OVERTIME' | 'ATTENDANCE' }
+export interface SalaryCreditApplicationPreview {
+  credit_id: string; person_id: string; amount: string; paid_total: string; earned_total: string;
+  open_credit: string; before_balance: string; after_balance: string; token: string;
+}
+export interface SalaryCreditApplicationResult {
+  credit_id: string; person_id: string; applied_amount: string; balance_due: string; open_salary_credit: string; applied_at: string;
+}
+export interface LabourAbsencePreview {
+  attendance_date: string;
+  results: Array<{
+    person_id: string; name: string; token: string; kind: 'ABSENCE' | 'SALARY'; requires_review?: boolean;
+    vehicles: Array<{ vehicle_id: string; registration: string; branch: string }>;
+    overtime: Array<{ id: string; hours: string; earned_amount: string }>;
+    salary: { paid_total: string; earned_total: string; open_credit: string; before_balance: string; after_balance: string; additional_credit: string };
+  }>;
+}
 export interface GarageStatusChange { version: number; from_status: 'OPEN' | 'COMPLETED'; to_status: 'OPEN' | 'COMPLETED'; actor_id: string; created_at: string }
 export type LabourWageType = 'NONE' | 'DAILY' | 'HOURLY';
 export type LabourAttendanceStatus = 'PRESENT' | 'HALF_DAY' | 'ABSENT';
 export type LabourAttendanceSource = 'MANUAL' | 'FACE_RECOGNITION';
+export interface LabourCheckInInput {
+  person_id?: string; face_subject_ref?: string; attendance_date?: string;
+  action?: 'MARK' | 'CHECK_IN' | 'CHECK_OUT'; status?: LabourAttendanceStatus;
+  worked_hours?: string | null; check_in_at?: string | null; check_out_at?: string | null;
+  source?: LabourAttendanceSource; external_capture_ref?: string; note?: string; reason?: string;
+  expected_revision_version?: number | null;
+  salary_review_token?: string; salary_credit_choice?: SalaryCreditChoice;
+}
+export interface LabourCheckInSalaryPreview {
+  person_id: string; attendance_date: string; check_in_at: string | null; check_out_at: string | null;
+  requires_review: boolean; token: string; paid_total: string; earned_total: string; open_credit: string;
+  before_balance: string; after_balance: string; additional_credit: string;
+}
 
 export interface LabourPerson {
   id: string;
@@ -70,6 +114,7 @@ export interface LabourPerson {
   earned_total?: string;
   paid_total?: string;
   balance_due?: string;
+  open_salary_credit?: string;
   period_earned?: string;
   period_paid?: string;
   period_days_present?: number;
@@ -231,6 +276,128 @@ function parsePage<T>(value: unknown, parse: (row: unknown) => T): ApiPage<T> {
       !(value.next === null || typeof value.next === 'string') || !(value.previous === null || typeof value.previous === 'string')) throw new Error('Invalid Garage page response.');
   return { count: value.count as number, next: value.next as string | null, previous: value.previous as string | null, results: value.results.map(parse) };
 }
+function parseVehicleWorker(value: unknown): VehicleWorker {
+  if (!isObject(value)) throw new Error('Invalid worker response.');
+  requireId(value.id);
+  if (typeof value.name !== 'string') throw new Error('Invalid worker response.');
+  return { id: value.id, name: value.name };
+}
+function parseVehicleWorkDay(value: unknown): VehicleWorkDay {
+  if (!isObject(value) || typeof value.work_date !== 'string' || !Number.isSafeInteger(value.version) ||
+      Number(value.version) < 0 || !Array.isArray(value.workers)) throw new Error('Invalid vehicle work response.');
+  requireId(value.vehicle_id);
+  return { vehicle_id: value.vehicle_id, work_date: value.work_date, version: Number(value.version), workers: value.workers.map(parseVehicleWorker) };
+}
+function parseVehicleWorkSaved(value: unknown): VehicleWorkSaved {
+  if (!isObject(value) || typeof value.work_date !== 'string' || !Number.isSafeInteger(value.version) ||
+      Number(value.version) < 0 || !Array.isArray(value.person_ids)) throw new Error('Invalid vehicle work save response.');
+  requireId(value.vehicle_id);
+  for (const id of value.person_ids) requireId(id);
+  return { vehicle_id: value.vehicle_id, work_date: value.work_date, version: Number(value.version), person_ids: value.person_ids as string[] };
+}
+function parseVehicleWorkSummary(value: unknown): VehicleWorkSummary {
+  if (!isObject(value)) throw new Error('Invalid vehicle work summary.');
+  requireId(value.vehicle_id);
+  for (const field of ['worker_count', 'work_days', 'worker_days']) {
+    if (!Number.isSafeInteger(value[field]) || Number(value[field]) < 0) throw new Error('Invalid vehicle work summary.');
+  }
+  return value as unknown as VehicleWorkSummary;
+}
+function parseVehicleWorkHistory(value: unknown): VehicleWorkHistory {
+  if (!isObject(value) || typeof value.work_date !== 'string' || !Number.isSafeInteger(value.version) ||
+      Number(value.version) < 0 || !Array.isArray(value.workers)) throw new Error('Invalid vehicle work history.');
+  return { work_date: value.work_date, version: Number(value.version), workers: value.workers.map(parseVehicleWorker) };
+}
+function parseOvertimeRate(value: unknown): LabourOvertimeRate {
+  if (!isObject(value) || typeof value.date !== 'string' || !Number.isSafeInteger(value.version) ||
+      Number(value.version) < 0 || !(value.hourly_rate === null || (typeof value.hourly_rate === 'string' && money.test(value.hourly_rate))) ||
+      !(value.effective_on === null || typeof value.effective_on === 'string')) throw new Error('Invalid overtime rate.');
+  requireId(value.person_id);
+  return value as unknown as LabourOvertimeRate;
+}
+function parseOvertime(value: unknown): LabourOvertimeEntry {
+  if (!isObject(value)) throw new Error('Invalid overtime entry.');
+  for (const field of ['id', 'person_id', 'branch_id']) requireId(value[field]);
+  if (typeof value.work_date !== 'string' || typeof value.updated_at !== 'string' || typeof value.is_void !== 'boolean' ||
+      !Number.isSafeInteger(value.version) || Number(value.version) < 1 ||
+      ['hours', 'hourly_rate', 'earned_amount'].some(field => typeof value[field] !== 'string' || !money.test(value[field] as string))) {
+    throw new Error('Invalid overtime entry.');
+  }
+  return value as unknown as LabourOvertimeEntry;
+}
+function parseOvertimeCreditPreview(value: unknown): OvertimeCreditPreview {
+  if (!isObject(value)) throw new Error('Invalid salary review.');
+  requireId(value.overtime_id);
+  if (!Number.isSafeInteger(value.version) || Number(value.version) < 1 || typeof value.is_void !== 'boolean' ||
+      typeof value.token !== 'string' || !/^[a-f0-9]{64}$/.test(value.token) ||
+      ['hours', 'hourly_rate', 'earned_total', 'paid_total', 'open_credit', 'before_balance', 'after_balance', 'additional_credit']
+        .some(field => typeof value[field] !== 'string' || !/^-?\d+\.\d{2}$/.test(value[field] as string)) ||
+      ['hours', 'hourly_rate', 'earned_total', 'paid_total', 'open_credit', 'additional_credit']
+        .some(field => (parseStrictPaise(value[field] as string) ?? -1n) < 0n)) {
+    throw new Error('Invalid salary review.');
+  }
+  return value as unknown as OvertimeCreditPreview;
+}
+function parseOpenSalaryCredit(value: unknown): OpenSalaryCredit {
+  if (!isObject(value)) throw new Error('Invalid open credit.');
+  requireId(value.id); requireId(value.person_id);
+  if (typeof value.amount !== 'string' || !money.test(value.amount) || typeof value.created_at !== 'string' ||
+      !['OVERTIME', 'ATTENDANCE'].includes(String(value.source))) throw new Error('Invalid open credit.');
+  return value as unknown as OpenSalaryCredit;
+}
+function parseSalaryCreditApplicationPreview(value: unknown): SalaryCreditApplicationPreview {
+  if (!isObject(value)) throw new Error('Invalid credit review.');
+  requireId(value.credit_id); requireId(value.person_id);
+  if (typeof value.token !== 'string' || !/^[a-f0-9]{64}$/.test(value.token) ||
+      ['amount', 'paid_total', 'earned_total', 'open_credit', 'before_balance', 'after_balance']
+        .some(field => typeof value[field] !== 'string' || !/^-?\d+\.\d{2}$/.test(value[field] as string)) ||
+      ['amount', 'paid_total', 'earned_total', 'open_credit'].some(field => (parseStrictPaise(value[field] as string) ?? -1n) < 0n)) {
+    throw new Error('Invalid credit review.');
+  }
+  return value as unknown as SalaryCreditApplicationPreview;
+}
+function parseSalaryCreditApplicationResult(value: unknown): SalaryCreditApplicationResult {
+  if (!isObject(value)) throw new Error('Invalid credit result.');
+  requireId(value.credit_id); requireId(value.person_id);
+  if (typeof value.applied_amount !== 'string' || !money.test(value.applied_amount) ||
+      typeof value.open_salary_credit !== 'string' || !money.test(value.open_salary_credit) ||
+      typeof value.balance_due !== 'string' || !/^-?\d+\.\d{2}$/.test(value.balance_due) ||
+      typeof value.applied_at !== 'string') throw new Error('Invalid credit result.');
+  return value as unknown as SalaryCreditApplicationResult;
+}
+function parseAbsencePreview(value: unknown): LabourAbsencePreview {
+  if (!isObject(value) || typeof value.attendance_date !== 'string' || !Array.isArray(value.results)) throw new Error('Invalid attendance review.');
+  const results = value.results.map(row => {
+    if (!isObject(row) || typeof row.name !== 'string' || typeof row.token !== 'string' ||
+        !['ABSENCE', 'SALARY'].includes(String(row.kind)) ||
+        (row.requires_review !== undefined && typeof row.requires_review !== 'boolean') ||
+        !/^[a-f0-9]{64}$/.test(row.token) || !Array.isArray(row.vehicles) || !Array.isArray(row.overtime) ||
+        !isObject(row.salary)) throw new Error('Invalid attendance review.');
+    requireId(row.person_id);
+    const salary = row.salary;
+    for (const field of ['paid_total', 'earned_total', 'open_credit', 'before_balance', 'after_balance', 'additional_credit']) {
+      if (typeof salary[field] !== 'string' || !/^-?\d+\.\d{2}$/.test(salary[field] as string)) throw new Error('Invalid attendance review.');
+    }
+    for (const field of ['paid_total', 'earned_total', 'open_credit', 'additional_credit']) {
+      if ((parseStrictPaise(salary[field] as string) ?? -1n) < 0n) throw new Error('Invalid attendance review.');
+    }
+    const vehicles = row.vehicles.map(vehicle => {
+      if (!isObject(vehicle) || typeof vehicle.registration !== 'string' || typeof vehicle.branch !== 'string') throw new Error('Invalid attendance review.');
+      requireId(vehicle.vehicle_id);
+      return { vehicle_id: vehicle.vehicle_id, registration: vehicle.registration, branch: vehicle.branch };
+    });
+    const overtime = row.overtime.map(entry => {
+      if (!isObject(entry) || typeof entry.hours !== 'string' || !money.test(entry.hours) ||
+          typeof entry.earned_amount !== 'string' || !money.test(entry.earned_amount)) throw new Error('Invalid attendance review.');
+      requireId(entry.id);
+      return { id: entry.id, hours: entry.hours, earned_amount: entry.earned_amount };
+    });
+    return { person_id: row.person_id, name: row.name, token: row.token, kind: row.kind as 'ABSENCE' | 'SALARY',
+      ...(typeof row.requires_review === 'boolean' ? { requires_review: row.requires_review } : {}), vehicles, overtime,
+      salary: salary as unknown as LabourAbsencePreview['results'][number]['salary'] };
+  });
+  return { attendance_date: value.attendance_date, results };
+}
 function parseWork(value: unknown): GarageWork {
   if (!isObject(value)) throw new Error('Invalid Garage work response.');
   requireId(value.id); requireId(value.actor_id);
@@ -249,7 +416,7 @@ function parsePerson(value: unknown): LabourPerson {
   requireId(value.id); requireId(value.branch_id);
   if (typeof value.branch_name !== 'string' || typeof value.name !== 'string' || typeof value.phone !== 'string' || typeof value.is_active !== 'boolean' ||
       !Number.isSafeInteger(value.status_version) || Number(value.status_version) < 0 || typeof value.created_at !== 'string' || typeof value.updated_at !== 'string') throw new Error('Invalid Labour person response.');
-  for (const field of ['wage_rate', 'earned_total', 'paid_total', 'balance_due', 'period_earned', 'period_paid', 'period_hours']) {
+  for (const field of ['wage_rate', 'earned_total', 'paid_total', 'balance_due', 'open_salary_credit', 'period_earned', 'period_paid', 'period_hours']) {
     if (value[field] !== undefined && (typeof value[field] !== 'string' || !signedMoney.test(value[field] as string))) {
       throw new Error(`Invalid Labour person ${field}.`);
     }
@@ -401,6 +568,123 @@ function parseCostCorrection(value: unknown): GarageCostCorrection {
 }
 
 export const garageApi = {
+  async previewCheckInSalary(companyId: string, body: LabourCheckInInput): Promise<LabourCheckInSalaryPreview> {
+    if (body.person_id) requireId(body.person_id);
+    const value = await requestApi(path(companyId, 'labour', 'attendance/check-in/salary-preview/'), { method: 'POST', body });
+    if (!isObject(value)) throw new Error('Invalid check-in review.');
+    requireId(value.person_id);
+    if ((body.person_id && value.person_id !== body.person_id) ||
+        (body.attendance_date && value.attendance_date !== body.attendance_date) ||
+        typeof value.attendance_date !== 'string' || typeof value.requires_review !== 'boolean' ||
+        typeof value.token !== 'string' || !/^[a-f0-9]{64}$/.test(value.token) ||
+        ![value.check_in_at, value.check_out_at].every(time => time === null || typeof time === 'string') ||
+        ['earned_total', 'paid_total', 'open_credit', 'before_balance', 'after_balance', 'additional_credit']
+          .some(field => typeof value[field] !== 'string' || !/^-?\d+\.\d{2}$/.test(value[field] as string)) ||
+        ['earned_total', 'paid_total', 'open_credit', 'additional_credit']
+          .some(field => (parseStrictPaise(value[field] as string) ?? -1n) < 0n)) {
+      throw new Error('Invalid check-in review.');
+    }
+    return value as unknown as LabourCheckInSalaryPreview;
+  },
+  async previewAttendanceSalary(companyId: string, body: {
+    attendance_date: string; branch_id?: string | null;
+    entries: Array<{ person_id: string; status: LabourAttendanceStatus; worked_hours?: string | null; note?: string; expected_revision_version?: number | null }>;
+  }): Promise<LabourAbsencePreview> {
+    const requested = new Set(body.entries.map(entry => { requireId(entry.person_id); return entry.person_id; }));
+    const preview = parseAbsencePreview(await requestApi(path(companyId, 'labour', 'attendance/salary-preview/'), { method: 'POST', body }));
+    if (preview.attendance_date !== body.attendance_date || preview.results.length !== requested.size ||
+        new Set(preview.results.map(row => row.person_id)).size !== requested.size ||
+        preview.results.some(row => !requested.has(row.person_id) || row.kind !== 'SALARY')) {
+      throw new Error('Attendance review did not match the selected workers.');
+    }
+    return preview;
+  },
+  async openSalaryCredits(companyId: string, personId: string, page = 1, signal?: AbortSignal): Promise<ApiPage<OpenSalaryCredit>> {
+    requireId(personId);
+    return parsePage(await requestApi(path(companyId, 'labour', `people/${encodeURIComponent(personId)}/salary-credits/?page=${page}`), { signal }), parseOpenSalaryCredit);
+  },
+  async previewSalaryCreditApplication(companyId: string, personId: string, creditId: string, signal?: AbortSignal): Promise<SalaryCreditApplicationPreview> {
+    requireId(personId); requireId(creditId);
+    const result = parseSalaryCreditApplicationPreview(await requestApi(
+      path(companyId, 'labour', `people/${encodeURIComponent(personId)}/salary-credits/${encodeURIComponent(creditId)}/apply/`), { signal },
+    ));
+    if (result.person_id !== personId || result.credit_id !== creditId) throw new Error('Credit review did not match the worker.');
+    return result;
+  },
+  async applySalaryCredit(companyId: string, userId: string, personId: string, creditId: string, token: string): Promise<SalaryCreditApplicationResult> {
+    requireId(personId); requireId(creditId);
+    return phase5Mutation(companyId, userId, 'labour', `people/${encodeURIComponent(personId)}/salary-credits/${encodeURIComponent(creditId)}/apply/`, { token }, 'POST', value => {
+      const result = parseSalaryCreditApplicationResult(value);
+      if (result.person_id !== personId || result.credit_id !== creditId) throw new Error('Credit result did not match the worker.');
+      return result;
+    });
+  },
+  async previewAbsence(companyId: string, date: string, personIds: string[], signal?: AbortSignal): Promise<LabourAbsencePreview> {
+    const query = new URLSearchParams({ date });
+    for (const personId of personIds) { requireId(personId); query.append('person_id', personId); }
+    const preview = parseAbsencePreview(await requestApi(path(companyId, 'labour', `attendance/absence-preview/?${query}`), { signal }));
+    const requested = new Set(personIds);
+    if (preview.attendance_date !== date || preview.results.length !== requested.size ||
+        new Set(preview.results.map(row => row.person_id)).size !== requested.size ||
+        preview.results.some(row => !requested.has(row.person_id) || row.kind !== 'ABSENCE')) throw new Error('Attendance review did not match the selected workers.');
+    return preview;
+  },
+  async overtimeRate(companyId: string, personId: string, date: string, signal?: AbortSignal): Promise<LabourOvertimeRate> {
+    requireId(personId);
+    return parseOvertimeRate(await requestApi(path(companyId, 'labour', `people/${encodeURIComponent(personId)}/overtime-rate/?${new URLSearchParams({ date })}`), { signal }));
+  },
+  async setOvertimeRate(companyId: string, userId: string, personId: string, body: {
+    effective_on: string; hourly_rate: string; expected_version: number;
+  }): Promise<LabourOvertimeRate> {
+    requireId(personId);
+    return phase5Mutation(companyId, userId, 'labour', `people/${encodeURIComponent(personId)}/overtime-rate/`, body, 'POST', parseOvertimeRate);
+  },
+  async overtimeEntries(companyId: string, personId: string, date: string, page = 1, signal?: AbortSignal): Promise<ApiPage<LabourOvertimeEntry>> {
+    requireId(personId);
+    const query = new URLSearchParams({ date, page: String(page) });
+    return parsePage(await requestApi(path(companyId, 'labour', `people/${encodeURIComponent(personId)}/overtime/?${query}`), { signal }), parseOvertime);
+  },
+  async saveOvertime(companyId: string, userId: string, personId: string, body: {
+    work_date: string; hours: string; hourly_rate: string; expected_version: number; is_void?: boolean; reason?: string;
+    credit_choice?: SalaryCreditChoice; credit_preview_token?: string;
+  }, overtimeId?: string): Promise<LabourOvertimeEntry> {
+    requireId(personId);
+    if (overtimeId) requireId(overtimeId);
+    const suffix = overtimeId ? `${encodeURIComponent(overtimeId)}/` : '';
+    return phase5Mutation(companyId, userId, 'labour', `people/${encodeURIComponent(personId)}/overtime/${suffix}`, body, 'POST', parseOvertime);
+  },
+  async previewOvertimeCredit(companyId: string, personId: string, overtimeId: string, body: {
+    work_date: string; hours: string; hourly_rate: string; expected_version: number; is_void?: boolean;
+  }): Promise<OvertimeCreditPreview> {
+    requireId(personId); requireId(overtimeId);
+    const result = parseOvertimeCreditPreview(await requestApi(
+      path(companyId, 'labour', `people/${encodeURIComponent(personId)}/overtime/${encodeURIComponent(overtimeId)}/credit-preview/`),
+      { method: 'POST', body },
+    ));
+    if (result.overtime_id !== overtimeId || result.version !== body.expected_version ||
+        result.is_void !== Boolean(body.is_void) || parseStrictPaise(result.hours) !== parseStrictPaise(body.hours) ||
+        parseStrictPaise(result.hourly_rate) !== parseStrictPaise(body.hourly_rate)) throw new Error('Salary review did not match the entry.');
+    return result;
+  },
+  async vehicleWorkDay(companyId: string, vehicleId: string, date: string, signal?: AbortSignal): Promise<VehicleWorkDay> {
+    requireId(vehicleId);
+    const query = new URLSearchParams({ date });
+    return parseVehicleWorkDay(await requestApi(path(companyId, 'labour', `vehicles/${encodeURIComponent(vehicleId)}/work-day/?${query}`), { signal }));
+  },
+  async saveVehicleWorkDay(companyId: string, userId: string, vehicleId: string, body: {
+    work_date: string; person_ids: string[]; expected_version: number;
+  }): Promise<VehicleWorkSaved> {
+    requireId(vehicleId);
+    return phase5Mutation(companyId, userId, 'labour', `vehicles/${encodeURIComponent(vehicleId)}/work-day/`, body, 'POST', parseVehicleWorkSaved);
+  },
+  async vehicleWorkSummary(companyId: string, vehicleId: string, signal?: AbortSignal): Promise<VehicleWorkSummary> {
+    requireId(vehicleId);
+    return parseVehicleWorkSummary(await requestApi(path(companyId, 'labour', `vehicles/${encodeURIComponent(vehicleId)}/work-summary/`), { signal }));
+  },
+  async vehicleWorkHistory(companyId: string, vehicleId: string, page = 1, signal?: AbortSignal): Promise<ApiPage<VehicleWorkHistory>> {
+    requireId(vehicleId);
+    return parsePage(await requestApi(path(companyId, 'labour', `vehicles/${encodeURIComponent(vehicleId)}/work-history/?page=${page}`), { signal }), parseVehicleWorkHistory);
+  },
   async jobSummary(companyId: string, branchId?: string, signal?: AbortSignal): Promise<GarageJobSummary> {
     const query = branchId ? `?branch_id=${encodeURIComponent(branchId)}` : '';
     const value = await requestApi(path(companyId, 'garage', `jobs/dashboard-summary/${query}`), { signal });
@@ -585,6 +869,9 @@ export const garageApi = {
         note?: string;
         reason?: string;
         expected_revision_version?: number | null;
+        remove_linked_work_token?: string;
+        salary_review_token?: string;
+        salary_credit_choice?: SalaryCreditChoice;
       }>;
     },
   ): Promise<LabourBulkAttendanceResponse> {
@@ -593,21 +880,7 @@ export const garageApi = {
   async checkInAttendance(
     companyId: string,
     userId: string,
-    body: {
-      person_id?: string;
-      face_subject_ref?: string;
-      attendance_date?: string;
-      action?: 'MARK' | 'CHECK_IN' | 'CHECK_OUT';
-      status?: LabourAttendanceStatus;
-      worked_hours?: string | null;
-      check_in_at?: string | null;
-      check_out_at?: string | null;
-      source?: LabourAttendanceSource;
-      external_capture_ref?: string;
-      note?: string;
-      reason?: string;
-      expected_revision_version?: number | null;
-    },
+    body: LabourCheckInInput,
   ): Promise<LabourAttendanceRecord> {
     return phase5Mutation(companyId, userId, 'labour', 'attendance/check-in/', body, 'POST', parseAttendance);
   },

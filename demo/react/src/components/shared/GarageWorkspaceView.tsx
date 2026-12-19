@@ -150,6 +150,48 @@ const GarageJobsWorkspace: React.FC = () => {
         {jobs.data.results.length === 0 && <p className="rounded-xl border border-[#eee6de] bg-white p-4 text-sm text-gray-500 dark:border-zinc-800 dark:bg-zinc-900">No jobs found.</p>}
         {jobs.data.results.length > 0 && (
           viewMode === 'rows' ? (
+            <>
+            <div className="space-y-2 md:hidden">
+              {jobs.data.results.map(row => (
+                <button
+                  key={row.id}
+                  type="button"
+                  disabled={financeBusy || addWork.isPending || changeStatus.isPending}
+                  onClick={() => {
+                    setSelectedId(row.id); setWorkPage(1); setDescription(''); addWork.reset(); changeStatus.reset();
+                  }}
+                  className="w-full rounded-xl border border-[#e5ddd4] bg-white p-3 text-left shadow-xs transition active:scale-[0.99] disabled:opacity-60 dark:border-zinc-800 dark:bg-zinc-900"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="min-w-0 text-sm font-extrabold text-gray-950 dark:text-white break-words">
+                      {row.vehicle_registration} · {row.vehicle_model}
+                    </span>
+                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${row.status === 'OPEN' ? 'border border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-900 dark:bg-amber-950/30 dark:text-amber-300' : 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-300'}`}>
+                      {row.status === 'OPEN' ? 'Open' : 'Completed'}
+                    </span>
+                  </div>
+                  <p className="mt-1 text-[11px] text-gray-600 dark:text-gray-300">
+                    {row.branch_name} · {row.context === 'STOCK' ? 'Stock vehicle' : `${row.contact_name}${row.contact_phone ? ` · ${row.contact_phone}` : ''}`}
+                  </p>
+                  <div className="mt-2 flex items-center justify-between gap-2 border-t border-[#f2ebe5] pt-2 text-xs dark:border-zinc-800">
+                    <span className="rounded-full border border-[#e2d8ce] bg-[#faf7f4] px-2 py-0.5 text-[9px] font-bold text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-300">
+                      {row.context === 'STOCK' ? 'Stock' : 'Customer'}
+                    </span>
+                    <span className="font-bold tabular-nums text-gray-900 dark:text-gray-100">
+                      {row.customer_charge != null ? `₹${row.customer_charge} · Due ₹${row.outstanding}` : '—'}
+                    </span>
+                  </div>
+                </button>
+              ))}
+              <div className="flex items-center justify-between gap-2 pt-1 text-xs text-gray-500">
+                <span>Page {page} · {jobs.data.count} jobs</span>
+                <span className="flex gap-2">
+                  <button type="button" disabled={!jobs.data.previous} onClick={() => setPage(p => p - 1)} className="min-h-10 rounded-md border border-[#e2d8ce] px-3 font-bold disabled:opacity-40 dark:border-zinc-700">Previous</button>
+                  <button type="button" disabled={!jobs.data.next} onClick={() => setPage(p => p + 1)} className="min-h-10 rounded-md border border-[#e2d8ce] px-3 font-bold disabled:opacity-40 dark:border-zinc-700">Next</button>
+                </span>
+              </div>
+            </div>
+            <div className="hidden md:block">
             <LockedTableShell
               footer={
                 <div className="flex items-center justify-between gap-2 text-xs text-gray-500">
@@ -215,6 +257,8 @@ const GarageJobsWorkspace: React.FC = () => {
                 </tbody>
               </table>
             </LockedTableShell>
+            </div>
+            </>
           ) : (
             <div className={ENTITY_CARD_GRID_CLASS}>
               {jobs.data.results.map(row => (

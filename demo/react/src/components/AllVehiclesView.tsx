@@ -27,6 +27,7 @@ import { VehicleImageSlot } from './shared/VehicleImageSlot';
 import { useLanguage } from '../i18n/LanguageContext';
 import { VehicleImageUploadField } from './shared/VehicleImageUploadField';
 import { CustomerVehicleWorkspaceModal } from './shared/CustomerVehicleWorkspaceModal';
+import { VehicleWorkModal } from './shared/VehicleWorkModal';
 
 export type VehiclePageMode = 'all' | 'stock-investor' | 'customer';
 
@@ -174,6 +175,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   const [registerSuccess, setRegisterSuccess] = useState<string | null>(null);
   const [partialCreatedVehicle, setPartialCreatedVehicle] = useState<{ id: string; branch_id: string; registration: string; image_url?: string | null } | null>(null);
   const [selectedCustomerVehicle, setSelectedCustomerVehicle] = useState<VehicleRegisterRow | null>(null);
+  const [selectedWorkVehicle, setSelectedWorkVehicle] = useState<VehicleRegisterRow | null>(null);
 
   const isCompanyWideManager = Boolean(
     currentCompany?.company_wide_roles.includes('owner') ||
@@ -716,6 +718,9 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                           </div>
                         </div>
 
+                        {moduleQuery.data?.modules.some(row => row.code === 'labour' && row.state === 'enabled') && (
+                          <button type="button" aria-label={`Workers for ${veh.number}`} onClick={() => setSelectedWorkVehicle(veh.source)} className="min-h-10 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold dark:border-zinc-700">Workers</button>
+                        )}
                         <button
                           type="button"
                           onClick={() => handleOpenDetail(veh.source)}
@@ -809,6 +814,9 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                           ) : '—'}
                         </td>
                         <td className="whitespace-nowrap px-3.5 py-2 text-right">
+                          {moduleQuery.data?.modules.some(row => row.code === 'labour' && row.state === 'enabled') && (
+                            <button type="button" aria-label={`Workers for ${veh.number}`} onClick={() => setSelectedWorkVehicle(veh.source)} className="mr-2 min-h-10 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold dark:border-zinc-700">Workers</button>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleOpenDetail(veh.source)}
@@ -1266,6 +1274,10 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
             await registerQuery.refetch();
           }}
         />
+      )}
+
+      {selectedWorkVehicle && currentCompany && user && (
+        <VehicleWorkModal companyId={currentCompany.id} userId={user.id} canWrite={canPresentWriteActions} initialVehicle={selectedWorkVehicle} onClose={() => setSelectedWorkVehicle(null)} />
       )}
 
       {kpiStatus === 'ready' && (registerQuery.data?.previous || registerQuery.data?.next) && (
