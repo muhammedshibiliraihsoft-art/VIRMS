@@ -7,11 +7,14 @@ import {
   CalendarCheck2,
   Car,
   CheckCircle2,
+  Lock,
   Package,
+  Plus,
   Receipt,
   RefreshCw,
   Search,
   Sparkles,
+  Trash2,
   Wrench,
   Users,
   Clock,
@@ -291,6 +294,9 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
   const [mobileChoice, setMobileChoice] = useState<'vehicle' | 'expense' | 'view' | null>(null);
   const [mobileFormOpen, setMobileFormOpen] = useState(false);
   const [keepOpenAfterSave, setKeepOpenAfterSave] = useState(false);
+  const [extraExpenseRows, setExtraExpenseRows] = useState<
+    Array<{ id: string; category_id: string; amount: string; description: string }>
+  >([]);
   const [mobile, setMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth < 640);
   const [jobBusy, setJobBusy] = useState(false);
   const mobileDialog = useRef<HTMLDivElement>(null);
@@ -439,7 +445,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
   const selectedVehiclePurchaseQuery = useQuery({
     queryKey: companyId && userId ? ['companies', userId, companyId, 'phase5', 'purchase-for-vehicle', form.vehicle_id] : ['quick-entry', 'purchase-for-vehicle', form.vehicle_id],
     queryFn: ({ signal }) => phase5Api.purchases(companyId, { page: 1, vehicleId: form.vehicle_id }, signal),
-    enabled: canRead && actionId === 'pay_seller' && Boolean(form.vehicle_id),
+    enabled: canRead && ['pay_seller', 'vehicle_expense'].includes(actionId) && Boolean(form.vehicle_id),
     retry: false,
   });
 
@@ -504,6 +510,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
     setActionId(next.id);
     setStatusBanner(null);
     setInvAttachment(EMPTY_INVENTORY_ATTACHMENT);
+    setExtraExpenseRows([]);
     setForm({
       branch_id: form.branch_id || branches[0]?.id || '',
       account_id: form.account_id || activeAccounts[0]?.id || '',
@@ -532,6 +539,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
   const invalidateAllQuickCaches = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['companies', userId, companyId, 'phase5'] }),
+      queryClient.invalidateQueries({ queryKey: ['companies', userId, companyId, 'vehicle-management'] }),
       queryClient.invalidateQueries({ queryKey: queryKeys.accountingBase(userId, companyId) }),
       queryClient.invalidateQueries({ queryKey: queryKeys.inventory.base(userId, companyId) }),
       queryClient.invalidateQueries({ queryKey: ['garage', userId, companyId] }),
@@ -601,27 +609,51 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
         }
         case 'vehicle_expense': {
           if (!form.vehicle_id) throw new Error('Select a Vehicle.');
-          const isCompanyOnly = companyAccountant && form.funding_mode === 'COMPANY_ONLY';
-          const invPayload = isCompanyOnly ? { investor_id: null, company_only: true } : { investor_id: form.investor_id || null };
-          if (invAttachment.productId) {
-            return phase5Mutation(companyId, userId, 'vehicle-management', `vehicles/${form.vehicle_id}/expenses/`, {
-              description: (form.description ?? '').trim(),
-              ...(form.category_id ? { category_id: form.category_id } : {}),
-              inventory_product_id: invAttachment.productId,
-              inventory_quantity: invAttachment.quantity,
-              inventory_price_type: invAttachment.priceType,
-              fitting_charge: invAttachment.fittingCharge || '0.00',
-              ...invPayload,
-              effective_at: toIso(form.effective_at),
+          const assignedInvestorId = purchaseForSelectedVehicle?.investor_id ?? '';
+          const isCompanyOnly = !assignedInvestorId && companyAccountant && form.funding_mode === 'COMPANY_ONLY';
+          const invPayload = assignedInvestorId
+            ? { investor_id: assignedInvestorId }
+            : isCompanyOnly
+              ? { investor_id: null, company_only: true }
+              : { investor_id: form.investor_id || null };
+          const effectiveAtIso = toIso(form.effective_at);
+          const firstItem = invAttachment.productId
+            ? {
+                description: (form.description ?? '').trim(),
+                ...(form.category_id ? { category_id: form.category_id } : {}),
+                inventory_product_id: invAttachment.productId,
+                inventory_quantity: invAttachment.quantity,
+                inventory_price_type: invAttachment.priceType,
+                fitting_charge: invAttachment.fittingCharge || '0.00',
+                ...invPayload,
+                effective_at: effectiveAtIso,
+              }
+            : {
+                amount: form.amount,
+                description: (form.description ?? '').trim(),
+                ...(form.category_id ? { category_id: form.category_id } : {}),
+                ...invPayload,
+                effective_at: effectiveAtIso,
+              };
+          if (extraExpenseRows.length > 0) {
+            const extraItems = extraExpenseRows.map((row, idx) => {
+              const paise = parseStrictPaise(row.amount);
+              if (paise === null || paise <= 0n) {
+                throw new Error(`Enter a valid amount for expense #${idx + 2}.`);
+              }
+              return {
+                amount: formatPaiseDecimal(paise),
+                description: row.description.trim(),
+                ...(row.category_id ? { category_id: row.category_id } : {}),
+                ...invPayload,
+                effective_at: effectiveAtIso,
+              };
+            });
+            return phase5Mutation(companyId, userId, 'vehicle-management', `vehicles/${form.vehicle_id}/expenses/batch/`, {
+              items: [firstItem, ...extraItems],
             });
           }
-          return phase5Mutation(companyId, userId, 'vehicle-management', `vehicles/${form.vehicle_id}/expenses/`, {
-            amount: form.amount,
-            description: (form.description ?? '').trim(),
-            ...(form.category_id ? { category_id: form.category_id } : {}),
-            ...invPayload,
-            effective_at: toIso(form.effective_at),
-          });
+          return phase5Mutation(companyId, userId, 'vehicle-management', `vehicles/${form.vehicle_id}/expenses/`, firstItem);
         }
         case 'pay_seller': {
           const purchaseRow = selectedVehiclePurchaseQuery.data?.results?.[0];
@@ -833,6 +865,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
         } catch {}
       }
       setInvAttachment(EMPTY_INVENTORY_ATTACHMENT);
+      setExtraExpenseRows([]);
       const keepVehicle = keepOpenAfterSave;
       setKeepOpenAfterSave(false);
       setForm((prev) => ({
@@ -865,6 +898,21 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
     openJobs.find((j) => j.id === form.job_id)?.branch_id || form.branch_id || branches[0]?.id || '';
 
   const purchaseForSelectedVehicle = selectedVehiclePurchaseQuery.data?.results?.[0] ?? null;
+  const assignedExpenseInvestorId =
+    actionId === 'vehicle_expense' && purchaseForSelectedVehicle?.investor_id
+      ? purchaseForSelectedVehicle.investor_id
+      : '';
+  const assignedExpenseInvestorName = useMemo(() => {
+    if (!assignedExpenseInvestorId) return '';
+    return activeInvestors.find((inv) => inv.id === assignedExpenseInvestorId)?.name || 'Assigned Investor';
+  }, [assignedExpenseInvestorId, activeInvestors]);
+  useEffect(() => {
+    if (actionId !== 'vehicle_expense' || !assignedExpenseInvestorId) return;
+    setForm((prev) => {
+      if (prev.investor_id === assignedExpenseInvestorId && prev.funding_mode === 'FUND_FIRST') return prev;
+      return { ...prev, investor_id: assignedExpenseInvestorId, funding_mode: 'FUND_FIRST' };
+    });
+  }, [actionId, assignedExpenseInvestorId]);
   const futurePurchaseDateWarning = actionId === 'register_vehicle' && isFutureDateTime(form.purchased_at);
   const openMobileAction = (id: EntryActionId) => {
     const spec = ENTRY_ACTIONS.find((item) => item.id === id);
@@ -1278,7 +1326,10 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                   label: `${v.registration} · ${v.model}`,
                   sublabel: `${v.branch_name}${v.is_sold ? ' · SOLD' : ''}`,
                 }))}
-                onChange={(nextId) => updateField('vehicle_id', nextId)}
+                onChange={(nextId) => {
+                  setForm((prev) => ({ ...prev, vehicle_id: nextId, investor_id: '', funding_mode: 'FUND_FIRST' }));
+                  setStatusBanner(null);
+                }}
               />
             </div>
           )}
@@ -1312,7 +1363,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
               </div>
             )}
 
-            {actionId === 'vehicle_expense' && companyAccountant && (
+            {actionId === 'vehicle_expense' && companyAccountant && !assignedExpenseInvestorId && (
               <div className={labelClass}>
                 <span>Funding Source</span>
                 <GlassSelect
@@ -1336,9 +1387,27 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
               </div>
             )}
 
+            {/* Locked Assigned Investor Pill for Vehicle Expense */}
+            {actionId === 'vehicle_expense' && assignedExpenseInvestorId && (
+              <div className={labelClass}>
+                <span>Investor (Assigned &amp; Locked)</span>
+                <div
+                  role="status"
+                  aria-label={`Assigned investor ${assignedExpenseInvestorName} locked`}
+                  className="flex h-10 items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 text-xs font-bold text-emerald-900 dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-200"
+                >
+                  <span className="truncate">{assignedExpenseInvestorName}</span>
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-white/80 px-2 py-0.5 text-[10px] font-bold text-emerald-800 dark:bg-emerald-900/60 dark:text-emerald-200">
+                    <Lock className="h-3 w-3" />
+                    Locked
+                  </span>
+                </div>
+              </div>
+            )}
+
             {/* Investor Field */}
             {(['fund_credit', 'return_principal', 'register_vehicle'].includes(actionId) ||
-              (actionId === 'vehicle_expense' && form.funding_mode !== 'COMPANY_ONLY')) &&
+              (actionId === 'vehicle_expense' && form.funding_mode !== 'COMPANY_ONLY' && !assignedExpenseInvestorId)) &&
               moduleEnabled('investment') && (
                 <div className={labelClass}>
                   <span>Investor {actionId === 'fund_credit' || actionId === 'return_principal' ? '*' : '(optional)'}</span>
@@ -1371,7 +1440,10 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                     label: `${v.registration} · ${v.model}`,
                     sublabel: `${v.branch_name}${v.is_sold ? ' · SOLD' : ''}`,
                   }))}
-                  onChange={(nextId) => updateField('vehicle_id', nextId)}
+                  onChange={(nextId) => {
+                  setForm((prev) => ({ ...prev, vehicle_id: nextId, investor_id: '', funding_mode: 'FUND_FIRST' }));
+                  setStatusBanner(null);
+                }}
                 />
                 {actionId === 'pay_seller' && form.vehicle_id && purchaseForSelectedVehicle && (
                   <span className="text-[10px] font-semibold text-sky-700 dark:text-sky-300">
@@ -2195,6 +2267,116 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
               </label>
             )}
           </div>
+
+          {/* Mobile-friendly Multi-Expense Batch Rows for Vehicle Expense */}
+          {actionId === 'vehicle_expense' && form.vehicle_id && (
+            <div className="mt-3 space-y-2">
+              {extraExpenseRows.map((row, idx) => (
+                <div
+                  key={row.id}
+                  className="rounded-2xl border border-[#e2d8ce] bg-white/75 p-3 backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/60"
+                >
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-gray-700 dark:text-gray-200">
+                      Expense #{idx + 2}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Remove expense #${idx + 2}`}
+                      onClick={() => setExtraExpenseRows((prev) => prev.filter((item) => item.id !== row.id))}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-[#e2d8ce] text-gray-500 transition hover:border-red-300 hover:text-red-600 dark:border-zinc-700 dark:text-gray-400 cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <SmartCategorySelect
+                      companyId={companyId}
+                      userId={userId}
+                      kind="VEHICLE_EXPENSE"
+                      label="Category"
+                      allowClear
+                      categories={allCategories}
+                      canManage={companyAccountant && moduleEnabled('accounting')}
+                      value={row.category_id}
+                      onChange={(catId, catLabel) => {
+                        setExtraExpenseRows((prev) =>
+                          prev.map((item) =>
+                            item.id === row.id
+                              ? {
+                                  ...item,
+                                  category_id: catId,
+                                  ...(catLabel && !item.description ? { description: catLabel } : {}),
+                                }
+                              : item
+                          )
+                        );
+                      }}
+                    />
+                    <label className={labelClass}>
+                      <span>Amount (₹) *</span>
+                      <input
+                        required
+                        type="number"
+                        min="0.01"
+                        step="0.01"
+                        value={row.amount}
+                        onChange={(e) =>
+                          setExtraExpenseRows((prev) =>
+                            prev.map((item) => (item.id === row.id ? { ...item, amount: e.target.value } : item))
+                          )
+                        }
+                        placeholder="0.00"
+                        className={inputClass}
+                      />
+                    </label>
+                    <label className={labelClass}>
+                      <span>Description (optional)</span>
+                      <input
+                        maxLength={500}
+                        value={row.description}
+                        onChange={(e) =>
+                          setExtraExpenseRows((prev) =>
+                            prev.map((item) => (item.id === row.id ? { ...item, description: e.target.value } : item))
+                          )
+                        }
+                        placeholder="Optional note..."
+                        className={inputClass}
+                      />
+                    </label>
+                  </div>
+                </div>
+              ))}
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  disabled={extraExpenseRows.length >= 49}
+                  onClick={() =>
+                    setExtraExpenseRows((prev) => [
+                      ...prev,
+                      { id: `exp-${Date.now()}-${prev.length}`, category_id: '', amount: '', description: '' },
+                    ])
+                  }
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-full border border-dashed border-[#c9bfb4] bg-white/70 px-3.5 text-xs font-bold text-gray-800 transition hover:border-[var(--theme-primary)] hover:text-[var(--theme-primary)] disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900/60 dark:text-gray-200 cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Add another expense</span>
+                </button>
+                {extraExpenseRows.length > 0 && (() => {
+                  const row1Paise = !invAttachment.productId ? (parseStrictPaise(form.amount ?? '') ?? 0n) : 0n;
+                  const extraPaise = extraExpenseRows.reduce((sum, r) => sum + (parseStrictPaise(r.amount) ?? 0n), 0n);
+                  const totalCount = extraExpenseRows.length + 1;
+                  return (
+                    <span className="rounded-full bg-[#faf8f5] px-3 py-1 text-[11px] font-bold tabular-nums text-gray-700 dark:bg-zinc-800 dark:text-gray-200">
+                      {totalCount} expenses · {formatMoney(formatPaiseDecimal(row1Paise + extraPaise))}
+                      {invAttachment.productId ? ' + part' : ''}
+                    </span>
+                  );
+                })()}
+              </div>
+            </div>
+          )}
 
           <div className={`${actionId === 'vehicle_expense' && !form.vehicle_id ? 'hidden' : 'flex'} flex-wrap items-center justify-end gap-2 border-t border-[#efe7df] pt-3 mt-3 dark:border-zinc-800`}>
             <button

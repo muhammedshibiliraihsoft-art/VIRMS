@@ -222,6 +222,12 @@ export interface GaragePrintData extends Omit<GarageJob, 'customer_charge' | 're
   charges: GarageCharge[];
   costs: GarageCustomerCost[];
   receipts: GarageReceipt[];
+  work_summary?: {
+    vehicle_id: string;
+    worker_count: number;
+    work_days: number;
+    worker_days: number;
+  } | null;
 }
 export interface GarageCostCorrection { id: string; version: number; amount: string; reason: string; actor_id: string; created_at: string }
 export interface GarageStockCost {

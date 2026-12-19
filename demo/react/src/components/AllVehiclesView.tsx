@@ -176,6 +176,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   const [partialCreatedVehicle, setPartialCreatedVehicle] = useState<{ id: string; branch_id: string; registration: string; image_url?: string | null } | null>(null);
   const [selectedCustomerVehicle, setSelectedCustomerVehicle] = useState<VehicleRegisterRow | null>(null);
   const [selectedWorkVehicle, setSelectedWorkVehicle] = useState<VehicleRegisterRow | null>(null);
+  const [expandedWorkersId, setExpandedWorkersId] = useState<string | null>(null);
 
   const isCompanyWideManager = Boolean(
     currentCompany?.company_wide_roles.includes('owner') ||
@@ -680,7 +681,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                           <span className="opacity-60">·</span>
                           <span className="shrink-0 opacity-75">{veh.personLabel}</span>
                         </div>
-                        {/* Uniform Fixed-Height Stock Summary Box (extra details in modal on click) */}
+                        {/* Uniform Fixed-Height Summary Box (extra details in modal on click) */}
                         {veh.type !== 'Customer' && veh.financialAvailable && (() => {
                           const acqCost = veh.source.acquisition_cost ?? veh.source.purchase_cost;
                           const expCost = veh.source.expenses_total ?? '0.00';
@@ -701,6 +702,25 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                             </div>
                           );
                         })()}
+                        {veh.type === 'Customer' && veh.financialAvailable && (
+                          (veh.source.expenses_total !== null && Number(veh.source.expenses_total) > 0) ||
+                          (veh.source.customer_cost_total !== null && Number(veh.source.customer_cost_total) > 0)
+                        ) && (
+                          <div className="mt-1.5 grid grid-cols-2 gap-x-2 gap-y-1 rounded-md border border-[#f2ebe4] bg-[#faf8f5] px-2 py-1.5 text-[10px] dark:border-zinc-800 dark:bg-zinc-900/70">
+                            <div className="min-w-0">
+                              <div className="text-[8px] font-semibold uppercase tracking-wide text-gray-400">Expenses</div>
+                              <div className="truncate font-bold tabular-nums text-gray-900 dark:text-white">
+                                {veh.source.expenses_total !== null && veh.source.expenses_total !== undefined ? formatApiMoney(veh.source.expenses_total) : '—'}
+                              </div>
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-[8px] font-semibold uppercase tracking-wide text-gray-400">Job Cost</div>
+                              <div className="truncate font-bold tabular-nums text-gray-900 dark:text-white">
+                                {veh.source.customer_cost_total !== null ? formatApiMoney(veh.source.customer_cost_total) : '—'}
+                              </div>
+                            </div>
+                          </div>
+                        )}
                       </button>
 
                       {/* Bottom Action / Total Cost Row */}
@@ -718,9 +738,32 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                           </div>
                         </div>
 
-                        {moduleQuery.data?.modules.some(row => row.code === 'labour' && row.state === 'enabled') && (
-                          <button type="button" aria-label={`Workers for ${veh.number}`} onClick={() => setSelectedWorkVehicle(veh.source)} className="min-h-10 rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold dark:border-zinc-700">Workers</button>
-                        )}
+                        {moduleQuery.data?.modules.some(row => row.code === 'labour' && row.state === 'enabled') && (() => {
+                          const workerCount = veh.source.worker_count;
+                          const hasSummary = workerCount !== null && workerCount !== undefined;
+                          const isExpanded = expandedWorkersId === veh.id;
+                          return (
+                            <button
+                              type="button"
+                              aria-label={`Workers for ${veh.number}`}
+                              aria-expanded={hasSummary ? isExpanded : undefined}
+                              onClick={() => {
+                                if (hasSummary) {
+                                  setExpandedWorkersId(isExpanded ? null : veh.id);
+                                } else {
+                                  setSelectedWorkVehicle(veh.source);
+                                }
+                              }}
+                              className={`min-h-8 shrink-0 rounded-full border px-2 text-[10px] font-bold transition cursor-pointer ${
+                                hasSummary && workerCount > 0
+                                  ? 'border-[var(--theme-primary)]/40 bg-[var(--theme-primary)]/10 text-[var(--theme-primary)]'
+                                  : 'border-[#e2d8ce] text-gray-700 dark:border-zinc-700 dark:text-gray-200'
+                              }`}
+                            >
+                              {hasSummary ? `Workers · ${workerCount}` : 'Workers'}
+                            </button>
+                          );
+                        })()}
                         <button
                           type="button"
                           onClick={() => handleOpenDetail(veh.source)}
@@ -731,6 +774,20 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                           <ExternalLink className="h-2.5 w-2.5" />
                         </button>
                       </div>
+                      {expandedWorkersId === veh.id && veh.source.worker_count !== null && veh.source.worker_count !== undefined && (
+                        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-[#e2d8ce] bg-[#faf8f5] px-2.5 py-1.5 text-[10px] text-gray-700 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-gray-200">
+                          <span className="truncate font-semibold tabular-nums">
+                            {veh.source.worker_count} workers · {veh.source.work_days ?? 0} days · {veh.source.worker_days ?? 0} worker-days
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedWorkVehicle(veh.source)}
+                            className="shrink-0 font-bold text-[var(--theme-primary)] hover:underline cursor-pointer"
+                          >
+                            Manage
+                          </button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

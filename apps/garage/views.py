@@ -788,7 +788,7 @@ class JobPrintView(GarageView):
         job = services.get_job(actor=request.user, company_id=company_id, job_id=job_id)
         if job.context != GarageJob.Context.EXTERNAL_CUSTOMER:
             raise serializers.ValidationError({"context": "Only external customer Jobs can be printed."})
-        return Response(services.job_print_data(job))
+        return Response(services.job_print_data(job, actor=request.user))
 
 
 class JobWorkView(GarageView):

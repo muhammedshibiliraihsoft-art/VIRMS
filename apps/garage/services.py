@@ -1888,7 +1888,7 @@ def job_detail(job):
     return data
 
 
-def job_print_data(job):
+def job_print_data(job, actor=None):
     """Read-only projection for printed Garage documents.
 
     Printing must never create or change a financial record; every value here is
@@ -1934,6 +1934,20 @@ def job_print_data(job):
         row["account_label"] = account.label if account else ""
         row["account_type"] = account.account_type if account else ""
         data["receipts"].append(row)
+    work_summary = None
+    if actor is not None:
+        from django.core.exceptions import PermissionDenied as _DjangoPermissionDenied
+        from django.http import Http404 as _Http404
+        from rest_framework.exceptions import NotFound as _NotFound, PermissionDenied as _DRFPermissionDenied
+        try:
+            work_summary = get_vehicle_work_summary(
+                actor=actor,
+                company_id=job.tenant_id,
+                vehicle_id=job.vehicle_id,
+            )
+        except (_DjangoPermissionDenied, _DRFPermissionDenied, _Http404, _NotFound):
+            work_summary = None
+    data["work_summary"] = work_summary
     return data
 
 

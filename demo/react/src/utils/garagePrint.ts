@@ -339,6 +339,18 @@ function officeCopyBody(data: GaragePrintData): string {
   const paid = activeCosts.reduce((total, cost) => total + cents(cost.paid), 0);
   const refunded = activeCosts.reduce((total, cost) => total + cents(cost.refunded), 0);
   const payable = activeCosts.reduce((total, cost) => total + cents(cost.payable), 0);
+  const profitCents = data.customer_charge !== null ? cents(data.customer_charge) - cents(data.customer_cost_total) : null;
+  const workSummary = data.work_summary ?? null;
+  const workSection = workSummary
+    ? [
+        '<section class="gp-items">',
+        '<p class="gp-section-title">Vehicle work summary</p>',
+        '<table class="gp-table"><thead><tr><th>Distinct workers</th><th class="gp-num">Work days</th><th class="gp-num">Worker-days</th></tr></thead><tbody>',
+        `<tr><td>${escapeHtml(String(workSummary.worker_count))}</td><td class="gp-num">${escapeHtml(String(workSummary.work_days))}</td><td class="gp-num">${escapeHtml(String(workSummary.worker_days))}</td></tr>`,
+        '</tbody></table>',
+        '</section>',
+      ].join('')
+    : '';
   const payments = receipts.length === 0
     ? '<p class="gp-empty">No payment recorded.</p>'
     : `<ul class="gp-payments">${receipts.map(row => `<li><span>${escapeHtml(formatDateTime(row.effective_at))} · ${escapeHtml(row.reference)}</span><span>${escapeHtml(formatMoney(row.amount))}</span></li>`).join('')}</ul>`;
@@ -355,9 +367,11 @@ function officeCopyBody(data: GaragePrintData): string {
     ...(refunded > 0 ? [totalsRow('Refunded by suppliers', formatMoney(fromCents(refunded)))] : []),
     totalsRow('Supplier payable due', formatMoney(fromCents(payable))),
     totalsRow('Customer charge', formatMoney(data.customer_charge)),
+    ...(profitCents !== null ? [totalsRow('Profit (Charge − Cost)', formatMoney(fromCents(profitCents)), true)] : []),
     totalsRow('Customer payments received', formatMoney(data.received)),
     totalsRow('Customer balance due', formatMoney(data.outstanding), true),
     '</section>',
+    workSection,
     '<section class="gp-items">',
     '<p class="gp-section-title">Customer receipts</p>',
     payments,

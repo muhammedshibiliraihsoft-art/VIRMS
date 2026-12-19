@@ -1546,6 +1546,40 @@ def vehicle_register_projection(
                 + Decimal(correction["replacement"] or Decimal("0.00"))
             )
 
+    # Batched worker summary for visible page vehicles (permission-gated)
+    worker_summary_by_vehicle = None
+    from django.core.exceptions import PermissionDenied as _DjangoPermissionDenied
+    from django.db.models import Count as _Count
+    from django.http import Http404 as _Http404
+    from rest_framework.exceptions import PermissionDenied as _DRFPermissionDenied
+    from apps.garage.models import VehicleWorkMember as _VehicleWorkMember
+    try:
+        require_action(actor, "labour.person.read", company=company)
+        work_qs = _VehicleWorkMember.objects.filter(
+            work_day__tenant=company,
+            work_day__vehicle_id__in=vehicle_ids,
+            is_active=True,
+        )
+        if not scope.is_company_reader:
+            work_qs = work_qs.filter(
+                work_day__branch_id__in=scope.allowed_branch_ids,
+                person__branch_id__in=scope.allowed_branch_ids,
+            )
+        worker_summary_by_vehicle = {
+            row["work_day__vehicle_id"]: {
+                "worker_count": row["workers"],
+                "work_days": row["days"],
+                "worker_days": row["worker_days"],
+            }
+            for row in work_qs.values("work_day__vehicle_id").annotate(
+                workers=_Count("person_id", distinct=True),
+                days=_Count("work_day__work_date", distinct=True),
+                worker_days=_Count("id"),
+            )
+        }
+    except (_DjangoPermissionDenied, _DRFPermissionDenied, _Http404):
+        worker_summary_by_vehicle = None
+
     projected_rows = []
     for vehicle in rows:
         purchase = purchase_by_vehicle.get(vehicle.pk)
@@ -1714,6 +1748,21 @@ def vehicle_register_projection(
             ),
             "customer_outstanding_total": (
                 format(customer_charge_value - customer_received_value, ".2f") if customer_charged else None
+            ),
+            "worker_count": (
+                worker_summary_by_vehicle.get(vehicle.pk, {}).get("worker_count", 0)
+                if worker_summary_by_vehicle is not None
+                else None
+            ),
+            "work_days": (
+                worker_summary_by_vehicle.get(vehicle.pk, {}).get("work_days", 0)
+                if worker_summary_by_vehicle is not None
+                else None
+            ),
+            "worker_days": (
+                worker_summary_by_vehicle.get(vehicle.pk, {}).get("worker_days", 0)
+                if worker_summary_by_vehicle is not None
+                else None
             ),
         })
 

@@ -41,7 +41,10 @@ function WorkerEditor({ day, companyId, userId, canWrite, onBusyChange, onOpenAt
     }),
     onMutate: () => onBusyChange(true),
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ['vehicle-work', userId, companyId, day.vehicle_id] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['vehicle-work', userId, companyId, day.vehicle_id] }),
+        queryClient.invalidateQueries({ queryKey: ['companies', userId, companyId, 'vehicle-management'] }),
+      ]);
     },
     onSettled: () => onBusyChange(false),
   });
