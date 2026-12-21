@@ -45,6 +45,48 @@ describe('formalPrint', () => {
     expect(html).not.toContain('<tfoot>');
   });
 
+  it('prints the From Investor / From Running Capital columns and uses a dense layout for wide tables', () => {
+    const wideColumns = [
+      { key: 'vehicle', label: 'Vehicle', align: 'left' as const, format: 'text' as const },
+      { key: 'status', label: 'Status', align: 'center' as const, format: 'text' as const },
+      { key: 'branch_name', label: 'Branch', align: 'left' as const, format: 'text' as const },
+      { key: 'purchase_cost', label: 'Purchase', align: 'right' as const, format: 'currency' as const },
+      { key: 'expense_cost', label: 'Expense', align: 'right' as const, format: 'currency' as const },
+      { key: 'total_cost', label: 'Total Cost', align: 'right' as const, format: 'currency' as const },
+      { key: 'from_investor', label: 'From Investor', align: 'right' as const, format: 'currency' as const },
+      { key: 'from_running', label: 'From Running Capital', align: 'right' as const, format: 'currency' as const },
+      { key: 'sale_price', label: 'Sale Price', align: 'right' as const, format: 'currency' as const },
+      { key: 'full_profit', label: 'Full Profit', align: 'right' as const, format: 'currency' as const },
+      { key: 'company_profit', label: 'Company Profit', align: 'right' as const, format: 'currency' as const },
+      { key: 'investor_profit', label: 'Investor Profit', align: 'right' as const, format: 'currency' as const },
+    ];
+    const row = {
+      vehicle: 'KL11C603 — 1994', status: 'Sold', branch_name: 'Main',
+      purchase_cost: '205000.00', expense_cost: '1500.00', total_cost: '206500.00',
+      from_investor: '101000.00', from_running: '105500.00',
+      sale_price: '250000.00', full_profit: '43500.00', company_profit: '21750.00', investor_profit: '21750.00',
+    };
+    const spec = {
+      companyName: 'Mullas Garage',
+      title: 'Investor Fund Report (Undetailed)',
+      orientation: 'landscape' as const,
+      sections: [{ title: 'MANSOORKA', columns: wideColumns, rows: [row], totals: { vehicle: 'Subtotal', from_investor: '101000.00', from_running: '105500.00' } }],
+    };
+    const html = buildFormalDocumentHtml(spec, 'landscape', 'color', 'A4');
+    expect(html).toContain('From Investor');
+    expect(html).toContain('From Running Capital');
+    expect(html).toContain('₹1,01,000.00');
+    expect(html).toContain('₹1,05,500.00');
+    expect(html).toContain('table:not(.inv-table) td.align-right');
+    expect(html).toContain('white-space: nowrap');
+
+    const narrow = buildFormalDocumentHtml(
+      { ...spec, sections: [{ ...spec.sections[0], columns: wideColumns.slice(0, 6) }] },
+      'landscape', 'color', 'A4',
+    );
+    expect(narrow).not.toContain('table:not(.inv-table) td.align-right');
+  });
+
   it('formats negative and positive INR values without rounding', () => {
     expect(formatFormalINR('125000.75')).toBe('₹1,25,000.75');
     expect(formatFormalINR('-500.25')).toBe('-₹500.25');

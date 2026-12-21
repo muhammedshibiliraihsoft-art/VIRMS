@@ -225,6 +225,24 @@ export function buildFormalDocumentHtml(
       ? { font: isA5 ? '10px' : '12px', head: isA5 ? '8.5px' : '9.8px', pad: isA5 ? '4px 7px' : '7px 11px', foot: isA5 ? '10px' : '11.5px', words: isA5 ? '11.5px' : '13.5px', tot: isA5 ? '9.5px' : '11px', net: isA5 ? '11.5px' : '13.5px', sig: isA5 ? '8.5px' : '10px', meta: isA5 ? '9.5px' : '11px', metaTitle: isA5 ? '10.5px' : '12.5px' }
       : { font: isA5 ? '8.8px' : '10px', head: isA5 ? '7.8px' : '8.8px', pad: isA5 ? '2.5px 6px' : '4px 8px', foot: isA5 ? '8.8px' : '10px', words: isA5 ? '10.5px' : '12px', tot: isA5 ? '8.8px' : '10px', net: isA5 ? '10.5px' : '12px', sig: isA5 ? '8px' : '9px', meta: isA5 ? '8.8px' : '10px', metaTitle: isA5 ? '10px' : '11.5px' };
 
+  // Wide report tables (e.g. Vehicle Cost / Investor Fund with the From Investor and
+  // From Running Capital columns) need a denser layout so every column and amount prints
+  // fully on one page instead of overflowing or wrapping mid-number.
+  const maxReportColumns = spec.sections.reduce((max, sec) => Math.max(max, sec.columns.length), 0);
+  const wideTableCss = !isInvoice && maxReportColumns >= 9
+    ? (() => {
+        const veryWide = maxReportColumns >= 11;
+        const cellFont = veryWide ? (isA5 ? '7.6px' : '8.6px') : (isA5 ? '8px' : '9.2px');
+        const headFont = veryWide ? (isA5 ? '6.8px' : '7.8px') : (isA5 ? '7.2px' : '8.4px');
+        const cellPad = veryWide ? '3px 3px' : '4px 4px';
+        return `
+    table:not(.inv-table) th, table:not(.inv-table) td { font-size: ${cellFont}; padding: ${cellPad}; }
+    table:not(.inv-table) th { font-size: ${headFont}; letter-spacing: 0; }
+    table:not(.inv-table) td.align-right, table:not(.inv-table) td.align-center { white-space: nowrap; }
+    `;
+      })()
+    : '';
+
   const invoiceSectionsHtml = spec.sections
     .map((sec) => {
       const thead = `<thead><tr>${sec.columns
@@ -532,6 +550,7 @@ export function buildFormalDocumentHtml(
       letter-spacing: 0.03em;
       border-bottom: 1.5px solid #000000;
     }
+    ${wideTableCss}
     tfoot { display: table-row-group; }
     tfoot td, tr.totals-row td {
       font-weight: 800;
