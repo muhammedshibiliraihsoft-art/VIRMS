@@ -138,7 +138,9 @@ describe('InvestorVehicleLedgerView', () => {
 
     await waitFor(() => expect(screen.getByText('Buyer payment · Ravi')).toBeInTheDocument());
 
-    await user.selectOptions(screen.getByLabelText('Filter by Investor'), 'inv-1');
+    await user.click(screen.getByRole('combobox', { name: 'Filter by Investor' }));
+    await user.type(screen.getByPlaceholderText('Search investor...'), 'MANSOOR');
+    await user.click(screen.getByRole('option', { name: /MANSOORKA/i }));
     await waitFor(() => expect(mockLedger).toHaveBeenLastCalledWith(
       'comp-1',
       expect.objectContaining({ investorId: 'inv-1', vehicleId: undefined }),
@@ -153,7 +155,9 @@ describe('InvestorVehicleLedgerView', () => {
     ));
 
     // Switching Investor resets vehicleId
-    await user.selectOptions(screen.getByLabelText('Filter by Investor'), 'inv-2');
+    await user.click(screen.getByRole('combobox', { name: 'Filter by Investor' }));
+    await user.type(screen.getByPlaceholderText('Search investor...'), 'BONE');
+    await user.click(screen.getByRole('option', { name: /BONE/i }));
     await waitFor(() => expect(mockLedger).toHaveBeenLastCalledWith(
       'comp-1',
       expect.objectContaining({ investorId: 'inv-2', vehicleId: undefined }),
