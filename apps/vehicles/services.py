@@ -2084,7 +2084,9 @@ def _matches_vehicle_financial_source_version(*, stored_version, payload, expens
     return False
 
 
-def get_vehicle_financial_position(*, actor, company_id, vehicle_id, authorized_investor_id=None):
+def get_vehicle_financial_position(
+    *, actor, company_id, vehicle_id, authorized_investor_id=None, skip_branch_read_check=False,
+):
     """Read current source amounts; this preview never confirms or posts Profit."""
     company = Tenant.objects.filter(pk=company_id, is_active=True).first()
     if company is None:
@@ -2103,7 +2105,7 @@ def get_vehicle_financial_position(*, actor, company_id, vehicle_id, authorized_
         "branch", "vehicle"
     ).prefetch_related("corrections", "receipts", "refunds").first()
 
-    if authorized_investor_id is None:
+    if authorized_investor_id is None and not skip_branch_read_check:
         # A moved Vehicle can have financial sources owned by other Branches.
         # Authorize every source Branch before returning their combined figures.
         branches = {vehicle.current_branch_id: vehicle.current_branch}
@@ -5818,8 +5820,6 @@ def _reconcile_post_recovery_vehicle_state(
         investor_amount = Decimal(position["investor_fund_cost"] or "0")
         company_amount = Decimal(position["running_capital_cost"] or "0")
         collected = Decimal(position["actual_net_collection"] or "0")
-        if investor_amount and company_amount and Decimal(position["buyer_receivable"] or "0") > 0:
-            raise DomainConflict("Mixed-funded recovery requires full collection.", code="RECOVERY_FULL_COLLECTION_REQUIRED")
         if Decimal(position["calculated_result"] or "0") < 0:
             raise DomainConflict(
                 "This expense change causes a Vehicle Loss; manual Accountant review is required.",
@@ -7024,6 +7024,25 @@ def create_sale(*, actor, company_id, key, path, vehicle_id, branch_id, sale_pri
                     "accounting_event_id": str(event.pk), "amount": format(initial_receipt_amount, ".2f"),
                 },
             )
+            auto_recovery = None
+            if preview_investor_funded:
+                from apps.investment.services import auto_post_capital_recovery_for_receipt
+
+                auto_recovery = auto_post_capital_recovery_for_receipt(
+                    company=company,
+                    sale=sale,
+                    receipt=receipt,
+                    revisions=revisions,
+                    locked_actor=locked_actor,
+                )
+            payload = _sale_data(sale)
+            if auto_recovery is not None:
+                payload["auto_capital_recovery"] = {
+                    "id": str(auto_recovery.pk),
+                    "investor_principal": format(auto_recovery.investor_principal, ".2f"),
+                    "running_capital": format(auto_recovery.running_capital, ".2f"),
+                }
+            return DomainMutationResult(201, payload)
         return DomainMutationResult(201, _sale_data(sale))
 
     try:
@@ -7131,9 +7150,29 @@ def create_sale_receipt(*, actor, company_id, sale_id, key, path, account_id, am
                      company=company, branch=sale.branch, resource=sale,
                      metadata={"sale_id": str(sale.pk), "receipt_id": str(receipt.pk),
                                "accounting_event_id": str(event.pk), "amount": format(amount, ".2f")})
+        auto_recovery = None
+        if current_investor_funded:
+            from apps.investment.services import auto_post_capital_recovery_for_receipt
+
+            auto_recovery = auto_post_capital_recovery_for_receipt(
+                company=company,
+                sale=sale,
+                receipt=receipt,
+                revisions=revisions,
+                locked_actor=locked_actor,
+            )
         return DomainMutationResult(201, {**_sale_data(sale), "receipt_id": str(receipt.pk),
                                           "accounting_event_id": str(event.pk),
-                                          "received_now": format(amount, ".2f")})
+                                          "received_now": format(amount, ".2f"),
+                                          "auto_capital_recovery": (
+                                              {
+                                                  "id": str(auto_recovery.pk),
+                                                  "investor_principal": format(auto_recovery.investor_principal, ".2f"),
+                                                  "running_capital": format(auto_recovery.running_capital, ".2f"),
+                                              }
+                                              if auto_recovery is not None
+                                              else None
+                                          )})
 
     try:
         return execute_domain_mutation(

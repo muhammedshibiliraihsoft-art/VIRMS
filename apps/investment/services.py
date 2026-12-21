@@ -564,8 +564,6 @@ def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_sour
         effective_purchase_investor_id = _purchase_effective_state(purchase)["investor_id"]
         investor_amount = Decimal(position["investor_fund_cost"])
         company_amount = Decimal(position["running_capital_cost"])
-        if investor_amount and company_amount and Decimal(position["buyer_receivable"] or "0") > 0:
-            raise DomainConflict("Mixed-funded recovery requires full collection.", code="RECOVERY_FULL_COLLECTION_REQUIRED")
         confirmed_dict = position.get("confirmed_result") or {}
         if Decimal(position["calculated_result"] or "0") < 0:
             if not (
@@ -728,8 +726,8 @@ def _allocate_and_create_capital_recovery(
         if prior_investor > investor_amount or prior_company > company_amount or prior_investor + prior_company > collected:
             raise DomainConflict("Existing recoveries exceed current sources.", code="RECOVERY_CORRECTION_REVIEW_REQUIRED")
         available_collection = collected - prior_investor - prior_company
-        company_recovery = min(available_collection, company_amount - prior_company)
-        investor_recovery = min(available_collection - company_recovery, investor_amount - prior_investor)
+        investor_recovery = min(available_collection, investor_amount - prior_investor)
+        company_recovery = min(available_collection - investor_recovery, company_amount - prior_company)
     if investor_recovery + company_recovery <= 0:
         raise DomainConflict("No collected capital is available to recover.", code="RECOVERY_NOT_AVAILABLE")
 
@@ -749,9 +747,9 @@ def _allocate_and_create_capital_recovery(
             available = receipt.amount - (already.get("investor") or Decimal("0")) - (already.get("running") or Decimal("0"))
             if available < 0:
                 raise DomainConflict("Receipt allocations exceed the source.", code="RECOVERY_SOURCE_CHANGED")
-            company_part = min(available, company_left)
-            available -= company_part
             investor_part = min(available, investor_left)
+            available -= investor_part
+            company_part = min(available, company_left)
             investor_left -= investor_part
             company_left -= company_part
             if investor_part or company_part:
@@ -821,6 +819,129 @@ def _allocate_and_create_capital_recovery(
                  company=company, branch=sale.branch, resource=recovery, reason=reason,
                  metadata=metadata)
     return recovery
+
+
+def auto_post_capital_recovery_for_receipt(*, company, sale, receipt, revisions, locked_actor):
+    """Automatically post Capital Recovery inside the caller's locked receipt transaction.
+
+    Recovers Investor Principal first, then Company Running Capital, strictly bounded
+    by remaining unrecovered capital. Returns None cleanly (without failing the receipt)
+    when the sale is ineligible or requires manual reconciliation/loss review.
+    """
+    from apps.inventory.models import StockMovement
+    from apps.vehicles.models import Vehicle, VehicleExpense, VehiclePurchase
+    from apps.vehicles.services import _purchase_effective_state, get_vehicle_financial_position
+
+    if CompanyModuleCode.INVESTMENT not in revisions:
+        return None
+    Vehicle.objects.select_for_update().get(tenant=company, pk=sale.vehicle_id)
+    purchase = VehiclePurchase.objects.prefetch_related("corrections").filter(
+        tenant=company, vehicle_id=sale.vehicle_id, reversal__isnull=True,
+    ).first()
+    if purchase is None:
+        return None
+    effective_purchase_investor_id = _purchase_effective_state(purchase)["investor_id"]
+    if effective_purchase_investor_id is None:
+        return None
+
+    position = get_vehicle_financial_position(
+        actor=locked_actor,
+        company_id=company.pk,
+        vehicle_id=sale.vehicle_id,
+        skip_branch_read_check=True,
+    )
+    investor_amount = Decimal(position["investor_fund_cost"] or "0")
+    company_amount = Decimal(position["running_capital_cost"] or "0")
+    if investor_amount <= 0:
+        return None
+    if position["profit_share_status"] == "AGREEMENT_SNAPSHOT_MISSING":
+        return None
+    if Decimal(position["buyer_refund_payable"] or "0") > 0 or sale.refunds.filter(
+        principal_classification__isnull=True
+    ).exists():
+        return None
+
+    confirmed_dict = position.get("confirmed_result") or {}
+    if Decimal(position["calculated_result"] or "0") < 0:
+        if not (
+            confirmed_dict.get("is_current")
+            and confirmed_dict.get("result_kind") == VehicleResultConfirmation.ResultKind.LOSS
+            and Decimal(position["buyer_receivable"] or "0") == 0
+            and Decimal(position["buyer_refund_payable"] or "0") == 0
+        ):
+            return None
+
+    investor = Investor.objects.select_for_update().filter(
+        tenant=company, pk=effective_purchase_investor_id,
+    ).first()
+    if investor is None:
+        return None
+
+    funding_version = _build_recovery_funding_version(position)
+    prior = VehicleCapitalRecovery.objects.filter(tenant=company, sale=sale, reversal__isnull=True)
+    if prior.exclude(funding_version=funding_version).exists():
+        first = prior.order_by("created_at", "id").first()
+        returned_expense_qs = StockMovement.objects.filter(
+            vehicle_expense_id=OuterRef("pk"),
+            movement_type=StockMovement.MovementType.RETURN_IN,
+        )
+        expenses = VehicleExpense.objects.filter(
+            tenant=company, vehicle_id=sale.vehicle_id, reversal__isnull=True, is_post_settlement=False,
+        ).filter(~Exists(returned_expense_qs))
+        non_deferred_purchase_changed = purchase.corrections.filter(
+            created_at__gt=first.created_at, is_deferred_funding=False, is_post_recovery_reconciled=False,
+        ).exists()
+        deferred_purchase_changed = purchase.corrections.filter(
+            created_at__gt=first.created_at, is_deferred_funding=True,
+        ).exists()
+        expenses_or_sale_changed = (
+            expenses.filter(
+                Q(created_at__gt=first.created_at, is_post_recovery_reconciled=False)
+                | Q(corrections__created_at__gt=first.created_at, corrections__is_post_recovery_reconciled=False)
+            ).exists()
+            or sale.corrections.filter(created_at__gt=first.created_at).exists()
+        )
+        prior_investor_conflict = prior.filter(investor__isnull=False).exclude(
+            investor_id=effective_purchase_investor_id,
+        ).exists()
+        pure_deferred_progression = (
+            deferred_purchase_changed
+            and not non_deferred_purchase_changed
+            and not expenses_or_sale_changed
+            and not prior_investor_conflict
+        )
+        if not pure_deferred_progression:
+            return None
+
+    totals = prior.aggregate(investor=Sum("investor_principal"), running=Sum("running_capital"))
+    with localcontext() as context:
+        context.prec = 80
+        prior_investor = totals["investor"] or Decimal("0.00")
+        prior_company = totals["running"] or Decimal("0.00")
+        collected = Decimal(position["actual_net_collection"] or "0.00")
+        if prior_investor > investor_amount or prior_company > company_amount or prior_investor + prior_company >= collected:
+            return None
+        available_collection = collected - prior_investor - prior_company
+        investor_recovery = min(available_collection, investor_amount - prior_investor)
+        company_recovery = min(available_collection - investor_recovery, company_amount - prior_company)
+        if investor_recovery + company_recovery <= 0:
+            return None
+
+    return _allocate_and_create_capital_recovery(
+        company=company,
+        sale=sale,
+        position=position,
+        expected_source_version=position["source_version"],
+        investor=investor,
+        investor_amount=investor_amount,
+        company_amount=company_amount,
+        funding_version=funding_version,
+        reason=f"Auto capital recovery for Buyer receipt {receipt.reference}",
+        revisions=revisions,
+        locked_actor=locked_actor,
+        prior=prior,
+        extra_metadata={"receipt_id": str(receipt.pk)},
+    )
 
 
 def _assert_no_company_capital_overdraft(*, company, investor):
