@@ -590,6 +590,12 @@ export const ReportShell: React.FC<ReportShellProps> = ({
                         }`}
                       >
                         {formatValue(row[col.key], col.format)}
+                        {(col.key === 'from_investor' || col.key === 'from_running') &&
+                          row[`${col.key}_tag`] && (
+                            <span className="ml-1.5 inline-block rounded border border-amber-300 bg-amber-50 px-1 py-0 text-[9px] font-extrabold leading-tight text-amber-800 align-middle dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300">
+                              {String(row[`${col.key}_tag`])}
+                            </span>
+                          )}
                       </td>
                     ))}
                   </tr>

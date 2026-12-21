@@ -1089,6 +1089,17 @@ def _vehicle_funding_split(p_state, active_exps):
     return p_inv, p_rc, e_inv, e_rc
 
 
+def _funding_tag(purchase_part, expense_part):
+    """Return a short tag when a funding-split cell includes Expense (EX) or Purchase + Expense (P+EX)."""
+    p_amt = _q2(purchase_part)
+    e_amt = _q2(expense_part)
+    if p_amt > 0 and e_amt > 0:
+        return "P+EX"
+    if e_amt > 0:
+        return "EX"
+    return ""
+
+
 def _build_vehicle_cost(
     *, company, scope, branch, starts_at, ends_at, investor_id=None, detail_mode="summary"
 ):
@@ -1262,7 +1273,9 @@ def _build_vehicle_cost(
                     "net_expenses": _fmt(e_cost),
                     "total_cost": _fmt(total_v),
                     "from_investor": _fmt(v_from_inv),
+                    "from_investor_tag": _funding_tag(p_inv, e_inv),
                     "from_running": _fmt(v_from_rc),
+                    "from_running_tag": _funding_tag(p_rc, e_rc),
                     "sale_price": _fmt(sale_price) if sale_price is not None else "Unsold",
                 }
             )
@@ -2030,7 +2043,9 @@ def _build_investor_fund_report(
                     "expense_cost": _fmt(e_cost),
                     "total_cost": _fmt(total_v),
                     "from_investor": _fmt(v_from_inv),
+                    "from_investor_tag": _funding_tag(p_inv, e_inv),
                     "from_running": _fmt(v_from_rc),
+                    "from_running_tag": _funding_tag(p_rc, e_rc),
                     "sale_price": _fmt(sale_price) if sale_price is not None else "Unsold",
                     "full_profit": _fmt(full_profit) if full_profit is not None else "—",
                     "company_profit": _fmt(comp_profit) if comp_profit is not None else ("Pending" if is_sold else "—"),
