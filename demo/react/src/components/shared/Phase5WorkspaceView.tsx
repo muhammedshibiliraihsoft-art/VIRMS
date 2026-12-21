@@ -1717,12 +1717,16 @@ export const Phase5WorkspaceView: React.FC<{
 
   return (
     <div className="flex flex-col gap-2.5 sm:gap-3 animate-in fade-in duration-150">
-      <div className="border-b border-[#f2ebe5] pb-2 dark:border-zinc-800">
-        <h1 className="text-lg font-extrabold tracking-tight text-gray-950 dark:text-white sm:text-xl">{headerCopy[routeKey].title}</h1>
-        <p className="mt-0.5 text-[11px] font-medium text-gray-500 dark:text-gray-400">{headerCopy[routeKey].subtitle}</p>
-      </div>
+      {!isLedgerRoute && (
+        <>
+          <div className="border-b border-[#f2ebe5] pb-2 dark:border-zinc-800">
+            <h1 className="text-lg font-extrabold tracking-tight text-gray-950 dark:text-white sm:text-xl">{headerCopy[routeKey].title}</h1>
+            <p className="mt-0.5 text-[11px] font-medium text-gray-500 dark:text-gray-400">{headerCopy[routeKey].subtitle}</p>
+          </div>
 
-      <PageKpiRow items={kpiItems} status={kpiStatus} />
+          <PageKpiRow items={kpiItems} status={kpiStatus} />
+        </>
+      )}
 
       {!canRead && <Notice tone="error">A single authorized Company and Accountant/Owner/Media read role are required to load this workspace.</Notice>}
       {currentCompany?.branches_truncated && branchQuery.isLoading && <Notice>Loading your authorized Branch list…</Notice>}
