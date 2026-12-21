@@ -201,6 +201,8 @@ METADATA_KEYS = {
     "new_registration",
     "old_model",
     "new_model",
+    "old_expected_selling_price",
+    "new_expected_selling_price",
     "amount",
     "branch_id",
     "from_branch_id",
