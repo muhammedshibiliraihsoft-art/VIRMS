@@ -913,6 +913,11 @@ def _vehicle_data(vehicle):
         "branch_name": vehicle.current_branch.name,
         "registration": vehicle.registration,
         "model": vehicle.model,
+        "expected_selling_price": (
+            format(vehicle.expected_selling_price, ".2f")
+            if vehicle.expected_selling_price is not None
+            else None
+        ),
         "image_url": get_vehicle_image_url(vehicle),
         "is_active": vehicle.is_active,
         "is_sold": sale is not None,
@@ -2565,6 +2570,9 @@ def update_vehicle(*, actor, company_id, vehicle_id, key, path, values):
         body["registration"] = values["registration"].strip()
     if "model" in values:
         body["model"] = values["model"].strip()
+    if "expected_selling_price" in values:
+        exp = values["expected_selling_price"]
+        body["expected_selling_price"] = format(exp, ".2f") if exp is not None else None
     if image is not None:
         body["image_digest"] = _image_idempotency_metadata(image)
     if remove_image:
@@ -2587,6 +2595,7 @@ def update_vehicle(*, actor, company_id, vehicle_id, key, path, values):
         )
         old_registration = vehicle.registration
         old_model = vehicle.model
+        old_expected_selling_price = vehicle.expected_selling_price
         new_registration = body.get("registration", vehicle.registration)
         new_model = body.get("model", vehicle.model)
         if not new_registration or not normalize_registration(new_registration):
@@ -2605,6 +2614,12 @@ def update_vehicle(*, actor, company_id, vehicle_id, key, path, values):
         vehicle.registration = new_registration
         vehicle.model = new_model
         update_fields = ["registration", "normalized_registration", "model", "updated_by", "updated_at"]
+        if "expected_selling_price" in values:
+            new_expected_selling_price = values["expected_selling_price"]
+            if new_expected_selling_price is not None and new_expected_selling_price <= 0:
+                raise ValidationError({"expected_selling_price": "Expected selling price must be greater than zero."})
+            vehicle.expected_selling_price = new_expected_selling_price
+            update_fields.append("expected_selling_price")
         old_image_name = vehicle.image.name if vehicle.image else None
         if remove_image and not image:
             vehicle.image = None
@@ -2640,6 +2655,22 @@ def update_vehicle(*, actor, company_id, vehicle_id, key, path, values):
                 "new_registration": vehicle.registration,
                 "old_model": old_model,
                 "new_model": vehicle.model,
+                **(
+                    {
+                        "old_expected_selling_price": (
+                            format(old_expected_selling_price, ".2f")
+                            if old_expected_selling_price is not None
+                            else None
+                        ),
+                        "new_expected_selling_price": (
+                            format(vehicle.expected_selling_price, ".2f")
+                            if vehicle.expected_selling_price is not None
+                            else None
+                        ),
+                    }
+                    if "expected_selling_price" in values
+                    else {}
+                ),
                 "branch_id": str(vehicle.current_branch_id),
             },
         )

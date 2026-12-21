@@ -67,9 +67,24 @@ def validate_vehicle_image_file(file_obj):
 class VehicleWriteSerializer(serializers.Serializer):
     registration = serializers.CharField(max_length=40, trim_whitespace=True)
     model = serializers.CharField(max_length=160, trim_whitespace=True)
+    expected_selling_price = serializers.DecimalField(
+        max_digits=38,
+        decimal_places=2,
+        required=False,
+        allow_null=True,
+        min_value=Decimal("0.01"),
+    )
     branch_id = serializers.UUIDField(required=False)
     image = serializers.FileField(required=False, allow_null=True)
     remove_image = serializers.BooleanField(required=False)
+
+    def to_internal_value(self, data):
+        if "expected_selling_price" in data and isinstance(data.get("expected_selling_price"), str):
+            if not data["expected_selling_price"].strip():
+                mutable = data.copy()
+                mutable["expected_selling_price"] = None
+                data = mutable
+        return super().to_internal_value(data)
 
     def validate_image(self, value):
         return validate_vehicle_image_file(value)

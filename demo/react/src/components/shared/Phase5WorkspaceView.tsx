@@ -151,8 +151,11 @@ function validatePurchaseFundingInputs(
     throw new Error('Investor Fund allocation cannot exceed the Purchase cost.');
   }
   const cleanInvestorId = investorId.trim();
-  if ((fundCents > 0n) !== Boolean(cleanInvestorId)) {
-    throw new Error('Select one Investor exactly when Investor Fund is used.');
+  if (fundCents === 0n && cleanInvestorId) {
+    throw new Error('Enter an Investor Fund allocation greater than 0.00, or clear the Investor selection.');
+  }
+  if (fundCents > 0n && !cleanInvestorId) {
+    throw new Error('Select an Investor when Investor Fund allocation is greater than 0.00.');
   }
   return {
     cost,
@@ -645,7 +648,7 @@ export const Phase5WorkspaceView: React.FC<{
     lastAddedExpenseRowIdRef.current = nextRow.localId;
     setExpenseDraftRows((prev) => (prev.length >= 50 ? prev : [...prev, nextRow]));
   };
-  const committedVehiclePatchRef = useRef<{ vehicleId: string; registration: string; model: string } | null>(null);
+  const committedVehiclePatchRef = useRef<{ vehicleId: string; registration: string; model: string; expectedSellingPrice: string | null } | null>(null);
   const prevRouteKeyRef = useRef<RouteKey>(routeKey);
   const handledOpenRegRef = useRef(false);
 
@@ -929,6 +932,7 @@ export const Phase5WorkspaceView: React.FC<{
     if (kind === 'vehicleEdit' && selectedVehicle) {
       defaults.registration = selectedVehicle.registration;
       defaults.model = selectedVehicle.model;
+      defaults.expected_selling_price = selectedVehicle.expected_selling_price ?? '';
       if (purchase) {
         defaults.purchase_cost = purchase.purchase_cost;
         defaults.seller_name = purchase.seller_name;
@@ -1165,10 +1169,20 @@ export const Phase5WorkspaceView: React.FC<{
           : null;
         const baselineReg = (committed?.registration ?? selectedVehicle.registration).trim().toUpperCase();
         const baselineModel = (committed?.model ?? selectedVehicle.model).trim();
+        const baselineExpectedPrice = committed ? committed.expectedSellingPrice : (selectedVehicle.expected_selling_price ?? null);
         const nextReg = (values.registration ?? selectedVehicle.registration).trim().toUpperCase();
         const nextModel = (values.model ?? selectedVehicle.model).trim();
         if (!nextReg || !nextModel) {
           throw new Error('Registration number and vehicle model are required.');
+        }
+        const rawExpectedPrice = (values.expected_selling_price ?? '').trim();
+        let nextExpectedPrice: string | null = null;
+        if (rawExpectedPrice !== '') {
+          const expectedCents = moneyCents(rawExpectedPrice);
+          if (expectedCents <= 0n) {
+            throw new Error('Expected / Asking selling price must be greater than zero, or leave it blank.');
+          }
+          nextExpectedPrice = moneyFromCents(expectedCents);
         }
 
         const prevDate = purchase?.purchased_at ? istDateTimeLocal(purchase.purchased_at) : '';
@@ -1211,20 +1225,25 @@ export const Phase5WorkspaceView: React.FC<{
 
         const regChanged = nextReg !== baselineReg;
         const modelChanged = nextModel !== baselineModel;
+        const expectedPriceChanged = nextExpectedPrice !== baselineExpectedPrice;
         const imageChanged = Boolean(vehicleImageFile) || removeVehicleImage;
         let vehiclePatchedNow = false;
-        if (regChanged || modelChanged || imageChanged) {
+        if (regChanged || modelChanged || expectedPriceChanged || imageChanged) {
           let patchBody: unknown;
           if (vehicleImageFile) {
             const formData = new FormData();
             formData.append('registration', nextReg);
             formData.append('model', nextModel);
+            if (expectedPriceChanged) {
+              formData.append('expected_selling_price', nextExpectedPrice ?? '');
+            }
             formData.append('image', vehicleImageFile);
             patchBody = formData;
           } else {
             patchBody = {
               registration: values.registration,
               model: values.model,
+              ...(expectedPriceChanged ? { expected_selling_price: nextExpectedPrice } : {}),
               ...(removeVehicleImage ? { remove_image: true } : {}),
             };
           }
@@ -1234,6 +1253,7 @@ export const Phase5WorkspaceView: React.FC<{
             vehicleId: action.targetId,
             registration: nextReg,
             model: nextModel,
+            expectedSellingPrice: nextExpectedPrice,
           };
           setVehicleImageFile(null);
           setRemoveVehicleImage(false);
@@ -2888,6 +2908,7 @@ function fieldsForAction(kind: FormAction, context: {
     case 'vehicleEdit': return [
       text('registration', 'Registration'),
       text('model', 'Model / description'),
+      { ...money('expected_selling_price', 'Expected / Asking selling price (optional)', false), help: 'Quote price only — does not record a Sale or affect accounts.' },
       ...(context.purchase ? [
         money('purchase_cost', 'Purchase cost'),
         text('seller_name', 'Seller name'),
@@ -4602,6 +4623,11 @@ function VehiclePanel(props: {
                       <span className={`rounded-full px-2 py-0.5 text-[9px] font-extrabold uppercase ${props.selectedVehicle.is_sold ? 'border border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300' : 'border border-[#e2d8ce] bg-[#fcfaf8] text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200'}`}>
                         {props.selectedVehicle.is_sold ? 'Sold' : 'Active'}
                       </span>
+                      {!props.selectedVehicle.is_sold && props.selectedVehicle.expected_selling_price && (
+                        <span className="rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[10px] font-extrabold text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/50 dark:text-indigo-200">
+                          Asking {formatMoney(props.selectedVehicle.expected_selling_price)}
+                        </span>
+                      )}
                       {(() => {
                         const investorName = props.financialPosition?.investor_responsibility?.investor_name ?? null;
                         const customerName = props.sale?.buyer_name || null;

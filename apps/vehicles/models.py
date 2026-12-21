@@ -38,6 +38,12 @@ class Vehicle(TimestampedUUIDModel):
     registration = models.CharField(max_length=40)
     normalized_registration = models.CharField(max_length=40, editable=False)
     model = models.CharField(max_length=160)
+    expected_selling_price = models.DecimalField(
+        max_digits=38,
+        decimal_places=2,
+        null=True,
+        blank=True,
+    )
     image = models.FileField(
         upload_to=vehicle_image_upload_path,
         max_length=500,
@@ -70,6 +76,11 @@ class Vehicle(TimestampedUUIDModel):
                 & Q(normalized_registration__gt="")
                 & Q(model__gt=""),
                 name="vehicle_identity_fields_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(expected_selling_price__isnull=True)
+                | Q(expected_selling_price__gt=0),
+                name="vehicle_expected_selling_price_ck",
             ),
             models.UniqueConstraint(
                 fields=("tenant", "normalized_registration"),
