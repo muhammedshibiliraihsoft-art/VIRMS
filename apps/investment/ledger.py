@@ -996,14 +996,19 @@ def get_investor_vehicle_ledger(
                 VehicleResultConfirmation.objects.filter(
                     tenant=company,
                     investor_id=investor_uuid,
-                    is_current=True,
-                    result_kind=VehicleResultConfirmation.ResultKind.PROFIT,
                 )
                 .select_related("vehicle")
                 .prefetch_related("profit_payments", "overdraft_refills")
+                .order_by("vehicle_id", "-version", "-id")
             )
-            eligible = []
+            latest_by_vehicle = {}
             for conf in confirmations:
+                if conf.vehicle_id not in latest_by_vehicle:
+                    latest_by_vehicle[conf.vehicle_id] = conf
+            eligible = []
+            for conf in latest_by_vehicle.values():
+                if conf.result_kind != VehicleResultConfirmation.ResultKind.PROFIT:
+                    continue
                 paid_profit = sum((Decimal(p.amount) for p in conf.profit_payments.all()), Decimal("0.00"))
                 refilled_profit = sum((Decimal(r.amount) for r in conf.overdraft_refills.all()), Decimal("0.00"))
                 remaining = Decimal(conf.investor_share_amount) - paid_profit - refilled_profit

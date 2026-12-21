@@ -25,6 +25,7 @@ import {
   LockedTableShell,
 } from './LockedTableShell';
 import { FormalPrintModal } from './FormalPrintModal';
+import { GlassSelect, type GlassSelectOption } from './GlassSelect';
 import type { FormalDocumentSpec } from '../../utils/formalPrint';
 
 interface BranchOption {
@@ -192,6 +193,40 @@ export const InvestorVehicleLedgerView: React.FC<InvestorVehicleLedgerViewProps>
     ];
   }, [summary, isVehicleMode, investorId]);
 
+  const investorOptions = useMemo<GlassSelectOption[]>(() => [
+    { value: 'all', label: 'All Investors & Company Stock' },
+    { value: 'company', label: 'Company Stock (No Investor)' },
+    ...investors.map((inv) => ({
+      value: inv.id,
+      label: inv.name,
+      sublabel: inv.is_active ? undefined : 'Inactive',
+    })),
+  ], [investors]);
+
+  const vehicleOptions = useMemo<GlassSelectOption[]>(() => [
+    { value: '', label: 'All Scoped Vehicles' },
+    ...vehicles.map((v) => ({
+      value: v.id,
+      label: `${v.registration} · ${v.model}`,
+      sublabel: `${v.status.replace('_', ' ')} · ${v.branch_name}`,
+    })),
+  ], [vehicles]);
+
+  const branchOptions = useMemo<GlassSelectOption[]>(() => [
+    { value: '', label: 'All Authorized Branches' },
+    ...branches.map((b) => ({ value: b.id, label: b.name })),
+  ], [branches]);
+
+  const categoryOptions = useMemo<GlassSelectOption[]>(() => [
+    { value: 'all', label: 'All Categories' },
+    { value: 'fund_capital', label: 'Fund & Capital' },
+    { value: 'purchase', label: 'Purchases' },
+    { value: 'expense', label: 'Vehicle Expenses' },
+    { value: 'sale_receipt', label: 'Sales & Receipts' },
+    { value: 'profit_interim', label: 'Profit & Interim' },
+    { value: 'refund_reversal', label: 'Refunds & Reversals' },
+  ], []);
+
   const handleInvestorChange = (nextInvestorId: string) => {
     setInvestorId(nextInvestorId);
     setVehicleId('');
@@ -317,73 +352,65 @@ export const InvestorVehicleLedgerView: React.FC<InvestorVehicleLedgerViewProps>
         className="rounded-2xl border border-[#e5ddd4] bg-white p-3 shadow-2xs dark:border-zinc-800 dark:bg-zinc-900/90 space-y-2.5"
       >
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-          <label className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wide text-gray-500">
+          <div className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wide text-gray-500">
             <span>Investor</span>
-            <select
-              aria-label="Filter by Investor"
+            <GlassSelect
               value={investorId}
-              onChange={(e) => handleInvestorChange(e.target.value)}
-              className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-semibold text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
-            >
-              <option value="all">All Investors &amp; Company Stock</option>
-              <option value="company">Company Stock (No Investor)</option>
-              {investors.map((inv) => (
-                <option key={inv.id} value={inv.id}>
-                  {inv.name}{inv.is_active ? '' : ' (Inactive)'}
-                </option>
-              ))}
-            </select>
-          </label>
+              placeholder="All Investors & Company Stock"
+              options={investorOptions}
+              onChange={handleInvestorChange}
+              ariaLabel="Filter by Investor"
+              placement="overlay"
+              compact
+              searchable
+              searchPlaceholder="Search investor..."
+            />
+          </div>
 
-          <label className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wide text-gray-500">
+          <div className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wide text-gray-500">
             <span>Vehicle ({vehicles.length})</span>
-            <select
-              aria-label="Filter by Vehicle"
+            <GlassSelect
               value={vehicleId}
-              onChange={(e) => { setVehicleId(e.target.value); setPage(1); }}
-              className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-semibold text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
-            >
-              <option value="">All Scoped Vehicles</option>
-              {vehicles.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.registration} · {v.model} ({v.status})
-                </option>
-              ))}
-            </select>
-          </label>
+              placeholder="All Scoped Vehicles"
+              options={vehicleOptions}
+              onChange={(val) => { setVehicleId(val); setPage(1); }}
+              ariaLabel="Filter by Vehicle"
+              placement="overlay"
+              compact
+              searchable
+              searchPlaceholder="Search vehicle reg / model..."
+            />
+          </div>
 
-          <label className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wide text-gray-500">
+          <div className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wide text-gray-500">
             <span>Branch</span>
-            <select
-              aria-label="Filter by Branch"
+            <GlassSelect
               value={branchId}
-              onChange={(e) => { setBranchId(e.target.value); setVehicleId(''); setPage(1); }}
-              className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-semibold text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
-            >
-              <option value="">All Authorized Branches</option>
-              {branches.map((b) => (
-                <option key={b.id} value={b.id}>{b.name}</option>
-              ))}
-            </select>
-          </label>
+              placeholder="All Authorized Branches"
+              options={branchOptions}
+              onChange={(val) => { setBranchId(val); setVehicleId(''); setPage(1); }}
+              ariaLabel="Filter by Branch"
+              placement="overlay"
+              compact
+              searchable
+              searchPlaceholder="Search branch..."
+            />
+          </div>
 
-          <label className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wide text-gray-500">
+          <div className="flex flex-col gap-1 text-[10px] font-bold uppercase tracking-wide text-gray-500">
             <span>Category</span>
-            <select
-              aria-label="Filter by Category"
+            <GlassSelect
               value={category}
-              onChange={(e) => { setCategory(e.target.value as NonNullable<InvestorVehicleLedgerParams['category']>); setPage(1); }}
-              className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-semibold text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
-            >
-              <option value="all">All Categories</option>
-              <option value="fund_capital">Fund &amp; Capital</option>
-              <option value="purchase">Purchases</option>
-              <option value="expense">Vehicle Expenses</option>
-              <option value="sale_receipt">Sales &amp; Receipts</option>
-              <option value="profit_interim">Profit &amp; Interim</option>
-              <option value="refund_reversal">Refunds &amp; Reversals</option>
-            </select>
-          </label>
+              placeholder="All Categories"
+              options={categoryOptions}
+              onChange={(val) => { setCategory(val as NonNullable<InvestorVehicleLedgerParams['category']>); setPage(1); }}
+              ariaLabel="Filter by Category"
+              placement="overlay"
+              compact
+              searchable
+              searchPlaceholder="Search category..."
+            />
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
