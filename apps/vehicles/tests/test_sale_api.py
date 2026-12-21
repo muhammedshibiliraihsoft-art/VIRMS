@@ -688,25 +688,13 @@ class VehicleSaleApiTests(TestCase):
             "partial-recovery-receipt-1", self.branch_accountant,
         )
         self.assertEqual(first_receipt.status_code, 201, first_receipt.content)
-        first_position = self.financial_position(vehicle)
-        first = create_vehicle_capital_recovery(
-            actor=self.company_accountant, company_id=self.company.pk, sale_id=sale.data["id"],
-            expected_source_version=first_position.data["source_version"], reason="Confirm collected capital",
-            key="partial-recovery-1", path="/internal-test/capital-recovery/",
-        )
-        self.assertEqual(first.body["investor_principal"], "3000.00")
+        self.assertEqual(first_receipt.data["auto_capital_recovery"]["investor_principal"], "3000.00")
         second_receipt = self.post(
             f"sales/{sale.data['id']}/receipts/", {"account_id": str(self.bank.pk), "amount": "9000.00", "reference": "PARTIAL-RECOVERY-2"},
             "partial-recovery-receipt-2", self.branch_accountant,
         )
         self.assertEqual(second_receipt.status_code, 201, second_receipt.content)
-        second_position = self.financial_position(vehicle)
-        second = create_vehicle_capital_recovery(
-            actor=self.company_accountant, company_id=self.company.pk, sale_id=sale.data["id"],
-            expected_source_version=second_position.data["source_version"], reason="Confirm collected capital",
-            key="partial-recovery-2", path="/internal-test/capital-recovery/",
-        )
-        self.assertEqual(second.body["investor_principal"], "7000.00")
+        self.assertEqual(second_receipt.data["auto_capital_recovery"]["investor_principal"], "7000.00")
         from apps.investment.fund_position import investor_fund_position
         before_correction = investor_fund_position(company=self.company, investor=investor)
         self.assertEqual(before_correction.available, Decimal("10000.00"))
@@ -766,26 +754,20 @@ class VehicleSaleApiTests(TestCase):
         vehicle = self.create_vehicle("KL 11 P 5195")
         self.create_purchase(vehicle, investor=investor)
         sale = self.create_sale(vehicle)
+        movements = AccountMovement.objects.count()
         receipt = self.post(
             f"sales/{sale.data['id']}/receipts/",
             {"account_id": str(self.bank.pk), "amount": "12000.00", "reference": "RECOVERY-INTERNAL"},
             "recovery-internal-receipt", self.branch_accountant,
         )
         self.assertEqual(receipt.status_code, 201, receipt.content)
-        position = self.financial_position(vehicle)
-        movements = AccountMovement.objects.count()
-        recovered = create_vehicle_capital_recovery(
-            actor=self.company_accountant, company_id=self.company.pk, sale_id=sale.data["id"],
-            expected_source_version=position.data["source_version"], reason="Confirm collected capital",
-            key="internal-capital-recovery", path="/internal-test/capital-recovery/",
-        )
-        self.assertEqual(recovered.status, 201)
-        row = VehicleCapitalRecovery.objects.get(pk=recovered.body["id"])
+        self.assertIsNotNone(receipt.data["auto_capital_recovery"])
+        row = VehicleCapitalRecovery.objects.get(pk=receipt.data["auto_capital_recovery"]["id"])
         self.assertEqual(row.investor_principal, Decimal("6000.00"))
         self.assertEqual(row.running_capital, Decimal("4000.00"))
         self.assertEqual(row.credit_allocations.get().amount, Decimal("6000.00"))
         self.assertEqual(str(row.receipt_allocations.get().receipt_id), receipt.data["receipt_id"])
-        self.assertEqual(AccountMovement.objects.count(), movements)
+        self.assertEqual(AccountMovement.objects.count(), movements + 1)
         with connection.cursor() as cursor:
             cursor.execute("SET CONSTRAINTS ALL IMMEDIATE")
             cursor.execute("SELECT investment_credit_gross_available(%s)", [row.credit_allocations.get().credit_id])
@@ -1620,13 +1602,7 @@ class VehicleSaleApiTests(TestCase):
             "account_id": str(self.bank.pk), "amount": "12000.00", "reference": "EXIT-PROFIT-FULL",
         }, "exit-profit-full-collection")
         self.assertEqual(profit_receipt.status_code, 201, profit_receipt.content)
-        from apps.investment.services import create_vehicle_capital_recovery
-        profit_capital = self.financial_position(profit_vehicle)
-        recovery = create_vehicle_capital_recovery(
-            actor=self.company_accountant, company_id=self.company.pk, sale_id=profit_sale.data["id"],
-            expected_source_version=profit_capital.data["source_version"], reason="Reconcile capital before Exit",
-            key="exit-profit-capital-recovery", path="/internal-test/exit-profit-capital-recovery/",
-        )
+        self.assertIsNotNone(profit_receipt.data["auto_capital_recovery"])
         profit_preview = self.financial_position(profit_vehicle)
         profit_result = self.post(f"vehicles/{profit_vehicle.pk}/financial-position/confirm/", {
             "expected_source_version": profit_preview.data["source_version"], "reason": "Confirm Exit period Profit",

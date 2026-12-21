@@ -11,6 +11,7 @@ from django.db import connection, transaction
 from apps.accounts.models import CompanyRoleGrant, RoleAssignment
 from apps.accounting.models import AccountingAccount, AccountingCategory, normalize_label
 from apps.accounting.services import create_category
+from apps.common.domain_mutations import DomainConflict
 from apps.investment.models import Investor
 from apps.investment.services import (
     confirm_vehicle_result,
@@ -396,15 +397,19 @@ class Command(BaseCommand):
                         pos = get_vehicle_financial_position(
                             actor=accountant, company_id=company.pk, vehicle_id=veh_ids[reg],
                         )
-                        create_vehicle_capital_recovery(
-                            actor=accountant,
-                            company_id=company.pk,
-                            sale_id=sale.body["id"],
-                            expected_source_version=pos["source_version"],
-                            reason=f"Capital recovery for {reg}",
-                            key=_deterministic_key(company.pk, f"rec:{reg}"),
-                            path=f"/api/v1/investment/sales/{sale.body['id']}/recoveries/",
-                        )
+                        try:
+                            create_vehicle_capital_recovery(
+                                actor=accountant,
+                                company_id=company.pk,
+                                sale_id=sale.body["id"],
+                                expected_source_version=pos["source_version"],
+                                reason=f"Capital recovery for {reg}",
+                                key=_deterministic_key(company.pk, f"rec:{reg}"),
+                                path=f"/api/v1/investment/sales/{sale.body['id']}/recoveries/",
+                            )
+                        except DomainConflict as exc:
+                            if getattr(exc, "code", None) != "RECOVERY_NOT_AVAILABLE":
+                                raise
                         if expected_shares is not None:
                             pos2 = get_vehicle_financial_position(
                                 actor=accountant, company_id=company.pk, vehicle_id=veh_ids[reg],
