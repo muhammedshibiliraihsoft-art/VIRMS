@@ -28,6 +28,7 @@ describe('role-based navigation presentation', () => {
       'Stock / Investor',
       'Sold Vehicles',
       'Investor Fund',
+      'Investor Ledger',
       'Vehicle Sales',
       'Collections',
       'Sale Corrections & Refunds',

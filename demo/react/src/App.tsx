@@ -694,6 +694,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
           />
         </React.Suspense>
       ) : activeRoute === 'Investor Fund' ||
+        activeRoute === 'Investor Ledger' ||
         activeRoute === 'Vehicle Sales' ||
         activeRoute === 'Collections' ||
         activeRoute === 'Sale Corrections & Refunds' ||

@@ -31,6 +31,128 @@ export interface Phase5ProfitCalendarConfiguration {
   actor_id: string;
 }
 
+export interface LedgerRowAction {
+  key:
+    | 'fund_credit_edit'
+    | 'fund_credit_correct_investor'
+    | 'fund_credit_reverse'
+    | 'purchase_pay'
+    | 'purchase_refund'
+    | 'purchase_correct'
+    | 'purchase_reverse'
+    | 'expense_pay'
+    | 'expense_refund'
+    | 'expense_correct'
+    | 'expense_reverse'
+    | 'sale_receipt'
+    | 'sale_refund'
+    | 'sale_correct'
+    | 'sale_reverse'
+    | 'open_workspace';
+  label: string;
+  enabled: boolean;
+  reason?: string;
+}
+
+export interface InvestorVehicleLedgerVehicleOption {
+  id: string;
+  registration: string;
+  model: string;
+  branch_id: string;
+  branch_name: string;
+  is_sold: boolean;
+  status: 'SOLD' | 'ADVANCED' | 'IN_STOCK' | string;
+  expected_selling_price: string | null;
+  investor_id: string | null;
+  investor_name: string;
+  sale_price: string | null;
+  pending_receivable: string;
+}
+
+export interface InvestorVehicleLedgerRow {
+  id: string;
+  effective_at: string;
+  category: 'fund_capital' | 'purchase' | 'expense' | 'sale_receipt' | 'profit_interim' | 'refund_reversal';
+  category_label: string;
+  direction: 'inflow' | 'outflow';
+  is_non_cash: boolean;
+  is_commitment_only: boolean;
+  investor_id: string | null;
+  investor_name: string;
+  vehicle_id: string | null;
+  vehicle_registration: string | null;
+  vehicle_model: string | null;
+  branch_id: string;
+  branch_name: string;
+  account_label: string;
+  reference: string;
+  description: string;
+  inflow: string;
+  outflow: string;
+  source_type: string;
+  source_id: string;
+  available_actions: LedgerRowAction[];
+  action_context: Record<string, string | number | boolean | null | undefined>;
+}
+
+export interface InvestorVehicleLedgerSummary {
+  total_inflow: string;
+  total_outflow: string;
+  net_flow: string;
+  entry_count: number;
+  fund_credited: string;
+  fund_returned: string;
+  available_fund: string | null;
+  vehicle_count: number;
+  pending_receivable: string;
+  asking_price: string | null;
+}
+
+export interface InvestorVehicleLedgerOverdraftRefill {
+  available: boolean;
+  overdraft_amount: string;
+  eligible_results: Array<{
+    result_id: string;
+    vehicle_id: string;
+    registration: string;
+    remaining_profit: string;
+  }>;
+}
+
+export interface InvestorVehicleLedgerParams {
+  investorId?: string;
+  vehicleId?: string;
+  branchId?: string;
+  fromDate?: string;
+  toDate?: string;
+  direction?: 'all' | 'inflow' | 'outflow';
+  category?: 'all' | 'fund_capital' | 'purchase' | 'expense' | 'sale_receipt' | 'profit_interim' | 'refund_reversal';
+  search?: string;
+  page?: number;
+  pageSize?: number;
+  exportAll?: boolean;
+}
+
+export interface InvestorVehicleLedgerResponse {
+  scope: {
+    mode: 'all' | 'company' | 'investor' | 'vehicle';
+    investor_id: string;
+    investor_name: string;
+    vehicle_id: string | null;
+    vehicle_registration: string | null;
+    vehicle_model: string | null;
+    branch_id: string | null;
+  };
+  summary: InvestorVehicleLedgerSummary;
+  overdraft_refill: InvestorVehicleLedgerOverdraftRefill;
+  vehicles: InvestorVehicleLedgerVehicleOption[];
+  count: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  results: InvestorVehicleLedgerRow[];
+}
+
 export interface InvestorPortalBinding {
   id: string;
   investor_id: string;
@@ -411,6 +533,7 @@ export interface InvestorPortalSnapshot {
     model: string;
     branch_name: string;
     image_url?: string | null;
+    expected_selling_price?: string | null;
     sale_status: string;
     display_status?: 'IN_STOCK' | 'ADVANCED' | 'SOLD' | string;
     sale_payment_status?: SalePaymentStatus | null;
@@ -1891,6 +2014,7 @@ function parseInvestorPortalSnapshot(
       model: vehicle.model as string,
       branch_name: vehicle.branch_name as string,
       image_url: typeof vehicle.image_url === 'string' && vehicle.image_url ? vehicle.image_url : null,
+      ...(vehicle.expected_selling_price !== undefined ? { expected_selling_price: vehicle.expected_selling_price as string | null } : {}),
       sale_status: vehicle.sale_status as string,
       ...(vehicle.display_status !== undefined ? { display_status: String(vehicle.display_status) } : {}),
       ...(vehicle.sale_payment_status !== undefined ? { sale_payment_status: vehicle.sale_payment_status as SalePaymentStatus | null } : {}),
@@ -2300,6 +2424,22 @@ export const phase5Api = {
     if (!Number.isInteger(page) || page < 1) throw new Error('Investor Interim history page must be a positive integer.');
     const path = queryPath(apiBase(companyId, 'investment'), 'portal/self/interim-payment-history/', { page });
     return requestApi<unknown>(path, { signal }).then((value) => parsePage(value, 'Investor Interim history', parseInvestorInterimPaymentActivity));
+  },
+  investorVehicleLedger(companyId: string, params: InvestorVehicleLedgerParams = {}, signal?: AbortSignal) {
+    const path = queryPath(apiBase(companyId, 'investment'), 'ledger/', {
+      investor_id: params.investorId && params.investorId !== 'all' ? params.investorId : undefined,
+      vehicle_id: params.vehicleId || undefined,
+      branch_id: params.branchId && params.branchId !== 'all' ? params.branchId : undefined,
+      from_date: params.fromDate || undefined,
+      to_date: params.toDate || undefined,
+      direction: params.direction && params.direction !== 'all' ? params.direction : undefined,
+      category: params.category && params.category !== 'all' ? params.category : undefined,
+      search: params.search?.trim() || undefined,
+      page: params.page,
+      page_size: params.pageSize,
+      export: params.exportAll ? 'true' : undefined,
+    });
+    return requestApi<InvestorVehicleLedgerResponse>(path, { signal });
   },
   investorPortalBinding(companyId: string, investorId: string, signal?: AbortSignal) {
     requireUuid(investorId, 'Investor id');

@@ -1347,6 +1347,11 @@ def _investor_portal_snapshot(*, company, binding=None, investor=None, actor=Non
             "model": vehicle_obj.model,
             "branch_name": vehicle_obj.current_branch.name,
             "image_url": get_vehicle_image_url(vehicle_obj),
+            "expected_selling_price": (
+                format(vehicle_obj.expected_selling_price, ".2f")
+                if vehicle_obj.expected_selling_price is not None
+                else None
+            ),
             "investor_fund_used": position["investor_fund_cost"],
             "company_running_capital_used": position["running_capital_cost"],
             "acquisition_cost": position["purchase_cost"],

@@ -24,6 +24,7 @@ const ROLE_NAVIGATION: Record<BusinessRole, RoleNavigationPolicy> = {
     inventory: ['Inventory'],
     'investment-management': [
       'Investor Fund',
+      'Investor Ledger',
       'Vehicle Sales',
       'Collections',
       'Sale Corrections & Refunds',
@@ -58,6 +59,7 @@ const ROLE_NAVIGATION: Record<BusinessRole, RoleNavigationPolicy> = {
     inventory: ['Inventory'],
     'investment-management': [
       'Investor Fund',
+      'Investor Ledger',
       'Vehicle Sales',
       'Collections',
       'Investor Profit & Interim',

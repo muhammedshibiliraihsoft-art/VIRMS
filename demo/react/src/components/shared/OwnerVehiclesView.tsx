@@ -134,7 +134,12 @@ export const OwnerVehiclesView: React.FC<{
   companyId: string;
   branchId?: string;
   vehicleOpSummary?: VehicleOperationalSummary;
-  onSelectStockVehicle: (vehicle: { id: string; title: string }) => void;
+  onSelectStockVehicle: (vehicle: {
+    id: string;
+    title: string;
+    expectedSellingPrice?: string | null;
+    isSold?: boolean;
+  }) => void;
 }> = ({ companyId, branchId, vehicleOpSummary, onSelectStockVehicle }) => {
   const [vehiclePage, setVehiclePage] = useState<OwnerVehiclePageKey>('stock');
   const [statusFilter, setStatusFilter] = useState<
@@ -311,6 +316,8 @@ export const OwnerVehiclesView: React.FC<{
                         onSelectStockVehicle({
                           id: v.id,
                           title: `${v.registration} · ${v.model}`,
+                          expectedSellingPrice: v.expected_selling_price ?? null,
+                          isSold: v.is_sold,
                         })
                       }
                       className="flex h-full min-h-[168px] w-full flex-col justify-between gap-2.5 text-left cursor-pointer"
@@ -321,6 +328,16 @@ export const OwnerVehiclesView: React.FC<{
                           alt={`${v.registration} ${v.model}`}
                           size="thumbnail"
                           enableLightbox
+                          lightboxCaption={
+                            !v.is_sold && v.expected_selling_price ? (
+                              <>
+                                Asking Price:{' '}
+                                <span className="font-extrabold tabular-nums text-white">
+                                  {money(v.expected_selling_price)}
+                                </span>
+                              </>
+                            ) : undefined
+                          }
                           className="w-28 sm:w-32"
                         />
                         <div className="min-w-0 flex-1 space-y-1">

@@ -630,7 +630,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                   return (
                     <div
                       key={veh.id}
-                      className="flex h-full min-w-0 flex-col rounded-lg border border-[#e5ddd4] bg-white p-2 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700 group"
+                      className="flex h-full min-w-0 flex-col overflow-hidden rounded-lg border border-[#e5ddd4] bg-white p-2 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700 group"
                     >
                       {/* Top 4:3 Media / Image Slot */}
                       <button
@@ -643,6 +643,16 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                           alt={`${veh.number} ${veh.model}`}
                           size="card"
                           enableLightbox
+                          lightboxCaption={
+                            !veh.source.is_sold && veh.source.expected_selling_price ? (
+                              <>
+                                Asking Price:{' '}
+                                <span className="font-extrabold tabular-nums text-white">
+                                  {formatApiMoney(veh.source.expected_selling_price)}
+                                </span>
+                              </>
+                            ) : undefined
+                          }
                           topLeftBadge={(
                             <span className="rounded-full bg-white/95 px-2 py-0.5 text-[9px] font-bold text-gray-800 shadow-xs dark:bg-zinc-900/95 dark:text-gray-100">
                               {veh.type === 'Stock / Investor' ? 'Stock' : veh.type}
@@ -724,12 +734,12 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                       </button>
 
                       {/* Bottom Action / Total Cost Row */}
-                      <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-[#f0eae4] pt-2 px-0.5 dark:border-zinc-800">
-                        <div>
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 border-t border-[#f0eae4] pt-2 px-0.5 dark:border-zinc-800">
+                        <div className="min-w-0 flex-1">
                           <div className="text-[8px] font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">
                             {veh.type === 'Customer' && veh.source.customer_charge_total !== null ? 'Charge / Due' : 'Total Cost'}
                           </div>
-                          <div className="text-xs font-extrabold tabular-nums text-gray-950 dark:text-white">
+                          <div className="truncate text-xs font-extrabold tabular-nums text-gray-950 dark:text-white">
                             {veh.type === 'Customer' && veh.source.customer_charge_total !== null
                               ? `${formatApiMoney(veh.source.customer_charge_total)} · Due ${veh.source.customer_outstanding_total === null ? '—' : formatApiMoney(veh.source.customer_outstanding_total)}`
                               : veh.financialAvailable
@@ -738,41 +748,43 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                           </div>
                         </div>
 
-                        {moduleQuery.data?.modules.some(row => row.code === 'labour' && row.state === 'enabled') && (() => {
-                          const workerCount = veh.source.worker_count;
-                          const hasSummary = workerCount !== null && workerCount !== undefined;
-                          const isExpanded = expandedWorkersId === veh.id;
-                          return (
-                            <button
-                              type="button"
-                              aria-label={`Workers for ${veh.number}`}
-                              aria-expanded={hasSummary ? isExpanded : undefined}
-                              onClick={() => {
-                                if (hasSummary) {
-                                  setExpandedWorkersId(isExpanded ? null : veh.id);
-                                } else {
-                                  setSelectedWorkVehicle(veh.source);
-                                }
-                              }}
-                              className={`min-h-8 shrink-0 rounded-full border px-2 text-[10px] font-bold transition cursor-pointer ${
-                                hasSummary && workerCount > 0
-                                  ? 'border-[var(--theme-primary)]/40 bg-[var(--theme-primary)]/10 text-[var(--theme-primary)]'
-                                  : 'border-[#e2d8ce] text-gray-700 dark:border-zinc-700 dark:text-gray-200'
-                              }`}
-                            >
-                              {hasSummary ? `Workers · ${workerCount}` : 'Workers'}
-                            </button>
-                          );
-                        })()}
-                        <button
-                          type="button"
-                          onClick={() => handleOpenDetail(veh.source)}
-                          title="View details"
-                          className="flex items-center gap-0.5 rounded-lg border border-[#e2d8ce] px-2 py-1 text-[10px] font-bold text-gray-700 transition hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
-                        >
-                          <span>Details</span>
-                          <ExternalLink className="h-2.5 w-2.5" />
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {moduleQuery.data?.modules.some(row => row.code === 'labour' && row.state === 'enabled') && (() => {
+                            const workerCount = veh.source.worker_count;
+                            const hasSummary = workerCount !== null && workerCount !== undefined;
+                            const isExpanded = expandedWorkersId === veh.id;
+                            return (
+                              <button
+                                type="button"
+                                aria-label={`Workers for ${veh.number}`}
+                                aria-expanded={hasSummary ? isExpanded : undefined}
+                                onClick={() => {
+                                  if (hasSummary) {
+                                    setExpandedWorkersId(isExpanded ? null : veh.id);
+                                  } else {
+                                    setSelectedWorkVehicle(veh.source);
+                                  }
+                                }}
+                                className={`h-7 shrink-0 whitespace-nowrap rounded-full border px-2 text-[10px] font-bold transition cursor-pointer ${
+                                  hasSummary && workerCount > 0
+                                    ? 'border-[var(--theme-primary)]/40 bg-[var(--theme-primary)]/10 text-[var(--theme-primary)]'
+                                    : 'border-[#e2d8ce] text-gray-700 dark:border-zinc-700 dark:text-gray-200'
+                                }`}
+                              >
+                                {hasSummary ? `Workers · ${workerCount}` : 'Workers'}
+                              </button>
+                            );
+                          })()}
+                          <button
+                            type="button"
+                            onClick={() => handleOpenDetail(veh.source)}
+                            title="View details"
+                            className="flex h-7 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold text-gray-700 transition hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
+                          >
+                            <span>Details</span>
+                            <ExternalLink className="h-2.5 w-2.5" />
+                          </button>
+                        </div>
                       </div>
                       {expandedWorkersId === veh.id && veh.source.worker_count !== null && veh.source.worker_count !== undefined && (
                         <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-[#e2d8ce] bg-[#faf8f5] px-2.5 py-1.5 text-[10px] text-gray-700 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-gray-200">

@@ -32,8 +32,9 @@ import {
 } from './InventoryAttachmentSection';
 import { useInventoryProducts } from '../../api/inventoryQueries';
 import { SmartCategorySelect } from './SmartCategorySelect';
+import { InvestorVehicleLedgerView } from './InvestorVehicleLedgerView';
 
-type RouteKey = 'Stock / Investor' | 'Sold Vehicles' | 'Investor Fund' | 'Vehicle Sales' | 'Collections' | 'Sale Corrections & Refunds' | 'Running Capital';
+type RouteKey = 'Stock / Investor' | 'Sold Vehicles' | 'Investor Fund' | 'Investor Ledger' | 'Vehicle Sales' | 'Collections' | 'Sale Corrections & Refunds' | 'Running Capital';
 type FormKind =
   | 'vehicle' | 'vehicleEdit' | 'vehicleDeactivate' | 'vehicleReassignInvestor'
   | 'purchase' | 'purchasePayment' | 'purchaseRefund' | 'purchaseCorrection' | 'purchaseReverse'
@@ -667,6 +668,7 @@ export const Phase5WorkspaceView: React.FC<{
   }, [search]);
 
   const isFundRoute = routeKey === 'Investor Fund';
+  const isLedgerRoute = routeKey === 'Investor Ledger';
   const isVehicleRoute = routeKey === 'Stock / Investor' || routeKey === 'Sold Vehicles' || routeKey === 'Running Capital';
   const isSalesRoute = routeKey === 'Vehicle Sales' || routeKey === 'Collections' || routeKey === 'Sale Corrections & Refunds';
   const needsVehicleList = isVehicleRoute;
@@ -740,7 +742,7 @@ export const Phase5WorkspaceView: React.FC<{
       }
       return investors;
     },
-    enabled: canRead && (isFundRoute || (investmentOn && (isVehicleRoute || isSalesRoute || Boolean(formAction && ['vehicle', 'vehicleEdit', 'purchase', 'purchaseCorrection', 'purchasePayment', 'expense', 'fundCredit', 'fundCreditCorrection', 'principalReturn'].includes(formAction.kind))))),
+    enabled: canRead && (isFundRoute || isLedgerRoute || (investmentOn && (isVehicleRoute || isSalesRoute || Boolean(formAction && ['vehicle', 'vehicleEdit', 'purchase', 'purchaseCorrection', 'purchasePayment', 'expense', 'fundCredit', 'fundCreditCorrection', 'principalReturn'].includes(formAction.kind))))),
     retry: false,
   });
   const vehicleIsSoldFilter = routeKey === 'Sold Vehicles' ? true : routeKey === 'Stock / Investor' ? false : undefined;
@@ -1633,6 +1635,7 @@ export const Phase5WorkspaceView: React.FC<{
     'Stock / Investor': { title: 'Stock / Investor Vehicles', subtitle: '' },
     'Sold Vehicles': { title: 'Sold Vehicles', subtitle: 'Sold stock vehicles, sale settlements, expenses and result confirmations.' },
     'Investor Fund': { title: 'Investor Fund', subtitle: 'Company-wide investor profiles and branch-tagged fund records.' },
+    'Investor Ledger': { title: 'Investor Ledger', subtitle: 'Dynamic investor & vehicle inflows, outflows & row actions.' },
     'Vehicle Sales': { title: 'Vehicle Sales', subtitle: 'Confirmed sales and the current buyer balance for each vehicle.' },
     'Collections': { title: 'Collections', subtitle: 'Record actual buyer receipts against confirmed sales.' },
     'Sale Corrections & Refunds': { title: 'Sale Corrections & Refunds', subtitle: 'Record buyer refunds and audited sale-price corrections.' },
@@ -2660,7 +2663,192 @@ export const Phase5WorkspaceView: React.FC<{
           initialVehicle={workersVehicle} onClose={() => setWorkersVehicle(null)} />
       )}
 
-      {isFundRoute ? (
+      {isLedgerRoute && currentCompany && user ? (
+        <InvestorVehicleLedgerView
+          userId={user.id}
+          companyId={currentCompany.id}
+          companyName={currentCompany.name}
+          branches={branches}
+          investors={investors}
+          defaultBranchId={branchId}
+          onOpenVehicleWorkspace={(vehicleId) => {
+            if (onOpenVehicleWorkspace) {
+              onOpenVehicleWorkspace(vehicleId);
+            } else {
+              setSelectedVehicleId(vehicleId);
+            }
+          }}
+          onOverdraftRefill={(resultId, _remainingProfit, overdraftAmount) => {
+            startForm('overdraftRefill', resultId);
+            setFormValues((previous) => ({
+              ...previous,
+              amount: overdraftAmount,
+              reason: 'Apply confirmed profit to Investor Fund overdraft',
+              effective_at: localDateTime(),
+            }));
+          }}
+          onRowAction={(row, action) => {
+            const ctx = row.action_context ?? {};
+            const str = (key: string) => (ctx[key] != null ? String(ctx[key]) : '');
+            if (action.key === 'open_workspace') {
+              const targetVehicleId = str('vehicle_id') || row.vehicle_id || '';
+              if (targetVehicleId) {
+                if (onOpenVehicleWorkspace) onOpenVehicleWorkspace(targetVehicleId);
+                else setSelectedVehicleId(targetVehicleId);
+              }
+              return;
+            }
+            if (action.key === 'fund_credit_edit' || action.key === 'fund_credit_correct_investor' || action.key === 'fund_credit_reverse') {
+              const creditId = str('credit_id') || row.source_id;
+              if (action.key === 'fund_credit_edit') {
+                setFormAction({ kind: 'fundCreditEdit', targetId: creditId });
+                setFormValues({
+                  amount: str('amount'),
+                  reference: str('reference'),
+                  account_id: str('account_id'),
+                  effective_at: str('effective_at') ? istDateTimeLocal(str('effective_at')) : localDateTime(),
+                  reason: '',
+                });
+              } else if (action.key === 'fund_credit_correct_investor') {
+                setFormAction({ kind: 'fundCreditCorrection', targetId: creditId });
+                setFormValues({
+                  to_investor_id: str('investor_id'),
+                  reason: '',
+                });
+              } else {
+                const targetVehicleId = str('vehicle_id') || row.vehicle_id || '';
+                if (onSelectRoute) onSelectRoute('Investor Fund');
+                else if (targetVehicleId) setSelectedVehicleId(targetVehicleId);
+              }
+              return;
+            }
+            if (action.key === 'purchase_pay' || action.key === 'purchase_refund' || action.key === 'purchase_correct' || action.key === 'purchase_reverse') {
+              const purchaseId = str('purchase_id') || row.source_id;
+              const targetVehicleId = str('vehicle_id') || row.vehicle_id || '';
+              if (targetVehicleId) setSelectedVehicleId(targetVehicleId);
+              if (action.key === 'purchase_pay') {
+                setFormAction({ kind: 'purchasePayment', targetId: purchaseId });
+                setFormValues({
+                  account_id: preferenceQuery.data?.account_id ?? '',
+                  amount: str('seller_payable'),
+                  reference: '',
+                  effective_at: localDateTime(),
+                });
+              } else if (action.key === 'purchase_refund') {
+                setFormAction({ kind: 'purchaseRefund', targetId: purchaseId });
+                setFormValues({
+                  account_id: preferenceQuery.data?.account_id ?? '',
+                  amount: str('seller_paid'),
+                  effective_at: localDateTime(),
+                });
+              } else if (action.key === 'purchase_correct') {
+                setFormAction({ kind: 'purchaseCorrection', targetId: purchaseId });
+                setFormValues({
+                  purchase_cost: str('purchase_cost'),
+                  seller_name: str('seller_name'),
+                  seller_phone: str('seller_phone'),
+                  investor_id: str('investor_id'),
+                  investor_fund_amount: str('investor_fund_amount') || '0.00',
+                  running_capital_amount: str('running_capital_amount') || '0.00',
+                  purchased_at: str('purchased_at') ? istDateTimeLocal(str('purchased_at')) : localDateTime(),
+                  reason: '',
+                });
+              } else {
+                setFormAction({ kind: 'purchaseReverse', targetId: purchaseId });
+                setFormValues({
+                  account_id: preferenceQuery.data?.account_id ?? '',
+                  reason: '',
+                  effective_at: localDateTime(),
+                  deactivate_vehicle: 'false',
+                });
+              }
+              return;
+            }
+            if (action.key === 'expense_pay' || action.key === 'expense_refund' || action.key === 'expense_correct' || action.key === 'expense_reverse') {
+              const expenseId = str('expense_id') || row.source_id;
+              const targetVehicleId = str('vehicle_id') || row.vehicle_id || '';
+              if (targetVehicleId) setSelectedVehicleId(targetVehicleId);
+              if (action.key === 'expense_pay') {
+                setFormAction({ kind: 'expensePayment', targetId: expenseId });
+                setFormValues({
+                  account_id: preferenceQuery.data?.account_id ?? '',
+                  amount: str('payable'),
+                  reference: '',
+                  effective_at: localDateTime(),
+                });
+              } else if (action.key === 'expense_refund') {
+                setFormAction({ kind: 'expenseRefund', targetId: expenseId });
+                setFormValues({
+                  account_id: preferenceQuery.data?.account_id ?? '',
+                  amount: str('net_paid'),
+                  effective_at: localDateTime(),
+                });
+              } else if (action.key === 'expense_correct') {
+                setFormAction({ kind: 'expenseCorrection', targetId: expenseId });
+                setFormValues({
+                  amount: str('amount'),
+                  description: str('description'),
+                  category_id: str('category_id'),
+                  investor_id: str('investor_id'),
+                  funding_mode: ctx.company_only ? 'COMPANY_ONLY' : 'INVESTOR',
+                  effective_at: str('effective_at') ? istDateTimeLocal(str('effective_at')) : localDateTime(),
+                  reason: '',
+                });
+              } else {
+                setFormAction({ kind: 'expenseReverse', targetId: expenseId });
+                setFormValues({
+                  account_id: preferenceQuery.data?.account_id ?? '',
+                  reason: '',
+                  effective_at: localDateTime(),
+                });
+              }
+              return;
+            }
+            if (action.key === 'sale_receipt' || action.key === 'sale_refund' || action.key === 'sale_correct' || action.key === 'sale_reverse') {
+              const saleId = str('sale_id') || row.source_id;
+              const targetVehicleId = str('vehicle_id') || row.vehicle_id || '';
+              if (targetVehicleId) setSelectedVehicleId(targetVehicleId);
+              if (action.key === 'sale_receipt') {
+                setFormAction({ kind: 'saleReceipt', targetId: saleId });
+                setFormValues({
+                  account_id: preferenceQuery.data?.account_id ?? '',
+                  amount: str('receivable'),
+                  reference: '',
+                  effective_at: localDateTime(),
+                });
+              } else if (action.key === 'sale_refund') {
+                setFormAction({ kind: 'saleRefund', targetId: saleId });
+                setFormValues({
+                  account_id: preferenceQuery.data?.account_id ?? '',
+                  amount: str('refund_payable'),
+                  effective_at: localDateTime(),
+                  ...(Number(str('recovered_investor_principal') || '0') > 0 ? { investor_principal_amount: '0.00' } : {}),
+                });
+              } else if (action.key === 'sale_correct') {
+                setFormAction({ kind: 'saleCorrection', targetId: saleId });
+                setFormValues({
+                  sale_price: str('sale_price'),
+                  buyer_name: str('buyer_name'),
+                  buyer_phone: str('buyer_phone'),
+                  is_handed_over: ctx.is_handed_over === false ? 'false' : 'true',
+                  sold_at: str('sold_at') ? istDateTimeLocal(str('sold_at')) : localDateTime(),
+                  handover_at: str('handover_at') ? istDateTimeLocal(str('handover_at')) : localDateTime(),
+                  reason: '',
+                });
+              } else {
+                setFormAction({ kind: 'saleReverse', targetId: saleId });
+                setFormValues({
+                  account_id: preferenceQuery.data?.account_id ?? '',
+                  cancellation_fee: '0.00',
+                  cancellation_income_category_id: '',
+                  reason: '',
+                  effective_at: localDateTime(),
+                });
+              }
+            }
+          }}
+        />
+      ) : isFundRoute ? (
         <FundPanel
           companyId={currentCompany?.id ?? ''}
           userId={user?.id ?? ''}
@@ -2735,7 +2923,7 @@ export const Phase5WorkspaceView: React.FC<{
       ) : (
         <VehiclePanel
           companyName={currentCompany?.name}
-          routeKey={routeKey}
+          routeKey={routeKey === 'Investor Ledger' ? 'Stock / Investor' : routeKey}
           vehicles={vehicles}
           selectedVehicle={selectedVehicle}
           onViewWorkers={moduleOn('labour') ? setWorkersVehicle : undefined}
@@ -4492,6 +4680,11 @@ function VehiclePanel(props: {
                       <div className="mt-0.5 truncate text-[10px] text-gray-500 dark:text-gray-400">
                         {vehicle.branch_name} · {vehicle.is_sold ? (vehicle.sale_payment_status === 'PAID' ? 'Sold (Paid)' : 'Advanced') : 'Active stock'}
                       </div>
+                      {!vehicle.image_url && !vehicle.is_sold && vehicle.expected_selling_price && (
+                        <div className="mt-1 inline-flex items-center rounded-md border border-indigo-200/80 bg-indigo-50/80 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-800 dark:border-indigo-800/60 dark:bg-indigo-950/40 dark:text-indigo-200">
+                          Asking {formatMoney(vehicle.expected_selling_price)}
+                        </div>
+                      )}
                     </div>
                     {vehicle.image_url && (
                       <VehicleImageSlot
@@ -4499,6 +4692,16 @@ function VehiclePanel(props: {
                         alt={`${vehicle.registration} ${vehicle.model}`}
                         size="thumbnail"
                         enableLightbox
+                        lightboxCaption={
+                          !vehicle.is_sold && vehicle.expected_selling_price ? (
+                            <>
+                              Asking Price:{' '}
+                              <span className="font-extrabold tabular-nums text-white">
+                                {formatMoney(vehicle.expected_selling_price)}
+                              </span>
+                            </>
+                          ) : undefined
+                        }
                         className="!w-16 sm:!w-20"
                       />
                     )}

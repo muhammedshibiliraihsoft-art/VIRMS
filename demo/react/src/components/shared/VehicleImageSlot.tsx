@@ -10,6 +10,7 @@ export interface VehicleImageSlotProps {
   topRightBadge?: React.ReactNode;
   interactive?: boolean;
   enableLightbox?: boolean;
+  lightboxCaption?: React.ReactNode;
   className?: string;
 }
 
@@ -33,6 +34,7 @@ export const VehicleImageSlot: React.FC<VehicleImageSlotProps> = ({
   topRightBadge,
   interactive = true,
   enableLightbox = false,
+  lightboxCaption,
   className = '',
 }) => {
   const [hasError, setHasError] = useState(false);
@@ -117,12 +119,23 @@ export const VehicleImageSlot: React.FC<VehicleImageSlotProps> = ({
             setLightboxOpen(false);
           }}
         >
-          <img
-            src={imageUrl}
-            alt={alt}
+          <div
+            className="flex max-h-[94vh] max-w-[96vw] flex-col items-center gap-2"
             onClick={(event) => event.stopPropagation()}
-            className="h-[86vh] w-[96vw] select-none rounded-lg object-contain shadow-2xl sm:h-[90vh] sm:w-[94vw] lg:h-[94vh] lg:w-[95vw]"
-          />
+          >
+            <img
+              src={imageUrl}
+              alt={alt}
+              className={`${
+                lightboxCaption ? 'max-h-[82vh]' : 'h-[86vh] sm:h-[90vh] lg:h-[94vh]'
+              } max-w-[96vw] select-none rounded-lg object-contain shadow-2xl`}
+            />
+            {lightboxCaption ? (
+              <div className="rounded-full border border-indigo-400/35 bg-zinc-900/90 px-3 py-1 text-[11px] font-semibold text-indigo-200 shadow-lg backdrop-blur-sm">
+                {lightboxCaption}
+              </div>
+            ) : null}
+          </div>
           <button
             type="button"
             onClick={(event) => {
