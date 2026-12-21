@@ -6,6 +6,7 @@ export interface ReportColumn {
   label: string;
   align: 'left' | 'center' | 'right';
   format: 'text' | 'currency' | 'number';
+  group?: string;
 }
 
 export interface ReportSummaryCard {

@@ -10,6 +10,7 @@ export interface FormalPrintColumn {
   label: string;
   align?: 'left' | 'center' | 'right';
   format?: 'text' | 'currency' | 'number';
+  group?: string;
 }
 
 export interface FormalPrintSection {
@@ -77,19 +78,10 @@ function getColorCellHtml(
   col: FormalPrintColumn,
   rawVal: string | number | null | undefined,
   colorMode: FormalPrintColorMode,
-  row?: Record<string, string | number | null | undefined>,
 ): { cls: string; html: string } {
   const formatted = escapeHtml(formatFormalCell(rawVal, col.format));
-  const tagKey =
-    col.key === 'from_investor' || col.key === 'from_running'
-      ? `${col.key}_tag`
-      : '';
-  const fundingTag = tagKey ? String(row?.[tagKey] ?? '').trim() : '';
-  const tagHtml = fundingTag
-    ? ` <span class="funding-tag${colorMode === 'bw' ? ' funding-tag-bw' : ''}">${escapeHtml(fundingTag)}</span>`
-    : '';
   if (colorMode === 'bw') {
-    return { cls: `align-${col.align ?? 'left'}`, html: `${formatted}${tagHtml}` };
+    return { cls: `align-${col.align ?? 'left'}`, html: formatted };
   }
   const str = String(rawVal ?? '').trim();
   const lower = str.toLowerCase();
@@ -122,7 +114,45 @@ function getColorCellHtml(
       html: `<span class="status-badge ${badgeCls}">${formatted}</span>`,
     };
   }
-  return { cls: `align-${col.align ?? 'left'}`, html: `${formatted}${tagHtml}` };
+  return { cls: `align-${col.align ?? 'left'}`, html: formatted };
+}
+
+function buildFormalTheadHtml(columns: FormalPrintColumn[]): string {
+  const hasGroups = columns.some((c) => Boolean(c.group));
+  if (!hasGroups) {
+    return `<thead><tr>${columns
+      .map(
+        (c) =>
+          `<th class="align-${c.align ?? 'left'}">${escapeHtml(c.label)}</th>`,
+      )
+      .join('')}</tr></thead>`;
+  }
+  const topCells: string[] = [];
+  const subCells: string[] = [];
+  for (let i = 0; i < columns.length; ) {
+    const col = columns[i];
+    if (!col.group) {
+      topCells.push(
+        `<th rowspan="2" class="align-${col.align ?? 'left'}">${escapeHtml(col.label)}</th>`,
+      );
+      i += 1;
+      continue;
+    }
+    const groupName = col.group;
+    let span = 0;
+    while (i + span < columns.length && columns[i + span].group === groupName) {
+      const sub = columns[i + span];
+      subCells.push(
+        `<th class="align-${sub.align ?? 'left'} sub-th">${escapeHtml(sub.label)}</th>`,
+      );
+      span += 1;
+    }
+    topCells.push(
+      `<th colspan="${span}" class="align-center group-th">${escapeHtml(groupName)}</th>`,
+    );
+    i += span;
+  }
+  return `<thead><tr>${topCells.join('')}</tr><tr>${subCells.join('')}</tr></thead>`;
 }
 
 export function buildFormalDocumentHtml(
@@ -172,12 +202,7 @@ export function buildFormalDocumentHtml(
       const heading = sec.title
         ? `<h2 class="section-title">${escapeHtml(sec.title)}</h2>`
         : '';
-      const thead = `<thead><tr>${sec.columns
-        .map(
-          (c) =>
-            `<th class="align-${c.align ?? 'left'}">${escapeHtml(c.label)}</th>`,
-        )
-        .join('')}</tr></thead>`;
+      const thead = buildFormalTheadHtml(sec.columns);
       const totalsRow = sec.totals
         ? `<tr class="totals-row">${sec.columns
             .map(
@@ -196,7 +221,7 @@ export function buildFormalDocumentHtml(
                 (row) =>
                   `<tr>${sec.columns
                     .map((c) => {
-                      const cell = getColorCellHtml(c, row[c.key], colorMode, row);
+                      const cell = getColorCellHtml(c, row[c.key], colorMode);
                       return `<td class="${cell.cls}">${cell.html}</td>`;
                     })
                     .join('')}</tr>`,
@@ -254,12 +279,7 @@ export function buildFormalDocumentHtml(
 
   const invoiceSectionsHtml = spec.sections
     .map((sec) => {
-      const thead = `<thead><tr>${sec.columns
-        .map(
-          (c) =>
-            `<th class="align-${c.align ?? 'left'}">${escapeHtml(c.label)}</th>`,
-        )
-        .join('')}</tr></thead>`;
+      const thead = buildFormalTheadHtml(sec.columns);
       const totalsRow = sec.totals
         ? `<tr class="totals-row">${sec.columns
             .map(
@@ -278,7 +298,7 @@ export function buildFormalDocumentHtml(
                 (row) =>
                   `<tr>${sec.columns
                     .map((c) => {
-                      const cell = getColorCellHtml(c, row[c.key], colorMode, row);
+                      const cell = getColorCellHtml(c, row[c.key], colorMode);
                       return `<td class="${cell.cls}">${cell.html}</td>`;
                     })
                     .join('')}</tr>`,
@@ -512,8 +532,8 @@ export function buildFormalDocumentHtml(
     .badge-green { background: #dcfce7; color: #15803d; border: 1px solid #86efac; }
     .badge-blue { background: #dbeafe; color: #1d4ed8; border: 1px solid #93c5fd; }
     .badge-amber { background: #fef3c7; color: #b45309; border: 1px solid #fcd34d; }
-    .funding-tag { display: inline-block; padding: 0 3px; border-radius: 3px; font-size: 6.5px; font-weight: 800; letter-spacing: 0.02em; vertical-align: middle; line-height: 1.3; background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
-    .funding-tag-bw { background: #ffffff; color: #000000; border: 1px solid #000000; }
+    th.group-th { border-bottom: 1px solid #cbd5e1; padding-bottom: 2px; }
+    th.sub-th { font-size: 0.9em; padding-top: 2px; }
     .badge-red { background: #fee2e2; color: #b91c1c; border: 1px solid #fca5a5; }
     .badge-neutral { background: #f4f4f5; color: #3f3f46; border: 1px solid #d4d4d8; }
     ${
