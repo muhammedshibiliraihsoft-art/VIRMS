@@ -233,7 +233,7 @@ def get_investor_vehicle_ledger(
         branch_id=branch_uuid,
     )
     require_action(actor, "vehicle.read", company=company)
-    require_action(actor, "accounting.read", company=company)
+    require_action(actor, "accounting.event.read", company=company)
 
     branch_obj = None
     if branch_uuid is not None:
@@ -247,12 +247,23 @@ def get_investor_vehicle_ledger(
         if selected_investor is None:
             raise NotFound("Investor not found.")
 
-    # Capability flags for backend-driven row actions
-    can_fund_write = _has_action(actor, "investment.fund.create", company=company, branch=branch_obj)
-    can_vehicle_edit = _has_action(actor, "vehicle.edit", company=company, branch=branch_obj)
-    can_sale_create = _has_action(actor, "vehicle.sale.create", company=company, branch=branch_obj)
-    can_accounting_write = _has_action(actor, "accounting.event.create", company=company, branch=branch_obj)
-    can_vehicle_write = can_vehicle_edit or can_sale_create
+    # Capability flags for backend-driven row actions (exact policy.py action codes)
+    can_credit_amend = _has_action(actor, "investment.fund.credit.amend", company=company, branch=branch_obj)
+    can_credit_correct = _has_action(actor, "investment.fund.credit.correct", company=company, branch=branch_obj)
+    can_credit_reverse = _has_action(actor, "investment.fund.credit.reverse", company=company, branch=branch_obj)
+    can_overdraft_refill = _has_action(actor, "investment.profit.overdraft_refill", company=company, branch=branch_obj)
+    can_purchase_pay = _has_action(actor, "vehicle.purchase.pay", company=company, branch=branch_obj)
+    can_purchase_refund = _has_action(actor, "vehicle.purchase.refund", company=company, branch=branch_obj)
+    can_purchase_correct = _has_action(actor, "vehicle.purchase.correct", company=company, branch=branch_obj)
+    can_purchase_reverse = _has_action(actor, "vehicle.purchase.reverse", company=company, branch=branch_obj)
+    can_expense_pay = _has_action(actor, "vehicle.expense.pay", company=company, branch=branch_obj)
+    can_expense_refund = _has_action(actor, "vehicle.expense.refund", company=company, branch=branch_obj)
+    can_expense_correct = _has_action(actor, "vehicle.expense.correct", company=company, branch=branch_obj)
+    can_expense_reverse = _has_action(actor, "vehicle.expense.reverse", company=company, branch=branch_obj)
+    can_sale_receipt = _has_action(actor, "vehicle.sale.receipt", company=company, branch=branch_obj)
+    can_sale_refund = _has_action(actor, "vehicle.sale.refund", company=company, branch=branch_obj)
+    can_sale_correct = _has_action(actor, "vehicle.sale.correct", company=company, branch=branch_obj)
+    can_sale_reverse = _has_action(actor, "vehicle.sale.reverse", company=company, branch=branch_obj)
 
     # 1. Load stock vehicles & attribute effective investor
     purchase_qs = (
@@ -444,12 +455,12 @@ def get_investor_vehicle_ledger(
                 "source_type": "fund_credit",
                 "source_id": str(credit.pk),
                 "available_actions": [
-                    _action("fund_credit_edit", "Edit", can_fund_write and not is_rev, "Reversed credit cannot be edited." if is_rev else "Permission required."),
-                    _action("fund_credit_correct_investor", "Correct Investor", can_fund_write and not is_rev, "Reversed credit cannot be corrected." if is_rev else "Permission required."),
+                    _action("fund_credit_edit", "Edit", can_credit_amend and not is_rev, "Reversed credit cannot be edited." if is_rev else "Permission required."),
+                    _action("fund_credit_correct_investor", "Correct Investor", can_credit_correct and not is_rev, "Reversed credit cannot be corrected." if is_rev else "Permission required."),
                     _action(
                         "fund_credit_reverse",
                         "Cancel",
-                        can_fund_write and not is_rev and not has_alloc,
+                        can_credit_reverse and not is_rev and not has_alloc,
                         "Cannot cancel: credit has active allocations." if has_alloc else ("Already reversed." if is_rev else "Permission required."),
                     ),
                 ],
@@ -594,10 +605,10 @@ def get_investor_vehicle_ledger(
             seller_payable = max(Decimal("0.00"), Decimal(p_state["purchase_cost"]) - net_paid)
 
         purchase_actions = [
-            _action("purchase_pay", "Pay", can_vehicle_write and can_accounting_write and seller_payable > 0, "No seller payable remaining." if seller_payable <= 0 else "Permission required."),
-            _action("purchase_refund", "Refund", can_vehicle_write and can_accounting_write and net_paid > 0, "No paid amount to refund." if net_paid <= 0 else "Permission required."),
-            _action("purchase_correct", "Correct", can_vehicle_edit, "Permission required."),
-            _action("purchase_reverse", "Reverse", can_vehicle_edit and not has_sale, "Cannot reverse a sold vehicle purchase." if has_sale else "Permission required."),
+            _action("purchase_pay", "Pay", can_purchase_pay and seller_payable > 0, "No seller payable remaining." if seller_payable <= 0 else "Permission required."),
+            _action("purchase_refund", "Refund", can_purchase_refund and net_paid > 0, "No paid amount to refund." if net_paid <= 0 else "Permission required."),
+            _action("purchase_correct", "Correct", can_purchase_correct, "Permission required."),
+            _action("purchase_reverse", "Reverse", can_purchase_reverse and not has_sale, "Cannot reverse a sold vehicle purchase." if has_sale else "Permission required."),
             _action("open_workspace", "Workspace", True),
         ]
         purchase_ctx = {
@@ -715,10 +726,10 @@ def get_investor_vehicle_ledger(
         cat_name = e_state["category"].label if e_state["category"] else "Vehicle Expense"
 
         exp_actions = [
-            _action("expense_pay", "Pay", can_vehicle_write and can_accounting_write and not is_rev and payable > 0, "Already paid or reversed." if (is_rev or payable <= 0) else "Permission required."),
-            _action("expense_refund", "Refund", can_vehicle_write and can_accounting_write and not is_rev and net_paid > 0, "No paid amount to refund." if (is_rev or net_paid <= 0) else "Permission required."),
-            _action("expense_correct", "Correct", can_vehicle_edit and not is_rev, "Reversed expense cannot be corrected." if is_rev else "Permission required."),
-            _action("expense_reverse", "Delete", can_vehicle_edit and not is_rev, "Already reversed." if is_rev else "Permission required."),
+            _action("expense_pay", "Pay", can_expense_pay and not is_rev and payable > 0, "Already paid or reversed." if (is_rev or payable <= 0) else "Permission required."),
+            _action("expense_refund", "Refund", can_expense_refund and not is_rev and net_paid > 0, "No paid amount to refund." if (is_rev or net_paid <= 0) else "Permission required."),
+            _action("expense_correct", "Correct", can_expense_correct and not is_rev, "Reversed expense cannot be corrected." if is_rev else "Permission required."),
+            _action("expense_reverse", "Delete", can_expense_reverse and not is_rev, "Already reversed." if is_rev else "Permission required."),
             _action("open_workspace", "Workspace", True),
         ]
         exp_ctx = {
@@ -827,10 +838,10 @@ def get_investor_vehicle_ledger(
             pending_receivable_total += st["receivable"]
 
         sale_actions = [
-            _action("sale_receipt", "Add Receipt", can_sale_create and can_accounting_write and not is_rev and st["receivable"] > 0, "Fully paid or reversed." if (is_rev or st["receivable"] <= 0) else "Permission required."),
-            _action("sale_refund", "Buyer Refund", can_sale_create and can_accounting_write and not is_rev and st["refund_payable"] > 0, "No refund payable." if (is_rev or st["refund_payable"] <= 0) else "Permission required."),
-            _action("sale_correct", "Correct Sale", can_sale_create and not is_rev, "Reversed sale cannot be corrected." if is_rev else "Permission required."),
-            _action("sale_reverse", "Return to Unsold", can_sale_create and not is_rev, "Already reversed." if is_rev else "Permission required."),
+            _action("sale_receipt", "Add Receipt", can_sale_receipt and not is_rev and st["receivable"] > 0, "Fully paid or reversed." if (is_rev or st["receivable"] <= 0) else "Permission required."),
+            _action("sale_refund", "Buyer Refund", can_sale_refund and not is_rev and st["refund_payable"] > 0, "No refund payable." if (is_rev or st["refund_payable"] <= 0) else "Permission required."),
+            _action("sale_correct", "Correct Sale", can_sale_correct and not is_rev, "Reversed sale cannot be corrected." if is_rev else "Permission required."),
+            _action("sale_reverse", "Return to Unsold", can_sale_reverse and not is_rev, "Already reversed." if is_rev else "Permission required."),
             _action("open_workspace", "Workspace", True),
         ]
         sale_ctx = {
@@ -1008,7 +1019,7 @@ def get_investor_vehicle_ledger(
                         "registration": conf.vehicle.registration,
                         "remaining_profit": _fmt(remaining),
                     })
-            if eligible and can_fund_write:
+            if eligible and can_overdraft_refill:
                 overdraft_refill = {
                     "available": True,
                     "overdraft_amount": _fmt(abs(available_fund)),
