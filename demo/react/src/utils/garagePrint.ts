@@ -712,10 +712,13 @@ export function buildGarageDocument(data: GaragePrintData, document: GaragePrint
 /** Print a self-contained document through a hidden iframe so the app shell is never printed. */
 export function printHtml(html: string): void {
   if (typeof document === 'undefined') throw new Error('Printing is not available in this environment.');
+  if (typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('[data-garage-print-frame]').forEach((existing) => existing.remove());
+  }
   const frame = document.createElement('iframe');
   frame.setAttribute('aria-hidden', 'true');
   frame.setAttribute('data-garage-print-frame', '');
-  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
+  frame.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;pointer-events:none;';
   document.body.appendChild(frame);
   const target = frame.contentDocument;
   if (!target) {
@@ -725,12 +728,34 @@ export function printHtml(html: string): void {
   target.open();
   target.write(html);
   target.close();
+  let printed = false;
+  let cleaned = false;
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+    frame.remove();
+  };
   const run = () => {
+    if (printed) return;
+    printed = true;
+    const win = frame.contentWindow;
+    if (win && typeof win.addEventListener === 'function') {
+      win.addEventListener('afterprint', cleanup, { once: true });
+    }
+    // Keep the iframe mounted long enough for async Print Preview / Save-as-PDF dialogs
+    // (Chrome Desktop, Chrome Android, Safari, Edge) instead of removing at 0ms.
+    fallbackTimer = setTimeout(cleanup, 60_000);
     try {
-      frame.contentWindow?.focus();
-      frame.contentWindow?.print();
-    } finally {
-      setTimeout(() => frame.remove(), 0);
+      win?.focus();
+      win?.print();
+    } catch (err) {
+      cleanup();
+      throw err;
     }
   };
   if (target.readyState === 'complete') run();

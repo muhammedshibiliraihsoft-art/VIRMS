@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { garageApi, type GaragePrintData } from '../../api/garageApi';
 import { buildGarageDocument, PRINT_COPIES, PRINT_DOCUMENTS, PRINT_LAYOUTS, printHtml, selectReceipt, type GaragePrintCopy, type GaragePrintDocument, type GaragePrintLayout } from '../../utils/garagePrint';
@@ -23,6 +23,7 @@ interface Props {
 export const GaragePrintModal: React.FC<Props> = ({ companyId = '', userId = '', jobId, data, document, receiptId = null, allowCopySelector = false, defaultCopy = 'customer', onClose }) => {
   const [layout, setLayout] = useState<GaragePrintLayout>('A5');
   const [copy, setCopy] = useState<GaragePrintCopy>(defaultCopy);
+  const previewFrameRef = useRef<HTMLIFrameElement | null>(null);
   const print = useQuery({ queryKey: ['garage', userId, companyId, 'print', jobId], queryFn: ({ signal }) => garageApi.printJob(companyId, jobId!, signal), enabled: data === undefined && !!companyId && !!jobId, retry: false });
   const payload = data ?? print.data;
   const title = allowCopySelector
@@ -57,9 +58,24 @@ export const GaragePrintModal: React.FC<Props> = ({ companyId = '', userId = '',
       {data === undefined && print.isPending && <p role="status" className="text-xs">Loading the document…</p>}
       {data === undefined && print.isError && <p role="alert" className="text-xs text-red-600">{print.error instanceof Error ? print.error.message : 'The document could not be loaded.'}</p>}
       {receiptMissing && <p role="alert" className="text-xs text-amber-700 dark:text-amber-500">No recorded receipt can be printed for this job. Record the receipt first.</p>}
-      {html && <iframe title="Print preview" srcDoc={html} className="h-[500px] w-full rounded border border-gray-200 bg-white dark:border-zinc-800" />}
+      {html && <iframe ref={previewFrameRef} title="Print preview" srcDoc={html} className="h-[500px] w-full rounded border border-gray-200 bg-white dark:border-zinc-800" />}
       <div className="flex flex-wrap gap-2 text-xs">
-        <button type="button" disabled={!html || receiptMissing} onClick={() => printHtml(html)} className="rounded bg-[var(--theme-primary)] px-3 py-2 text-xs text-white disabled:opacity-40">Print</button>
+        <button
+          type="button"
+          disabled={!html || receiptMissing}
+          onClick={() => {
+            const previewWin = previewFrameRef.current?.contentWindow;
+            if (previewWin && typeof previewWin.print === 'function') {
+              previewWin.focus();
+              previewWin.print();
+              return;
+            }
+            printHtml(html);
+          }}
+          className="rounded bg-[var(--theme-primary)] px-3 py-2 text-xs text-white disabled:opacity-40"
+        >
+          Print
+        </button>
         <button type="button" onClick={onClose} className="rounded border border-gray-300 px-3 py-2 text-xs">Cancel</button>
       </div>
     </section>

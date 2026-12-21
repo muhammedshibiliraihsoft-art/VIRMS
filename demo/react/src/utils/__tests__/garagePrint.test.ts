@@ -201,8 +201,45 @@ describe('Garage print documents', () => {
     expect(close).toHaveBeenCalled();
     expect(print).toHaveBeenCalled();
     expect(appended).toHaveBeenCalledWith(frame);
+    // Must stay mounted after print() starts so async Print Preview / Save-as-PDF dialogs don't abort.
+    vi.advanceTimersByTime(1000);
+    expect(remove).not.toHaveBeenCalled();
     vi.runAllTimers();
     expect(remove).toHaveBeenCalled();
     vi.useRealTimers();
+    created.mockRestore();
+    appended.mockRestore();
+  });
+
+  it('removes the hidden print iframe immediately once afterprint fires', () => {
+    vi.useFakeTimers();
+    let afterPrintHandler: (() => void) | null = null;
+    const remove = vi.fn();
+    const frame = {
+      setAttribute: vi.fn(),
+      style: { cssText: '' },
+      contentDocument: { open: vi.fn(), write: vi.fn(), close: vi.fn(), readyState: 'complete' },
+      contentWindow: {
+        focus: vi.fn(),
+        print: vi.fn(),
+        addEventListener: vi.fn((event: string, cb: () => void) => {
+          if (event === 'afterprint') afterPrintHandler = cb;
+        }),
+      },
+      remove,
+      addEventListener: vi.fn(),
+    };
+    const created = vi.spyOn(document, 'createElement').mockReturnValue(frame as unknown as HTMLElement);
+    const appended = vi.spyOn(document.body, 'appendChild').mockImplementation(() => frame as unknown as Node);
+    printHtml('<html><body>afterprint test</body></html>');
+    expect(remove).not.toHaveBeenCalled();
+    expect(afterPrintHandler).not.toBeNull();
+    afterPrintHandler!();
+    expect(remove).toHaveBeenCalledTimes(1);
+    vi.runAllTimers();
+    expect(remove).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+    created.mockRestore();
+    appended.mockRestore();
   });
 });

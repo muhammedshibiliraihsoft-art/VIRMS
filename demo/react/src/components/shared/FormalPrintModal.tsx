@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Printer, Download, FileSpreadsheet, X } from 'lucide-react';
 import {
   buildFormalDocumentHtml,
@@ -39,6 +39,8 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
 }) => {
   const [excelDownloading, setExcelDownloading] = useState(false);
   const [excelError, setExcelError] = useState<string | null>(null);
+  const [printError, setPrintError] = useState<string | null>(null);
+  const previewFrameRef = useRef<HTMLIFrameElement | null>(null);
   const [selectedCopyId, setSelectedCopyId] = useState<string>(
     () => defaultCopyId ?? copyOptions?.[0]?.id ?? '',
   );
@@ -201,7 +203,20 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
             <button
               type="button"
               disabled={!html || isLoading}
-              onClick={() => printHtml(html)}
+              onClick={() => {
+                setPrintError(null);
+                try {
+                  const previewWin = previewFrameRef.current?.contentWindow;
+                  if (previewWin && typeof previewWin.print === 'function') {
+                    previewWin.focus();
+                    previewWin.print();
+                    return;
+                  }
+                  printHtml(html);
+                } catch (err) {
+                  setPrintError(err instanceof Error ? err.message : 'Unable to open Print / Save PDF dialog.');
+                }
+              }}
               className="inline-flex items-center gap-1.5 rounded-lg bg-[#18181b] px-3.5 py-1.5 font-semibold text-white disabled:opacity-40 cursor-pointer"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -210,9 +225,9 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
           </div>
         </div>
 
-        {(error || excelError) && (
+        {(error || excelError || printError) && (
           <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-            {excelError || error}
+            {printError || excelError || error}
           </p>
         )}
         {isLoading && (
@@ -222,6 +237,7 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
         )}
         {html && !isLoading && (
           <iframe
+            ref={previewFrameRef}
             title="Formal Print Preview"
             srcDoc={html}
             className="h-[460px] w-full rounded-lg border border-gray-300 bg-white"
