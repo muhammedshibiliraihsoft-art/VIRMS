@@ -536,22 +536,88 @@ export const ReportShell: React.FC<ReportShellProps> = ({
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse text-xs">
             <thead>
-              <tr className="border-b border-[#f0e7df] dark:border-zinc-800 bg-gray-50/50 dark:bg-zinc-800/30">
-                {columns.map((col) => (
-                  <th
-                    key={col.key}
-                    className={`py-3 px-4 text-[11px] font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider ${
-                      col.align === 'right'
-                        ? 'text-right'
-                        : col.align === 'center'
-                        ? 'text-center'
-                        : 'text-left'
-                    }`}
-                  >
-                    {col.label}
-                  </th>
-                ))}
-              </tr>
+              {columns.some((c) => Boolean(c.group)) ? (
+                <>
+                  <tr className="border-b border-[#f0e7df] dark:border-zinc-800 bg-gray-50/50 dark:bg-zinc-800/30">
+                    {(() => {
+                      const nodes: React.ReactNode[] = [];
+                      for (let i = 0; i < columns.length; ) {
+                        const col = columns[i];
+                        if (!col.group) {
+                          nodes.push(
+                            <th
+                              key={col.key}
+                              rowSpan={2}
+                              className={`py-2 px-4 text-[11px] font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider align-bottom ${
+                                col.align === 'right'
+                                  ? 'text-right'
+                                  : col.align === 'center'
+                                  ? 'text-center'
+                                  : 'text-left'
+                              }`}
+                            >
+                              {col.label}
+                            </th>,
+                          );
+                          i += 1;
+                          continue;
+                        }
+                        const groupName = col.group;
+                        let span = 0;
+                        while (i + span < columns.length && columns[i + span].group === groupName) {
+                          span += 1;
+                        }
+                        nodes.push(
+                          <th
+                            key={`group-${groupName}-${i}`}
+                            colSpan={span}
+                            className="py-2 px-4 text-center text-[11px] font-bold text-gray-700 dark:text-gray-200 uppercase tracking-wider border-b border-[#e5dcd3] dark:border-zinc-700"
+                          >
+                            {groupName}
+                          </th>,
+                        );
+                        i += span;
+                      }
+                      return nodes;
+                    })()}
+                  </tr>
+                  <tr className="border-b border-[#f0e7df] dark:border-zinc-800 bg-gray-50/50 dark:bg-zinc-800/30">
+                    {columns
+                      .filter((c) => Boolean(c.group))
+                      .map((col) => (
+                        <th
+                          key={col.key}
+                          className={`py-1.5 px-3 text-[10px] font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider ${
+                            col.align === 'right'
+                              ? 'text-right'
+                              : col.align === 'center'
+                              ? 'text-center'
+                              : 'text-left'
+                          }`}
+                        >
+                          {col.label}
+                        </th>
+                      ))}
+                  </tr>
+                </>
+              ) : (
+                <tr className="border-b border-[#f0e7df] dark:border-zinc-800 bg-gray-50/50 dark:bg-zinc-800/30">
+                  {columns.map((col) => (
+                    <th
+                      key={col.key}
+                      className={`py-3 px-4 text-[11px] font-bold text-gray-600 dark:text-gray-300 uppercase tracking-wider ${
+                        col.align === 'right'
+                          ? 'text-right'
+                          : col.align === 'center'
+                          ? 'text-center'
+                          : 'text-left'
+                      }`}
+                    >
+                      {col.label}
+                    </th>
+                  ))}
+                </tr>
+              )}
             </thead>
             <tbody className="divide-y divide-[#f5ede5] dark:divide-zinc-800/60">
               {reportQuery.isPending ? (
