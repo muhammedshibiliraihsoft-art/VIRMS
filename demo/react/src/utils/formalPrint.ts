@@ -169,9 +169,19 @@ export function buildFormalDocumentHtml(
             `<th class="align-${c.align ?? 'left'}">${escapeHtml(c.label)}</th>`,
         )
         .join('')}</tr></thead>`;
+      const totalsRow = sec.totals
+        ? `<tr class="totals-row">${sec.columns
+            .map(
+              (c) =>
+                `<td class="align-${c.align ?? 'left'}">${escapeHtml(
+                  formatFormalCell(sec.totals?.[c.key], c.format),
+                )}</td>`,
+            )
+            .join('')}</tr>`
+        : '';
       const tbody =
         sec.rows.length === 0
-          ? `<tbody><tr><td colspan="${Math.max(1, sec.columns.length)}" class="empty-cell">No records found.</td></tr></tbody>`
+          ? `<tbody><tr><td colspan="${Math.max(1, sec.columns.length)}" class="empty-cell">No records found.</td></tr>${totalsRow}</tbody>`
           : `<tbody>${sec.rows
               .map(
                 (row) =>
@@ -182,18 +192,8 @@ export function buildFormalDocumentHtml(
                     })
                     .join('')}</tr>`,
               )
-              .join('')}</tbody>`;
-      const tfoot = sec.totals
-        ? `<tfoot><tr>${sec.columns
-            .map(
-              (c) =>
-                `<td class="align-${c.align ?? 'left'}">${escapeHtml(
-                  formatFormalCell(sec.totals?.[c.key], c.format),
-                )}</td>`,
-            )
-            .join('')}</tr></tfoot>`
-        : '';
-      return `<section class="doc-section">${heading}<table>${thead}${tbody}${tfoot}</table></section>`;
+              .join('')}${totalsRow}</tbody>`;
+      return `<section class="doc-section">${heading}<table>${thead}${tbody}</table></section>`;
     })
     .join('');
 
@@ -233,9 +233,19 @@ export function buildFormalDocumentHtml(
             `<th class="align-${c.align ?? 'left'}">${escapeHtml(c.label)}</th>`,
         )
         .join('')}</tr></thead>`;
+      const totalsRow = sec.totals
+        ? `<tr class="totals-row">${sec.columns
+            .map(
+              (c) =>
+                `<td class="align-${c.align ?? 'left'}">${escapeHtml(
+                  formatFormalCell(sec.totals?.[c.key], c.format),
+                )}</td>`,
+            )
+            .join('')}</tr>`
+        : '';
       const tbody =
         sec.rows.length === 0
-          ? `<tbody><tr><td colspan="${Math.max(1, sec.columns.length)}" class="empty-cell">No records found.</td></tr><tr class="inv-spacer">${sec.columns.map(() => '<td></td>').join('')}</tr></tbody>`
+          ? `<tbody><tr><td colspan="${Math.max(1, sec.columns.length)}" class="empty-cell">No records found.</td></tr><tr class="inv-spacer">${sec.columns.map(() => '<td></td>').join('')}</tr>${totalsRow}</tbody>`
           : `<tbody>${sec.rows
               .map(
                 (row) =>
@@ -246,18 +256,8 @@ export function buildFormalDocumentHtml(
                     })
                     .join('')}</tr>`,
               )
-              .join('')}<tr class="inv-spacer">${sec.columns.map(() => '<td></td>').join('')}</tr></tbody>`;
-      const tfoot = sec.totals
-        ? `<tfoot><tr>${sec.columns
-            .map(
-              (c) =>
-                `<td class="align-${c.align ?? 'left'}">${escapeHtml(
-                  formatFormalCell(sec.totals?.[c.key], c.format),
-                )}</td>`,
-            )
-            .join('')}</tr></tfoot>`
-        : '';
-      return `<section class="inv-table-wrap"><table class="inv-table">${thead}${tbody}${tfoot}</table></section>`;
+              .join('')}<tr class="inv-spacer">${sec.columns.map(() => '<td></td>').join('')}</tr>${totalsRow}</tbody>`;
+      return `<section class="inv-table-wrap"><table class="inv-table">${thead}${tbody}</table></section>`;
     })
     .join('');
 
@@ -532,7 +532,8 @@ export function buildFormalDocumentHtml(
       letter-spacing: 0.03em;
       border-bottom: 1.5px solid #000000;
     }
-    tfoot td {
+    tfoot { display: table-row-group; }
+    tfoot td, tr.totals-row td {
       font-weight: 800;
       border-top: 1.5px solid #000000;
     }
@@ -633,7 +634,7 @@ export function buildFormalDocumentHtml(
       border-bottom: none;
       padding: 0;
     }
-    table.inv-table tfoot td {
+    table.inv-table tfoot td, table.inv-table tr.totals-row td {
       border-top: 0.75pt solid #27272a;
       border-right: 0.5pt solid #d4d4d8;
       border-bottom: none;

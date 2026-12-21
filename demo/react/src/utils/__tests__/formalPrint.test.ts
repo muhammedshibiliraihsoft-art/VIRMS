@@ -41,6 +41,8 @@ describe('formalPrint', () => {
     expect(html).not.toContain('<script>alert(1)</script>');
     expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
     expect(html).toContain('₹1,25,000.50');
+    expect(html).toContain('<tr class="totals-row">');
+    expect(html).not.toContain('<tfoot>');
   });
 
   it('formats negative and positive INR values without rounding', () => {
