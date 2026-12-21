@@ -134,6 +134,14 @@ export const navigationRegistry: NavGroup[] = [
         description: 'Investor capital positions, reserves & history',
       },
       {
+        id: 'investor-ledger',
+        label: 'Investor Ledger',
+        routeKey: 'Investor Ledger',
+        status: 'implemented',
+        dataSourceStatus: 'backend',
+        description: 'Dynamic investor & vehicle inflows, outflows & actions',
+      },
+      {
         id: 'vehicle-sales',
         label: 'Vehicle Sales',
         routeKey: 'Vehicle Sales',

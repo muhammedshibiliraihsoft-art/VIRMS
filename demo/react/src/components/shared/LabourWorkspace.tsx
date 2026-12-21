@@ -512,7 +512,7 @@ export const LabourWorkspace: React.FC = () => {
               {salarySummary.data.active_workers}
             </div>
             <div className="mt-0.5 text-[10px] text-gray-500">
-              Today: {salarySummary.data.today_present_count} P · {salarySummary.data.today_half_day_count} H · {salarySummary.data.today_unmarked_count} Unmarked
+              Today: {salarySummary.data.today_present_count} P · {salarySummary.data.today_half_day_count} H · {salarySummary.data.today_absent_count} A · {salarySummary.data.today_unmarked_count} Unmarked
             </div>
           </div>
           <div className="rounded-xl border border-[#e5ddd4] bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">

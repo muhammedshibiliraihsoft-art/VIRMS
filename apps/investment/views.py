@@ -5,7 +5,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from apps.investment import portal, services
+from apps.investment import ledger, portal, services
 from apps.investment.models import Investor, InvestorExitRequest
 from apps.accounts.policy import require_action
 from apps.tenants.models import Tenant
@@ -1026,4 +1026,46 @@ class InterimOverviewView(InvestmentAPIView):
         filters = _query(FundLedgerQuerySerializer, request.query_params)
         return Response(
             services.interim_overview(actor=request.user, company_id=company_id, **filters)
+        )
+
+
+class InvestorVehicleLedgerView(InvestmentAPIView):
+    def get(self, request, company_id):
+        allowed = {
+            "investor_id",
+            "vehicle_id",
+            "branch_id",
+            "from_date",
+            "to_date",
+            "direction",
+            "category",
+            "search",
+            "page",
+            "page_size",
+            "export",
+        }
+        _reject_unknown(request.query_params, allowed)
+        qp = request.query_params
+        try:
+            page = int(qp.get("page", 1))
+            page_size = int(qp.get("page_size", 50))
+        except (TypeError, ValueError) as exc:
+            raise ValidationError({"page": "page and page_size must be integers."}) from exc
+        export = str(qp.get("export", "")).lower() in {"1", "true", "yes"}
+        return Response(
+            ledger.get_investor_vehicle_ledger(
+                actor=request.user,
+                company_id=company_id,
+                investor_id=qp.get("investor_id"),
+                vehicle_id=qp.get("vehicle_id"),
+                branch_id=qp.get("branch_id"),
+                from_date=qp.get("from_date"),
+                to_date=qp.get("to_date"),
+                direction=qp.get("direction", "all"),
+                category=qp.get("category", "all"),
+                search=qp.get("search", ""),
+                page=page,
+                page_size=page_size,
+                export=export,
+            )
         )

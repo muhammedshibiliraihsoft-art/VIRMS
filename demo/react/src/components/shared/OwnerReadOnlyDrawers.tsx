@@ -20,8 +20,10 @@ export const OwnerVehicleDetailModal: React.FC<{
   companyId: string;
   vehicleId: string;
   vehicleTitle?: string;
+  expectedSellingPrice?: string | null;
+  isSold?: boolean;
   onClose: () => void;
-}> = ({ companyId, vehicleId, vehicleTitle, onClose }) => {
+}> = ({ companyId, vehicleId, vehicleTitle, expectedSellingPrice, isSold, onClose }) => {
   const posQuery = useQuery({
     queryKey: ['owner-portal', 'vehicle-position', companyId, vehicleId],
     queryFn: ({ signal }) => phase5Api.vehicleFinancialPosition(companyId, vehicleId, signal),
@@ -62,6 +64,13 @@ export const OwnerVehicleDetailModal: React.FC<{
                   ? ` · Investor Share Rule: ${Number(pos.investor_share_percentage_snapshot)}%`
                   : ''}
               </p>
+            )}
+            {!isSold && expectedSellingPrice && (!pos || pos.status === 'NOT_SOLD' || !pos.sale_price) && (
+              <div className="pt-1">
+                <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-800 dark:border-indigo-800/70 dark:bg-indigo-950/50 dark:text-indigo-200">
+                  Asking Price · <span className="font-extrabold tabular-nums">{money(expectedSellingPrice)}</span>
+                </span>
+              </div>
             )}
           </div>
           <button

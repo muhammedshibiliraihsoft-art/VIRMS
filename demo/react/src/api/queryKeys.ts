@@ -109,6 +109,36 @@ export const queryKeys = {
       ['companies', userId, companyId, 'phase5', 'principal-returns', page, branchId ?? 'all', investorId ?? 'all'] as const,
     interimOverview: (userId: string, companyId: string, branchId?: string, investorId?: string) =>
       ['companies', userId, companyId, 'phase5', 'interim-overview', branchId ?? 'all', investorId ?? 'all'] as const,
+    investorVehicleLedger: (
+      userId: string,
+      companyId: string,
+      params: {
+        investorId?: string;
+        vehicleId?: string;
+        branchId?: string;
+        fromDate?: string;
+        toDate?: string;
+        direction?: string;
+        category?: string;
+        search?: string;
+        page?: number;
+      },
+    ) => [
+      'companies',
+      userId,
+      companyId,
+      'phase5',
+      'investor-ledger',
+      params.investorId ?? 'all',
+      params.vehicleId ?? 'all',
+      params.branchId ?? 'all',
+      params.fromDate ?? '',
+      params.toDate ?? '',
+      params.direction ?? 'all',
+      params.category ?? 'all',
+      params.search?.trim() ?? '',
+      params.page ?? 1,
+    ] as const,
     branches: (userId: string, companyId: string) =>
       ['companies', userId, companyId, 'phase5', 'branches'] as const,
     accounts: (userId: string, companyId: string) =>

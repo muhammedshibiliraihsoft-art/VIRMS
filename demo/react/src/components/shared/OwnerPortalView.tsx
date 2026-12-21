@@ -116,7 +116,12 @@ export const OwnerPortalView: React.FC<Props> = ({
   const [dashboardPool, setDashboardPool] = useState<'company' | 'investor'>('company');
   const [expandedPeriodId, setExpandedPeriodId] = useState<string | null>(null);
   const [selectedInvestorId, setSelectedInvestorId] = useState<string | null>(null);
-  const [selectedVehicleDetail, setSelectedVehicleDetail] = useState<{ id: string; title: string } | null>(null);
+  const [selectedVehicleDetail, setSelectedVehicleDetail] = useState<{
+    id: string;
+    title: string;
+    expectedSellingPrice?: string | null;
+    isSold?: boolean;
+  } | null>(null);
   const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
   const [reportsOpen, setReportsOpen] = useState(false);
   const [printOpen, setPrintOpen] = useState(false);
@@ -1121,6 +1126,8 @@ export const OwnerPortalView: React.FC<Props> = ({
           companyId={companyId}
           vehicleId={selectedVehicleDetail.id}
           vehicleTitle={selectedVehicleDetail.title}
+          expectedSellingPrice={selectedVehicleDetail.expectedSellingPrice}
+          isSold={selectedVehicleDetail.isSold}
           onClose={() => setSelectedVehicleDetail(null)}
         />
       )}

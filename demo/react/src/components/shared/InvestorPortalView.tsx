@@ -1865,12 +1865,25 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
           className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 p-4"
           onClick={() => setPhotoVehicle(null)}
         >
-          <img
-            src={photoVehicle.image_url}
-            alt={`${photoVehicle.registration}${photoVehicle.model ? ` · ${photoVehicle.model}` : ''}`}
-            className="max-h-[90vh] max-w-full rounded-xl object-contain shadow-2xl"
+          <div
+            className="flex max-h-[94vh] max-w-[96vw] flex-col items-center gap-2"
             onClick={(event) => event.stopPropagation()}
-          />
+          >
+            <img
+              src={photoVehicle.image_url}
+              alt={`${photoVehicle.registration}${photoVehicle.model ? ` · ${photoVehicle.model}` : ''}`}
+              className={`${
+                photoVehicle.expected_selling_price && resolveVehicleDisplayStatus(photoVehicle) !== 'SOLD'
+                  ? 'max-h-[82vh]'
+                  : 'max-h-[90vh]'
+              } max-w-full rounded-xl object-contain shadow-2xl`}
+            />
+            {photoVehicle.expected_selling_price && resolveVehicleDisplayStatus(photoVehicle) !== 'SOLD' && (
+              <div className="rounded-full border border-indigo-400/35 bg-zinc-900/90 px-3 py-1 text-[11px] font-semibold tracking-wide text-indigo-200 shadow-lg backdrop-blur-sm">
+                Asking Price: <span className="font-extrabold tabular-nums text-white">{fmtMoney(photoVehicle.expected_selling_price)}</span>
+              </div>
+            )}
+          </div>
           <button
             type="button"
             onClick={() => setPhotoVehicle(null)}
@@ -1961,6 +1974,13 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                           ? (selectedVehicle.is_handed_over === false ? ' · Not Handed Over' : ' · Handed Over')
                           : ''}
                       </p>
+                      {selectedVehicle.expected_selling_price && resolveVehicleDisplayStatus(selectedVehicle) !== 'SOLD' && (
+                        <div className="pt-0.5">
+                          <span className="inline-flex items-center gap-1 rounded-full border border-indigo-400/30 bg-indigo-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-indigo-200">
+                            Asking Price · <span className="font-extrabold tabular-nums text-white">{fmtMoney(selectedVehicle.expected_selling_price)}</span>
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     {selectedVehicle.image_url && (
