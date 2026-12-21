@@ -712,17 +712,12 @@ def get_investor_vehicle_ledger(
             continue
         v = exp.vehicle
         e_state = _expense_effective_state(exp)
-        e_totals = _expense_totals(exp)
+        paid_amt, refunded_amt, net_paid, payable = _expense_totals(exp)
         is_rev = e_state["is_reversed"]
         inv_id, inv_name = vehicle_investor_map.get(v.pk, (None, "Company Stock"))
         if e_state["investor_id"]:
             inv_id = str(e_state["investor_id"])
             inv_name = e_state["investor"].name if e_state["investor"] else inv_name
-
-        paid_amt = Decimal(e_totals["paid"])
-        refunded_amt = Decimal(e_totals["refunded"])
-        net_paid = paid_amt - refunded_amt
-        payable = Decimal("0.00") if is_rev else max(Decimal("0.00"), Decimal(e_state["amount"]) - net_paid)
         cat_name = e_state["category"].label if e_state["category"] else "Vehicle Expense"
 
         exp_actions = [
