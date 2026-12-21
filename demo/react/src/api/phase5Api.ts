@@ -646,6 +646,7 @@ export interface Phase5Vehicle {
   branch_name: string;
   registration: string;
   model: string;
+  expected_selling_price?: string | null;
   image_url?: string | null;
   is_active: boolean;
   is_sold: boolean;

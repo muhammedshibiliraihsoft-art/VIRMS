@@ -1176,6 +1176,98 @@ describe('Phase 5 Vehicle API workspace', () => {
     expect(mocks.phase5Mutation.mock.calls[2]?.[5]).toBe('POST');
   });
 
+  it('saves expected_selling_price via vehicle PATCH only without purchase or sale calls', async () => {
+    const user = userEvent.setup();
+    mocks.phase5Mutation.mockResolvedValue({ id: ids.vehicle, expected_selling_price: '250000.00' });
+
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit Vehicle' }));
+
+    const expectedInput = screen.getByLabelText(/Expected \/ Asking selling price/i);
+    await user.type(expectedInput, '250000');
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledTimes(1));
+    expect(mocks.phase5Mutation.mock.calls[0]?.[3]).toBe(`vehicles/${ids.vehicle}/`);
+    expect(mocks.phase5Mutation.mock.calls[0]?.[5]).toBe('PATCH');
+    expect(mocks.phase5Mutation.mock.calls[0]?.[4]).toMatchObject({
+      expected_selling_price: '250000.00',
+    });
+  });
+
+  it('clears expected_selling_price to null via vehicle PATCH only', async () => {
+    const user = userEvent.setup();
+    mocks.phase5Api.vehicles.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{
+        id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        branch_name: 'Main',
+        registration: 'KL 11 P 5050',
+        model: 'Hatchback',
+        expected_selling_price: '250000.00',
+        is_active: true,
+        is_sold: false,
+        sale_id: null,
+      }],
+    });
+    mocks.phase5Mutation.mockResolvedValue({ id: ids.vehicle, expected_selling_price: null });
+
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit Vehicle' }));
+    const clearInput = await screen.findByLabelText(/Expected \/ Asking selling price/i);
+    expect(clearInput).toHaveValue('250000.00');
+    await user.clear(clearInput);
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.phase5Mutation).toHaveBeenCalledTimes(1));
+    expect(mocks.phase5Mutation.mock.calls[0]?.[3]).toBe(`vehicles/${ids.vehicle}/`);
+    expect(mocks.phase5Mutation.mock.calls[0]?.[5]).toBe('PATCH');
+    expect(mocks.phase5Mutation.mock.calls[0]?.[4]).toMatchObject({
+      expected_selling_price: null,
+    });
+  });
+
+  it('shows clear actionable error when Investor is selected with 0.00 allocation', async () => {
+    const user = userEvent.setup();
+    const purchaseId = '55555555-5555-4555-8555-555555555555';
+    mocks.phase5Api.investors.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{ id: ids.investor, company_id: ids.company, name: 'MANSOORKA', is_active: true }],
+    });
+    mocks.phase5Api.purchases.mockResolvedValue({
+      count: 1, next: null, previous: null,
+      results: [{
+        id: purchaseId,
+        vehicle_id: ids.vehicle,
+        company_id: ids.company,
+        branch_id: ids.branch,
+        purchase_cost: '205000.00',
+        seller_name: 'mullas',
+        seller_phone: '',
+        investor_id: ids.investor,
+        investor_fund_amount: '0.00',
+        running_capital_amount: '205000.00',
+        seller_paid: '0.00',
+        seller_payable: '205000.00',
+        purchased_at: '2026-11-01T00:00:00Z',
+        payments: [],
+        refunds: [],
+      }],
+    });
+
+    renderView();
+    await user.click(await screen.findByRole('button', { name: 'Open' }));
+    await user.click(await screen.findByRole('button', { name: 'Edit Vehicle' }));
+    await user.click(screen.getByRole('button', { name: 'Save' }));
+
+    expect(await screen.findByText('Enter an Investor Fund allocation greater than 0.00, or clear the Investor selection.')).toBeInTheDocument();
+    expect(mocks.phase5Mutation).not.toHaveBeenCalled();
+  });
+
   it('validates partial-split funding before Step 1 PATCH and zeroes investor_fund_amount when investor is cleared', async () => {
     const user = userEvent.setup();
     const purchaseId = '55555555-5555-4555-8555-555555555555';
