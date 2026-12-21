@@ -560,6 +560,16 @@ class PopulatedReportsReconciliationTests(TestCase):
         self.assertEqual(vc_rep["rows"][0]["purchase_cost"], "12000.00")
         self.assertEqual(vc_rep["rows"][0]["net_expenses"], "1500.00")
         self.assertEqual(vc_rep["rows"][0]["total_cost"], "13500.00")
+        # Funding split must always reconcile to the vehicle total cost.
+        vc_row = vc_rep["rows"][0]
+        self.assertEqual(
+            Decimal(vc_row["from_investor"]) + Decimal(vc_row["from_running"]),
+            Decimal(vc_row["total_cost"]),
+        )
+        self.assertEqual(
+            Decimal(vc_rep["totals"]["from_investor"]) + Decimal(vc_rep["totals"]["from_running"]),
+            Decimal(vc_rep["totals"]["total_cost"]),
+        )
         self.assertEqual(vc_rep["rows"][0]["sale_price"], "19000.00")
         self.assertEqual(sal_rep["rows"][0]["sale_price"], "19000.00")
         self.assertEqual(sal_rep["rows"][0]["balance_due"], "9000.00")
