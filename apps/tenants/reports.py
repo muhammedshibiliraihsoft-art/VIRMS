@@ -3,7 +3,7 @@ from datetime import datetime, time
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.db.models import DecimalField, Exists, ExpressionWrapper, F, OuterRef, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
 from django.utils import timezone
@@ -989,7 +989,7 @@ def _filter_and_attribute_vehicles(
     """Filter vehicles and resolve purchase/expense investor attribution using has_investor_override."""
     vehicle_list = list(
         vehicles_qs.select_related(
-            "current_branch", "purchase", "purchase__investor", "confirmed_sale"
+            "current_branch", "purchase", "purchase__investor", "purchase__reversal", "confirmed_sale"
         ).prefetch_related(
             "purchase__corrections",
             "purchase__corrections__investor",
@@ -1029,12 +1029,22 @@ def _filter_and_attribute_vehicles(
     purchase_state_by_vehicle = {}
     all_invs_by_vehicle = {}
     for v in vehicle_list:
+        has_reversed_purchase = False
         if hasattr(v, "purchase") and v.purchase is not None:
-            p_state = _purchase_effective_state(v.purchase)
-            purchase_state_by_vehicle[v.pk] = p_state
-            p_inv_id = p_state["investor_id"]
+            try:
+                has_reversed_purchase = v.purchase.reversal is not None
+            except (ObjectDoesNotExist, AttributeError):
+                has_reversed_purchase = False
+            if has_reversed_purchase:
+                p_inv_id = None
+            else:
+                p_state = _purchase_effective_state(v.purchase)
+                purchase_state_by_vehicle[v.pk] = p_state
+                p_inv_id = p_state["investor_id"]
         else:
             p_inv_id = None
+        if include_company_only and has_reversed_purchase and v.pk not in active_exps_by_vehicle:
+            continue
         all_invs = set(eff_inv_ids_by_vehicle.get(v.pk, set()))
         if p_inv_id is not None:
             all_invs.add(p_inv_id)
@@ -1055,7 +1065,7 @@ def _build_vehicle_cost(
     *, company, scope, branch, starts_at, ends_at, investor_id=None, detail_mode="summary"
 ):
     vehicles = Vehicle.objects.filter(
-        tenant=company, **_branch_filter_kwargs(scope, branch, "current_branch_id")
+        tenant=company, is_active=True, **_branch_filter_kwargs(scope, branch, "current_branch_id")
     )
     if starts_at:
         vehicles = vehicles.filter(created_at__gte=starts_at)
@@ -1608,7 +1618,7 @@ def _build_investor_fund_report(
 
     # Vehicle counts & full lifecycle data per Investor (using has_investor_override)
     inv_vehicles = Vehicle.objects.filter(
-        tenant=company, **_branch_filter_kwargs(scope, branch, "current_branch_id")
+        tenant=company, is_active=True, **_branch_filter_kwargs(scope, branch, "current_branch_id")
     )
     if starts_at:
         inv_vehicles = inv_vehicles.filter(created_at__gte=starts_at)
