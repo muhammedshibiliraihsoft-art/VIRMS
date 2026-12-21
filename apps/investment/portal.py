@@ -1227,7 +1227,8 @@ def _investor_portal_snapshot(*, company, binding=None, investor=None, actor=Non
         | Q(direct_expenses__pk__in=_effective_expense_investor_ids_qs(investor.pk))
         | Q(result_confirmations__investor=investor),
         tenant=company,
-    ).select_related("current_branch", "confirmed_sale", "confirmed_sale__handover_record", "purchase").prefetch_related(
+        is_active=True,
+    ).select_related("current_branch", "confirmed_sale", "confirmed_sale__handover_record", "purchase", "purchase__reversal").prefetch_related(
         "purchase__corrections",
         "purchase__payments",
         "confirmed_sale__receipts",
@@ -1244,6 +1245,13 @@ def _investor_portal_snapshot(*, company, binding=None, investor=None, actor=Non
             continue
         seen_vehicle_ids.add(vehicle_obj.pk)
         purchase_obj = getattr(vehicle_obj, "purchase", None)
+        if purchase_obj is not None:
+            try:
+                purchase_reversed = purchase_obj.reversal is not None
+            except (ObjectDoesNotExist, AttributeError):
+                purchase_reversed = False
+            if purchase_reversed:
+                purchase_obj = None
         purchase_state = _purchase_effective_state(purchase_obj) if purchase_obj else None
         owns_effective_purchase = bool(
             purchase_state
