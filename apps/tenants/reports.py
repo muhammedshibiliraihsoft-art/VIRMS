@@ -392,6 +392,8 @@ _SUMMARY_TOTAL_COLUMN_MAP = {
         "total purchase cost": ("currency", "purchase_cost"),
         "total net expenses": ("currency", "net_expenses"),
         "combined cost": ("currency", "total_cost"),
+        "total from investor": ("currency", "from_investor"),
+        "total from running capital": ("currency", "from_running"),
         "total sales": ("currency", "sale_price"),
     },
     "sales": {
@@ -1061,6 +1063,32 @@ def _filter_and_attribute_vehicles(
     return filtered, purchase_state_by_vehicle, exp_total_by_vehicle, active_exps_by_vehicle, all_invs_by_vehicle
 
 
+def _split_funding(amount, investor_fund):
+    """Split a vehicle cost into (from Investor Fund, from Company Running Capital).
+
+    Expenses always satisfy amount == investor_fund + running_capital. A Purchase may leave
+    an unfunded remainder (deferred funding); that remainder is borne by the Company, so it
+    is reported under Running Capital and the two parts always add up to the cost.
+    """
+    total = _q2(amount)
+    inv = min(max(_q2(investor_fund), Decimal("0.00")), total)
+    return inv, _q2(total - inv)
+
+
+def _vehicle_funding_split(p_state, active_exps):
+    """Return (purchase_inv, purchase_rc, expense_inv, expense_rc) for one vehicle."""
+    if p_state is not None:
+        p_inv, p_rc = _split_funding(p_state["purchase_cost"], p_state["investor_fund_amount"])
+    else:
+        p_inv = p_rc = Decimal("0.00")
+    e_inv = e_rc = Decimal("0.00")
+    for _exp, e_state in active_exps:
+        i, r = _split_funding(e_state["amount"], e_state["investor_fund_amount"])
+        e_inv += i
+        e_rc += r
+    return p_inv, p_rc, e_inv, e_rc
+
+
 def _build_vehicle_cost(
     *, company, scope, branch, starts_at, ends_at, investor_id=None, detail_mode="summary"
 ):
@@ -1099,6 +1127,7 @@ def _build_vehicle_cost(
                     else (exp.category.label if exp.category else "Vehicle Expense")
                 )
                 eff_inv = e_state["investor"]
+                x_inv, x_rc = _split_funding(net_amt, e_state["investor_fund_amount"])
                 expenses_by_vehicle.setdefault(exp.vehicle_id, []).append(
                     {
                         "date": exp.effective_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d"),
@@ -1106,6 +1135,8 @@ def _build_vehicle_cost(
                         "description": desc,
                         "investor_name": eff_inv.name if eff_inv else "Company / Pool",
                         "amount": _fmt(net_amt),
+                        "from_investor": _fmt(x_inv),
+                        "from_running": _fmt(x_rc),
                         "_net": net_amt,
                     }
                 )
@@ -1113,15 +1144,27 @@ def _build_vehicle_cost(
     rows = []
     sections = []
     tot_purchase = tot_exp = tot_cost = tot_sale = Decimal("0.00")
+    tot_from_inv = tot_from_rc = Decimal("0.00")
     for v in vehicle_list:
         p_state = p_state_map.get(v.pk)
         if p_state is not None:
             p_cost = _q2(p_state["purchase_cost"])
             inv_name = p_state["investor"].name if p_state["investor"] else "Company"
+            p_inv, p_rc = _split_funding(p_cost, p_state["investor_fund_amount"])
         else:
             p_cost = Decimal("0.00")
             inv_name = "Customer / Company"
+            p_inv = p_rc = Decimal("0.00")
         e_cost = _q2(exp_map.get(v.pk))
+        e_inv = e_rc = Decimal("0.00")
+        for _exp, _e_state in active_exps_by_vehicle.get(v.pk, []):
+            _i, _r = _split_funding(_e_state["amount"], _e_state["investor_fund_amount"])
+            e_inv += _i
+            e_rc += _r
+        v_from_inv = _q2(p_inv + e_inv)
+        v_from_rc = _q2(p_rc + e_rc)
+        tot_from_inv += v_from_inv
+        tot_from_rc += v_from_rc
         total_v = _q2(p_cost + e_cost)
         if getattr(v, "confirmed_sale", None) is not None:
             s_corr = max(v.confirmed_sale.corrections.all(), key=lambda row: (row.version, str(row.pk)), default=None)
@@ -1150,6 +1193,8 @@ def _build_vehicle_cost(
                         "item_type": "Purchase Cost",
                         "description": f"Vehicle Purchase ({inv_name})",
                         "amount": _fmt(p_cost),
+                        "from_investor": _fmt(p_inv),
+                        "from_running": _fmt(p_rc),
                     }
                 )
             for item in expenses_by_vehicle.get(v.pk, []):
@@ -1160,6 +1205,8 @@ def _build_vehicle_cost(
                         "item_type": item["category"],
                         "description": item["description"],
                         "amount": item["amount"],
+                        "from_investor": item["from_investor"],
+                        "from_running": item["from_running"],
                     }
                 )
             if not v_items:
@@ -1170,6 +1217,8 @@ def _build_vehicle_cost(
                         "item_type": "No Expenses",
                         "description": "No purchase or expense recorded",
                         "amount": "0.00",
+                        "from_investor": "0.00",
+                        "from_running": "0.00",
                     }
                 )
             rows.extend(v_items)
@@ -1178,16 +1227,19 @@ def _build_vehicle_cost(
                     "title": f"{v_label} · {v.current_branch.name}",
                     "subtitle": (
                         f"Investor: {inv_name} | Purchase: {_inr(p_cost)} | "
-                        f"Expenses: {_inr(e_cost)} | Total Cost: {_inr(total_v)} | Sale: {sale_label}"
+                        f"Expenses: {_inr(e_cost)} | Total Cost: {_inr(total_v)} | "
+                        f"From Investor: {_inr(v_from_inv)} | From Running Capital: {_inr(v_from_rc)} | Sale: {sale_label}"
                     ),
                     "columns": [
                         {"key": "date", "label": "Date", "align": "center", "format": "text"},
                         {"key": "item_type", "label": "Category", "align": "left", "format": "text"},
                         {"key": "description", "label": "Expense Details", "align": "left", "format": "text"},
                         {"key": "amount", "label": "Amount", "align": "right", "format": "currency"},
+                        {"key": "from_investor", "label": "From Investor", "align": "right", "format": "currency"},
+                        {"key": "from_running", "label": "From Running Capital", "align": "right", "format": "currency"},
                     ],
                     "rows": [
-                        {k: r[k] for k in ("date", "item_type", "description", "amount")}
+                        {k: r[k] for k in ("date", "item_type", "description", "amount", "from_investor", "from_running")}
                         for r in v_items
                     ],
                     "totals": {
@@ -1195,6 +1247,8 @@ def _build_vehicle_cost(
                         "item_type": f"Sale: {sale_label}",
                         "description": "",
                         "amount": _fmt(total_v),
+                        "from_investor": _fmt(v_from_inv),
+                        "from_running": _fmt(v_from_rc),
                     },
                 }
             )
@@ -1207,6 +1261,8 @@ def _build_vehicle_cost(
                     "purchase_cost": _fmt(p_cost),
                     "net_expenses": _fmt(e_cost),
                     "total_cost": _fmt(total_v),
+                    "from_investor": _fmt(v_from_inv),
+                    "from_running": _fmt(v_from_rc),
                     "sale_price": _fmt(sale_price) if sale_price is not None else "Unsold",
                 }
             )
@@ -1220,6 +1276,8 @@ def _build_vehicle_cost(
                 {"label": "Total Purchase Cost", "value": _inr(tot_purchase)},
                 {"label": "Total Net Expenses", "value": _inr(tot_exp)},
                 {"label": "Combined Cost", "value": _inr(tot_cost)},
+                {"label": "Total from Investor", "value": _inr(tot_from_inv)},
+                {"label": "Total from Running Capital", "value": _inr(tot_from_rc)},
                 {"label": "Total Sales", "value": _inr(tot_sale)},
             ],
             "columns": [
@@ -1228,6 +1286,8 @@ def _build_vehicle_cost(
                 {"key": "item_type", "label": "Category", "align": "left", "format": "text"},
                 {"key": "description", "label": "Expense Details", "align": "left", "format": "text"},
                 {"key": "amount", "label": "Amount", "align": "right", "format": "currency"},
+                {"key": "from_investor", "label": "From Investor", "align": "right", "format": "currency"},
+                {"key": "from_running", "label": "From Running Capital", "align": "right", "format": "currency"},
             ],
             "rows": rows,
             "sections": sections,
@@ -1237,6 +1297,8 @@ def _build_vehicle_cost(
                 "item_type": "",
                 "description": f"Sales: {_inr(tot_sale)}",
                 "amount": _fmt(tot_cost),
+                "from_investor": _fmt(tot_from_inv),
+                "from_running": _fmt(tot_from_rc),
             },
         }
 
@@ -1248,6 +1310,8 @@ def _build_vehicle_cost(
             {"label": "Total Purchase Cost", "value": _inr(tot_purchase)},
             {"label": "Total Net Expenses", "value": _inr(tot_exp)},
             {"label": "Combined Cost", "value": _inr(tot_cost)},
+            {"label": "Total from Investor", "value": _inr(tot_from_inv)},
+            {"label": "Total from Running Capital", "value": _inr(tot_from_rc)},
             {"label": "Total Sales", "value": _inr(tot_sale)},
         ],
         "columns": [
@@ -1257,6 +1321,8 @@ def _build_vehicle_cost(
             {"key": "purchase_cost", "label": "Purchase Cost", "align": "right", "format": "currency"},
             {"key": "net_expenses", "label": "Net Expenses", "align": "right", "format": "currency"},
             {"key": "total_cost", "label": "Total Cost", "align": "right", "format": "currency"},
+            {"key": "from_investor", "label": "From Investor", "align": "right", "format": "currency"},
+            {"key": "from_running", "label": "From Running Capital", "align": "right", "format": "currency"},
             {"key": "sale_price", "label": "Sale Price", "align": "right", "format": "currency"},
         ],
         "rows": rows,
@@ -1267,6 +1333,8 @@ def _build_vehicle_cost(
             "purchase_cost": _fmt(tot_purchase),
             "net_expenses": _fmt(tot_exp),
             "total_cost": _fmt(tot_cost),
+            "from_investor": _fmt(tot_from_inv),
+            "from_running": _fmt(tot_from_rc),
             "sale_price": _fmt(tot_sale),
         },
     }
@@ -1775,6 +1843,7 @@ def _build_investor_fund_report(
                     if corr and getattr(corr, "category", None)
                     else (exp.category.label if exp.category else "Expense")
                 )
+                x_inv, x_rc = _split_funding(net_amt, e_state["investor_fund_amount"])
                 expenses_by_vehicle.setdefault(exp.vehicle_id, []).append(
                     {
                         "date": exp.effective_at.astimezone(LOCAL_TZ).strftime("%Y-%m-%d"),
@@ -1782,6 +1851,8 @@ def _build_investor_fund_report(
                         "category": cat_label,
                         "description": desc,
                         "amount": _fmt(net_amt),
+                        "from_investor": _fmt(x_inv),
+                        "from_running": _fmt(x_rc),
                     }
                 )
 
@@ -1792,6 +1863,9 @@ def _build_investor_fund_report(
                 p_cost = _q2(p_state["purchase_cost"]) if p_state is not None else Decimal("0.00")
                 e_cost = _q2(exp_map.get(v.pk))
                 total_v = _q2(p_cost + e_cost)
+                p_inv, p_rc, e_inv, e_rc = _vehicle_funding_split(p_state, active_exps_by_vehicle.get(v.pk, []))
+                v_from_inv = _q2(p_inv + e_inv)
+                v_from_rc = _q2(p_rc + e_rc)
                 is_sold = getattr(v, "confirmed_sale", None) is not None
                 conf = conf_map.get(v.pk)
                 if is_sold:
@@ -1829,6 +1903,8 @@ def _build_investor_fund_report(
                             "category": "Vehicle Purchase",
                             "description": f"Purchased ({p_state['seller_name'] or inv.name})",
                             "amount": _fmt(p_cost),
+                            "from_investor": _fmt(p_inv),
+                            "from_running": _fmt(p_rc),
                         }
                     )
                 v_rows.extend(expenses_by_vehicle.get(v.pk, []))
@@ -1840,6 +1916,8 @@ def _build_investor_fund_report(
                             "category": "Vehicle Sale",
                             "description": f"Sold ({v.confirmed_sale.buyer_name or 'Buyer'})",
                             "amount": _fmt(sale_price),
+                            "from_investor": "",
+                            "from_running": "",
                         }
                     )
                 for r in v_rows:
@@ -1857,6 +1935,7 @@ def _build_investor_fund_report(
                         "subtitle": (
                             f"Branch: {v.current_branch.name} | Status: {'Sold' if is_sold else 'In Stock'} | "
                             f"Purchase: {_inr(p_cost)} | Expenses: {_inr(e_cost)} | Total Cost: {_inr(total_v)} | "
+                            f"From Investor: {_inr(v_from_inv)} | From Running Capital: {_inr(v_from_rc)} | "
                             f"Sale: {sale_label} | {profit_subtitle}"
                         ),
                         "columns": [
@@ -1865,6 +1944,8 @@ def _build_investor_fund_report(
                             {"key": "category", "label": "Category", "align": "left", "format": "text"},
                             {"key": "description", "label": "Expense / Lifecycle Details", "align": "left", "format": "text"},
                             {"key": "amount", "label": "Amount", "align": "right", "format": "currency"},
+                            {"key": "from_investor", "label": "From Investor", "align": "right", "format": "currency"},
+                            {"key": "from_running", "label": "From Running Capital", "align": "right", "format": "currency"},
                         ],
                         "rows": v_rows,
                         "totals": {
@@ -1873,6 +1954,8 @@ def _build_investor_fund_report(
                             "category": f"Sale: {sale_label}",
                             "description": "",
                             "amount": _fmt(total_v),
+                            "from_investor": _fmt(v_from_inv),
+                            "from_running": _fmt(v_from_rc),
                         },
                     }
                 )
@@ -1892,6 +1975,8 @@ def _build_investor_fund_report(
                 {"key": "category", "label": "Category", "align": "left", "format": "text"},
                 {"key": "description", "label": "Details", "align": "left", "format": "text"},
                 {"key": "amount", "label": "Amount", "align": "right", "format": "currency"},
+                {"key": "from_investor", "label": "From Investor", "align": "right", "format": "currency"},
+                {"key": "from_running", "label": "From Running Capital", "align": "right", "format": "currency"},
             ],
             "rows": detailed_flat_rows,
             "sections": combined_sections,
@@ -1905,11 +1990,17 @@ def _build_investor_fund_report(
             continue
         inv_rows = []
         inv_p = inv_e = inv_t = inv_s = inv_fp = inv_cp = inv_ip = Decimal("0.00")
+        inv_fi = inv_fr = Decimal("0.00")
         for v in v_list:
             p_state = p_state_map.get(v.pk)
             p_cost = _q2(p_state["purchase_cost"]) if p_state is not None else Decimal("0.00")
             e_cost = _q2(exp_map.get(v.pk))
             total_v = _q2(p_cost + e_cost)
+            p_inv, p_rc, e_inv, e_rc = _vehicle_funding_split(p_state, active_exps_by_vehicle.get(v.pk, []))
+            v_from_inv = _q2(p_inv + e_inv)
+            v_from_rc = _q2(p_rc + e_rc)
+            inv_fi += v_from_inv
+            inv_fr += v_from_rc
             is_sold = getattr(v, "confirmed_sale", None) is not None
             conf = conf_map.get(v.pk)
             if is_sold:
@@ -1938,6 +2029,8 @@ def _build_investor_fund_report(
                     "purchase_cost": _fmt(p_cost),
                     "expense_cost": _fmt(e_cost),
                     "total_cost": _fmt(total_v),
+                    "from_investor": _fmt(v_from_inv),
+                    "from_running": _fmt(v_from_rc),
                     "sale_price": _fmt(sale_price) if sale_price is not None else "Unsold",
                     "full_profit": _fmt(full_profit) if full_profit is not None else "—",
                     "company_profit": _fmt(comp_profit) if comp_profit is not None else ("Pending" if is_sold else "—"),
@@ -1950,6 +2043,7 @@ def _build_investor_fund_report(
                 "title": f"{inv.name} — Vehicles (In Stock: {cnt['in_stock']} · Sold: {cnt['sold']})",
                 "subtitle": (
                     f"Purchase: {_inr(inv_p)} | Expense: {_inr(inv_e)} | Total Cost: {_inr(inv_t)} | "
+                    f"From Investor: {_inr(inv_fi)} | From Running Capital: {_inr(inv_fr)} | "
                     f"Sales: {_inr(inv_s)} | Full Profit: {_inr(inv_fp)}"
                 ),
                 "columns": [
@@ -1959,6 +2053,8 @@ def _build_investor_fund_report(
                     {"key": "purchase_cost", "label": "Purchase", "align": "right", "format": "currency"},
                     {"key": "expense_cost", "label": "Expense", "align": "right", "format": "currency"},
                     {"key": "total_cost", "label": "Total Cost", "align": "right", "format": "currency"},
+                    {"key": "from_investor", "label": "From Investor", "align": "right", "format": "currency"},
+                    {"key": "from_running", "label": "From Running Capital", "align": "right", "format": "currency"},
                     {"key": "sale_price", "label": "Sale Price", "align": "right", "format": "currency"},
                     {"key": "full_profit", "label": "Full Profit", "align": "right", "format": "currency"},
                     {"key": "company_profit", "label": "Company Profit", "align": "right", "format": "currency"},
@@ -1972,6 +2068,8 @@ def _build_investor_fund_report(
                     "purchase_cost": _fmt(inv_p),
                     "expense_cost": _fmt(inv_e),
                     "total_cost": _fmt(inv_t),
+                    "from_investor": _fmt(inv_fi),
+                    "from_running": _fmt(inv_fr),
                     "sale_price": _fmt(inv_s),
                     "full_profit": _fmt(inv_fp),
                     "company_profit": _fmt(inv_cp),
