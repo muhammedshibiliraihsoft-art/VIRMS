@@ -286,7 +286,7 @@ class AutoCapitalRecoveryTests(TestCase):
                 key="manual-dup-rec",
                 path="/internal-test/capital-recovery/",
             )
-        self.assertEqual(ctx.exception.code, "RECOVERY_NOT_AVAILABLE")
+        self.assertEqual(ctx.exception.detail["code"], "RECOVERY_NOT_AVAILABLE")
 
     def test_sale_reversal_after_auto_recovery_reverses_recovery_and_restores_fund(self):
         investor = self._create_investor(credit_amount="492000.00")

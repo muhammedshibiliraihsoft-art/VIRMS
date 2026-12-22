@@ -7035,12 +7035,30 @@ def create_sale(*, actor, company_id, key, path, vehicle_id, branch_id, sale_pri
                     revisions=revisions,
                     locked_actor=locked_actor,
                 )
+            from apps.investment.services import auto_confirm_positive_vehicle_result_for_receipt
+
+            auto_result = auto_confirm_positive_vehicle_result_for_receipt(
+                company=company,
+                sale=sale,
+                receipt=receipt,
+                revisions=revisions,
+                locked_actor=locked_actor,
+            )
             payload = _sale_data(sale)
             if auto_recovery is not None:
                 payload["auto_capital_recovery"] = {
                     "id": str(auto_recovery.pk),
                     "investor_principal": format(auto_recovery.investor_principal, ".2f"),
                     "running_capital": format(auto_recovery.running_capital, ".2f"),
+                }
+            if auto_result is not None:
+                payload["auto_result_confirmation"] = {
+                    "id": str(auto_result.pk),
+                    "version": auto_result.version,
+                    "result_kind": auto_result.result_kind,
+                    "result_amount": format(auto_result.result_amount, ".2f"),
+                    "investor_share_amount": format(auto_result.investor_share_amount, ".2f"),
+                    "company_share_amount": format(auto_result.company_share_amount, ".2f"),
                 }
             return DomainMutationResult(201, payload)
         return DomainMutationResult(201, _sale_data(sale))
@@ -7161,6 +7179,15 @@ def create_sale_receipt(*, actor, company_id, sale_id, key, path, account_id, am
                 revisions=revisions,
                 locked_actor=locked_actor,
             )
+        from apps.investment.services import auto_confirm_positive_vehicle_result_for_receipt
+
+        auto_result = auto_confirm_positive_vehicle_result_for_receipt(
+            company=company,
+            sale=sale,
+            receipt=receipt,
+            revisions=revisions,
+            locked_actor=locked_actor,
+        )
         return DomainMutationResult(201, {**_sale_data(sale), "receipt_id": str(receipt.pk),
                                           "accounting_event_id": str(event.pk),
                                           "received_now": format(amount, ".2f"),
@@ -7171,6 +7198,18 @@ def create_sale_receipt(*, actor, company_id, sale_id, key, path, account_id, am
                                                   "running_capital": format(auto_recovery.running_capital, ".2f"),
                                               }
                                               if auto_recovery is not None
+                                              else None
+                                          ),
+                                          "auto_result_confirmation": (
+                                              {
+                                                  "id": str(auto_result.pk),
+                                                  "version": auto_result.version,
+                                                  "result_kind": auto_result.result_kind,
+                                                  "result_amount": format(auto_result.result_amount, ".2f"),
+                                                  "investor_share_amount": format(auto_result.investor_share_amount, ".2f"),
+                                                  "company_share_amount": format(auto_result.company_share_amount, ".2f"),
+                                              }
+                                              if auto_result is not None
                                               else None
                                           )})
 
@@ -7312,6 +7351,8 @@ def correct_sale(
         select_related=("branch", "vehicle__purchase", "reversal", "handover_record"),
     )
     modules = [CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING]
+    if _vehicle_uses_investor_fund(preview.vehicle):
+        modules.append(CompanyModuleCode.INVESTMENT)
     body = {"sale_id": str(sale_id), "reason": reason}
     if parsed_price is not None:
         body["sale_price"] = format(parsed_price, ".2f")
@@ -7464,11 +7505,33 @@ def correct_sale(
                                "buyer_updated": bool(buyer_changed),
                                "sold_at_updated": bool(sold_at_changed),
                                "handover_updated": bool(has_handover_override)})
+        from apps.investment.services import auto_reconfirm_unpaid_positive_result_for_sale_correction
+
+        auto_result = auto_reconfirm_unpaid_positive_result_for_sale_correction(
+            company=company,
+            sale=sale,
+            correction=correction,
+            revisions=revisions,
+            locked_actor=locked_actor,
+        )
         refreshed = VehicleSale.objects.filter(tenant=company, pk=sale.pk).select_related(
             "branch", "vehicle", "reversal", "handover_record",
         ).prefetch_related("corrections", "receipts", "refunds").first()
-        return DomainMutationResult(201, {**_sale_data(refreshed), "correction_id": str(correction.pk),
-                                          "correction_version": correction.version})
+        response_payload = {
+            **_sale_data(refreshed),
+            "correction_id": str(correction.pk),
+            "correction_version": correction.version,
+        }
+        if auto_result is not None:
+            response_payload["auto_result_confirmation"] = {
+                "id": str(auto_result.pk),
+                "version": auto_result.version,
+                "result_kind": auto_result.result_kind,
+                "result_amount": format(auto_result.result_amount, ".2f"),
+                "investor_share_amount": format(auto_result.investor_share_amount, ".2f"),
+                "company_share_amount": format(auto_result.company_share_amount, ".2f"),
+            }
+        return DomainMutationResult(201, response_payload)
 
     return execute_domain_mutation(
         actor=actor, company_id=company_id, method="POST", path=path, key=key, body=body,

@@ -342,6 +342,8 @@ METADATA_KEYS = {
     "salary_credit_id",
     "effective_on",
     "marked_count",
+    "auto_confirmed",
+    "auto_reconfirmed_from_sale_correction",
 }
 
 
