@@ -141,7 +141,7 @@ const ENTRY_ACTIONS: EntryActionSpec[] = [
     id: 'customer_vehicle',
     pool: 'company',
     title: 'Register Customer Vehicle',
-    subtitle: 'Add a customer service vehicle before opening a job card.',
+    subtitle: 'Register a customer vehicle and open it directly in Customer Vehicles.',
     badge: 'Customer',
     keywords: ['customer vehicle', 'service', 'client', 'vandi'],
   },
@@ -297,6 +297,11 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
   const [extraExpenseRows, setExtraExpenseRows] = useState<
     Array<{ id: string; category_id: string; amount: string; description: string }>
   >([]);
+  const [partialCustomerVehicle, setPartialCustomerVehicle] = useState<{
+    id: string;
+    branch_id: string;
+    registration: string;
+  } | null>(null);
   const [mobile, setMobile] = useState(() => typeof window !== 'undefined' && window.innerWidth < 640);
   const [jobBusy, setJobBusy] = useState(false);
   const mobileDialog = useRef<HTMLDivElement>(null);
@@ -520,6 +525,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
     setStatusBanner(null);
     setInvAttachment(EMPTY_INVENTORY_ATTACHMENT);
     setExtraExpenseRows([]);
+    setPartialCustomerVehicle(null);
     setForm({
       branch_id: form.branch_id || branches[0]?.id || '',
       account_id: form.account_id || activeAccounts[0]?.id || '',
@@ -722,11 +728,48 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
           });
         }
         case 'customer_vehicle': {
-          return phase5Api.createVehicle(companyId, userId, {
-            branch_id: branchId,
-            registration: form.registration ?? '',
-            model: form.model ?? '',
-          });
+          if (!moduleEnabled('garage')) {
+            throw new Error('Garage module must be enabled to register Customer Vehicles.');
+          }
+          const registration = (form.registration ?? '').trim().toUpperCase();
+          const model = (form.model ?? '').trim();
+          const contactName = (form.contact_name ?? '').trim();
+          const contactPhone = (form.contact_phone ?? '').trim();
+          if (!registration || !model) {
+            throw new Error('Registration number and model are required.');
+          }
+          if (!contactName || !contactPhone) {
+            throw new Error('Customer name and phone are required.');
+          }
+          const createdVehicle =
+            partialCustomerVehicle ??
+            (await phase5Api.createVehicle(companyId, userId, {
+              branch_id: branchId,
+              registration,
+              model,
+            }));
+          try {
+            const job = await garageApi.createJob(companyId, userId, {
+              vehicle_id: createdVehicle.id,
+              branch_id: createdVehicle.branch_id,
+              context: 'EXTERNAL_CUSTOMER',
+              contact_name: contactName,
+              contact_phone: contactPhone,
+            });
+            setPartialCustomerVehicle(null);
+            return { ...createdVehicle, job_id: job.id };
+          } catch (jobErr) {
+            setPartialCustomerVehicle({
+              id: createdVehicle.id,
+              branch_id: createdVehicle.branch_id,
+              registration: createdVehicle.registration,
+            });
+            await invalidateAllQuickCaches();
+            const msg = jobErr instanceof Error ? jobErr.message : 'Customer job could not be created.';
+            throw new Error(
+              `Vehicle ${createdVehicle.registration} was registered, but opening it in Customer Vehicles failed: ${msg}`,
+            );
+          }
         }
         case 'garage_cost': {
           if (!form.job_id) throw new Error('Select an Open Garage Job.');
@@ -857,7 +900,14 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
           { label: 'Next: Pay Seller', targetActionId: 'pay_seller', prefill: { vehicle_id: createdId } },
         ];
       } else if (actionId === 'customer_vehicle') {
-        nextSteps = [{ label: 'Next: New Garage Job Card', targetActionId: 'garage_job' }];
+        const createdJobId = typeof resObj?.job_id === 'string' ? resObj.job_id : '';
+        nextSteps = [
+          {
+            label: 'Next: Add Garage Expense / Material',
+            targetActionId: 'garage_cost',
+            prefill: createdJobId ? { job_id: createdJobId } : undefined,
+          },
+        ];
       } else if (actionId === 'add_product' && createdId) {
         nextSteps = [{ label: 'Next: Stock In Product', targetActionId: 'stock_in', prefill: { product_id: createdId } }];
       } else if (actionId === 'garage_charge' && form.job_id) {
@@ -875,6 +925,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
       }
       setInvAttachment(EMPTY_INVENTORY_ATTACHMENT);
       setExtraExpenseRows([]);
+      setPartialCustomerVehicle(null);
       const keepVehicle = keepOpenAfterSave;
       setKeepOpenAfterSave(false);
       setForm((prev) => ({
@@ -1632,6 +1683,33 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
                     value={form.model ?? ''}
                     onChange={(e) => updateField('model', e.target.value)}
                     placeholder="e.g. 2018 Swift VXI"
+                    className={inputClass}
+                  />
+                </label>
+              </>
+            )}
+
+            {actionId === 'customer_vehicle' && (
+              <>
+                <label className={labelClass}>
+                  <span>Customer Name *</span>
+                  <input
+                    required
+                    maxLength={160}
+                    value={form.contact_name ?? ''}
+                    onChange={(e) => updateField('contact_name', e.target.value)}
+                    placeholder="e.g. Rajesh"
+                    className={inputClass}
+                  />
+                </label>
+                <label className={labelClass}>
+                  <span>Customer Phone *</span>
+                  <input
+                    required
+                    maxLength={40}
+                    value={form.contact_phone ?? ''}
+                    onChange={(e) => updateField('contact_phone', e.target.value)}
+                    placeholder="e.g. 9876543210"
                     className={inputClass}
                   />
                 </label>
