@@ -210,9 +210,6 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
       if (!regNumber.trim() || !regModel.trim() || !regBranchId) {
         throw new Error('Registration number, model, and branch are required.');
       }
-      if (!customerName.trim() || !customerPhone.trim()) {
-        throw new Error('Customer name and phone are required.');
-      }
       const targetVehicle =
         partialCreatedVehicle ??
         (await phase5Api.createVehicle(currentCompany.id, user.id, {
@@ -226,7 +223,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
           vehicle_id: targetVehicle.id,
           branch_id: targetVehicle.branch_id,
           context: 'EXTERNAL_CUSTOMER',
-          contact_name: customerName.trim(),
+          contact_name: customerName.trim() || 'Customer',
           contact_phone: customerPhone.trim(),
         });
       } catch (jobErr) {
@@ -266,14 +263,14 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
         contexts: ['EXTERNAL_CUSTOMER'],
         type: 'Customer',
         status: 'IN_WORK',
-        person: customerName.trim(),
+        person: customerName.trim() || 'Customer',
         person_label: 'Customer',
         purchase_cost: null,
         total_cost: '0.00',
         financial_available: true,
         image_url: created.image_url ?? null,
         customer_status: 'IN_SERVICE',
-        customer_contact: customerName.trim() || null,
+        customer_contact: customerName.trim() || 'Customer',
         customer_phone: customerPhone.trim() || null,
         customer_job_count: 1,
         customer_cost_total: '0.00',
@@ -1269,21 +1266,20 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                 </div>
                 <div>
                   <label htmlFor="cust-veh-name" className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
-                    Customer name *
+                    Customer name (optional)
                   </label>
                   <input
                     id="cust-veh-name"
-                    required
                     maxLength={160}
                     value={customerName}
                     onChange={(event) => setCustomerName(event.target.value)}
-                    placeholder="Customer full name"
+                    placeholder="Optional"
                     className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
                   />
                 </div>
                 <div className="sm:col-span-2">
                   <label htmlFor="cust-veh-phone" className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
-                    Customer phone
+                    Customer phone (optional)
                   </label>
                   <input
                     id="cust-veh-phone"

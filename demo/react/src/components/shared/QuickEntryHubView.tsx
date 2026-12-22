@@ -738,9 +738,6 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
           if (!registration || !model) {
             throw new Error('Registration number and model are required.');
           }
-          if (!contactName || !contactPhone) {
-            throw new Error('Customer name and phone are required.');
-          }
           const createdVehicle =
             partialCustomerVehicle ??
             (await phase5Api.createVehicle(companyId, userId, {
@@ -753,7 +750,7 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
               vehicle_id: createdVehicle.id,
               branch_id: createdVehicle.branch_id,
               context: 'EXTERNAL_CUSTOMER',
-              contact_name: contactName,
+              contact_name: contactName || 'Customer',
               contact_phone: contactPhone,
             });
             setPartialCustomerVehicle(null);
@@ -1692,24 +1689,22 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
             {actionId === 'customer_vehicle' && (
               <>
                 <label className={labelClass}>
-                  <span>Customer Name *</span>
+                  <span>Customer Name (optional)</span>
                   <input
-                    required
                     maxLength={160}
                     value={form.contact_name ?? ''}
                     onChange={(e) => updateField('contact_name', e.target.value)}
-                    placeholder="e.g. Rajesh"
+                    placeholder="Optional"
                     className={inputClass}
                   />
                 </label>
                 <label className={labelClass}>
-                  <span>Customer Phone *</span>
+                  <span>Customer Phone (optional)</span>
                   <input
-                    required
                     maxLength={40}
                     value={form.contact_phone ?? ''}
                     onChange={(e) => updateField('contact_phone', e.target.value)}
-                    placeholder="e.g. 9876543210"
+                    placeholder="Optional"
                     className={inputClass}
                   />
                 </label>
