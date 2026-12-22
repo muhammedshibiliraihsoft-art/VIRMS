@@ -944,6 +944,211 @@ def auto_post_capital_recovery_for_receipt(*, company, sale, receipt, revisions,
     )
 
 
+def _auto_confirm_positive_vehicle_result_locked(
+    *, company, sale, revisions, locked_actor, reason, extra_metadata=None,
+):
+    """Automatically confirm a non-negative Vehicle result inside a locked mutation.
+
+    Never confirms a Loss (< 0), never pays out Investor Profit, and returns None
+    cleanly whenever collection, recovery, funding, or agreement checks are not
+    fully satisfied.
+    """
+    from apps.vehicles.models import Vehicle, VehiclePurchase
+    from apps.vehicles.services import (
+        _purchase_effective_state,
+        _vehicle_investor_ids,
+        get_vehicle_financial_position,
+    )
+
+    if (
+        CompanyModuleCode.VEHICLE_MANAGEMENT not in revisions
+        or CompanyModuleCode.ACCOUNTING not in revisions
+    ):
+        return None
+    vehicle = Vehicle.objects.select_for_update().get(tenant=company, pk=sale.vehicle_id)
+    purchase_row = (
+        VehiclePurchase.objects.select_related("investor")
+        .prefetch_related("corrections", "corrections__investor", "corrections__investor_share_agreement")
+        .filter(tenant=company, vehicle=vehicle, reversal__isnull=True)
+        .first()
+    )
+    if purchase_row is None:
+        return None
+
+    position = get_vehicle_financial_position(
+        actor=locked_actor,
+        company_id=company.pk,
+        vehicle_id=vehicle.pk,
+        skip_branch_read_check=True,
+    )
+    if position["purchase_id"] is None or position["sale_id"] is None:
+        return None
+    if position["status"] != "READY_FOR_REVIEW":
+        return None
+    if Decimal(position.get("unfunded_purchase_cost") or "0.00") > 0:
+        return None
+    if position["profit_share_status"] == "AGREEMENT_SNAPSHOT_MISSING":
+        return None
+    if Decimal(position.get("calculated_result") or "0.00") < 0:
+        return None
+
+    purchase_state = _purchase_effective_state(purchase_row)
+    effective_investor_id = purchase_state["investor_id"]
+    vehicle_investors = _vehicle_investor_ids(company=company, vehicle=vehicle)
+    if vehicle_investors and (
+        effective_investor_id is None or vehicle_investors != {effective_investor_id}
+    ):
+        return None
+    if effective_investor_id is not None and CompanyModuleCode.INVESTMENT not in revisions:
+        return None
+    investor_fund_cost = Decimal(position.get("investor_fund_cost") or "0.00")
+    running_capital_cost = Decimal(position.get("running_capital_cost") or "0.00")
+    recovery_info = position.get("capital_recovery") or {}
+    if investor_fund_cost > 0:
+        net_inv_rec = Decimal(recovery_info.get("net_investor_principal") or "0.00")
+        run_rec = Decimal(recovery_info.get("running_capital") or "0.00")
+        if net_inv_rec != investor_fund_cost or run_rec != running_capital_cost:
+            return None
+
+    latest_result = (
+        VehicleResultConfirmation.objects.filter(tenant=company, vehicle=vehicle)
+        .order_by("-version", "-id")
+        .first()
+    )
+    if (
+        (position.get("confirmed_result") or {}).get("is_current")
+        or (latest_result is not None and latest_result.source_version == position["source_version"])
+    ):
+        return None
+
+    confirmed = _confirm_vehicle_result_locked(
+        company=company,
+        vehicle=vehicle,
+        purchase_row=purchase_row,
+        sale_row=sale,
+        purchase_state=purchase_state,
+        position=position,
+        expected_source_version=position["source_version"],
+        reason=reason,
+        revisions=revisions,
+        locked_actor=locked_actor,
+        extra_metadata=extra_metadata,
+    )
+    if (
+        investor_fund_cost > 0
+        and not recovery_info.get("is_current")
+        and (position.get("sale_correction_version") or 0) > 0
+    ):
+        first_recovery = (
+            VehicleCapitalRecovery.objects.filter(
+                tenant=company, sale=sale, reversal__isnull=True,
+            )
+            .order_by("created_at", "id")
+            .first()
+        )
+        if first_recovery is not None:
+            review, created = VehicleCapitalRecoveryReview.objects.get_or_create(
+                tenant=company,
+                recovery=first_recovery,
+                source_version=position["source_version"],
+                defaults={
+                    "result_confirmation": confirmed,
+                    "sale_correction_version": position["sale_correction_version"],
+                    "reason": reason,
+                    "actor": locked_actor,
+                },
+            )
+            if created:
+                record_event(
+                    action="investment.capital.recovery.confirm",
+                    actor=locked_actor,
+                    subject=locked_actor,
+                    company=company,
+                    branch=sale.branch,
+                    resource=review,
+                    reason=reason,
+                    metadata={
+                        "sale_id": str(sale.pk),
+                        "recovery_id": str(first_recovery.pk),
+                        "source_version": position["source_version"],
+                        "cash_movement_created": False,
+                    },
+                )
+    return confirmed
+
+
+def auto_confirm_positive_vehicle_result_for_receipt(*, company, sale, receipt, revisions, locked_actor):
+    """Auto-confirm a non-negative Vehicle result once Buyer collection & recovery complete."""
+    return _auto_confirm_positive_vehicle_result_locked(
+        company=company,
+        sale=sale,
+        revisions=revisions,
+        locked_actor=locked_actor,
+        reason=f"Auto-confirmed positive Vehicle result after Buyer receipt {receipt.reference}",
+        extra_metadata={"auto_confirmed": True, "receipt_id": str(receipt.pk)},
+    )
+
+
+def auto_reconfirm_unpaid_positive_result_for_sale_correction(
+    *, company, sale, correction, revisions, locked_actor,
+):
+    """Auto-reconfirm an unpaid positive Vehicle result after a clean Sale correction.
+
+    Skipped whenever any Investor Profit payment, overdraft refill, active loss
+    offset, active Exit request, open receivable/refund, or Loss is present.
+    """
+    latest_result = (
+        VehicleResultConfirmation.objects.filter(tenant=company, vehicle_id=sale.vehicle_id)
+        .order_by("-version", "-id")
+        .first()
+    )
+    if (
+        latest_result is None
+        or latest_result.sale_id != sale.pk
+        or latest_result.result_kind == VehicleResultConfirmation.ResultKind.LOSS
+    ):
+        return None
+    if InvestorVehicleProfitPayment.objects.filter(
+        tenant=company,
+        result_confirmation__vehicle_id=sale.vehicle_id,
+        result_confirmation__sale_id=sale.pk,
+    ).exists():
+        return None
+    if InvestorProfitOverdraftRefill.objects.filter(
+        tenant=company,
+        result_confirmation__vehicle_id=sale.vehicle_id,
+        result_confirmation__sale_id=sale.pk,
+    ).exists():
+        return None
+    if InvestorProfitLossOffset.objects.filter(
+        tenant=company,
+        profit_result__vehicle_id=sale.vehicle_id,
+        profit_result__sale_id=sale.pk,
+        reversal__isnull=True,
+    ).exists():
+        return None
+    if latest_result.investor_id and InvestorExitRequest.objects.filter(
+        tenant=company,
+        investor_id=latest_result.investor_id,
+        status__in=(
+            InvestorExitRequest.Status.REQUESTED,
+            InvestorExitRequest.Status.CANCELLATION_PENDING,
+        ),
+    ).exists():
+        return None
+    return _auto_confirm_positive_vehicle_result_locked(
+        company=company,
+        sale=sale,
+        revisions=revisions,
+        locked_actor=locked_actor,
+        reason=f"Auto-reconfirmed after Sale correction: {correction.reason}",
+        extra_metadata={
+            "auto_reconfirmed_from_sale_correction": True,
+            "correction_id": str(correction.pk),
+        },
+    )
+
+
 def _assert_no_company_capital_overdraft(*, company, investor):
     total_available = (
         with_fund_credit_available(with_effective_fund_credit_state(
