@@ -155,7 +155,12 @@ export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle =
   }, []);
 
   return (
-    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-md">
+    <>
+      <div
+        className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-md"
+        onClick={event => event.stopPropagation()}
+        onMouseDown={event => event.stopPropagation()}
+      >
       <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Vehicle workers" className="flex max-h-[90dvh] w-full max-w-lg flex-col rounded-3xl border border-white/85 bg-white/85 shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.95),0_24px_60px_rgba(15,23,42,0.22)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/88" onKeyDown={event => {
         if (event.key === 'Escape' && !busy) { event.preventDefault(); onClose(); }
         if (event.key !== 'Tab') return;
@@ -267,6 +272,7 @@ export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle =
           </>}
         </div>
       </div>
+      </div>
       {attendanceModalOpen && (
         <ManualAttendanceModal
           companyId={companyId}
@@ -275,6 +281,6 @@ export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle =
           onClose={() => setAttendanceModalOpen(false)}
         />
       )}
-    </div>
+    </>
   );
 }

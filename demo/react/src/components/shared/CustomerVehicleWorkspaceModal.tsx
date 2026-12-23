@@ -460,10 +460,11 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
     moneyCents(actionAmount) > moneyCents(refundNetPaid);
 
   return (
-    <div
-      className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/45 p-3 pt-6 backdrop-blur-[1px] sm:items-center sm:p-6"
-      onClick={onClose}
-    >
+    <>
+      <div
+        className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/45 p-3 pt-6 backdrop-blur-[1px] sm:items-center sm:p-6"
+        onClick={onClose}
+      >
       <div
         role="dialog"
         aria-modal="true"
@@ -1230,6 +1231,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
           )}
         </div>
       </div>
+      </div>
       {workersOpen && (
         <VehicleWorkModal
           companyId={companyId}
@@ -1250,6 +1252,6 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
           onClose={() => setPrintOpen(false)}
         />
       )}
-    </div>
+    </>
   );
 };
