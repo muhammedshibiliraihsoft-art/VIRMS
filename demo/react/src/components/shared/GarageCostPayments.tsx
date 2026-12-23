@@ -4,6 +4,8 @@ import { AccountingCategory, accountingAccounts, accountingCategories, accountin
 import { garageApi, GarageCustomerCost } from '../../api/garageApi';
 import { queryKeys } from '../../api/queryKeys';
 import { GarageCostPaymentCorrection } from './GarageCostPaymentCorrection';
+import { DateTimeStepField } from './DateTimeStepField';
+import { istLocalToIso } from '../../utils/istDate';
 
 interface Props {
   companyId: string; userId: string; jobId: string; cost: GarageCustomerCost;
@@ -56,7 +58,7 @@ export const GarageCostPayments: React.FC<Props> = ({ companyId, userId, jobId, 
   const accounts = useQuery({ queryKey: queryKeys.accountingAccounts(userId, companyId), queryFn: ({ signal }) => accountingAccounts(companyId, signal), enabled: (adding && canRecordOrCorrectPayment) || (refundOpen && canRecordRefund), retry: false });
   const categories = useQuery({ queryKey: queryKeys.accountingCategories(userId, companyId), queryFn: ({ signal }) => accountingCategories(companyId, signal), enabled: refundOpen && hasExcess && canRecordRefund, retry: false });
   const paymentMutation = useMutation({
-    mutationFn: () => garageApi.payCustomerCost(companyId, userId, jobId, cost.id, { account_id: accountId, amount, ...(effectiveAt ? { effective_at: new Date(effectiveAt).toISOString() } : {}) }),
+    mutationFn: () => garageApi.payCustomerCost(companyId, userId, jobId, cost.id, { account_id: accountId, amount, ...(effectiveAt ? { effective_at: istLocalToIso(effectiveAt) } : {}) }),
     onMutate: () => onBusyChange(true),
     onSuccess: async () => {
       await Promise.all([
@@ -74,7 +76,7 @@ export const GarageCostPayments: React.FC<Props> = ({ companyId, userId, jobId, 
   const refundMutation = useMutation({
     mutationFn: () => garageApi.refundCustomerCost(companyId, userId, jobId, cost.id, {
       account_id: refundAccountId, amount: refundAmount,
-      ...(refundEffectiveAt ? { effective_at: new Date(refundEffectiveAt).toISOString() } : {}),
+      ...(refundEffectiveAt ? { effective_at: istLocalToIso(refundEffectiveAt) } : {}),
       ...(hasExcess ? { excess_income_category_id: incomeCategoryId, excess_income_description: incomeDescription.trim() } : {}),
     }),
     onMutate: () => onBusyChange(true),
@@ -113,7 +115,7 @@ export const GarageCostPayments: React.FC<Props> = ({ companyId, userId, jobId, 
       <label htmlFor="garage-cost-refund-account" className="block text-xs">Cash / Bank account receiving the refund</label><select id="garage-cost-refund-account" className={input} required value={refundAccountId} onChange={event => setRefundAccountId(event.target.value)}><option value="">Select account</option>{accounts.data?.filter(account => account.is_active).map(account => <option key={account.id} value={account.id}>{account.label} · {account.account_type}</option>)}</select>
       {accounts.isPending && <p role="status" className="text-xs">Loading accounts…</p>}{accounts.isError && <p role="alert" className="text-xs text-red-600">Accounts could not be loaded.</p>}
       <label htmlFor="garage-cost-refund-amount" className="block text-xs">Actual refund amount</label><input id="garage-cost-refund-amount" className={input} type="number" min="0.01" step="0.01" required value={refundAmount} onChange={event => { setRefundAmount(event.target.value); setRequestedAmount(''); refundMutation.reset(); }} />
-      <label htmlFor="garage-cost-refund-date" className="block text-xs">Received date and time (optional)</label><input id="garage-cost-refund-date" className={input + ' [color-scheme:light] dark:[color-scheme:dark]'} type="datetime-local" value={refundEffectiveAt} onClick={event => { try { (event.currentTarget as HTMLInputElement & { showPicker?: () => void }).showPicker?.(); } catch {} }} onChange={event => setRefundEffectiveAt(event.target.value)} />
+      <label htmlFor="garage-cost-refund-date" className="block text-xs">Received date and time (optional)</label><DateTimeStepField id="garage-cost-refund-date" value={refundEffectiveAt} disabled={busy} onChange={setRefundEffectiveAt} />
       <p className="text-xs text-gray-500">Calculation is a preview only; no cash or accounting entry is recorded until you save.</p>
       <button type="button" disabled={!refundAmount || busy} onClick={calculateRefund} className="rounded border border-gray-300 px-3 py-2 text-xs">Calculate refund split</button>
       {preview.isFetching && <p role="status" className="text-xs">Calculating…</p>}
@@ -148,7 +150,7 @@ export const GarageCostPayments: React.FC<Props> = ({ companyId, userId, jobId, 
       <label htmlFor="garage-cost-payment-account" className="block text-xs">Cash / Bank account</label><select id="garage-cost-payment-account" className={input} required value={accountId} onChange={event => setAccountId(event.target.value)}><option value="">Select account</option>{accounts.data?.filter(account => account.is_active).map(account => <option key={account.id} value={account.id}>{account.label} · {account.account_type}</option>)}</select>
       {accounts.isPending && <p role="status" className="text-xs">Loading accounts…</p>}{accounts.isError && <p role="alert" className="text-xs text-red-600">Accounts could not be loaded.</p>}
       <label htmlFor="garage-cost-payment-amount" className="block text-xs">Amount</label><input id="garage-cost-payment-amount" className={input} type="number" min="0.01" step="0.01" required value={amount} onChange={event => setAmount(event.target.value)} />
-      <label htmlFor="garage-cost-payment-date" className="block text-xs">Paid date and time (optional)</label><input id="garage-cost-payment-date" className={input + ' [color-scheme:light] dark:[color-scheme:dark]'} type="datetime-local" value={effectiveAt} onClick={event => { try { (event.currentTarget as HTMLInputElement & { showPicker?: () => void }).showPicker?.(); } catch {} }} onChange={event => setEffectiveAt(event.target.value)} />
+      <label htmlFor="garage-cost-payment-date" className="block text-xs">Paid date and time (optional)</label><DateTimeStepField id="garage-cost-payment-date" value={effectiveAt} disabled={busy} onChange={setEffectiveAt} />
       <p className="text-xs text-gray-500">Only record money actually paid. Current due ₹{cost.payable}.</p>
       {paymentMutation.isError && <p role="alert" className="text-xs text-red-600">{paymentMutation.error instanceof Error ? paymentMutation.error.message : 'Payment could not be saved.'}</p>}
       <div className="flex gap-2"><button type="submit" disabled={!accountId || !accounts.isSuccess} className="rounded bg-[var(--theme-primary)] px-3 py-2 text-xs text-white disabled:opacity-40">{paymentMutation.isPending ? 'Saving…' : 'Save payment'}</button><button type="button" onClick={() => { setAdding(false); setAmount(''); setAccountId(''); setEffectiveAt(''); }} className="rounded border border-gray-300 px-3 py-2 text-xs">Cancel</button></div>

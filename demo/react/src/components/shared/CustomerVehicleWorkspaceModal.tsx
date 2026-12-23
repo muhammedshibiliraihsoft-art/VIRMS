@@ -463,14 +463,17 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
     <>
       <div
         className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/45 p-3 pt-6 backdrop-blur-[1px] sm:items-center sm:p-6"
-        onClick={onClose}
+        onMouseDown={(e) => {
+          if (e.target === e.currentTarget && !receiptBusy && !inlineMutation.isPending && !addExpensesMutation.isPending) {
+            onClose();
+          }
+        }}
       >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Customer vehicle workspace"
         className="my-auto flex max-h-[94vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[#e5ddd4] bg-white shadow-2xl dark:border-zinc-700 dark:bg-zinc-900"
-        onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
         <div className="shrink-0 border-b border-[#efe7df] bg-white px-4 py-3 dark:border-zinc-800 dark:bg-zinc-900 sm:px-5">
