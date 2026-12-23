@@ -177,6 +177,8 @@ export interface SupplierLedgerEntry {
   description: string;
   effective_at: string;
   stock_movement_id: string | null;
+  vehicle_expense_id?: string | null;
+  garage_cost_id?: string | null;
   is_reversed: boolean;
   reversal_reason: string | null;
   reversed_at: string | null;
@@ -213,6 +215,16 @@ export interface CreateSupplierEntryInput {
   amount: string;
   paid_now_amount?: string;
   payment_mode?: SupplierPaymentMode;
+  reference?: string;
+  description?: string;
+  effective_at?: string;
+}
+
+export interface SupplierProductReturnInput {
+  company_id: string;
+  product_id: string;
+  quantity: string;
+  unit_price?: string;
   reference?: string;
   description?: string;
   effective_at?: string;
@@ -611,6 +623,26 @@ export const inventoryApi = {
       'POST',
       `inventory/suppliers/${encodeURIComponent(supplierId)}/entries/${encodeURIComponent(entryId)}/reverse/`,
       { company_id: companyId, reason },
+    );
+  },
+
+  async returnSupplierProduct(
+    supplierId: string,
+    input: SupplierProductReturnInput,
+  ): Promise<{
+    supplier: InventorySupplier;
+    entry: SupplierLedgerEntry;
+    product: InventoryProduct;
+    movement: StockMovement;
+  }> {
+    requireUuid(input.company_id, 'company_id');
+    requireUuid(supplierId, 'supplierId');
+    requireUuid(input.product_id, 'product_id');
+    return inventoryMutation(
+      input.company_id,
+      'POST',
+      `inventory/suppliers/${encodeURIComponent(supplierId)}/product-return/`,
+      input,
     );
   },
 };

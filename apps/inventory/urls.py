@@ -10,6 +10,7 @@ from apps.inventory.views import (
     SupplierLedgerEntryListCreateView,
     SupplierLedgerEntryReverseView,
     SupplierListCreateView,
+    SupplierProductReturnView,
 )
 
 app_name = "inventory"
@@ -39,5 +40,10 @@ urlpatterns = [
         "suppliers/<uuid:supplier_id>/entries/<uuid:entry_id>/reverse/",
         SupplierLedgerEntryReverseView.as_view(),
         name="supplier-entry-reverse",
+    ),
+    path(
+        "suppliers/<uuid:supplier_id>/product-return/",
+        SupplierProductReturnView.as_view(),
+        name="supplier-product-return",
     ),
 ]

@@ -77,9 +77,14 @@ class CustomerCostSerializer(serializers.Serializer):
         required=False,
         default=Decimal("0.00"),
     )
+    supplier_id = serializers.UUIDField(required=False, allow_null=True, default=None)
 
     def validate(self, attrs):
         if attrs.get("inventory_product_id") is not None:
+            if attrs.get("supplier_id") is not None:
+                raise serializers.ValidationError(
+                    {"supplier_id": "Do not select a Credit Shop when attaching an Inventory Product; credit is tracked on Stock In."}
+                )
             if attrs.get("inventory_quantity") is None:
                 raise serializers.ValidationError(
                     {"inventory_quantity": "Quantity is required when attaching an inventory product."}
@@ -103,8 +108,15 @@ class CustomerCostCorrectionSerializer(serializers.Serializer):
     amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False)
     description = serializers.CharField(max_length=500, trim_whitespace=True, required=False, allow_blank=True)
     category_id = serializers.UUIDField(required=False, allow_null=True)
+    supplier_id = serializers.UUIDField(required=False, allow_null=True)
     expected_version = serializers.IntegerField(min_value=0)
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
+
+
+class CustomerCostSupplierReturnSerializer(serializers.Serializer):
+    amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
+    reason = serializers.CharField(max_length=500, trim_whitespace=True)
+    reference = serializers.CharField(max_length=200, required=False, allow_blank=True, default="", trim_whitespace=True)
 
 
 class CustomerCostCancelSerializer(serializers.Serializer):
@@ -1133,5 +1145,21 @@ class JobCustomerCostCancelView(GarageView):
             reason=serializer.validated_data["reason"],
             key=request.headers.get("Idempotency-Key"),
             path=request.path,
+        )
+        return Response(result.body, status=result.status)
+
+
+class JobCustomerCostSupplierReturnView(GarageView):
+    def post(self, request, company_id, job_id, cost_id):
+        serializer = CustomerCostSupplierReturnSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.supplier_return_customer_cost(
+            actor=request.user,
+            company_id=company_id,
+            job_id=job_id,
+            cost_id=cost_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
         )
         return Response(result.body, status=result.status)

@@ -32,13 +32,14 @@ import {
 } from './InventoryAttachmentSection';
 import { useInventoryProducts } from '../../api/inventoryQueries';
 import { SmartCategorySelect } from './SmartCategorySelect';
+import { SupplierSelectField } from './SupplierSelectField';
 import { InvestorVehicleLedgerView } from './InvestorVehicleLedgerView';
 
 type RouteKey = 'Stock / Investor' | 'Sold Vehicles' | 'Investor Fund' | 'Investor Ledger' | 'Vehicle Sales' | 'Collections' | 'Sale Corrections & Refunds' | 'Running Capital';
 type FormKind =
   | 'vehicle' | 'vehicleEdit' | 'vehicleDeactivate' | 'vehicleReassignInvestor'
   | 'purchase' | 'purchasePayment' | 'purchaseRefund' | 'purchaseCorrection' | 'purchaseReverse'
-  | 'expense' | 'expensePayment' | 'expenseRefund' | 'expenseCorrection' | 'expenseReverse' | 'sale'
+  | 'expense' | 'expensePayment' | 'expenseRefund' | 'expenseCorrection' | 'expenseReverse' | 'expenseSupplierReturn' | 'sale'
   | 'saleHandover' | 'saleReceipt' | 'saleRefund' | 'saleCorrection' | 'saleReverse' | 'investor' | 'investorEdit' | 'fundCredit' | 'fundCreditEdit' | 'fundCreditCorrection' | 'principalReturn' | 'vehicleMove' | 'profitPayment' | 'overdraftRefill' | 'capitalRecovery' | 'principalRefundReview';
 type FormAction = { kind: FormKind; targetId?: string };
 type FieldType = 'text' | 'money' | 'datetime' | 'select' | 'checkbox';
@@ -51,6 +52,7 @@ interface ExpenseDraftRow {
   category_id: string;
   description: string;
   amount: string;
+  supplier_id: string;
   inventory: InventoryAttachmentState;
 }
 
@@ -61,6 +63,7 @@ function makeExpenseDraftRow(mode: 'manual' | 'inventory' = 'manual'): ExpenseDr
     category_id: '',
     description: '',
     amount: '',
+    supplier_id: '',
     inventory: EMPTY_INVENTORY_ATTACHMENT,
   };
 }
@@ -1312,6 +1315,7 @@ export const Phase5WorkspaceView: React.FC<{
             amount: amt,
             description: row.description.trim(),
             ...(row.category_id ? { category_id: row.category_id } : {}),
+            ...(row.supplier_id ? { supplier_id: row.supplier_id } : {}),
             investor_id: sharedInvestorId,
             ...(isCompanyOnly ? { company_only: true } : {}),
             ...(isPostSettlement ? { post_settlement: true } : {}),
@@ -1413,6 +1417,7 @@ export const Phase5WorkspaceView: React.FC<{
         queryClient.invalidateQueries({ queryKey: ['companies', user.id, currentCompany.id, 'vehicle-management', 'register-summary'] }),
         queryClient.invalidateQueries({ queryKey: queryKeys.accountingBase(user.id, currentCompany.id) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.inventory.base(user.id, currentCompany.id) }),
+        queryClient.invalidateQueries({ queryKey: ['inventory-suppliers', user.id, currentCompany.id] }),
       ]);
       if (
         (variables.action.kind === 'saleReverse' && routeKey === 'Sold Vehicles')
@@ -2016,7 +2021,7 @@ export const Phase5WorkspaceView: React.FC<{
                           <div className="flex items-center gap-1 sm:hidden">
                             <button
                               type="button"
-                              onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '' }))}
+                              onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '', supplier_id: '' }))}
                               className="rounded border border-[#e2d8ce] bg-white px-2 py-0.5 text-[10px] font-bold text-gray-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-200"
                             >
                               Inventory Part
@@ -2092,12 +2097,24 @@ export const Phase5WorkspaceView: React.FC<{
                             className="h-9 min-w-0 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs font-medium text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
                           />
                         </label>
+                        {currentCompany && user && (
+                          <div className="col-span-full mt-1">
+                            <SupplierSelectField
+                              userId={user.id}
+                              companyId={currentCompany.id}
+                              branchId={selectedVehicle.branch_id}
+                              value={row.supplier_id}
+                              onChange={(supId) => updateRow((r) => ({ ...r, supplier_id: supId }))}
+                              disabled={mutation.isPending}
+                            />
+                          </div>
+                        )}
                         <div className="hidden items-center justify-end gap-1 sm:flex">
                           <button
                             type="button"
                             title="Attach inventory part"
                             aria-label={`Switch item ${idx + 1} to Inventory Part`}
-                            onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '' }))}
+                            onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '', supplier_id: '' }))}
                             className="inline-flex h-8 items-center rounded-md border border-[#e2d8ce] bg-white px-1.5 text-[10px] font-bold text-gray-600 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-300 cursor-pointer"
                           >
                             Part
@@ -2137,7 +2154,7 @@ export const Phase5WorkspaceView: React.FC<{
                             </button>
                             <button
                               type="button"
-                              onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '' }))}
+                              onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '', supplier_id: '' }))}
                               className="rounded-md bg-[#18181b] px-2 py-0.5 text-white dark:bg-white dark:text-black"
                             >
                               Inventory Part
@@ -3011,6 +3028,14 @@ export const Phase5WorkspaceView: React.FC<{
           onExpenseRefund={(item) => startForm('expenseRefund', item.id)}
           onExpenseCorrection={(item) => startForm('expenseCorrection', item.id)}
           onExpenseReverse={(item) => startForm('expenseReverse', item.id)}
+          onExpenseSupplierReturn={(item) => {
+            setFormAction({ kind: 'expenseSupplierReturn', targetId: item.id });
+            setFormValues({
+              amount: item.supplier_net_credit ?? item.amount,
+              reason: '',
+              reference: '',
+            });
+          }}
           onSale={(vehicle) => startForm('sale', vehicle.id)}
           onSaleReceipt={(item) => startForm('saleReceipt', item.id)}
           onSaleRefund={(item) => startForm('saleRefund', item.id)}
@@ -3049,7 +3074,7 @@ function formTitle(kind: FormKind): string {
     vehicleDeactivate: 'Deactivate vehicle',
     vehicleReassignInvestor: 'Reassign Vehicle Investor',
     purchase: 'Record vehicle purchase', purchasePayment: 'Pay seller installment', purchaseRefund: 'Record seller refund', purchaseCorrection: 'Edit purchase & funding', purchaseReverse: 'Reverse mistaken purchase',
-    expense: 'Add vehicle expense', expensePayment: 'Pay vehicle expense installment', expenseRefund: 'Record expense refund', expenseCorrection: 'Edit vehicle expense', expenseReverse: 'Delete (reverse) vehicle expense', sale: 'Confirm vehicle sale',
+    expense: 'Add vehicle expense', expensePayment: 'Pay vehicle expense installment', expenseRefund: 'Record expense refund', expenseCorrection: 'Edit vehicle expense', expenseReverse: 'Delete (reverse) vehicle expense', expenseSupplierReturn: 'Supplier return (credit note)', sale: 'Confirm vehicle sale',
     saleHandover: 'Mark vehicle handed over', saleReceipt: 'Record buyer receipt', saleRefund: 'Record buyer refund', saleCorrection: 'Correct Sale details', saleReverse: 'Reverse Sale / Return to Unsold', investor: 'Create investor profile', investorEdit: 'Edit investor profile', fundCredit: 'Record investor fund credit', fundCreditEdit: 'Edit or Reverse Fund Credit', fundCreditCorrection: 'Correct Fund Credit Investor', principalReturn: 'Return unused principal', vehicleMove: 'Move vehicle to another Branch', profitPayment: 'Pay Investor Vehicle Profit', overdraftRefill: 'Apply Profit to Company Capital Overdraft',
   };
   return titles[kind];
@@ -3064,6 +3089,7 @@ function formHelp(kind: FormKind): string {
   if (kind === 'expenseRefund') return 'Record the full money received once. Any excess is a separate Company Income entry with its own category and note.';
   if (kind === 'purchaseCorrection' || kind === 'expenseCorrection' || kind === 'saleCorrection') return 'The server validates paid/refunded amounts, investor limits, and records an audited correction (reconciling capital recovery/result if applicable).';
   if (kind === 'expenseReverse') return 'Soft-deletes (reverses) this expense from vehicle cost & investor funding, restoring paid cash/bank balances via an audited reversal entry.';
+  if (kind === 'expenseSupplierReturn') return 'Records a supplier return / credit note, reducing both the linked shop balance due and this vehicle expense amount.';
   if (kind === 'saleReverse') return 'Cancels this Sale via an audited reversal entry and returns the vehicle to Unsold (including open post-confirmation deals before Profit payout). Optional cancellation fees stay as Company Income.';
   if (kind === 'fundCredit') return 'One actual bank transfer or cash receipt belongs to one Investor Fund Credit.';
   if (kind === 'fundCreditEdit') return 'Updates post an audited Accounting reversal and replacement entry. Cancel / Void Entry reverses an unused credit out of the Cash/Bank ledger.';
@@ -3184,6 +3210,11 @@ function fieldsForAction(kind: FormAction, context: {
         : []),
       text('reason', 'Reversal / delete reason'),
       date('effective_at', 'Reversal date and time'),
+    ];
+    case 'expenseSupplierReturn': return [
+      money('amount', `Return amount (max ₹${context.expense?.supplier_net_credit ?? context.expense?.amount ?? '0.00'})`),
+      text('reason', 'Return reason (min 3 characters)'),
+      text('reference', 'Credit note / reference (optional)', false),
     ];
     case 'sale': {
       const saleReceiptFields: FieldSpec[] = fundUsed(context.initialReceiptAmount)
@@ -3459,6 +3490,15 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
         ...(values.allow_completed_garage_override !== 'false' && context.expenses.find((row) => row.id === action.targetId)?.garage_job_status === 'COMPLETED'
           ? { allow_completed_garage_override: true }
           : {}),
+      },
+    };
+    case 'expenseSupplierReturn': return {
+      module: 'vehicle-management',
+      suffix: `expenses/${action.targetId}/supplier-return/`,
+      body: {
+        amount: values.amount,
+        reason: values.reason,
+        ...(values.reference?.trim() ? { reference: values.reference.trim() } : {}),
       },
     };
     case 'sale': {
@@ -4535,7 +4575,7 @@ function VehiclePanel(props: {
   onCreateInvestorLossOffset: (lossResultId: string, profitResultId: string, amount: string, reason: string) => Promise<unknown>;
   branches: Array<BranchSummary | BranchListItem>; branchId: string; investors: Phase5Investor[]; investorId: string; onInvestor: (value: string) => void; search: string; onSearch: (value: string) => void; onBranch: (value: string) => void; onSelectVehicle: (vehicle: Phase5Vehicle) => void;
   onAddVehicle: () => void; onEditVehicle: (vehicle: Phase5Vehicle) => void; onDeactivateVehicle: (vehicle: Phase5Vehicle) => void; onReassignInvestor: (vehicle: Phase5Vehicle) => void; onPurchase: (vehicle: Phase5Vehicle) => void; onPurchaseReverse: (purchase: Phase5Purchase) => void; onAddExpense: (vehicle: Phase5Vehicle) => void; onPurchasePayment: (purchase: Phase5Purchase) => void; onPrintSellerReceipt?: () => void; onPurchaseRefund: (purchase: Phase5Purchase) => void; onPurchaseCorrection: (purchase: Phase5Purchase) => void;
-  onExpensePayment: (expense: Phase5Expense) => void; onExpenseRefund: (expense: Phase5Expense) => void; onExpenseCorrection: (expense: Phase5Expense) => void; onExpenseReverse: (expense: Phase5Expense) => void; onSale: (vehicle: Phase5Vehicle) => void; onSaleReceipt: (sale: Phase5Sale) => void; onSaleRefund: (sale: Phase5Sale) => void; onSaleCorrection: (sale: Phase5Sale) => void; onSaleHandover: (sale: Phase5Sale) => void; onSaleReverse: (sale: Phase5Sale) => void; onMove: (vehicle: Phase5Vehicle) => void;
+  onExpensePayment: (expense: Phase5Expense) => void; onExpenseRefund: (expense: Phase5Expense) => void; onExpenseCorrection: (expense: Phase5Expense) => void; onExpenseReverse: (expense: Phase5Expense) => void; onExpenseSupplierReturn: (expense: Phase5Expense) => void; onSale: (vehicle: Phase5Vehicle) => void; onSaleReceipt: (sale: Phase5Sale) => void; onSaleRefund: (sale: Phase5Sale) => void; onSaleCorrection: (sale: Phase5Sale) => void; onSaleHandover: (sale: Phase5Sale) => void; onSaleReverse: (sale: Phase5Sale) => void; onMove: (vehicle: Phase5Vehicle) => void;
   page: number; hasPrevious: boolean; hasNext: boolean; onPage: (page: number) => void; loading: boolean; canVehicleWrite: boolean; canAccountingWrite: boolean; canInvestmentWrite: boolean; companyAccountant: boolean; detailLoading: boolean;
   detailPage: number; detailHasPrevious: boolean; detailHasNext: boolean; onDetailPage: (page: number) => void; expenseRunningCapitalTotal?: string;
 }) {
@@ -5073,6 +5113,12 @@ function VehiclePanel(props: {
                                       Post-Settlement
                                     </span>
                                   )}
+                                  {expense.supplier_name && (
+                                    <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                                      Credit: {expense.supplier_name}
+                                      {Number(expense.supplier_return_total ?? 0) > 0 ? ` (Ret ${formatMoney(expense.supplier_return_total)})` : ''}
+                                    </span>
+                                  )}
                                   {stockReturned && (
                                     <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[9px] font-extrabold uppercase text-gray-600 dark:bg-zinc-800 dark:text-gray-300">
                                       Stock Returned
@@ -5130,6 +5176,9 @@ function VehiclePanel(props: {
                                   )}
                                   <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (requiresInvestment && !props.canInvestmentWrite && Boolean(expense.inventory_product_id)) || inactive || cannotRefund} title={cannotRefund ? 'Expense has no cash payments to refund' : undefined} onClick={() => props.onExpenseRefund(expense)} className="h-6 rounded border border-[#e2d8ce] px-1.5 text-[10px] font-bold disabled:opacity-40 dark:border-zinc-700 cursor-pointer">Refund</button>
                                   <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (requiresInvestment && !props.canInvestmentWrite) || inactive} title={jobCompleted ? 'Post-completion override confirmation required in form' : undefined} onClick={() => props.onExpenseCorrection(expense)} className="h-6 rounded border border-[#e2d8ce] px-1.5 text-[10px] font-bold disabled:opacity-40 dark:border-zinc-700 cursor-pointer">Edit</button>
+                                  {!inactive && !expense.inventory_product_id && expense.supplier_id && Number(expense.supplier_net_credit ?? 0) > 0 && (
+                                    <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite} onClick={() => props.onExpenseSupplierReturn(expense)} className="h-6 rounded border border-sky-200 bg-sky-50 px-1.5 text-[10px] font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-40 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300 cursor-pointer">Return</button>
+                                  )}
                                   <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (requiresInvestment && !props.canInvestmentWrite) || inactive || hasRefundsOrInventory} title={hasRefundsOrInventory ? 'Reverse via Inventory Return or settle non-zero net paid refunds first' : jobCompleted ? 'Post-completion override confirmation required in form' : undefined} onClick={() => props.onExpenseReverse(expense)} className="h-6 rounded border border-rose-200 px-1.5 text-[10px] font-bold text-rose-700 hover:bg-rose-50 disabled:opacity-40 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/30 cursor-pointer">Delete</button>
                                 </div>
                               </td>

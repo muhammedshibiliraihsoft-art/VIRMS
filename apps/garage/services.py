@@ -2482,7 +2482,7 @@ def charge_data(charge):
 
 def _customer_cost_inventory_pricing(cost):
     from apps.inventory.models import StockMovement
-    from apps.inventory.services import inventory_item_pricing_summary
+    from apps.inventory.services import inventory_item_pricing_summary, supplier_link_summary
 
     retail_unit, purchase_unit, _rt, _pt = inventory_item_pricing_summary(
         cost, movement_type=StockMovement.MovementType.GARAGE_OUT
@@ -2492,7 +2492,7 @@ def _customer_cost_inventory_pricing(cost):
 
 def customer_cost_data(cost):
     from apps.inventory.models import StockMovement
-    from apps.inventory.services import inventory_item_pricing_summary
+    from apps.inventory.services import inventory_item_pricing_summary, supplier_link_summary
 
     correction = max(cost.corrections.all(), key=lambda row: row.version, default=None)
     raw_amount = correction.amount if correction else cost.amount
@@ -2526,6 +2526,7 @@ def customer_cost_data(cost):
     retail_unit, purchase_unit, retail_total, purchase_total = inventory_item_pricing_summary(
         cost, movement_type=StockMovement.MovementType.GARAGE_OUT
     )
+    supplier_info = supplier_link_summary(company=cost.tenant, garage_cost=cost)
     return {"id": str(cost.pk), "description": effective_description, "reference": cost.reference,
             "category_id": str(cost_category.pk) if cost_category else None,
             "category_name": cost_category.label if cost_category else None,
@@ -2546,6 +2547,12 @@ def customer_cost_data(cost):
             "inventory_retail_total": format(retail_total, ".2f") if retail_total is not None else None,
             "inventory_purchase_total": format(purchase_total, ".2f") if purchase_total is not None else None,
             "fitting_charge": format(cost.fitting_charge, ".2f"),
+            "supplier_id": supplier_info["supplier_id"],
+            "supplier_name": supplier_info["supplier_name"],
+            "supplier_entry_id": supplier_info["supplier_entry_id"],
+            "supplier_purchase_total": supplier_info["supplier_purchase_total"],
+            "supplier_return_total": supplier_info["supplier_return_total"],
+            "supplier_net_credit": supplier_info["supplier_net_credit"],
             "paid": format(paid, ".2f"), "refunded": format(refunded, ".2f"),
             "payable": format(payable, ".2f"),
             "version": correction.version if correction else 0, "actor_id": str(cost.actor_id), "created_at": cost.created_at.isoformat()}
@@ -2556,6 +2563,7 @@ def _create_single_customer_cost_in_tx(
     description=None, category_id=None, amount=None, reference="",
     inventory_product_id=None, inventory_quantity=None,
     inventory_price_type=None, fitting_charge=Decimal("0.00"),
+    supplier_id=None,
 ):
     from apps.inventory.models import StockMovement
     from apps.inventory.services import consume_stock_for_expense, lock_and_quote_stock
@@ -2564,6 +2572,10 @@ def _create_single_customer_cost_in_tx(
     if not reference:
         raise ValidationError({"reference": "A cost voucher reference is required."})
     has_inventory = inventory_product_id is not None
+    if has_inventory and supplier_id is not None:
+        raise ValidationError(
+            {"supplier_id": "Do not select a Credit Shop when attaching an Inventory Product; credit is tracked on Stock In."}
+        )
     inv_fitting_input = Decimal(fitting_charge) if fitting_charge is not None else Decimal("0.00")
     inv_qty_input = Decimal(inventory_quantity) if inventory_quantity is not None else None
     inv_price_type_input = (inventory_price_type or "PURCHASE") if has_inventory else None
@@ -2642,6 +2654,21 @@ def _create_single_customer_cost_in_tx(
             note=description or "",
             garage_cost=cost,
         )
+    elif supplier_id is not None:
+        from apps.inventory.models import SupplierLedgerEntry
+        from apps.inventory.services import record_supplier_entry
+
+        record_supplier_entry(
+            current,
+            supplier_id,
+            company,
+            branch,
+            entry_type=SupplierLedgerEntry.EntryType.PURCHASE,
+            amount=effective_amount,
+            reference=reference,
+            description=cost_description or f"Garage Cost ({reference})",
+            garage_cost=cost,
+        )
     metadata = {"job_id": str(job.pk), "expense_id": str(cost.pk), "amount": format(effective_amount, ".2f"), "reference": reference}
     record_event(action="garage.customer_cost.create", actor=current, subject=current, company=company, branch=branch, resource=job, reason="", metadata=metadata)
     return customer_cost_data(cost)
@@ -2650,7 +2677,7 @@ def _create_single_customer_cost_in_tx(
 _GARAGE_UNSET = object()
 
 
-def write_customer_cost(*, actor, company_id, job_id, amount=None, key, path, description=_GARAGE_UNSET, category_id=_GARAGE_UNSET, cost_id=None, expected_version=None, reason="", reference="", inventory_product_id=None, inventory_quantity=None, inventory_price_type=None, fitting_charge=Decimal("0.00")):
+def write_customer_cost(*, actor, company_id, job_id, amount=None, key, path, description=_GARAGE_UNSET, category_id=_GARAGE_UNSET, cost_id=None, expected_version=None, reason="", reference="", inventory_product_id=None, inventory_quantity=None, inventory_price_type=None, fitting_charge=Decimal("0.00"), supplier_id=_GARAGE_UNSET):
     from apps.inventory.models import StockMovement
 
     action = "garage.customer_cost.correct" if cost_id else "garage.customer_cost.create"
@@ -2668,7 +2695,8 @@ def write_customer_cost(*, actor, company_id, job_id, amount=None, key, path, de
             "inventory_product_id": str(inventory_product_id) if inventory_product_id else None,
             "inventory_quantity": str(inv_qty_input) if inv_qty_input is not None else None,
             "inventory_price_type": inv_price_type_input,
-            "fitting_charge": str(inv_fitting_input)}
+            "fitting_charge": str(inv_fitting_input),
+            **({"supplier_id": str(supplier_id) if supplier_id else None} if supplier_id is not _GARAGE_UNSET else {})}
 
     def operation(company, branch, revisions, current):
         job = GarageJob.objects.select_for_update().filter(tenant=company, pk=job_id, branch=branch).first()
@@ -2753,6 +2781,29 @@ def write_customer_cost(*, actor, company_id, job_id, amount=None, key, path, de
                 actor=current,
                 module_revision=revisions[CompanyModuleCode.GARAGE],
             )
+            if not cost.inventory_product_id and (supplier_id is not _GARAGE_UNSET or next_amount != old_amount):
+                from apps.inventory.services import supplier_link_summary, sync_linked_supplier_for_source
+
+                if supplier_id is _GARAGE_UNSET:
+                    sup_info = supplier_link_summary(company=company, garage_cost=cost)
+                    next_sup_id = sup_info["supplier_id"]
+                else:
+                    next_sup_id = supplier_id
+                sync_linked_supplier_for_source(
+                    current,
+                    company,
+                    branch,
+                    garage_cost=cost,
+                    target_supplier_id=next_sup_id,
+                    target_amount=next_amount,
+                    reference=cost.reference,
+                    description=next_description or cost.description,
+                    reason=reason,
+                )
+            elif cost.inventory_product_id and supplier_id not in (_GARAGE_UNSET, None):
+                raise ValidationError(
+                    {"supplier_id": "Do not select a Credit Shop on an inventory-backed Garage Cost."}
+                )
             cost = GarageCustomerCost.objects.select_related("inventory_product", "category", "cancellation").prefetch_related("corrections", "corrections__category", "stock_movements").get(pk=cost.pk)
             metadata = {"job_id": str(job.pk), "expense_id": str(cost.pk), "amount": format(next_amount, ".2f"), "previous_amount": format(old_amount, ".2f")}
             record_event(action=action, actor=current, subject=current, company=company, branch=branch, resource=job, reason=reason, metadata=metadata)
@@ -2773,6 +2824,7 @@ def write_customer_cost(*, actor, company_id, job_id, amount=None, key, path, de
             inventory_quantity=inventory_quantity,
             inventory_price_type=inventory_price_type,
             fitting_charge=fitting_charge,
+            supplier_id=None if supplier_id is _GARAGE_UNSET else supplier_id,
         )
         return DomainMutationResult(201, created)
 
@@ -2801,6 +2853,7 @@ def write_customer_costs_batch(*, actor, company_id, job_id, items, key, path):
             "inventory_quantity": str(row["inventory_quantity"]) if row.get("inventory_quantity") is not None else None,
             "inventory_price_type": (row.get("inventory_price_type") or "PURCHASE") if row.get("inventory_product_id") else None,
             "fitting_charge": str(row.get("fitting_charge") if row.get("fitting_charge") is not None else Decimal("0.00")),
+            **({"supplier_id": str(row["supplier_id"])} if row.get("supplier_id") else {}),
         }
         for row in items
     ]
@@ -2832,6 +2885,7 @@ def write_customer_costs_batch(*, actor, company_id, job_id, items, key, path):
                     inventory_quantity=row.get("inventory_quantity"),
                     inventory_price_type=row.get("inventory_price_type"),
                     fitting_charge=row.get("fitting_charge", Decimal("0.00")),
+                    supplier_id=row.get("supplier_id"),
                 )
             )
         return DomainMutationResult(
@@ -2901,6 +2955,15 @@ def cancel_customer_cost(*, actor, company_id, job_id, cost_id, reason, key, pat
                 note=f"Cancelled unpaid garage customer cost {cost.pk}: {clean_reason}",
                 garage_cost=cost,
             )
+        else:
+            from apps.inventory.services import reverse_linked_supplier_entries_for_source
+
+            reverse_linked_supplier_entries_for_source(
+                current,
+                company,
+                garage_cost=cost,
+                reason=f"Garage cost cancelled: {clean_reason}",
+            )
         cost = GarageCustomerCost.objects.select_related("inventory_product", "cancellation").prefetch_related("corrections", "stock_movements").get(pk=cost.pk)
         record_event(
             action="garage.customer_cost.cancel",
@@ -2913,6 +2976,128 @@ def cancel_customer_cost(*, actor, company_id, job_id, cost_id, reason, key, pat
             metadata={"job_id": str(job.pk), "cost_id": str(cost.pk), "amount": format(cost.amount, ".2f")},
         )
         return DomainMutationResult(200, customer_cost_data(cost))
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="POST",
+        path=path,
+        key=key,
+        body=body,
+        action="garage.customer_cost.correct",
+        module_codes=(CompanyModuleCode.GARAGE,),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+        branch_id=preview.branch_id,
+        authorize_replay=lambda current, company, branch: _require_job_action(current, "garage.customer_cost.correct", company, branch),
+    )
+
+
+def supplier_return_customer_cost(*, actor, company_id, job_id, cost_id, amount, reason, reference="", key, path):
+    from apps.inventory.services import record_linked_supplier_return, supplier_data, supplier_entry_data
+
+    clean_reason = (reason or "").strip()
+    if len(clean_reason) < 3:
+        raise ValidationError({"reason": "A return reason of at least 3 characters is required."})
+    q_amount = Decimal(amount).quantize(Decimal("0.01"))
+    if q_amount <= 0:
+        raise ValidationError({"amount": "Return amount must be greater than zero."})
+    preview = _preview_scoped_job(actor=actor, company_id=company_id, job_id=job_id, action="garage.customer_cost.correct")
+    body = {
+        "cost_id": str(cost_id),
+        "amount": format(q_amount, ".2f"),
+        "reason": clean_reason,
+        "reference": (reference or "").strip(),
+    }
+
+    def operation(company, branch, revisions, current):
+        job = GarageJob.objects.select_for_update().filter(tenant=company, pk=job_id, branch=branch).first()
+        if job is None:
+            raise NotFound("Job not found.")
+        _require_job_action(current, "garage.customer_cost.correct", company, branch, job)
+        if job.status != GarageJob.Status.OPEN or job.context != GarageJob.Context.EXTERNAL_CUSTOMER:
+            raise DomainConflict("An open external customer Job is required.", code="GARAGE_CUSTOMER_JOB_REQUIRED")
+        cost = GarageCustomerCost.objects.select_for_update().filter(job=job, pk=cost_id).first()
+        if cost is None:
+            raise NotFound("Customer Job cost not found.")
+        if GarageCustomerCostCancellation.objects.filter(cost=cost).exists():
+            raise DomainConflict("Cancelled customer cost cannot be returned.", code="GARAGE_COST_CANCELLED")
+        if cost.inventory_product_id:
+            raise DomainConflict(
+                "Inventory-backed customer costs must be returned via Inventory Stock Return.",
+                code="GARAGE_COST_INVENTORY_RETURN_REQUIRED",
+            )
+        previous = cost.corrections.select_related("category").order_by("-version").first()
+        version = previous.version if previous else 0
+        old_amount = previous.amount if previous else cost.amount
+        if q_amount > old_amount:
+            raise DomainConflict(
+                f"Return amount exceeds the current cost amount (₹{format(old_amount, '.2f')}).",
+                code="SUPPLIER_RETURN_EXCEEDS_CREDIT",
+            )
+        next_amount = (old_amount - q_amount).quantize(Decimal("0.01"))
+        net_paid = _customer_cost_net_paid(cost)
+        if next_amount == Decimal("0.00"):
+            if _customer_cost_paid(cost) != Decimal("0.00") or cost.refunds.exists():
+                raise DomainConflict(
+                    "Only an unpaid customer cost without refund history can be fully returned.",
+                    code="GARAGE_COST_ALREADY_PAID",
+                )
+        elif next_amount < net_paid:
+            raise DomainConflict(
+                "Cost cannot be reduced below the net amount paid after refunds.",
+                code="GARAGE_COST_BELOW_PAYMENTS",
+            )
+
+        supplier, ret_entry, sup_totals, remaining_net = record_linked_supplier_return(
+            current,
+            company,
+            branch,
+            garage_cost=cost,
+            amount=q_amount,
+            reason=clean_reason,
+            reference=reference,
+        )
+
+        if next_amount == Decimal("0.00"):
+            GarageCustomerCostCancellation.objects.create(
+                cost=cost,
+                reason=f"Full supplier return: {clean_reason}",
+                actor=current,
+                module_revision=revisions[CompanyModuleCode.GARAGE],
+            )
+        else:
+            old_desc = (
+                previous.description
+                if (previous and previous.description is not None)
+                else cost.description
+            )
+            old_cat = (
+                None if (previous and previous.category_cleared)
+                else (previous.category if (previous and previous.category_id) else cost.category)
+            )
+            GarageCustomerCostCorrection.objects.create(
+                cost=cost,
+                version=version + 1,
+                amount=next_amount,
+                description=old_desc,
+                category=old_cat,
+                category_cleared=bool(previous and previous.category_cleared),
+                reason=f"Supplier return: {clean_reason}",
+                actor=current,
+                module_revision=revisions[CompanyModuleCode.GARAGE],
+            )
+
+        cost = GarageCustomerCost.objects.select_related("inventory_product", "category", "cancellation").prefetch_related("corrections", "corrections__category", "stock_movements").get(pk=cost.pk)
+        return DomainMutationResult(
+            201,
+            {
+                **customer_cost_data(cost),
+                "supplier": supplier_data(supplier, sup_totals),
+                "supplier_return_entry": supplier_entry_data(ret_entry),
+                "remaining_net_credit": format(remaining_net, ".2f"),
+            },
+        )
 
     return execute_domain_mutation(
         actor=actor,

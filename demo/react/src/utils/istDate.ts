@@ -80,3 +80,11 @@ export function shiftIstDate(dateStr: string, deltaDays: number): string {
   const d = String(base.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
 }
+
+/** Shifts the date portion of a YYYY-MM-DDTHH:mm value by deltaDays while keeping the time. */
+export function shiftIstDateTimeLocal(value: string, deltaDays: number): string {
+  const trimmed = (value || '').trim();
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(trimmed);
+  if (!match) return istDateTimeLocal();
+  return `${shiftIstDate(match[1], deltaDays)}T${match[2]}`;
+}

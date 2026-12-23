@@ -23,6 +23,7 @@ from .serializers import (
     VehicleExpenseWriteSerializer,
     VehicleExpenseCorrectionSerializer,
     VehicleExpenseReversalSerializer,
+    VehicleExpenseSupplierReturnSerializer,
     VehiclePurchaseRefundSerializer,
     VehiclePurchaseCorrectionSerializer,
     VehiclePurchaseReversalSerializer,
@@ -479,6 +480,21 @@ class VehicleExpenseReversalView(VehicleAPIView):
         result = services.reverse_vehicle_expense(
             actor=request.user, company_id=company_id, expense_id=expense_id,
             key=request.headers.get("Idempotency-Key"), path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
+
+class VehicleExpenseSupplierReturnView(VehicleAPIView):
+    def post(self, request, company_id, expense_id):
+        serializer = VehicleExpenseSupplierReturnSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.supplier_return_vehicle_expense(
+            actor=request.user,
+            company_id=company_id,
+            expense_id=expense_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
             **serializer.validated_data,
         )
         return Response(result.body, status=result.status)

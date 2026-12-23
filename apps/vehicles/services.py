@@ -614,11 +614,12 @@ def _expense_data(expense):
     product = expense.inventory_product
     expense_category = state["category"]
     from apps.inventory.models import StockMovement
-    from apps.inventory.services import inventory_item_pricing_summary
+    from apps.inventory.services import inventory_item_pricing_summary, supplier_link_summary
 
     retail_unit, purchase_unit, retail_total, purchase_total = inventory_item_pricing_summary(
         expense, movement_type=StockMovement.MovementType.VEHICLE_OUT
     )
+    supplier_info = supplier_link_summary(company=expense.tenant, vehicle_expense=expense)
     try:
         garage_link = expense.garage_cost_link
     except ObjectDoesNotExist:
@@ -649,6 +650,12 @@ def _expense_data(expense):
         "inventory_retail_total": format(retail_total, ".2f") if retail_total is not None else None,
         "inventory_purchase_total": format(purchase_total, ".2f") if purchase_total is not None else None,
         "fitting_charge": format(expense.fitting_charge, ".2f"),
+        "supplier_id": supplier_info["supplier_id"],
+        "supplier_name": supplier_info["supplier_name"],
+        "supplier_entry_id": supplier_info["supplier_entry_id"],
+        "supplier_purchase_total": supplier_info["supplier_purchase_total"],
+        "supplier_return_total": supplier_info["supplier_return_total"],
+        "supplier_net_credit": supplier_info["supplier_net_credit"],
         "investor_id": str(state["investor_id"]) if state["investor_id"] else None,
         "investor_fund_amount": format(fund_amount, ".2f"),
         "running_capital_amount": format(running_amount, ".2f"),
@@ -3935,8 +3942,13 @@ def _normalize_expense_input(
     fitting_charge=Decimal("0.00"),
     company_only=False,
     post_settlement=False,
+    supplier_id=None,
 ):
     has_inventory = inventory_product_id is not None
+    if has_inventory and supplier_id is not None:
+        raise ValidationError(
+            {"supplier_id": "Do not select a Credit Shop when attaching an Inventory Product; credit is tracked on Stock In."}
+        )
     if not has_inventory:
         if amount is None:
             raise ValidationError({"amount": "Vehicle Expense must be positive."})
@@ -3973,6 +3985,8 @@ def _normalize_expense_input(
         body["company_only"] = True
     if is_post_settlement:
         body["post_settlement"] = True
+    if supplier_id is not None:
+        body["supplier_id"] = str(supplier_id)
     return {
         "has_inventory": has_inventory,
         "amount": normalized_amount,
@@ -3983,6 +3997,7 @@ def _normalize_expense_input(
         "inventory_price_type": inv_price_type_input,
         "fitting_charge": inv_fitting_input,
         "investor_id": investor_id,
+        "supplier_id": supplier_id,
         "company_only": is_company_only,
         "post_settlement": is_post_settlement,
         "requested_fund": requested_fund,
@@ -4179,6 +4194,22 @@ def _record_single_vehicle_expense(
             note=item["description"],
             vehicle_expense=expense,
         )
+    elif item.get("supplier_id") is not None:
+        from apps.inventory.models import SupplierLedgerEntry
+        from apps.inventory.services import record_supplier_entry
+
+        record_supplier_entry(
+            locked_actor,
+            item["supplier_id"],
+            company,
+            branch,
+            entry_type=SupplierLedgerEntry.EntryType.PURCHASE,
+            amount=effective_amount,
+            reference=f"VEXP:{vehicle.registration}",
+            description=expense_description or f"Vehicle Expense ({vehicle.registration})",
+            effective_at=when,
+            vehicle_expense=expense,
+        )
     record_event(
         action="vehicle.expense.create",
         actor=locked_actor,
@@ -4215,7 +4246,7 @@ def create_vehicle_expense(
     running_capital_amount=None, effective_at=None,
     inventory_product_id=None, inventory_quantity=None,
     inventory_price_type=None, fitting_charge=Decimal("0.00"),
-    company_only=False, post_settlement=False,
+    company_only=False, post_settlement=False, supplier_id=None,
 ):
     item = _normalize_expense_input(
         amount=amount,
@@ -4231,6 +4262,7 @@ def create_vehicle_expense(
         fitting_charge=fitting_charge,
         company_only=company_only,
         post_settlement=post_settlement,
+        supplier_id=supplier_id,
     )
     preview = _preview_scoped_vehicle(
         actor=actor,
@@ -6013,6 +6045,7 @@ def correct_vehicle_expense(
     *, actor, company_id, expense_id, key, path, reason,
     amount=_UNSET, category_id=_UNSET, description=_UNSET,
     effective_at=_UNSET, investor_id=_UNSET, company_only=_UNSET,
+    supplier_id=_UNSET,
     allow_completed_garage_override=False,
 ):
     reason = (reason or "").strip()
@@ -6048,6 +6081,8 @@ def correct_vehicle_expense(
         body["investor_id"] = str(investor_id) if investor_id else None
     if company_only is not _UNSET:
         body["company_only"] = bool(company_only)
+    if supplier_id is not _UNSET:
+        body["supplier_id"] = str(supplier_id) if supplier_id else None
 
     uploaded_state = {}
 
@@ -6357,6 +6392,30 @@ def correct_vehicle_expense(
                     "operation": "correct",
                 },
             )
+        if not expense.inventory_product_id and (supplier_id is not _UNSET or target_amount != old_amount):
+            from apps.inventory.services import supplier_link_summary, sync_linked_supplier_for_source
+
+            if supplier_id is _UNSET:
+                sup_info = supplier_link_summary(company=company, vehicle_expense=expense)
+                next_sup_id = sup_info["supplier_id"]
+            else:
+                next_sup_id = supplier_id
+            sync_linked_supplier_for_source(
+                locked_actor,
+                company,
+                expense.branch,
+                vehicle_expense=expense,
+                target_supplier_id=next_sup_id,
+                target_amount=target_amount,
+                reference=f"VEXP:{expense.vehicle.registration}",
+                description=override_description if has_description_override else old_desc,
+                effective_at=correction_effective_at,
+                reason=reason,
+            )
+        elif expense.inventory_product_id and supplier_id not in (_UNSET, None):
+            raise ValidationError(
+                {"supplier_id": "Do not select a Credit Shop on an inventory-backed Vehicle Expense."}
+            )
         refreshed = VehicleExpense.objects.filter(tenant=company, pk=expense.pk).select_related(
             "branch", "vehicle", "investor", "category", "inventory_product", "garage_cost_link__job", "reversal",
         ).prefetch_related("payments", "refunds", "stock_movements", "corrections", "corrections__category", "corrections__investor").first()
@@ -6536,6 +6595,15 @@ def reverse_vehicle_expense(*, actor, company_id, expense_id, reason, effective_
             actor=locked_actor,
             accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
         )
+        if not expense.inventory_product_id:
+            from apps.inventory.services import reverse_linked_supplier_entries_for_source
+
+            reverse_linked_supplier_entries_for_source(
+                locked_actor,
+                company,
+                vehicle_expense=expense,
+                reason=f"Expense reversed: {reason}",
+            )
         reconciled = (
             _reconcile_post_recovery_vehicle_state(
                 company=company,
@@ -6597,6 +6665,223 @@ def reverse_vehicle_expense(*, actor, company_id, expense_id, reason, effective_
     return execute_domain_mutation(
         actor=actor, company_id=company_id, method="POST", path=path, key=key,
         body=body, action="vehicle.expense.reverse",
+        module_codes=tuple(modules),
+        idempotency_model=VehicleIdempotencyRecord, operation=operation,
+        branch_id=preview.branch_id,
+    )
+
+
+def supplier_return_vehicle_expense(
+    *, actor, company_id, expense_id, key, path, amount, reason,
+    reference="", effective_at=None,
+):
+    from apps.inventory.services import record_linked_supplier_return, supplier_data, supplier_entry_data
+
+    reason = (reason or "").strip()
+    if len(reason) < 3:
+        raise ValidationError({"reason": "A return reason of at least 3 characters is required."})
+    q_amount = _money(amount)
+    if q_amount <= 0:
+        raise ValidationError({"amount": "Return amount must be greater than zero."})
+    parsed_when = _as_aware_datetime(effective_at)
+    preview = _preview_scoped_expense(
+        actor=actor,
+        company_id=company_id,
+        expense_id=expense_id,
+        action="vehicle.expense.correct",
+        select_related=("branch", "reversal", "category", "investor"),
+        prefetch_related=("corrections", "corrections__category", "corrections__investor"),
+    )
+    modules = [CompanyModuleCode.VEHICLE_MANAGEMENT, CompanyModuleCode.ACCOUNTING]
+    if _expense_preview_requires_investment_module(company_id=company_id, expense=preview):
+        modules.append(CompanyModuleCode.INVESTMENT)
+    body = {
+        "expense_id": str(expense_id),
+        "amount": format(q_amount, ".2f"),
+        "reason": reason,
+        "reference": (reference or "").strip(),
+        "effective_at": parsed_when.isoformat() if parsed_when else None,
+    }
+
+    def operation(company, _branch, revisions, locked_actor):
+        expense = (
+            VehicleExpense.objects.select_for_update(of=("self",))
+            .filter(tenant=company, pk=expense_id)
+            .select_related("branch", "investor", "vehicle", "category", "reversal")
+            .prefetch_related("corrections", "corrections__category", "corrections__investor", "refunds", "payments")
+            .first()
+        )
+        if expense is None:
+            raise NotFound("Vehicle Expense not found.")
+        require_action(
+            locked_actor, "vehicle.expense.correct", company=company,
+            branch=expense.branch, resource=expense,
+        )
+        _ensure_expense_not_reversed(expense, action_label="returned")
+        _ensure_expense_inventory_not_returned(expense, action_label="return")
+        if expense.inventory_product_id:
+            raise DomainConflict(
+                "Inventory-backed Vehicle Expenses must be returned via Inventory Stock Return.",
+                code="VEHICLE_EXPENSE_INVENTORY_RETURN_REQUIRED",
+            )
+        state = _expense_effective_state(expense)
+        old_amount = Decimal(state["amount"])
+        old_fund = Decimal(state["investor_fund_amount"])
+        eff_investor = state["investor"]
+        eff_investor_id = state["investor_id"]
+        if q_amount > old_amount:
+            raise DomainConflict(
+                f"Return amount exceeds the current expense amount (₹{format(old_amount, '.2f')}).",
+                code="SUPPLIER_RETURN_EXCEEDS_CREDIT",
+            )
+        _paid, _applied_refunds, net_paid, _payable = _expense_totals(expense)
+        next_amount = (old_amount - q_amount).quantize(Decimal("0.01"))
+        has_refunds = expense.refunds.exists()
+        if next_amount == Decimal("0.00"):
+            if net_paid != Decimal("0.00") or has_refunds:
+                raise DomainConflict(
+                    "Record Vendor refund or reverse payments before a full supplier return.",
+                    code="VEHICLE_EXPENSE_RETURN_REQUIRES_REFUND",
+                )
+        elif next_amount < net_paid:
+            raise DomainConflict(
+                "Record the actual Vendor refund before reducing cost below net amount paid.",
+                code="VEHICLE_EXPENSE_CORRECTION_REQUIRES_REFUND",
+            )
+        when = parsed_when or timezone.now()
+        if when > timezone.now():
+            raise ValidationError({"effective_at": "Return date cannot be future-dated."})
+
+        supplier, ret_entry, sup_totals, remaining_net = record_linked_supplier_return(
+            locked_actor,
+            company,
+            expense.branch,
+            vehicle_expense=expense,
+            amount=q_amount,
+            reason=reason,
+            reference=reference,
+            effective_at=when,
+        )
+
+        has_investor = eff_investor_id is not None or old_fund > 0
+        investment_revision = revisions.get(CompanyModuleCode.INVESTMENT) if has_investor else None
+        reconciliation = {"had_recovery": False, "had_confirmation": False, "sale": None, "reversed_recovery_ids": []}
+        if not expense.is_post_settlement:
+            reconciliation = _prepare_post_recovery_expense_mutation(
+                company=company,
+                vehicle=expense.vehicle,
+                revisions=revisions,
+                locked_actor=locked_actor,
+                reason=f"Supplier return: {reason}",
+                involved_investor_ids=(eff_investor_id,),
+            )
+
+        if next_amount == Decimal("0.00"):
+            payments = list(expense.payments.select_for_update().select_related("account").order_by("effective_at", "id"))
+            reversal = VehicleExpenseReversal.objects.create(
+                tenant=company,
+                expense=expense,
+                branch=expense.branch,
+                reversed_amount=old_amount,
+                reversed_investor_fund_amount=old_fund,
+                reversed_running_capital_amount=Decimal(state["running_capital_amount"]),
+                reason=f"Full supplier return: {reason}",
+                effective_at=when,
+                actor=locked_actor,
+                vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                investment_module_revision=investment_revision,
+                accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+            )
+            if old_fund > 0 and eff_investor is not None:
+                credits = list(
+                    with_fund_credit_available(with_effective_fund_credit_state(
+                        exclude_reversed_fund_credits(
+                            InvestorFundCredit.objects.select_for_update().filter(tenant=company)
+                        )
+                    ))
+                    .filter(current_investor_id=eff_investor.pk)
+                    .order_by("effective_effective_at", "id")
+                )
+                _release_source_fund_credits(
+                    company=company,
+                    credits=credits,
+                    amount=old_fund,
+                    expense=expense,
+                    expense_reversal=reversal,
+                    actor=locked_actor,
+                    investment_revision=investment_revision,
+                    effective_at=when,
+                    reason=f"Full supplier return: {reason}",
+                )
+            if payments:
+                record_vehicle_expense_payment_reversal(
+                    tenant=company,
+                    reversal=reversal,
+                    expense=expense,
+                    payments=payments,
+                    actor=locked_actor,
+                    accounting_revision=revisions[CompanyModuleCode.ACCOUNTING],
+                )
+        else:
+            prior = state["correction"]
+            new_fund = min(old_fund, next_amount) if eff_investor is not None else Decimal("0.00")
+            new_running = (next_amount - new_fund).quantize(Decimal("0.01"))
+            correction = VehicleExpenseCorrection.objects.create(
+                tenant=company,
+                expense=expense,
+                branch=expense.branch,
+                version=(prior.version + 1) if prior else 1,
+                amount=next_amount,
+                previous_amount=old_amount,
+                investor=eff_investor,
+                investor_fund_amount=new_fund,
+                running_capital_amount=new_running,
+                previous_investor_fund_amount=old_fund,
+                previous_running_capital_amount=Decimal(state["running_capital_amount"]),
+                reason=f"Supplier return: {reason}",
+                effective_at=state["effective_at"],
+                actor=locked_actor,
+                vehicle_module_revision=revisions[CompanyModuleCode.VEHICLE_MANAGEMENT],
+                investment_module_revision=investment_revision,
+                accounting_module_revision=revisions[CompanyModuleCode.ACCOUNTING],
+                is_post_recovery_reconciled=bool((reconciliation["had_recovery"] or reconciliation["had_confirmation"]) and not expense.is_post_settlement),
+            )
+            if new_fund != old_fund and eff_investor is not None:
+                _apply_fund_use_correction(
+                    company=company,
+                    correction=correction,
+                    expense=expense,
+                    investor=eff_investor,
+                    old_amount=old_fund,
+                    new_amount=new_fund,
+                    actor=locked_actor,
+                    investment_revision=investment_revision,
+                    effective_at=state["effective_at"],
+                )
+
+        if not expense.is_post_settlement:
+            _reconcile_post_recovery_vehicle_state(
+                company=company,
+                vehicle=expense.vehicle,
+                reconciliation=reconciliation,
+                revisions=revisions,
+                locked_actor=locked_actor,
+                reason=f"Supplier return: {reason}",
+            )
+
+        refreshed = VehicleExpense.objects.filter(tenant=company, pk=expense.pk).select_related(
+            "branch", "vehicle", "investor", "category", "inventory_product", "garage_cost_link__job", "reversal",
+        ).prefetch_related("payments", "refunds", "stock_movements", "corrections", "corrections__category", "corrections__investor").first()
+        return DomainMutationResult(201, {
+            **_expense_data(refreshed),
+            "supplier": supplier_data(supplier, sup_totals),
+            "supplier_return_entry": supplier_entry_data(ret_entry),
+            "remaining_net_credit": format(remaining_net, ".2f"),
+        })
+
+    return execute_domain_mutation(
+        actor=actor, company_id=company_id, method="POST", path=path, key=key,
+        body=body, action="vehicle.expense.correct",
         module_codes=tuple(modules),
         idempotency_model=VehicleIdempotencyRecord, operation=operation,
         branch_id=preview.branch_id,

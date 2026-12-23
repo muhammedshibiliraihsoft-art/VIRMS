@@ -7,6 +7,7 @@ import {
   InventoryProductListFilters,
   RecordStockInInput,
   StockMovementListFilters,
+  SupplierProductReturnInput,
   UpdateInventoryProductInput,
   UpdateSupplierInput,
 } from './inventoryApi';
@@ -206,6 +207,18 @@ export function useReverseSupplierEntry(userId: string, companyId: string) {
     }) => inventoryApi.reverseSupplierEntry(companyId, supplierId, entryId, reason),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['inventory-suppliers', userId, companyId] });
+    },
+  });
+}
+
+export function useReturnSupplierProduct(userId: string, companyId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ supplierId, input }: { supplierId: string; input: SupplierProductReturnInput }) =>
+      inventoryApi.returnSupplierProduct(supplierId, input),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['inventory-suppliers', userId, companyId] });
+      await invalidateInventoryAndPool(queryClient, userId, companyId);
     },
   });
 }

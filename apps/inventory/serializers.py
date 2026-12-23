@@ -156,3 +156,26 @@ class SupplierLedgerReversalSerializer(serializers.Serializer):
 class InventoryMovementReverseSerializer(serializers.Serializer):
     company_id = serializers.UUIDField(required=False)
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
+
+
+class SupplierProductReturnSerializer(serializers.Serializer):
+    company_id = serializers.UUIDField(required=False)
+    product_id = serializers.UUIDField()
+    quantity = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal("0.01")
+    )
+    unit_price = serializers.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        min_value=Decimal("0.01"),
+        required=False,
+        allow_null=True,
+        default=None,
+    )
+    reference = serializers.CharField(
+        max_length=200, required=False, allow_blank=True, default="", trim_whitespace=True
+    )
+    description = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True
+    )
+    effective_at = serializers.DateTimeField(required=False, allow_null=True, default=None)

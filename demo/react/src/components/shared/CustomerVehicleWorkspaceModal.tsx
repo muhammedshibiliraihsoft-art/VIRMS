@@ -24,6 +24,7 @@ import {
   InventoryAttachmentState,
 } from './InventoryAttachmentSection';
 import { SmartCategorySelect } from './SmartCategorySelect';
+import { SupplierSelectField } from './SupplierSelectField';
 import { VehicleImageSlot } from './VehicleImageSlot';
 import {
   LOCKED_TABLE_TBODY_CLASS,
@@ -38,6 +39,7 @@ interface CostDraftRow {
   description: string;
   amount: string;
   reference: string;
+  supplier_id: string;
   inventory: InventoryAttachmentState;
 }
 
@@ -46,6 +48,7 @@ type InlineAction =
   | { kind: 'refund'; cost: GarageCustomerCost }
   | { kind: 'correct'; cost: GarageCustomerCost }
   | { kind: 'cancel'; cost: GarageCustomerCost }
+  | { kind: 'supplierReturn'; cost: GarageCustomerCost }
   | { kind: 'charge' }
   | { kind: 'receipt' };
 
@@ -57,11 +60,12 @@ function makeCostDraftRow(mode: 'manual' | 'inventory' = 'manual'): CostDraftRow
     description: '',
     amount: '',
     reference: '',
+    supplier_id: '',
     inventory: EMPTY_INVENTORY_ATTACHMENT,
   };
 }
 
-import { istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
+import { istDateTimeLocal, istLocalToIso, shiftIstDateTimeLocal } from '../../utils/istDate';
 import { formatPaiseDecimal, parseStrictPaise } from '../../utils/money';
 
 function localDateTime(): string {
@@ -273,6 +277,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
   const refreshWorkspace = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['garage', userId, companyId] }),
+      queryClient.invalidateQueries({ queryKey: ['inventory-suppliers', userId, companyId] }),
       queryClient.invalidateQueries({ queryKey: ['companies', userId, companyId, 'accounting'] }),
       queryClient.invalidateQueries({ queryKey: ['companies', userId, companyId, 'inventory'] }),
       onRefreshRegister(),
@@ -306,6 +311,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
           description: row.description.trim(),
           ...(row.category_id ? { category_id: row.category_id } : {}),
           ...(row.reference.trim() ? { reference: row.reference.trim() } : {}),
+          ...(row.supplier_id ? { supplier_id: row.supplier_id } : {}),
           amount: amt,
         };
       };
@@ -357,6 +363,12 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
         case 'cancel':
           return garageApi.cancelCustomerCost(companyId, userId, activeJob.id, inlineAction.cost.id, {
             reason: actionReason.trim(),
+          });
+        case 'supplierReturn':
+          return garageApi.supplierReturnCustomerCost(companyId, userId, activeJob.id, inlineAction.cost.id, {
+            amount: actionAmount.trim(),
+            reason: actionReason.trim(),
+            ...(actionRef.trim() ? { reference: actionRef.trim() } : {}),
           });
         case 'charge':
           return garageApi.charge(companyId, userId, activeJob.id, {
@@ -418,6 +430,8 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
       setActionAmount(action.cost.amount);
       setActionDescription(action.cost.description ?? '');
       setActionCategoryId(action.cost.category_id ?? '');
+    } else if (action.kind === 'supplierReturn') {
+      setActionAmount(action.cost.supplier_net_credit ?? action.cost.amount);
     } else if (action.kind === 'charge') {
       setActionAmount(activeJob?.customer_charge ?? '');
     } else if (action.kind === 'receipt') {
@@ -446,10 +460,11 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
     moneyCents(actionAmount) > moneyCents(refundNetPaid);
 
   return (
-    <div
-      className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/45 p-3 pt-6 backdrop-blur-[1px] sm:items-center sm:p-6"
-      onClick={onClose}
-    >
+    <>
+      <div
+        className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/45 p-3 pt-6 backdrop-blur-[1px] sm:items-center sm:p-6"
+        onClick={onClose}
+      >
       <div
         role="dialog"
         aria-modal="true"
@@ -690,7 +705,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                             </button>
                             <button
                               type="button"
-                              onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '' }))}
+                              onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '', supplier_id: '' }))}
                               className={`rounded-md px-2 py-0.5 ${isInvRow ? 'bg-[#18181b] text-white dark:bg-white dark:text-black' : 'text-gray-600 dark:text-gray-300'}`}
                             >
                               Inventory Part
@@ -789,6 +804,18 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                           />
                         </label>
                       </div>
+                      {!isInvRow && (
+                        <div className="mt-2.5">
+                          <SupplierSelectField
+                            userId={userId}
+                            companyId={companyId}
+                            branchId={activeJob.branch_id}
+                            value={row.supplier_id}
+                            onChange={(supId) => updateRow((r) => ({ ...r, supplier_id: supId }))}
+                            disabled={addExpensesMutation.isPending}
+                          />
+                        </div>
+                      )}
                     </div>
                   );
                 })}
@@ -850,6 +877,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                   {inlineAction.kind === 'refund' && `Refund expense: ${inlineAction.cost.description || inlineAction.cost.reference}`}
                   {inlineAction.kind === 'correct' && `Correct expense: ${inlineAction.cost.description || inlineAction.cost.reference}`}
                   {inlineAction.kind === 'cancel' && `Delete expense: ${inlineAction.cost.description || inlineAction.cost.reference}`}
+                  {inlineAction.kind === 'supplierReturn' && `Supplier return (${inlineAction.cost.supplier_name ?? 'shop'}): ${inlineAction.cost.description || inlineAction.cost.reference}`}
                   {inlineAction.kind === 'charge' && 'Set Customer Bill Charge'}
                   {inlineAction.kind === 'receipt' && 'Record Customer Payment Receipt'}
                 </h3>
@@ -937,9 +965,9 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                     />
                   </label>
                 )}
-                {['correct', 'cancel', 'charge'].includes(inlineAction.kind) && (
+                {['correct', 'cancel', 'charge', 'supplierReturn'].includes(inlineAction.kind) && (
                   <label className="flex flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
-                    <span>Reason *</span>
+                    <span>{inlineAction.kind === 'supplierReturn' ? 'Return reason * (min 3 chars)' : 'Reason *'}</span>
                     <input
                       required
                       type="text"
@@ -950,14 +978,50 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                   </label>
                 )}
                 {['pay', 'refund', 'receipt'].includes(inlineAction.kind) && (
-                  <label className="flex flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
-                    <span>Date & Time</span>
-                    <input
-                      type="datetime-local"
-                      value={actionDate}
-                      onChange={(e) => setActionDate(e.target.value)}
-                      className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900"
-                    />
+                  <label className="flex flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300 sm:col-span-2">
+                    <span>Date &amp; Time</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-label="Previous day"
+                        onClick={() => setActionDate((prev) => shiftIstDateTimeLocal(prev, -1))}
+                        className="h-9 shrink-0 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs font-bold hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800 cursor-pointer"
+                      >
+                        ‹ Prev
+                      </button>
+                      <input
+                        type="datetime-local"
+                        value={actionDate}
+                        onClick={(e) => {
+                          try {
+                            (e.currentTarget as HTMLInputElement & { showPicker?: () => void }).showPicker?.();
+                          } catch {}
+                        }}
+                        onChange={(e) => {
+                          if (e.target.value) setActionDate(e.target.value);
+                        }}
+                        className="h-9 min-w-[170px] flex-1 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs [color-scheme:light] dark:border-zinc-700 dark:bg-zinc-900 dark:text-white dark:[color-scheme:dark]"
+                      />
+                      <button
+                        type="button"
+                        aria-label="Next day"
+                        onClick={() => {
+                          const next = shiftIstDateTimeLocal(actionDate, 1);
+                          const now = localDateTime();
+                          setActionDate(next > now ? now : next);
+                        }}
+                        className="h-9 shrink-0 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs font-bold hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800 cursor-pointer"
+                      >
+                        Next ›
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActionDate(localDateTime())}
+                        className="h-9 shrink-0 rounded-lg border border-[var(--theme-primary)]/40 bg-[var(--theme-primary)]/10 px-2 text-xs font-bold text-[var(--theme-primary)] hover:bg-[var(--theme-primary)]/20 cursor-pointer"
+                      >
+                        Now
+                      </button>
+                    </div>
                   </label>
                 )}
               </div>
@@ -1041,6 +1105,12 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                                   {cost.inventory_product_name} × {cost.inventory_quantity}
                                 </span>
                               )}
+                              {cost.supplier_name && (
+                                <span className="rounded-full border border-amber-200 bg-amber-50 px-2 py-0.5 text-[9px] font-bold text-amber-800 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+                                  Credit: {cost.supplier_name}
+                                  {Number(cost.supplier_return_total ?? 0) > 0 ? ` (Ret ${formatMoney(cost.supplier_return_total)})` : ''}
+                                </span>
+                              )}
                             </div>
                             <div className="mt-0.5 text-[10px] text-gray-400">
                               {formatDateTime(cost.created_at)} · Ref {cost.reference}
@@ -1087,6 +1157,15 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                                     className="h-7 rounded-md border border-[#e2d8ce] px-2 text-[10px] font-bold dark:border-zinc-700 cursor-pointer"
                                   >
                                     Correct
+                                  </button>
+                                )}
+                                {canManageJob && jobOpen && !cost.inventory_product_id && cost.supplier_id && Number(cost.supplier_net_credit ?? 0) > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openInlineAction({ kind: 'supplierReturn', cost })}
+                                    className="h-7 rounded-md border border-sky-200 bg-sky-50 px-2 text-[10px] font-bold text-sky-700 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300 cursor-pointer"
+                                  >
+                                    Return
                                   </button>
                                 )}
                                 {canManageJob && jobOpen && paidPaise === 0n && (
@@ -1152,6 +1231,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
           )}
         </div>
       </div>
+      </div>
       {workersOpen && (
         <VehicleWorkModal
           companyId={companyId}
@@ -1172,6 +1252,6 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
           onClose={() => setPrintOpen(false)}
         />
       )}
-    </div>
+    </>
   );
 };

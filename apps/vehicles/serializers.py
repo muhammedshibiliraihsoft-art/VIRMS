@@ -292,6 +292,7 @@ class VehicleExpenseWriteSerializer(serializers.Serializer):
     )
     company_only = serializers.BooleanField(required=False, default=False)
     post_settlement = serializers.BooleanField(required=False, default=False)
+    supplier_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     effective_at = serializers.DateTimeField(required=False)
 
     def validate(self, attrs):
@@ -315,6 +316,10 @@ class VehicleExpenseWriteSerializer(serializers.Serializer):
                     {"investor_fund_amount": "Investor Fund allocation must be 0.00 for a Company-only expense."}
                 )
         if attrs.get("inventory_product_id") is not None:
+            if attrs.get("supplier_id") is not None:
+                raise serializers.ValidationError(
+                    {"supplier_id": "Do not select a Credit Shop when attaching an Inventory Product; credit is tracked on Stock In."}
+                )
             if attrs.get("inventory_quantity") is None:
                 raise serializers.ValidationError(
                     {"inventory_quantity": "Quantity is required when attaching an inventory product."}
@@ -550,6 +555,7 @@ class VehicleExpenseCorrectionSerializer(serializers.Serializer):
     effective_at = serializers.DateTimeField(required=False, allow_null=True)
     investor_id = serializers.UUIDField(required=False, allow_null=True)
     company_only = serializers.BooleanField(required=False)
+    supplier_id = serializers.UUIDField(required=False, allow_null=True)
     allow_completed_garage_override = serializers.BooleanField(required=False, default=False)
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
 
@@ -580,6 +586,19 @@ class VehicleExpenseReversalSerializer(serializers.Serializer):
         cleaned = value.strip()
         if len(cleaned) < 3:
             raise serializers.ValidationError("A reversal reason of at least 3 characters is required.")
+        return cleaned
+
+
+class VehicleExpenseSupplierReturnSerializer(serializers.Serializer):
+    amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
+    reason = serializers.CharField(max_length=500, trim_whitespace=True)
+    reference = serializers.CharField(max_length=200, required=False, allow_blank=True, default="", trim_whitespace=True)
+    effective_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
+
+    def validate_reason(self, value):
+        cleaned = value.strip()
+        if len(cleaned) < 3:
+            raise serializers.ValidationError("A return reason of at least 3 characters is required.")
         return cleaned
 
 

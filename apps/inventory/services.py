@@ -880,6 +880,7 @@ def reverse_stock_movement(actor, movement_id, company, branch, *, reason) -> di
                 linked_entry.pk,
                 company,
                 reason=f"Stock entry reversed: {clean_reason}",
+                allow_linked=True,
             )
             supplier_entry_reversed = True
 
@@ -1137,6 +1138,8 @@ def supplier_entry_data(entry: SupplierLedgerEntry, running_balance=None) -> dic
         "description": entry.description,
         "effective_at": entry.effective_at.isoformat(),
         "stock_movement_id": str(entry.stock_movement_id) if entry.stock_movement_id else None,
+        "vehicle_expense_id": str(entry.vehicle_expense_id) if entry.vehicle_expense_id else None,
+        "garage_cost_id": str(entry.garage_cost_id) if entry.garage_cost_id else None,
         "is_reversed": reversal is not None,
         "reversal_reason": reversal.reason if reversal is not None else None,
         "reversed_at": reversal.created_at.isoformat() if reversal is not None else None,
@@ -1231,6 +1234,8 @@ def record_supplier_entry(
     description="",
     effective_at=None,
     stock_movement=None,
+    vehicle_expense=None,
+    garage_cost=None,
 ):
     q_amount = _q2(amount)
     q_paid_now = _q2(paid_now_amount or Decimal("0.00"))
@@ -1289,6 +1294,8 @@ def record_supplier_entry(
             description=(description or "").strip(),
             effective_at=when,
             stock_movement=stock_movement,
+            vehicle_expense=vehicle_expense,
+            garage_cost=garage_cost,
             created_by=actor,
         )
         paired_payment = None
@@ -1336,7 +1343,9 @@ def record_supplier_entry(
         return supplier, entry, paired_payment, updated_totals
 
 
-def reverse_supplier_entry(actor, supplier_id, entry_id, company, *, reason):
+def reverse_supplier_entry(
+    actor, supplier_id, entry_id, company, *, reason, allow_linked=False
+):
     clean_reason = (reason or "").strip()
     if len(clean_reason) < 3:
         raise ValidationError({"reason": "A reversal reason of at least 3 characters is required."})
@@ -1355,6 +1364,15 @@ def reverse_supplier_entry(actor, supplier_id, entry_id, company, *, reason):
         )
         if entry is None:
             raise NotFound("Supplier ledger entry not found.")
+        if not allow_linked and (
+            entry.stock_movement_id
+            or entry.vehicle_expense_id
+            or entry.garage_cost_id
+        ):
+            raise DomainConflict(
+                "This entry is linked to a Vehicle Expense, Garage Cost, or Stock Movement. Edit, cancel, or reverse it from that source record.",
+                code="SUPPLIER_ENTRY_LINKED",
+            )
         if SupplierLedgerReversal.objects.filter(entry=entry).exists():
             raise DomainConflict(
                 "This entry has already been reversed.",
@@ -1393,6 +1411,356 @@ def reverse_supplier_entry(actor, supplier_id, entry_id, company, *, reason):
         )
         updated_totals = _supplier_totals(supplier.pk, company)
         return supplier, entry, reversal, updated_totals
+
+
+def _source_filter_kwargs(*, company, vehicle_expense=None, garage_cost=None):
+    if (vehicle_expense is None) == (garage_cost is None):
+        raise ValidationError({"source": "Exactly one of vehicle_expense or garage_cost is required."})
+    if vehicle_expense is not None:
+        return {"company": company, "vehicle_expense": vehicle_expense}
+    return {"company": company, "garage_cost": garage_cost}
+
+
+def supplier_link_summary(*, company, vehicle_expense=None, garage_cost=None) -> dict:
+    empty = {
+        "supplier_id": None,
+        "supplier_name": None,
+        "supplier_entry_id": None,
+        "supplier_purchase_total": "0.00",
+        "supplier_return_total": "0.00",
+        "supplier_net_credit": "0.00",
+    }
+    if vehicle_expense is None and garage_cost is None:
+        return empty
+    kw = _source_filter_kwargs(company=company, vehicle_expense=vehicle_expense, garage_cost=garage_cost)
+    entries = list(
+        SupplierLedgerEntry.objects.filter(**kw, reversal__isnull=True)
+        .select_related("supplier")
+        .order_by("created_at", "id")
+    )
+    if not entries:
+        return empty
+    purchase_total = Decimal("0.00")
+    return_total = Decimal("0.00")
+    active_purchase = None
+    for row in entries:
+        if row.entry_type == SupplierLedgerEntry.EntryType.PURCHASE:
+            purchase_total += row.amount
+            active_purchase = row
+        elif row.entry_type == SupplierLedgerEntry.EntryType.RETURN:
+            return_total += row.amount
+    anchor = active_purchase or entries[-1]
+    net = max(Decimal("0.00"), _q2(purchase_total - return_total))
+    return {
+        "supplier_id": str(anchor.supplier_id),
+        "supplier_name": anchor.supplier.name if anchor.supplier else None,
+        "supplier_entry_id": str(active_purchase.pk) if active_purchase else None,
+        "supplier_purchase_total": format(_q2(purchase_total), ".2f"),
+        "supplier_return_total": format(_q2(return_total), ".2f"),
+        "supplier_net_credit": format(net, ".2f"),
+    }
+
+
+def reverse_linked_supplier_entries_for_source(
+    actor, company, *, vehicle_expense=None, garage_cost=None, reason
+) -> int:
+    """Reverse all active SupplierLedgerEntries linked to an expense/cost (RETURN first, then PURCHASE)."""
+    kw = _source_filter_kwargs(company=company, vehicle_expense=vehicle_expense, garage_cost=garage_cost)
+    clean_reason = (reason or "").strip()
+    if len(clean_reason) < 3:
+        clean_reason = f"Source reversed: {clean_reason}" if clean_reason else "Source reversed"
+    active_rows = list(
+        SupplierLedgerEntry.objects.filter(**kw, reversal__isnull=True)
+        .values_list("pk", "supplier_id", "entry_type")
+        .order_by("created_at", "id")
+    )
+    if not active_rows:
+        return 0
+    # Reverse returns first so the subsequent purchase reversal keeps balance consistent.
+    ordered = [r for r in active_rows if r[2] == SupplierLedgerEntry.EntryType.RETURN] + [
+        r for r in active_rows if r[2] != SupplierLedgerEntry.EntryType.RETURN
+    ]
+    for entry_id, supplier_id, _etype in ordered:
+        reverse_supplier_entry(
+            actor,
+            supplier_id,
+            entry_id,
+            company,
+            reason=clean_reason[:500],
+            allow_linked=True,
+        )
+    return len(ordered)
+
+
+def sync_linked_supplier_for_source(
+    actor,
+    company,
+    branch,
+    *,
+    vehicle_expense=None,
+    garage_cost=None,
+    target_supplier_id,
+    target_amount,
+    reference="",
+    description="",
+    effective_at=None,
+    reason="Updated linked expense/cost",
+):
+    """Keep linked SupplierLedgerEntry in sync when amount or supplier changes on edit/correction."""
+    kw = _source_filter_kwargs(company=company, vehicle_expense=vehicle_expense, garage_cost=garage_cost)
+    active_entries = list(
+        SupplierLedgerEntry.objects.filter(**kw, reversal__isnull=True).order_by("created_at", "id")
+    )
+    active_purchases = [e for e in active_entries if e.entry_type == SupplierLedgerEntry.EntryType.PURCHASE]
+    active_returns = [e for e in active_entries if e.entry_type == SupplierLedgerEntry.EntryType.RETURN]
+    current_supplier_id = active_purchases[-1].supplier_id if active_purchases else None
+    current_purchase_total = sum((e.amount for e in active_purchases), Decimal("0.00"))
+    current_return_total = sum((e.amount for e in active_returns), Decimal("0.00"))
+    next_amount = _q2(target_amount)
+    next_supplier_str = str(target_supplier_id) if target_supplier_id else None
+    curr_supplier_str = str(current_supplier_id) if current_supplier_id else None
+
+    if curr_supplier_str is None and next_supplier_str is None:
+        return
+    if curr_supplier_str == next_supplier_str and _q2(current_purchase_total) == next_amount:
+        return
+    if active_returns and curr_supplier_str != next_supplier_str:
+        raise DomainConflict(
+            "Cannot change or remove the Credit Shop after supplier returns have been recorded.",
+            code="SUPPLIER_HAS_RETURNS",
+        )
+    if active_returns and next_amount < current_return_total:
+        raise DomainConflict(
+            "Amount cannot be reduced below the total already returned to the supplier.",
+            code="SUPPLIER_AMOUNT_BELOW_RETURNS",
+        )
+    clean_reason = (reason or "").strip()
+    if len(clean_reason) < 3:
+        clean_reason = "Updated linked expense/cost"
+    with transaction.atomic():
+        if curr_supplier_str == next_supplier_str and next_supplier_str is not None and next_amount > 0:
+            # Create the replacement purchase first so editing an amount after partial
+            # supplier payments does not falsely trip the remaining-balance check.
+            record_supplier_entry(
+                actor,
+                target_supplier_id,
+                company,
+                branch,
+                entry_type=SupplierLedgerEntry.EntryType.PURCHASE,
+                amount=next_amount,
+                reference=(reference or "").strip(),
+                description=(description or "").strip(),
+                effective_at=effective_at,
+                vehicle_expense=vehicle_expense,
+                garage_cost=garage_cost,
+            )
+            for p in active_purchases:
+                reverse_supplier_entry(
+                    actor,
+                    p.supplier_id,
+                    p.pk,
+                    company,
+                    reason=clean_reason[:500],
+                    allow_linked=True,
+                )
+        else:
+            for p in active_purchases:
+                reverse_supplier_entry(
+                    actor,
+                    p.supplier_id,
+                    p.pk,
+                    company,
+                    reason=clean_reason[:500],
+                    allow_linked=True,
+                )
+            if next_supplier_str is not None and next_amount > 0:
+                record_supplier_entry(
+                    actor,
+                    target_supplier_id,
+                    company,
+                    branch,
+                    entry_type=SupplierLedgerEntry.EntryType.PURCHASE,
+                    amount=next_amount,
+                    reference=(reference or "").strip(),
+                    description=(description or "").strip(),
+                    effective_at=effective_at,
+                    vehicle_expense=vehicle_expense,
+                    garage_cost=garage_cost,
+                )
+
+
+def record_linked_supplier_return(
+    actor,
+    company,
+    branch,
+    *,
+    vehicle_expense=None,
+    garage_cost=None,
+    amount,
+    reason,
+    reference="",
+    effective_at=None,
+):
+    """Record a RETURN ledger entry bounded by the remaining net credit of the linked expense/cost."""
+    q_amount = _q2(amount)
+    if q_amount <= 0:
+        raise ValidationError({"amount": "Return amount must be greater than zero."})
+    clean_reason = (reason or "").strip()
+    if len(clean_reason) < 3:
+        raise ValidationError({"reason": "A return reason of at least 3 characters is required."})
+    kw = _source_filter_kwargs(company=company, vehicle_expense=vehicle_expense, garage_cost=garage_cost)
+    active_entries = list(
+        SupplierLedgerEntry.objects.filter(**kw, reversal__isnull=True).order_by("created_at", "id")
+    )
+    active_purchases = [e for e in active_entries if e.entry_type == SupplierLedgerEntry.EntryType.PURCHASE]
+    if not active_purchases:
+        raise DomainConflict(
+            "This item is not linked to an active credit shop purchase.",
+            code="SUPPLIER_LINK_REQUIRED",
+        )
+    active_returns = [e for e in active_entries if e.entry_type == SupplierLedgerEntry.EntryType.RETURN]
+    purchased = sum((e.amount for e in active_purchases), Decimal("0.00"))
+    returned = sum((e.amount for e in active_returns), Decimal("0.00"))
+    net_credit = max(Decimal("0.00"), _q2(purchased - returned))
+    if q_amount > net_credit:
+        raise DomainConflict(
+            f"Return amount exceeds the remaining credit purchase amount (₹{format(net_credit, '.2f')}).",
+            code="SUPPLIER_RETURN_EXCEEDS_CREDIT",
+        )
+    supplier_id = active_purchases[-1].supplier_id
+    supplier, entry, _paired, totals = record_supplier_entry(
+        actor,
+        supplier_id,
+        company,
+        branch,
+        entry_type=SupplierLedgerEntry.EntryType.RETURN,
+        amount=q_amount,
+        reference=(reference or "").strip(),
+        description=f"Return: {clean_reason}"[:500],
+        effective_at=effective_at,
+        vehicle_expense=vehicle_expense,
+        garage_cost=garage_cost,
+    )
+    remaining_net = max(Decimal("0.00"), _q2(net_credit - q_amount))
+    return supplier, entry, totals, remaining_net
+
+
+def record_supplier_product_return(
+    actor,
+    supplier_id,
+    company,
+    *,
+    product_id,
+    quantity,
+    unit_price=None,
+    reference="",
+    description="",
+    effective_at=None,
+):
+    """Return inventory product quantity to a supplier: deducts FIFO stock and records RETURN credit atomically."""
+    q_qty = _q2(quantity)
+    if q_qty <= 0:
+        raise ValidationError({"quantity": "Return quantity must be greater than zero."})
+    when = effective_at or timezone.now()
+    if when > timezone.now():
+        raise ValidationError({"effective_at": "Return date cannot be in the future."})
+
+    with transaction.atomic():
+        supplier = (
+            Supplier.objects.select_for_update()
+            .filter(pk=supplier_id, company=company)
+            .first()
+        )
+        if supplier is None:
+            raise NotFound("Shop / Supplier not found.")
+        if not supplier.is_active:
+            raise DomainConflict(
+                "Cannot record returns for an inactive shop / supplier.",
+                code="SUPPLIER_INACTIVE",
+            )
+        product = (
+            InventoryProduct.objects.select_for_update()
+            .filter(pk=product_id, company=company)
+            .first()
+        )
+        if product is None:
+            raise NotFound("Inventory product not found.")
+        if product.stock_qty < q_qty:
+            raise DomainConflict(
+                f"Cannot return {q_qty} {product.unit}; only {product.stock_qty} {product.unit} available in stock.",
+                code="STOCK_BALANCE_INSUFFICIENT",
+            )
+
+        fifo_total, weighted_unit, allocations = _fifo_walk_batches(
+            product, q_qty, consume=True
+        )
+        if unit_price is not None:
+            q_unit = _q2(unit_price)
+            if q_unit <= 0:
+                raise ValidationError({"unit_price": "Unit price must be greater than zero."})
+            return_amount = _q2(q_qty * q_unit)
+        else:
+            q_unit = weighted_unit
+            return_amount = fifo_total
+
+        if return_amount <= 0:
+            raise ValidationError({"amount": "Computed return amount must be greater than zero."})
+
+        totals_before = _supplier_totals(supplier.pk, company)
+        if return_amount > totals_before["balance_due"]:
+            raise DomainConflict(
+                f"Return amount (₹{format(return_amount, '.2f')}) exceeds the current Supplier balance due (₹{format(totals_before['balance_due'], '.2f')}).",
+                code="SUPPLIER_BALANCE_EXCEEDED",
+            )
+
+        product.stock_qty = _q2(product.stock_qty - q_qty)
+        _sync_product_fifo_purchase_price(product)
+        product.save(update_fields=["stock_qty", "purchase_price", "updated_at"])
+
+        clean_ref = (reference or "").strip() or f"SUP-RET:{supplier.name[:30]}"
+        clean_desc = (description or "").strip()
+        note_text = f"Returned {q_qty} {product.unit} to {supplier.name}" + (
+            f" ({clean_desc})" if clean_desc else ""
+        )
+        movement = StockMovement.objects.create(
+            company=company,
+            branch=product.branch,
+            product=product,
+            movement_type=StockMovement.MovementType.ADJUSTMENT,
+            quantity=q_qty,
+            balance_after=product.stock_qty,
+            unit_purchase_price=q_unit,
+            unit_retail_price=product.retail_price,
+            reference=clean_ref[:200],
+            note=note_text[:500],
+            created_by=actor,
+        )
+        for batch, take_qty, b_purchase, b_retail in allocations:
+            StockMovementBatchAllocation.objects.create(
+                movement=movement,
+                batch=batch,
+                quantity=take_qty,
+                unit_purchase_price=b_purchase,
+                unit_retail_price=b_retail,
+            )
+
+        entry_desc = (
+            f"Return: {product.name} × {q_qty} {product.unit} @ ₹{format(q_unit, '.2f')}"
+            + (f" ({clean_desc})" if clean_desc else "")
+        )
+        sup, entry, _paired, updated_totals = record_supplier_entry(
+            actor,
+            supplier.pk,
+            company,
+            product.branch,
+            entry_type=SupplierLedgerEntry.EntryType.RETURN,
+            amount=return_amount,
+            reference=clean_ref[:200],
+            description=entry_desc[:500],
+            effective_at=when,
+            stock_movement=movement,
+        )
+        return sup, entry, product, movement, updated_totals
 
 
 def lock_and_quote_stock(

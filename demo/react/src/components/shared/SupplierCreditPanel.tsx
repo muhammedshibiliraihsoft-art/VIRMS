@@ -20,6 +20,8 @@ import {
   useCreateSupplier,
   useCreateSupplierEntry,
   useDeleteSupplier,
+  useInventoryProducts,
+  useReturnSupplierProduct,
   useReverseSupplierEntry,
   useSupplierEntries,
   useSuppliers,
@@ -133,7 +135,7 @@ export const SupplierCreditPanel: React.FC<Props> = ({
   const [addError, setAddError] = useState<string | null>(null);
 
   const [billSupplier, setBillSupplier] = useState<InventorySupplier | null>(null);
-  const [billType, setBillType] = useState<SupplierEntryType>('PURCHASE');
+  const [billType, setBillType] = useState<SupplierEntryType>('PAYMENT');
   const [billAmount, setBillAmount] = useState('');
   const [billPaidNow, setBillPaidNow] = useState('');
   const [billMode, setBillMode] = useState<SupplierPaymentMode>('CASH');
@@ -141,6 +143,10 @@ export const SupplierCreditPanel: React.FC<Props> = ({
   const [billDesc, setBillDesc] = useState('');
   const [billDate, setBillDate] = useState(istDateTimeLocal);
   const [billError, setBillError] = useState<string | null>(null);
+  const [returnMode, setReturnMode] = useState<'product' | 'amount'>('product');
+  const [returnProductId, setReturnProductId] = useState('');
+  const [returnQty, setReturnQty] = useState('');
+  const [returnUnitPrice, setReturnUnitPrice] = useState('');
 
   const [statementSupplier, setStatementSupplier] = useState<InventorySupplier | null>(null);
   const [reverseError, setReverseError] = useState<string | null>(null);
@@ -156,8 +162,37 @@ export const SupplierCreditPanel: React.FC<Props> = ({
   const updateSupplier = useUpdateSupplier(userId, companyId);
   const deleteSupplier = useDeleteSupplier(userId, companyId);
   const createEntry = useCreateSupplierEntry(userId, companyId);
+  const returnProduct = useReturnSupplierProduct(userId, companyId);
   const reverseEntry = useReverseSupplierEntry(userId, companyId);
   const entriesQuery = useSupplierEntries(userId, companyId, statementSupplier?.id);
+  const productsQuery = useInventoryProducts(
+    userId,
+    { companyId, isActive: true, page: 1 },
+    { enabled: Boolean(userId && companyId && billSupplier && billType === 'RETURN') },
+  );
+
+  const availableProducts = useMemo(() => {
+    const list = (productsQuery.data?.results ?? []).filter((p) => Number(p.stock_qty) > 0);
+    if (!billSupplier) return list;
+    return [...list].sort((a, b) => {
+      const aMatch = a.default_supplier_id === billSupplier.id ? 0 : 1;
+      const bMatch = b.default_supplier_id === billSupplier.id ? 0 : 1;
+      return aMatch - bMatch;
+    });
+  }, [billSupplier, productsQuery.data?.results]);
+
+  const selectedReturnProduct = useMemo(
+    () => availableProducts.find((p) => p.id === returnProductId) ?? null,
+    [availableProducts, returnProductId],
+  );
+
+  const computedReturnAmount = useMemo(() => {
+    if (!selectedReturnProduct) return 0;
+    const qty = Number(returnQty || 0);
+    const price = returnUnitPrice !== '' ? Number(returnUnitPrice) : Number(selectedReturnProduct.purchase_price);
+    if (!Number.isFinite(qty) || !Number.isFinite(price) || qty <= 0 || price <= 0) return 0;
+    return qty * price;
+  }, [returnQty, returnUnitPrice, selectedReturnProduct]);
 
   const suppliers = suppliersQuery.data?.results ?? [];
   const summary = suppliersQuery.data?.summary;
@@ -180,6 +215,10 @@ export const SupplierCreditPanel: React.FC<Props> = ({
     setBillDesc('');
     setBillDate(istDateTimeLocal());
     setBillError(null);
+    setReturnMode(type === 'RETURN' ? 'product' : 'amount');
+    setReturnProductId('');
+    setReturnQty('');
+    setReturnUnitPrice('');
   };
 
   const handleAddSupplier = async (e: React.FormEvent) => {
@@ -210,6 +249,42 @@ export const SupplierCreditPanel: React.FC<Props> = ({
     e.preventDefault();
     if (!billSupplier) return;
     setBillError(null);
+    if (billType === 'RETURN' && returnMode === 'product') {
+      if (!selectedReturnProduct) {
+        setBillError('Select a product to return (or switch to Amount Return).');
+        return;
+      }
+      const qty = Number(returnQty);
+      if (!Number.isFinite(qty) || qty <= 0) {
+        setBillError('Enter a valid return quantity greater than 0.');
+        return;
+      }
+      if (qty > Number(selectedReturnProduct.stock_qty)) {
+        setBillError(`Only ${selectedReturnProduct.stock_qty} ${selectedReturnProduct.unit} available in stock.`);
+        return;
+      }
+      try {
+        const res = await returnProduct.mutateAsync({
+          supplierId: billSupplier.id,
+          input: {
+            company_id: companyId,
+            product_id: selectedReturnProduct.id,
+            quantity: qty.toFixed(2),
+            ...(returnUnitPrice !== '' ? { unit_price: Number(returnUnitPrice).toFixed(2) } : {}),
+            reference: billRef.trim(),
+            description: billDesc.trim(),
+            effective_at: istLocalToIso(billDate),
+          },
+        });
+        setActionNotice(
+          `Returned ${qty} ${selectedReturnProduct.unit} ${selectedReturnProduct.name} (${fmtINR(res.entry.amount)}). Stock & balance updated.`,
+        );
+        setBillSupplier(null);
+      } catch (err) {
+        setBillError(errMsg(err));
+      }
+      return;
+    }
     const amt = Number(billAmount);
     if (!Number.isFinite(amt) || amt <= 0) {
       setBillError('Enter a valid amount greater than 0.');
@@ -389,6 +464,10 @@ export const SupplierCreditPanel: React.FC<Props> = ({
         </p>
       )}
 
+      <p className="text-[11px] text-gray-500 dark:text-gray-400">
+        Credit purchases are recorded directly from <strong>Vehicle Expenses</strong>, <strong>Garage Costs</strong>, or <strong>Inventory → + Stock</strong>. Use this page for payments, returns, statements, and managing shops.
+      </p>
+
       {actionNotice && (
         <div
           role="status"
@@ -484,20 +563,21 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                           <>
                             <button
                               type="button"
-                              onClick={() => openEntryModal(sup, 'PURCHASE')}
-                              className="inline-flex h-7 items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-bold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300 cursor-pointer"
-                            >
-                              <Plus className="h-3 w-3" />
-                              Credit Bill
-                            </button>
-                            <button
-                              type="button"
                               disabled={due <= 0}
                               onClick={() => openEntryModal(sup, 'PAYMENT')}
                               className="inline-flex h-7 items-center gap-1 rounded-full bg-emerald-600 px-2.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-40 cursor-pointer"
                             >
                               <IndianRupee className="h-3 w-3" />
                               Pay
+                            </button>
+                            <button
+                              type="button"
+                              disabled={due <= 0}
+                              onClick={() => openEntryModal(sup, 'RETURN')}
+                              className="inline-flex h-7 items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 text-[11px] font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-40 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300 cursor-pointer"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              Return
                             </button>
                           </>
                         )}
@@ -641,11 +721,11 @@ export const SupplierCreditPanel: React.FC<Props> = ({
           }
           subtitle={`Current Balance Due: ${fmtINR(billSupplier.balance_due)}`}
           onClose={() => setBillSupplier(null)}
-          busy={createEntry.isPending}
+          busy={createEntry.isPending || returnProduct.isPending}
         >
           <form onSubmit={handleSaveEntry} className="space-y-3">
             <div className="flex gap-1.5 rounded-full bg-gray-100 p-1 text-xs font-bold dark:bg-zinc-800">
-              {(['PURCHASE', 'PAYMENT', 'RETURN'] as SupplierEntryType[]).map((t) => (
+              {(['PAYMENT', 'RETURN'] as SupplierEntryType[]).map((t) => (
                 <button
                   key={t}
                   type="button"
@@ -669,18 +749,125 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                 <span className="font-semibold text-red-700 dark:text-red-300">
                   Current Due: <strong>{fmtINR(billSupplier.balance_due)}</strong>
                 </span>
-                {Number(billSupplier.balance_due) > 0 && (
+                {Number(billSupplier.balance_due) > 0 && (billType === 'PAYMENT' || returnMode === 'amount') && (
                   <button
                     type="button"
                     onClick={() => setBillAmount(billSupplier.balance_due)}
                     className="rounded-full bg-red-600 px-2.5 py-1 text-[10px] font-bold text-white cursor-pointer"
                   >
-                    Pay Full Balance
+                    {billType === 'RETURN' ? 'Return Full Balance' : 'Pay Full Balance'}
                   </button>
                 )}
               </div>
             )}
 
+            {billType === 'RETURN' && (
+              <div className="flex gap-1.5 rounded-full bg-sky-50 p-1 text-[11px] font-bold dark:bg-sky-950/30">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReturnMode('product');
+                    setBillError(null);
+                  }}
+                  className={`flex-1 rounded-full py-1 transition cursor-pointer ${
+                    returnMode === 'product'
+                      ? 'bg-white text-sky-900 shadow-sm dark:bg-zinc-900 dark:text-sky-200'
+                      : 'text-sky-700/80 hover:text-sky-900 dark:text-sky-300/70'
+                  }`}
+                >
+                  Product Qty Return
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setReturnMode('amount');
+                    setBillError(null);
+                  }}
+                  className={`flex-1 rounded-full py-1 transition cursor-pointer ${
+                    returnMode === 'amount'
+                      ? 'bg-white text-sky-900 shadow-sm dark:bg-zinc-900 dark:text-sky-200'
+                      : 'text-sky-700/80 hover:text-sky-900 dark:text-sky-300/70'
+                  }`}
+                >
+                  Amount Return (₹)
+                </button>
+              </div>
+            )}
+
+            {billType === 'RETURN' && returnMode === 'product' ? (
+              <div className="space-y-3">
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
+                    Select Product to Return *
+                  </label>
+                  <select
+                    required
+                    value={returnProductId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setReturnProductId(nextId);
+                      const match = availableProducts.find((p) => p.id === nextId);
+                      setReturnUnitPrice(match ? match.purchase_price : '');
+                    }}
+                    className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                  >
+                    <option value="">
+                      {productsQuery.isPending
+                        ? 'Loading products…'
+                        : availableProducts.length === 0
+                          ? 'No stocked products — use Amount Return'
+                          : 'Choose product…'}
+                    </option>
+                    {availableProducts.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.default_supplier_id === billSupplier.id ? '★ ' : ''}
+                        {p.name} — {p.stock_qty} {p.unit} in stock @ {fmtINR(p.purchase_price)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
+                      Return Qty {selectedReturnProduct ? `(${selectedReturnProduct.unit}, max ${selectedReturnProduct.stock_qty})` : ''} *
+                    </label>
+                    <input
+                      required
+                      type="number"
+                      min="0.01"
+                      max={selectedReturnProduct ? selectedReturnProduct.stock_qty : undefined}
+                      step="0.01"
+                      value={returnQty}
+                      onChange={(e) => setReturnQty(e.target.value)}
+                      placeholder="e.g. 2"
+                      className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-mono dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
+                      Unit Price (₹, auto)
+                    </label>
+                    <input
+                      type="number"
+                      min="0.01"
+                      step="0.01"
+                      value={returnUnitPrice}
+                      onChange={(e) => setReturnUnitPrice(e.target.value)}
+                      placeholder={selectedReturnProduct?.purchase_price ?? 'Auto'}
+                      className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-mono dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                    />
+                  </div>
+                </div>
+
+                {computedReturnAmount > 0 && (
+                  <div className="rounded-xl border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900 dark:border-sky-900/50 dark:bg-sky-950/30 dark:text-sky-200">
+                    Auto-calculated Return: <strong>{fmtINR(computedReturnAmount)}</strong> — deducts{' '}
+                    <strong>{returnQty} {selectedReturnProduct?.unit}</strong> from stock &amp; lowers shop balance due.
+                  </div>
+                )}
+              </div>
+            ) : (
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
@@ -729,6 +916,7 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                 </div>
               ) : null}
             </div>
+            )}
 
             {billType === 'PURCHASE' && Number(billAmount || 0) > 0 && (
               <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
@@ -808,10 +996,10 @@ export const SupplierCreditPanel: React.FC<Props> = ({
               </button>
               <button
                 type="submit"
-                disabled={createEntry.isPending}
+                disabled={createEntry.isPending || returnProduct.isPending}
                 className="h-9 rounded-full bg-[var(--theme-primary)] px-4 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
               >
-                {createEntry.isPending ? 'Saving…' : 'Save Entry'}
+                {createEntry.isPending || returnProduct.isPending ? 'Saving…' : 'Save Entry'}
               </button>
             </div>
           </form>
@@ -943,17 +1131,27 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                           </td>
                           {canWrite && (
                             <td className="px-3 py-2 text-right">
-                              {!entry.is_reversed && (
-                                <button
-                                  type="button"
-                                  disabled={reverseEntry.isPending}
-                                  onClick={() => handleReverse(entry.id)}
-                                  className="inline-flex h-6 items-center gap-1 rounded-full border border-red-200 px-2 text-[10px] font-bold text-red-600 hover:bg-red-50 disabled:opacity-40 dark:border-red-900 dark:hover:bg-red-950/40 cursor-pointer"
-                                >
-                                  <RotateCcw className="h-2.5 w-2.5" />
-                                  Reverse
-                                </button>
-                              )}
+                              {!entry.is_reversed &&
+                                (entry.stock_movement_id ||
+                                entry.vehicle_expense_id ||
+                                entry.garage_cost_id ? (
+                                  <span
+                                    title="Edit, cancel, or reverse this from the linked Vehicle Expense, Garage Cost, or Stock History."
+                                    className="inline-block rounded-full border border-[#e2d8ce] bg-gray-50 px-2 py-0.5 text-[10px] font-bold text-gray-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-400"
+                                  >
+                                    Linked
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={reverseEntry.isPending}
+                                    onClick={() => handleReverse(entry.id)}
+                                    className="inline-flex h-6 items-center gap-1 rounded-full border border-red-200 px-2 text-[10px] font-bold text-red-600 hover:bg-red-50 disabled:opacity-40 dark:border-red-900 dark:hover:bg-red-950/40 cursor-pointer"
+                                  >
+                                    <RotateCcw className="h-2.5 w-2.5" />
+                                    Reverse
+                                  </button>
+                                ))}
                             </td>
                           )}
                         </tr>
