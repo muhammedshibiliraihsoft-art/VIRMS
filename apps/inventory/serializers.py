@@ -13,6 +13,7 @@ class InventoryProductCreateSerializer(serializers.Serializer):
         max_length=64, required=False, allow_blank=True, default="", trim_whitespace=True
     )
     category_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    default_supplier_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     unit = serializers.ChoiceField(
         choices=INVENTORY_UNIT_CHOICES, required=False, default="pcs"
     )
@@ -51,6 +52,7 @@ class InventoryProductUpdateSerializer(serializers.Serializer):
         max_length=64, required=False, allow_blank=True, trim_whitespace=True
     )
     category_id = serializers.UUIDField(required=False, allow_null=True)
+    default_supplier_id = serializers.UUIDField(required=False, allow_null=True)
     unit = serializers.ChoiceField(choices=INVENTORY_UNIT_CHOICES, required=False)
     purchase_price = serializers.DecimalField(
         max_digits=12, decimal_places=2, min_value=Decimal("0.00"), required=False

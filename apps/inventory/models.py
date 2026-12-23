@@ -43,6 +43,13 @@ class InventoryProduct(TimestampedUUIDModel):
         on_delete=models.PROTECT,
         related_name="inventory_products",
     )
+    default_supplier = models.ForeignKey(
+        "inventory.Supplier",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="default_products",
+    )
     unit = models.CharField(
         max_length=24, choices=INVENTORY_UNIT_CHOICES, default="pcs"
     )

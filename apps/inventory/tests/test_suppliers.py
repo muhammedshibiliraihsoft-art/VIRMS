@@ -218,3 +218,52 @@ class SupplierCreditLedgerTests(TestCase):
         self.assertEqual(entries.data["supplier"]["balance_due"], "1000.00")
         self.assertEqual(entries.data["results"][0]["stock_movement_id"], stock_in.data["movement"]["id"])
         self.assertEqual(Decimal(entries.data["results"][0]["amount"]), Decimal("1000.00"))
+
+    def test_product_default_supplier_create_and_update(self):
+        sup_a = self._create_supplier("Alpha Auto", "def-sup-a")
+        sup_b = self._create_supplier("Beta Spares", "def-sup-b")
+
+        prod = self.client.post(
+            "/api/v1/inventory/products/",
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "name": "Air Filter",
+                "purchase_price": "300.00",
+                "retail_price": "500.00",
+                "opening_stock": "0.00",
+                "default_supplier_id": sup_a["id"],
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="def-sup-prod-create",
+        )
+        self.assertEqual(prod.status_code, 201, prod.content)
+        self.assertEqual(prod.data["default_supplier_id"], sup_a["id"])
+        self.assertEqual(prod.data["default_supplier_name"], "Alpha Auto")
+
+        prod_id = prod.data["id"]
+        updated = self.client.patch(
+            f"/api/v1/inventory/products/{prod_id}/",
+            {
+                "company_id": str(self.company.pk),
+                "default_supplier_id": sup_b["id"],
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="def-sup-prod-patch-b",
+        )
+        self.assertEqual(updated.status_code, 200, updated.content)
+        self.assertEqual(updated.data["default_supplier_id"], sup_b["id"])
+        self.assertEqual(updated.data["default_supplier_name"], "Beta Spares")
+
+        cleared = self.client.patch(
+            f"/api/v1/inventory/products/{prod_id}/",
+            {
+                "company_id": str(self.company.pk),
+                "default_supplier_id": None,
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="def-sup-prod-clear",
+        )
+        self.assertEqual(cleared.status_code, 200, cleared.content)
+        self.assertIsNone(cleared.data["default_supplier_id"])
+        self.assertIsNone(cleared.data["default_supplier_name"])
