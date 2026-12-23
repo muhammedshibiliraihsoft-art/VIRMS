@@ -996,10 +996,10 @@ export const SupplierCreditPanel: React.FC<Props> = ({
               </button>
               <button
                 type="submit"
-                disabled={createEntry.isPending}
+                disabled={createEntry.isPending || returnProduct.isPending}
                 className="h-9 rounded-full bg-[var(--theme-primary)] px-4 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
               >
-                {createEntry.isPending ? 'Saving…' : 'Save Entry'}
+                {createEntry.isPending || returnProduct.isPending ? 'Saving…' : 'Save Entry'}
               </button>
             </div>
           </form>
@@ -1131,17 +1131,27 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                           </td>
                           {canWrite && (
                             <td className="px-3 py-2 text-right">
-                              {!entry.is_reversed && (
-                                <button
-                                  type="button"
-                                  disabled={reverseEntry.isPending}
-                                  onClick={() => handleReverse(entry.id)}
-                                  className="inline-flex h-6 items-center gap-1 rounded-full border border-red-200 px-2 text-[10px] font-bold text-red-600 hover:bg-red-50 disabled:opacity-40 dark:border-red-900 dark:hover:bg-red-950/40 cursor-pointer"
-                                >
-                                  <RotateCcw className="h-2.5 w-2.5" />
-                                  Reverse
-                                </button>
-                              )}
+                              {!entry.is_reversed &&
+                                (entry.stock_movement_id ||
+                                entry.vehicle_expense_id ||
+                                entry.garage_cost_id ? (
+                                  <span
+                                    title="Edit, cancel, or reverse this from the linked Vehicle Expense, Garage Cost, or Stock History."
+                                    className="inline-block rounded-full border border-[#e2d8ce] bg-gray-50 px-2 py-0.5 text-[10px] font-bold text-gray-500 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-400"
+                                  >
+                                    Linked
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={reverseEntry.isPending}
+                                    onClick={() => handleReverse(entry.id)}
+                                    className="inline-flex h-6 items-center gap-1 rounded-full border border-red-200 px-2 text-[10px] font-bold text-red-600 hover:bg-red-50 disabled:opacity-40 dark:border-red-900 dark:hover:bg-red-950/40 cursor-pointer"
+                                  >
+                                    <RotateCcw className="h-2.5 w-2.5" />
+                                    Reverse
+                                  </button>
+                                ))}
                             </td>
                           )}
                         </tr>

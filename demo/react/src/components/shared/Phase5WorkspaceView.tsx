@@ -2021,7 +2021,7 @@ export const Phase5WorkspaceView: React.FC<{
                           <div className="flex items-center gap-1 sm:hidden">
                             <button
                               type="button"
-                              onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '' }))}
+                              onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '', supplier_id: '' }))}
                               className="rounded border border-[#e2d8ce] bg-white px-2 py-0.5 text-[10px] font-bold text-gray-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-200"
                             >
                               Inventory Part
@@ -2114,7 +2114,7 @@ export const Phase5WorkspaceView: React.FC<{
                             type="button"
                             title="Attach inventory part"
                             aria-label={`Switch item ${idx + 1} to Inventory Part`}
-                            onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '' }))}
+                            onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '', supplier_id: '' }))}
                             className="inline-flex h-8 items-center rounded-md border border-[#e2d8ce] bg-white px-1.5 text-[10px] font-bold text-gray-600 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-300 cursor-pointer"
                           >
                             Part
@@ -2154,7 +2154,7 @@ export const Phase5WorkspaceView: React.FC<{
                             </button>
                             <button
                               type="button"
-                              onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '' }))}
+                              onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '', supplier_id: '' }))}
                               className="rounded-md bg-[#18181b] px-2 py-0.5 text-white dark:bg-white dark:text-black"
                             >
                               Inventory Part

@@ -177,6 +177,8 @@ export interface SupplierLedgerEntry {
   description: string;
   effective_at: string;
   stock_movement_id: string | null;
+  vehicle_expense_id?: string | null;
+  garage_cost_id?: string | null;
   is_reversed: boolean;
   reversal_reason: string | null;
   reversed_at: string | null;

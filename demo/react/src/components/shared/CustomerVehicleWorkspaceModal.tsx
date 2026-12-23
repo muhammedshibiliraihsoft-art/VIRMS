@@ -705,7 +705,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                             </button>
                             <button
                               type="button"
-                              onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '' }))}
+                              onClick={() => updateRow((r) => ({ ...r, mode: 'inventory', amount: '', supplier_id: '' }))}
                               className={`rounded-md px-2 py-0.5 ${isInvRow ? 'bg-[#18181b] text-white dark:bg-white dark:text-black' : 'text-gray-600 dark:text-gray-300'}`}
                             >
                               Inventory Part

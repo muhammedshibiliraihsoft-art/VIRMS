@@ -663,12 +663,26 @@ class SupplierProductReturnView(InventoryAPIView):
         serializer.is_valid(raise_exception=True)
         data = dict(serializer.validated_data)
         company_id = _resolve_company_id(request, data.pop("company_id", None))
-        actor, company, _scope = services.resolve_inventory_company_and_scope(
+        actor, company, scope = services.resolve_inventory_company_and_scope(
             request.user, company_id
         )
         supplier = Supplier.objects.filter(pk=supplier_id, company=company).first()
         if supplier is None:
             raise NotFound("Shop / Supplier not found.")
+        if (
+            supplier.branch_id is not None
+            and not scope.is_company_reader
+            and supplier.branch_id not in scope.allowed_branch_ids
+        ):
+            raise NotFound("Shop / Supplier not found.")
+        product_row = InventoryProduct.objects.filter(
+            pk=data["product_id"], company=company
+        ).first()
+        if product_row is None:
+            raise NotFound("Inventory product not found.")
+        branch = services.resolve_authorized_branch(
+            company, scope, product_row.branch_id
+        )
 
         def _op():
             sup, entry, product, movement, totals = services.record_supplier_product_return(
@@ -687,12 +701,12 @@ class SupplierProductReturnView(InventoryAPIView):
         status_code, body = services.execute_inventory_idempotent_write(
             actor=actor,
             company=company,
-            branch=supplier.branch,
+            branch=branch,
             method="POST",
             path=request.path,
             key=request.headers.get("Idempotency-Key"),
             body={"supplier_id": str(supplier.pk), **data},
-            allow_company_wide=True,
+            allow_company_wide=False,
             operation=_op,
         )
         return Response(body, status=status_code)

@@ -510,19 +510,6 @@ class VehiclePurchaseReversalSerializer(serializers.Serializer):
         return cleaned
 
 
-class VehicleExpenseSupplierReturnSerializer(serializers.Serializer):
-    amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
-    reason = serializers.CharField(max_length=500, trim_whitespace=True)
-    reference = serializers.CharField(max_length=200, required=False, allow_blank=True, default="", trim_whitespace=True)
-    effective_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
-
-    def validate_reason(self, value):
-        cleaned = value.strip()
-        if len(cleaned) < 3:
-            raise serializers.ValidationError("A return reason of at least 3 characters is required.")
-        return cleaned
-
-
 class VehiclePurchaseShareAgreementAttachSerializer(serializers.Serializer):
     agreement_id = serializers.UUIDField()
     reason = serializers.CharField(max_length=500, trim_whitespace=True)
@@ -558,19 +545,6 @@ class VehicleSaleReversalSerializer(serializers.Serializer):
         cleaned = value.strip()
         if len(cleaned) < 3:
             raise serializers.ValidationError("A reversal reason of at least 3 characters is required.")
-        return cleaned
-
-
-class VehicleExpenseSupplierReturnSerializer(serializers.Serializer):
-    amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
-    reason = serializers.CharField(max_length=500, trim_whitespace=True)
-    reference = serializers.CharField(max_length=200, required=False, allow_blank=True, default="", trim_whitespace=True)
-    effective_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
-
-    def validate_reason(self, value):
-        cleaned = value.strip()
-        if len(cleaned) < 3:
-            raise serializers.ValidationError("A return reason of at least 3 characters is required.")
         return cleaned
 
 

@@ -880,6 +880,7 @@ def reverse_stock_movement(actor, movement_id, company, branch, *, reason) -> di
                 linked_entry.pk,
                 company,
                 reason=f"Stock entry reversed: {clean_reason}",
+                allow_linked=True,
             )
             supplier_entry_reversed = True
 
@@ -1342,7 +1343,9 @@ def record_supplier_entry(
         return supplier, entry, paired_payment, updated_totals
 
 
-def reverse_supplier_entry(actor, supplier_id, entry_id, company, *, reason):
+def reverse_supplier_entry(
+    actor, supplier_id, entry_id, company, *, reason, allow_linked=False
+):
     clean_reason = (reason or "").strip()
     if len(clean_reason) < 3:
         raise ValidationError({"reason": "A reversal reason of at least 3 characters is required."})
@@ -1361,6 +1364,15 @@ def reverse_supplier_entry(actor, supplier_id, entry_id, company, *, reason):
         )
         if entry is None:
             raise NotFound("Supplier ledger entry not found.")
+        if not allow_linked and (
+            entry.stock_movement_id
+            or entry.vehicle_expense_id
+            or entry.garage_cost_id
+        ):
+            raise DomainConflict(
+                "This entry is linked to a Vehicle Expense, Garage Cost, or Stock Movement. Edit, cancel, or reverse it from that source record.",
+                code="SUPPLIER_ENTRY_LINKED",
+            )
         if SupplierLedgerReversal.objects.filter(entry=entry).exists():
             raise DomainConflict(
                 "This entry has already been reversed.",
@@ -1470,7 +1482,12 @@ def reverse_linked_supplier_entries_for_source(
     ]
     for entry_id, supplier_id, _etype in ordered:
         reverse_supplier_entry(
-            actor, supplier_id, entry_id, company, reason=clean_reason[:500]
+            actor,
+            supplier_id,
+            entry_id,
+            company,
+            reason=clean_reason[:500],
+            allow_linked=True,
         )
     return len(ordered)
 
@@ -1503,6 +1520,8 @@ def sync_linked_supplier_for_source(
     next_supplier_str = str(target_supplier_id) if target_supplier_id else None
     curr_supplier_str = str(current_supplier_id) if current_supplier_id else None
 
+    if curr_supplier_str is None and next_supplier_str is None:
+        return
     if curr_supplier_str == next_supplier_str and _q2(current_purchase_total) == next_amount:
         return
     if active_returns and curr_supplier_str != next_supplier_str:
@@ -1518,22 +1537,56 @@ def sync_linked_supplier_for_source(
     clean_reason = (reason or "").strip()
     if len(clean_reason) < 3:
         clean_reason = "Updated linked expense/cost"
-    for p in active_purchases:
-        reverse_supplier_entry(actor, p.supplier_id, p.pk, company, reason=clean_reason[:500])
-    if next_supplier_str is not None and next_amount > 0:
-        record_supplier_entry(
-            actor,
-            target_supplier_id,
-            company,
-            branch,
-            entry_type=SupplierLedgerEntry.EntryType.PURCHASE,
-            amount=next_amount,
-            reference=(reference or "").strip(),
-            description=(description or "").strip(),
-            effective_at=effective_at,
-            vehicle_expense=vehicle_expense,
-            garage_cost=garage_cost,
-        )
+    with transaction.atomic():
+        if curr_supplier_str == next_supplier_str and next_supplier_str is not None and next_amount > 0:
+            # Create the replacement purchase first so editing an amount after partial
+            # supplier payments does not falsely trip the remaining-balance check.
+            record_supplier_entry(
+                actor,
+                target_supplier_id,
+                company,
+                branch,
+                entry_type=SupplierLedgerEntry.EntryType.PURCHASE,
+                amount=next_amount,
+                reference=(reference or "").strip(),
+                description=(description or "").strip(),
+                effective_at=effective_at,
+                vehicle_expense=vehicle_expense,
+                garage_cost=garage_cost,
+            )
+            for p in active_purchases:
+                reverse_supplier_entry(
+                    actor,
+                    p.supplier_id,
+                    p.pk,
+                    company,
+                    reason=clean_reason[:500],
+                    allow_linked=True,
+                )
+        else:
+            for p in active_purchases:
+                reverse_supplier_entry(
+                    actor,
+                    p.supplier_id,
+                    p.pk,
+                    company,
+                    reason=clean_reason[:500],
+                    allow_linked=True,
+                )
+            if next_supplier_str is not None and next_amount > 0:
+                record_supplier_entry(
+                    actor,
+                    target_supplier_id,
+                    company,
+                    branch,
+                    entry_type=SupplierLedgerEntry.EntryType.PURCHASE,
+                    amount=next_amount,
+                    reference=(reference or "").strip(),
+                    description=(description or "").strip(),
+                    effective_at=effective_at,
+                    vehicle_expense=vehicle_expense,
+                    garage_cost=garage_cost,
+                )
 
 
 def record_linked_supplier_return(
