@@ -24,6 +24,7 @@ from apps.inventory.serializers import (
     SupplierCreateSerializer,
     SupplierLedgerEntryCreateSerializer,
     SupplierLedgerReversalSerializer,
+    SupplierProductReturnSerializer,
     SupplierUpdateSerializer,
 )
 from apps.tenants.selectors import current_interval
@@ -650,6 +651,47 @@ class SupplierLedgerEntryReverseView(InventoryAPIView):
                 "entry_id": str(entry_id),
                 **data,
             },
+            allow_company_wide=True,
+            operation=_op,
+        )
+        return Response(body, status=status_code)
+
+
+class SupplierProductReturnView(InventoryAPIView):
+    def post(self, request, supplier_id):
+        serializer = SupplierProductReturnSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        company_id = _resolve_company_id(request, data.pop("company_id", None))
+        actor, company, _scope = services.resolve_inventory_company_and_scope(
+            request.user, company_id
+        )
+        supplier = Supplier.objects.filter(pk=supplier_id, company=company).first()
+        if supplier is None:
+            raise NotFound("Shop / Supplier not found.")
+
+        def _op():
+            sup, entry, product, movement, totals = services.record_supplier_product_return(
+                actor, supplier.pk, company, **data
+            )
+            return (
+                201,
+                {
+                    "supplier": services.supplier_data(sup, totals),
+                    "entry": services.supplier_entry_data(entry),
+                    "product": services.product_data(product),
+                    "movement": services.movement_data(movement),
+                },
+            )
+
+        status_code, body = services.execute_inventory_idempotent_write(
+            actor=actor,
+            company=company,
+            branch=supplier.branch,
+            method="POST",
+            path=request.path,
+            key=request.headers.get("Idempotency-Key"),
+            body={"supplier_id": str(supplier.pk), **data},
             allow_company_wide=True,
             operation=_op,
         )

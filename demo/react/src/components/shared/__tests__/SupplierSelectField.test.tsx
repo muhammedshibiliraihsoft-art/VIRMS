@@ -13,12 +13,14 @@ const newSupId = '44444444-4444-4444-8444-444444444444';
 
 vi.mock('../../../api/inventoryApi', () => ({
   inventoryApi: {
+    listProducts: vi.fn(),
     listSuppliers: vi.fn(),
     createSupplier: vi.fn(),
     updateSupplier: vi.fn(),
     deleteSupplier: vi.fn(),
     listSupplierEntries: vi.fn(),
     createSupplierEntry: vi.fn(),
+    returnSupplierProduct: vi.fn(),
     reverseSupplierEntry: vi.fn(),
   },
 }));

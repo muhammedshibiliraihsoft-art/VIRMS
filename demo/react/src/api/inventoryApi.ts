@@ -218,6 +218,16 @@ export interface CreateSupplierEntryInput {
   effective_at?: string;
 }
 
+export interface SupplierProductReturnInput {
+  company_id: string;
+  product_id: string;
+  quantity: string;
+  unit_price?: string;
+  reference?: string;
+  description?: string;
+  effective_at?: string;
+}
+
 export interface StockMovementListFilters {
   companyId: string;
   branchId?: string;
@@ -611,6 +621,26 @@ export const inventoryApi = {
       'POST',
       `inventory/suppliers/${encodeURIComponent(supplierId)}/entries/${encodeURIComponent(entryId)}/reverse/`,
       { company_id: companyId, reason },
+    );
+  },
+
+  async returnSupplierProduct(
+    supplierId: string,
+    input: SupplierProductReturnInput,
+  ): Promise<{
+    supplier: InventorySupplier;
+    entry: SupplierLedgerEntry;
+    product: InventoryProduct;
+    movement: StockMovement;
+  }> {
+    requireUuid(input.company_id, 'company_id');
+    requireUuid(supplierId, 'supplierId');
+    requireUuid(input.product_id, 'product_id');
+    return inventoryMutation(
+      input.company_id,
+      'POST',
+      `inventory/suppliers/${encodeURIComponent(supplierId)}/product-return/`,
+      input,
     );
   },
 };

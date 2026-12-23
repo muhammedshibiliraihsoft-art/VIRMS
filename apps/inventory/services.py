@@ -1592,6 +1592,124 @@ def record_linked_supplier_return(
     return supplier, entry, totals, remaining_net
 
 
+def record_supplier_product_return(
+    actor,
+    supplier_id,
+    company,
+    *,
+    product_id,
+    quantity,
+    unit_price=None,
+    reference="",
+    description="",
+    effective_at=None,
+):
+    """Return inventory product quantity to a supplier: deducts FIFO stock and records RETURN credit atomically."""
+    q_qty = _q2(quantity)
+    if q_qty <= 0:
+        raise ValidationError({"quantity": "Return quantity must be greater than zero."})
+    when = effective_at or timezone.now()
+    if when > timezone.now():
+        raise ValidationError({"effective_at": "Return date cannot be in the future."})
+
+    with transaction.atomic():
+        supplier = (
+            Supplier.objects.select_for_update()
+            .filter(pk=supplier_id, company=company)
+            .first()
+        )
+        if supplier is None:
+            raise NotFound("Shop / Supplier not found.")
+        if not supplier.is_active:
+            raise DomainConflict(
+                "Cannot record returns for an inactive shop / supplier.",
+                code="SUPPLIER_INACTIVE",
+            )
+        product = (
+            InventoryProduct.objects.select_for_update()
+            .filter(pk=product_id, company=company)
+            .first()
+        )
+        if product is None:
+            raise NotFound("Inventory product not found.")
+        if product.stock_qty < q_qty:
+            raise DomainConflict(
+                f"Cannot return {q_qty} {product.unit}; only {product.stock_qty} {product.unit} available in stock.",
+                code="STOCK_BALANCE_INSUFFICIENT",
+            )
+
+        fifo_total, weighted_unit, allocations = _fifo_walk_batches(
+            product, q_qty, consume=True
+        )
+        if unit_price is not None:
+            q_unit = _q2(unit_price)
+            if q_unit <= 0:
+                raise ValidationError({"unit_price": "Unit price must be greater than zero."})
+            return_amount = _q2(q_qty * q_unit)
+        else:
+            q_unit = weighted_unit
+            return_amount = fifo_total
+
+        if return_amount <= 0:
+            raise ValidationError({"amount": "Computed return amount must be greater than zero."})
+
+        totals_before = _supplier_totals(supplier.pk, company)
+        if return_amount > totals_before["balance_due"]:
+            raise DomainConflict(
+                f"Return amount (₹{format(return_amount, '.2f')}) exceeds the current Supplier balance due (₹{format(totals_before['balance_due'], '.2f')}).",
+                code="SUPPLIER_BALANCE_EXCEEDED",
+            )
+
+        product.stock_qty = _q2(product.stock_qty - q_qty)
+        _sync_product_fifo_purchase_price(product)
+        product.save(update_fields=["stock_qty", "purchase_price", "updated_at"])
+
+        clean_ref = (reference or "").strip() or f"SUP-RET:{supplier.name[:30]}"
+        clean_desc = (description or "").strip()
+        note_text = f"Returned {q_qty} {product.unit} to {supplier.name}" + (
+            f" ({clean_desc})" if clean_desc else ""
+        )
+        movement = StockMovement.objects.create(
+            company=company,
+            branch=product.branch,
+            product=product,
+            movement_type=StockMovement.MovementType.ADJUSTMENT,
+            quantity=q_qty,
+            balance_after=product.stock_qty,
+            unit_purchase_price=q_unit,
+            unit_retail_price=product.retail_price,
+            reference=clean_ref[:200],
+            note=note_text[:500],
+            created_by=actor,
+        )
+        for batch, take_qty, b_purchase, b_retail in allocations:
+            StockMovementBatchAllocation.objects.create(
+                movement=movement,
+                batch=batch,
+                quantity=take_qty,
+                unit_purchase_price=b_purchase,
+                unit_retail_price=b_retail,
+            )
+
+        entry_desc = (
+            f"Return: {product.name} × {q_qty} {product.unit} @ ₹{format(q_unit, '.2f')}"
+            + (f" ({clean_desc})" if clean_desc else "")
+        )
+        sup, entry, _paired, updated_totals = record_supplier_entry(
+            actor,
+            supplier.pk,
+            company,
+            product.branch,
+            entry_type=SupplierLedgerEntry.EntryType.RETURN,
+            amount=return_amount,
+            reference=clean_ref[:200],
+            description=entry_desc[:500],
+            effective_at=when,
+            stock_movement=movement,
+        )
+        return sup, entry, product, movement, updated_totals
+
+
 def lock_and_quote_stock(
     product_id,
     company,
