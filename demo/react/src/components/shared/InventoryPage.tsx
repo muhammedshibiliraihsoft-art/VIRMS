@@ -36,6 +36,7 @@ import { LockedTableShell, LOCKED_TABLE_THEAD_CLASS, LOCKED_TABLE_TBODY_CLASS, E
 import { useAccountingCategories } from '../../api/accountingQueries';
 import { SmartCategorySelect } from './SmartCategorySelect';
 import { SupplierCreditPanel } from './SupplierCreditPanel';
+import { SupplierSelectField } from './SupplierSelectField';
 
 const ErrorBanner: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <p
@@ -49,6 +50,15 @@ const ErrorBanner: React.FC<{ children: React.ReactNode }> = ({ children }) => (
 const LOW_STOCK_THRESHOLD = '5.00';
 
 const INVENTORY_UNITS = ['pcs', 'ltr', 'set', 'box', 'kg', 'mtr', 'pair', 'pack'] as const;
+
+const MOVEMENT_LABEL: Record<InventoryMovementType, string> = {
+  OPENING: 'Opening Stock',
+  PURCHASE_IN: 'Stock In',
+  VEHICLE_OUT: 'Vehicle Out',
+  GARAGE_OUT: 'Garage Out',
+  RETURN_IN: 'Return In',
+  ADJUSTMENT: 'Adjustment',
+};
 
 const MOVEMENT_BADGE_CLASS: Record<InventoryMovementType, string> = {
   OPENING:
@@ -930,6 +940,11 @@ export const InventoryPage: React.FC = () => {
           userId={userId}
           companyId={companyId}
           product={editProduct}
+          onOpenStockIn={() => {
+            const target = editProduct;
+            setEditProduct(null);
+            setStockInProduct(target);
+          }}
           onClose={() => setEditProduct(null)}
         />
       )}
@@ -992,7 +1007,7 @@ const AddProductModal: React.FC<{
   const [sku, setSku] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [defaultSupplierId, setDefaultSupplierId] = useState('');
-  const [confirmWithoutSupplier, setConfirmWithoutSupplier] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [unit, setUnit] = useState('pcs');
   const [purchasePrice, setPurchasePrice] = useState('');
   const [retailPrice, setRetailPrice] = useState('');
@@ -1049,10 +1064,6 @@ const AddProductModal: React.FC<{
       return;
     }
     setNameError(null);
-    if (!defaultSupplierId && !confirmWithoutSupplier) {
-      setConfirmWithoutSupplier(true);
-      return;
-    }
     await submitProduct();
   };
 
@@ -1097,30 +1108,6 @@ const AddProductModal: React.FC<{
           </label>
 
           <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
-            <span>SKU (Auto-generated if left blank)</span>
-            <input
-              maxLength={64}
-              value={sku}
-              onChange={(e) => setSku(e.target.value)}
-              placeholder="Auto-generated if left blank"
-              className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
-            />
-          </label>
-
-          <SmartCategorySelect
-            companyId={companyId}
-            userId={userId}
-            kind="INVENTORY_PRODUCT"
-            label="Product Category (optional)"
-            categories={categoriesQuery.data ?? []}
-            canManage={true}
-            disabled={mutation.isPending}
-            value={categoryId}
-            onChange={(id) => setCategoryId(id)}
-            placeholder="Search or add product category..."
-          />
-
-          <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
             <span>Unit</span>
             <select
               required
@@ -1134,6 +1121,18 @@ const AddProductModal: React.FC<{
                 </option>
               ))}
             </select>
+          </label>
+
+          <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
+            <span>Opening Stock</span>
+            <input
+              type="number"
+              min="0"
+              step="0.01"
+              value={openingStock}
+              onChange={(e) => setOpeningStock(e.target.value)}
+              className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
+            />
           </label>
 
           <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
@@ -1161,70 +1160,100 @@ const AddProductModal: React.FC<{
               className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
             />
           </label>
-
-          <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
-            <span>Default Fitting Charge (₹)</span>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={defaultFittingCharge}
-              onChange={(e) => setDefaultFittingCharge(e.target.value)}
-              className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
-            />
-          </label>
-
-          <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
-            <span>Opening Stock</span>
-            <input
-              type="number"
-              min="0"
-              step="0.01"
-              value={openingStock}
-              onChange={(e) => setOpeningStock(e.target.value)}
-              className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
-            />
-          </label>
-
-          <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
-            <span>Reference (Optional)</span>
-            <input
-              maxLength={120}
-              value={reference}
-              onChange={(e) => setReference(e.target.value)}
-              placeholder="e.g. OPEN-001"
-              className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
-            />
-          </label>
-
-          <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
-            <span>Default Supplier / Shop (Optional)</span>
-            <select
-              value={defaultSupplierId}
-              onChange={(e) => {
-                setDefaultSupplierId(e.target.value);
-                if (e.target.value) setConfirmWithoutSupplier(false);
-              }}
-              className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
-            >
-              <option value="">No supplier selected</option>
-              {(suppliersQuery.data?.results ?? []).map((sup) => (
-                <option key={sup.id} value={sup.id}>
-                  {sup.name}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
-            <span>Note (Optional)</span>
-            <input
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
-            />
-          </label>
         </div>
+
+        {Number(openingStock || 0) > 0 && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
+              <span>Reference (Optional)</span>
+              <input
+                maxLength={120}
+                value={reference}
+                onChange={(e) => setReference(e.target.value)}
+                placeholder="e.g. OPEN-001"
+                className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
+              <span>Note (Optional)</span>
+              <input
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
+              />
+            </label>
+          </div>
+        )}
+
+        <div className="rounded-xl border border-[#efe7df] bg-[#faf7f4]/60 p-3 dark:border-zinc-800 dark:bg-zinc-950/40">
+          <button
+            type="button"
+            onClick={() => setMoreOpen((prev) => !prev)}
+            className="flex w-full items-center justify-between text-xs font-bold text-gray-700 dark:text-gray-200 cursor-pointer"
+          >
+            <span>More details (SKU, category, fitting, supplier)</span>
+            <span className="text-[11px] font-bold text-[var(--theme-primary)]">
+              {moreOpen ? 'Hide' : 'Show'}
+            </span>
+          </button>
+          {moreOpen && (
+            <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
+                <span>SKU (Auto-generated if left blank)</span>
+                <input
+                  maxLength={64}
+                  value={sku}
+                  onChange={(e) => setSku(e.target.value)}
+                  placeholder="Auto-generated if left blank"
+                  className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
+                />
+              </label>
+
+              <SmartCategorySelect
+                companyId={companyId}
+                userId={userId}
+                kind="INVENTORY_PRODUCT"
+                label="Product Category (optional)"
+                categories={categoriesQuery.data ?? []}
+                canManage={true}
+                disabled={mutation.isPending}
+                value={categoryId}
+                onChange={(id) => setCategoryId(id)}
+                placeholder="Search or add product category..."
+              />
+
+              <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
+                <span>Default Fitting Charge (₹)</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={defaultFittingCharge}
+                  onChange={(e) => setDefaultFittingCharge(e.target.value)}
+                  className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
+                />
+              </label>
+
+              <div className="sm:col-span-2">
+                <SupplierSelectField
+                  userId={userId}
+                  companyId={companyId}
+                  branchId={branchId || null}
+                  value={defaultSupplierId}
+                  onChange={setDefaultSupplierId}
+                  disabled={mutation.isPending}
+                  label="Default Supplier / Shop (Optional)"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {!defaultSupplierId && (
+          <p className="text-[11px] text-gray-500 dark:text-gray-400">
+            No default supplier selected — you can add or change it anytime from Edit Product or during Stock In.
+          </p>
+        )}
 
         {defaultSupplierId && openingCreditTotal > 0 && (
           <label className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200 cursor-pointer">
@@ -1239,38 +1268,6 @@ const AddProductModal: React.FC<{
               <strong>{selectedDefaultSupplier?.name ?? 'selected shop'}</strong> credit balance.
             </span>
           </label>
-        )}
-
-        {confirmWithoutSupplier && !defaultSupplierId && (
-          <div
-            role="alert"
-            className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
-          >
-            <p className="font-bold">Supplier is not selected for this product.</p>
-            <p className="mt-0.5 text-[11px] font-medium">
-              You can select one now, or click OK to continue and add/change it later from Edit Product.
-            </p>
-            <div className="mt-2 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={mutation.isPending}
-                onClick={async () => {
-                  await submitProduct();
-                }}
-                className="h-8 rounded-lg bg-amber-700 px-3 text-xs font-bold text-white hover:bg-amber-800 disabled:opacity-50 dark:bg-amber-600 dark:hover:bg-amber-500 cursor-pointer"
-              >
-                {mutation.isPending ? 'Saving…' : 'OK, Create Without Supplier'}
-              </button>
-              <button
-                type="button"
-                disabled={mutation.isPending}
-                onClick={() => setConfirmWithoutSupplier(false)}
-                className="h-8 rounded-lg border border-amber-400 px-3 text-xs font-bold text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-200 dark:hover:bg-amber-900/40 cursor-pointer"
-              >
-                Go Back &amp; Select
-              </button>
-            </div>
-          </div>
         )}
 
         <div className="flex items-center justify-end gap-2 pt-2">
@@ -1299,11 +1296,11 @@ const EditProductModal: React.FC<{
   userId: string;
   companyId: string;
   product: InventoryProduct;
+  onOpenStockIn?: () => void;
   onClose: () => void;
-}> = ({ userId, companyId, product, onClose }) => {
+}> = ({ userId, companyId, product, onOpenStockIn, onClose }) => {
   const mutation = useUpdateInventoryProduct(userId, companyId);
   const categoriesQuery = useAccountingCategories();
-  const suppliersQuery = useSuppliers(userId, companyId, { isActive: true });
   const [name, setName] = useState(product.name);
   const [sku, setSku] = useState(product.sku);
   const [categoryId, setCategoryId] = useState(product.category_id ?? '');
@@ -1350,7 +1347,7 @@ const EditProductModal: React.FC<{
   return (
     <ModalFrame
       title={`Edit ${product.name}`}
-      subtitle="Update catalog details and pricing. Stock quantity is updated only via Stock-In."
+      subtitle="Update catalog details and pricing. Stock quantity changes via Stock In or Supplier Return."
       onClose={onClose}
       busy={mutation.isPending}
     >
@@ -1436,8 +1433,17 @@ const EditProductModal: React.FC<{
               className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-500 dark:border-zinc-700 dark:bg-zinc-950 dark:disabled:bg-zinc-900"
             />
             {hasActiveStock && (
-              <span className="text-[11px] font-normal text-gray-500 dark:text-gray-400">
-                Controlled by active FIFO stock batches while stock &gt; 0; update rate via Stock In or deplete stock first.
+              <span className="flex flex-wrap items-center gap-1.5 text-[11px] font-normal text-gray-500 dark:text-gray-400">
+                <span>Controlled by active FIFO stock batches while stock &gt; 0; update rate via Stock In.</span>
+                {onOpenStockIn && (
+                  <button
+                    type="button"
+                    onClick={onOpenStockIn}
+                    className="font-bold text-[var(--theme-primary)] hover:underline cursor-pointer"
+                  >
+                    Open Stock In
+                  </button>
+                )}
               </span>
             )}
           </label>
@@ -1455,27 +1461,17 @@ const EditProductModal: React.FC<{
             />
           </label>
 
-          <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
-            <span>Default Supplier / Shop (Optional)</span>
-            <select
+          <div className="sm:col-span-2">
+            <SupplierSelectField
+              userId={userId}
+              companyId={companyId}
+              branchId={product.branch_id}
               value={defaultSupplierId}
-              onChange={(e) => setDefaultSupplierId(e.target.value)}
-              className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
-            >
-              <option value="">No supplier selected</option>
-              {product.default_supplier_id &&
-                !(suppliersQuery.data?.results ?? []).some((s) => s.id === product.default_supplier_id) && (
-                  <option value={product.default_supplier_id}>
-                    {product.default_supplier_name ?? 'Current Supplier'} (Inactive)
-                  </option>
-                )}
-              {(suppliersQuery.data?.results ?? []).map((sup) => (
-                <option key={sup.id} value={sup.id}>
-                  {sup.name}
-                </option>
-              ))}
-            </select>
-          </label>
+              onChange={setDefaultSupplierId}
+              disabled={mutation.isPending}
+              label="Default Supplier / Shop (Optional)"
+            />
+          </div>
         </div>
 
         <label className="flex items-center gap-2 pt-1 text-xs font-bold text-gray-700 dark:text-gray-300">
@@ -1622,24 +1618,19 @@ const StockInModal: React.FC<{
           </label>
         </div>
 
-        <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
-          <span>Credit Supplier / Shop (Optional)</span>
-          <select
+        <div className="flex flex-col gap-1">
+          <SupplierSelectField
+            userId={userId}
+            companyId={companyId}
+            branchId={product.branch_id}
             value={supplierId}
-            onChange={(e) => {
+            onChange={(nextId) => {
               setSupplierTouched(true);
-              setSupplierId(e.target.value);
+              setSupplierId(nextId);
             }}
-            className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
-          >
-            <option value="">Paid / No credit shop</option>
-            {(suppliersQuery.data?.results ?? []).map((sup) => (
-              <option key={sup.id} value={sup.id}>
-                {sup.name}
-                {Number(sup.balance_due) > 0 ? ` (Due: ${formatCurrency(sup.balance_due)})` : ''}
-              </option>
-            ))}
-          </select>
+            disabled={mutation.isPending}
+            label="Credit Supplier / Shop (Optional)"
+          />
           {supplierId && (
             <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
               {(() => {
@@ -1657,7 +1648,7 @@ const StockInModal: React.FC<{
               })()}
             </span>
           )}
-        </label>
+        </div>
 
         <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
           <span>Reference (Optional)</span>
@@ -1806,12 +1797,12 @@ const MovementHistoryModal: React.FC<{
           className="h-9 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-semibold dark:border-zinc-700 dark:bg-zinc-950"
         >
           <option value="">All Movement Types</option>
-          <option value="OPENING">OPENING</option>
-          <option value="PURCHASE_IN">PURCHASE_IN</option>
-          <option value="VEHICLE_OUT">VEHICLE_OUT</option>
-          <option value="GARAGE_OUT">GARAGE_OUT</option>
-          <option value="RETURN_IN">RETURN_IN</option>
-          <option value="ADJUSTMENT">ADJUSTMENT</option>
+          <option value="OPENING">Opening Stock</option>
+          <option value="PURCHASE_IN">Stock In</option>
+          <option value="VEHICLE_OUT">Vehicle Out</option>
+          <option value="GARAGE_OUT">Garage Out</option>
+          <option value="RETURN_IN">Return In</option>
+          <option value="ADJUSTMENT">Adjustment</option>
         </select>
       </div>
 
@@ -1902,7 +1893,53 @@ const MovementHistoryModal: React.FC<{
       )}
       {movementsQuery.isSuccess && rows.length > 0 && (
         <>
-          <div className="overflow-x-auto">
+          {/* Mobile movement cards */}
+          <div className="space-y-2 md:hidden">
+            {rows.map((row) => (
+              <div
+                key={row.id}
+                className="space-y-1.5 rounded-xl border border-[#efe7df] bg-white p-3 text-xs dark:border-zinc-800 dark:bg-zinc-950"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${MOVEMENT_BADGE_CLASS[row.movement_type]}`}>
+                    {MOVEMENT_LABEL[row.movement_type]}
+                  </span>
+                  <span className="text-[11px] text-gray-500">
+                    {new Date(row.created_at).toLocaleDateString('en-IN')}
+                  </span>
+                </div>
+                {!product && <div className="font-bold text-gray-900 dark:text-white">{row.product_name}</div>}
+                <div className="flex items-center justify-between gap-2 tabular-nums">
+                  <span className="font-bold">{row.quantity} {row.product_unit}</span>
+                  <span className="text-gray-600 dark:text-gray-300">Bal: <strong>{row.balance_after}</strong></span>
+                </div>
+                <div className="text-[11px] text-gray-500 tabular-nums">
+                  {formatCurrency(row.unit_purchase_price)} / {formatCurrency(row.unit_retail_price)}
+                  {row.reference ? ` · ${row.reference}` : ''}
+                </div>
+                {canWrite && row.can_reverse && (
+                  <div className="flex justify-end pt-0.5">
+                    <button
+                      type="button"
+                      disabled={reverseMutation.isPending}
+                      onClick={() => {
+                        setReverseError(null);
+                        setReverseNotice(null);
+                        setReverseReason('');
+                        setReverseTargetId(row.id);
+                      }}
+                      className="inline-flex h-7 items-center gap-1 rounded-full border border-red-200 px-2.5 text-[10px] font-bold text-red-600 dark:border-red-900 dark:text-red-400 cursor-pointer"
+                    >
+                      <RotateCcw className="h-2.5 w-2.5" />
+                      Reverse
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden overflow-x-auto md:block">
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-[#efe7df] text-[10px] font-extrabold uppercase tracking-wider text-gray-500 dark:border-zinc-800">
@@ -1925,7 +1962,7 @@ const MovementHistoryModal: React.FC<{
                           MOVEMENT_BADGE_CLASS[row.movement_type]
                         }`}
                       >
-                        {row.movement_type}
+                        {MOVEMENT_LABEL[row.movement_type]}
                       </span>
                     </td>
                     {!product && (

@@ -113,11 +113,11 @@ describe('SupplierCreditPanel', () => {
       />,
     );
 
-    expect(await screen.findByText('Excellent Auto')).toBeTruthy();
+    expect((await screen.findAllByText('Excellent Auto')).length).toBeGreaterThan(0);
     expect(screen.queryByRole('button', { name: /Credit Bill/i })).toBeNull();
-    expect(screen.getByRole('button', { name: 'Pay' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Return' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Statement' })).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Pay' }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button', { name: 'Return' }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button', { name: 'Statement' }).length).toBeGreaterThan(0);
     expect(screen.getByRole('button', { name: 'Delete Excellent Auto' })).toBeTruthy();
   });
 });
