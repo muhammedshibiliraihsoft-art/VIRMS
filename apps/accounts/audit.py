@@ -98,9 +98,12 @@ ACTIONS = {
     "garage.customer_cost.refund",
     "inventory.product.create",
     "inventory.product.update",
+    "inventory.product.delete",
     "inventory.stock.in",
+    "inventory.stock.reverse",
     "inventory.supplier.create",
     "inventory.supplier.update",
+    "inventory.supplier.delete",
     "inventory.supplier.purchase",
     "inventory.supplier.payment",
     "inventory.supplier.return",
@@ -355,6 +358,10 @@ METADATA_KEYS = {
     "entry_type",
     "payment_mode",
     "paid_now",
+    "mode",
+    "batch_id",
+    "linked_supplier_entry_reversed",
+    "supplier_credit_added",
 }
 
 

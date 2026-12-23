@@ -49,8 +49,26 @@ export interface StockMovement {
   note: string;
   vehicle_expense_id: string | null;
   garage_cost_id: string | null;
+  can_reverse?: boolean;
   created_by_id: string;
   created_at: string;
+}
+
+export interface DeleteEntityResponse<T> {
+  deleted: boolean;
+  mode: 'deleted' | 'deactivated';
+  message: string;
+  product_id?: string;
+  supplier_id?: string;
+  product?: T;
+  supplier?: T;
+}
+
+export interface ReverseStockMovementResponse {
+  product: InventoryProduct;
+  adjustment_movement: StockMovement;
+  reversed_movement_id: string;
+  linked_supplier_entry_reversed: boolean;
 }
 
 export interface InventoryProductSummary {
@@ -85,6 +103,7 @@ export interface CreateInventoryProductInput {
   retail_price: string;
   default_fitting_charge?: string;
   opening_stock?: string;
+  add_opening_to_supplier_credit?: boolean;
   reference?: string;
   note?: string;
 }
@@ -317,7 +336,7 @@ function parsePage<T>(value: unknown, parseRow: (row: unknown) => T): ApiPage<T>
 
 async function inventoryMutation<T>(
   companyId: string,
-  method: 'POST' | 'PATCH',
+  method: 'POST' | 'PATCH' | 'DELETE',
   path: string,
   body: unknown,
 ): Promise<T> {
@@ -417,6 +436,35 @@ export const inventoryApi = {
     return parseProduct(payload);
   },
 
+  async deleteProduct(
+    companyId: string,
+    productId: string,
+  ): Promise<DeleteEntityResponse<InventoryProduct>> {
+    requireUuid(companyId, 'companyId');
+    requireUuid(productId, 'productId');
+    return inventoryMutation<DeleteEntityResponse<InventoryProduct>>(
+      companyId,
+      'DELETE',
+      `inventory/products/${encodeURIComponent(productId)}/?company_id=${encodeURIComponent(companyId)}`,
+      { company_id: companyId },
+    );
+  },
+
+  async reverseMovement(
+    companyId: string,
+    movementId: string,
+    reason: string,
+  ): Promise<ReverseStockMovementResponse> {
+    requireUuid(companyId, 'companyId');
+    requireUuid(movementId, 'movementId');
+    return inventoryMutation<ReverseStockMovementResponse>(
+      companyId,
+      'POST',
+      `inventory/movements/${encodeURIComponent(movementId)}/reverse/`,
+      { company_id: companyId, reason },
+    );
+  },
+
   async recordStockIn(
     productId: string,
     input: RecordStockInInput,
@@ -496,6 +544,20 @@ export const inventoryApi = {
       'PATCH',
       `inventory/suppliers/${encodeURIComponent(supplierId)}/?company_id=${encodeURIComponent(companyId)}`,
       { company_id: companyId, ...input },
+    );
+  },
+
+  async deleteSupplier(
+    companyId: string,
+    supplierId: string,
+  ): Promise<DeleteEntityResponse<InventorySupplier>> {
+    requireUuid(companyId, 'companyId');
+    requireUuid(supplierId, 'supplierId');
+    return inventoryMutation<DeleteEntityResponse<InventorySupplier>>(
+      companyId,
+      'DELETE',
+      `inventory/suppliers/${encodeURIComponent(supplierId)}/?company_id=${encodeURIComponent(companyId)}`,
+      { company_id: companyId },
     );
   },
 

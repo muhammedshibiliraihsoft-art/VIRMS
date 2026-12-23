@@ -339,6 +339,24 @@ def product_data(product: InventoryProduct) -> dict:
     }
 
 
+def _movement_can_reverse(movement: StockMovement) -> bool:
+    if movement.movement_type not in (
+        StockMovement.MovementType.OPENING,
+        StockMovement.MovementType.PURCHASE_IN,
+    ):
+        return False
+    cache = getattr(movement, "_prefetched_objects_cache", {})
+    batches = (
+        list(cache["created_batches"])
+        if "created_batches" in cache
+        else list(movement.created_batches.all())
+    )
+    if len(batches) != 1:
+        return False
+    batch = batches[0]
+    return batch.remaining_qty == batch.initial_qty and batch.initial_qty > 0
+
+
 def movement_data(movement: StockMovement) -> dict:
     return {
         "id": str(movement.pk),
@@ -356,6 +374,7 @@ def movement_data(movement: StockMovement) -> dict:
         "note": movement.note,
         "vehicle_expense_id": str(movement.vehicle_expense_id) if movement.vehicle_expense_id else None,
         "garage_cost_id": str(movement.garage_cost_id) if movement.garage_cost_id else None,
+        "can_reverse": _movement_can_reverse(movement),
         "created_by_id": str(movement.created_by_id),
         "created_at": movement.created_at.isoformat(),
     }
@@ -454,6 +473,7 @@ def create_product(
     retail_price,
     default_fitting_charge=Decimal("0.00"),
     opening_stock=Decimal("0.00"),
+    add_opening_to_supplier_credit=False,
     reference="",
     note="",
 ):
@@ -500,8 +520,9 @@ def create_product(
         except IntegrityError as exc:
             raise ValidationError({"sku": "A product with this SKU already exists."}) from exc
 
+        opening_movement = None
         if q_opening > 0:
-            movement = StockMovement.objects.create(
+            opening_movement = StockMovement.objects.create(
                 company=company,
                 branch=branch,
                 product=product,
@@ -518,13 +539,39 @@ def create_product(
                 company=company,
                 branch=branch,
                 product=product,
-                source_movement=movement,
+                source_movement=opening_movement,
                 initial_qty=q_opening,
                 remaining_qty=q_opening,
                 unit_purchase_price=q_purchase,
                 unit_retail_price=q_retail,
-                received_at=movement.created_at,
+                received_at=opening_movement.created_at,
             )
+        credit_added = False
+        if (
+            add_opening_to_supplier_credit
+            and default_supplier is not None
+            and opening_movement is not None
+            and q_opening > 0
+            and q_purchase > 0
+        ):
+            total_cost = _q2(q_opening * q_purchase)
+            if total_cost > 0:
+                record_supplier_entry(
+                    actor,
+                    default_supplier.pk,
+                    company,
+                    branch,
+                    entry_type=SupplierLedgerEntry.EntryType.PURCHASE,
+                    amount=total_cost,
+                    reference=opening_movement.reference,
+                    description=(
+                        f"Opening Stock: {product.name} × {q_opening}"
+                        + (f" ({opening_movement.note})" if opening_movement.note else "")
+                    ),
+                    effective_at=opening_movement.created_at,
+                    stock_movement=opening_movement,
+                )
+                credit_added = True
         record_event(
             action="inventory.product.create",
             actor=actor,
@@ -542,6 +589,7 @@ def create_product(
                 "retail_price": format(q_retail, ".2f"),
                 "default_fitting_charge": format(q_fitting, ".2f"),
                 **({"supplier_id": str(default_supplier.pk)} if default_supplier is not None else {}),
+                **({"supplier_credit_added": True} if credit_added else {}),
             },
         )
         return product
@@ -622,6 +670,256 @@ def update_product(actor, product: InventoryProduct, data: dict) -> InventoryPro
             },
         )
         return locked
+
+
+def delete_product(actor, product: InventoryProduct, company) -> dict:
+    from apps.garage.models import GarageCustomerCost
+    from apps.vehicles.models import VehicleExpense
+
+    with transaction.atomic():
+        locked = (
+            InventoryProduct.objects.select_for_update()
+            .filter(pk=product.pk, company=company)
+            .first()
+        )
+        if locked is None:
+            raise NotFound("Inventory product not found.")
+        has_refs = (
+            StockMovement.objects.filter(product=locked).exists()
+            or StockBatch.objects.filter(product=locked).exists()
+            or VehicleExpense.objects.filter(inventory_product=locked).exists()
+            or GarageCustomerCost.objects.filter(inventory_product=locked).exists()
+        )
+        if has_refs:
+            locked.is_active = False
+            locked.save(update_fields=["is_active", "updated_at"])
+            record_event(
+                action="inventory.product.delete",
+                actor=actor,
+                subject=actor,
+                company=locked.company,
+                branch=locked.branch,
+                resource=locked,
+                metadata={
+                    "product_id": str(locked.pk),
+                    "name": locked.name,
+                    "mode": "deactivated",
+                },
+            )
+            return {
+                "deleted": True,
+                "mode": "deactivated",
+                "product_id": str(locked.pk),
+                "product": product_data(locked),
+                "message": "Product deactivated because it has stock or transaction history.",
+            }
+        pid = str(locked.pk)
+        pname = locked.name
+        pbranch = locked.branch
+        record_event(
+            action="inventory.product.delete",
+            actor=actor,
+            subject=actor,
+            company=locked.company,
+            branch=pbranch,
+            resource=locked,
+            metadata={
+                "product_id": pid,
+                "name": pname,
+                "mode": "deleted",
+            },
+        )
+        InventoryProduct.objects.filter(pk=locked.pk).delete()
+        return {
+            "deleted": True,
+            "mode": "deleted",
+            "product_id": pid,
+            "message": "Product permanently deleted.",
+        }
+
+
+def delete_supplier(actor, supplier: Supplier, company) -> dict:
+    with transaction.atomic():
+        locked = (
+            Supplier.objects.select_for_update()
+            .filter(pk=supplier.pk, company=company)
+            .first()
+        )
+        if locked is None:
+            raise NotFound("Shop / Supplier not found.")
+        has_entries = SupplierLedgerEntry.objects.filter(supplier=locked).exists()
+        has_products = InventoryProduct.objects.filter(default_supplier=locked).exists()
+        if has_entries or has_products:
+            totals = _supplier_totals(locked.pk, company)
+            locked.is_active = False
+            locked.save(update_fields=["is_active", "updated_at"])
+            record_event(
+                action="inventory.supplier.delete",
+                actor=actor,
+                subject=actor,
+                company=locked.company,
+                branch=locked.branch,
+                resource=locked,
+                metadata={
+                    "supplier_id": str(locked.pk),
+                    "name": locked.name,
+                    "mode": "deactivated",
+                },
+            )
+            due = totals["balance_due"]
+            msg = (
+                f"Deactivated — balance due is still ₹{format(due, '.2f')}."
+                if due > 0
+                else "Shop / Supplier deactivated because it has ledger or product history."
+            )
+            return {
+                "deleted": True,
+                "mode": "deactivated",
+                "supplier_id": str(locked.pk),
+                "supplier": supplier_data(locked, totals),
+                "message": msg,
+            }
+        sid = str(locked.pk)
+        sname = locked.name
+        sbranch = locked.branch
+        record_event(
+            action="inventory.supplier.delete",
+            actor=actor,
+            subject=actor,
+            company=locked.company,
+            branch=sbranch,
+            resource=locked,
+            metadata={
+                "supplier_id": sid,
+                "name": sname,
+                "mode": "deleted",
+            },
+        )
+        Supplier.objects.filter(pk=locked.pk).delete()
+        return {
+            "deleted": True,
+            "mode": "deleted",
+            "supplier_id": sid,
+            "message": "Shop / Supplier permanently deleted.",
+        }
+
+
+def reverse_stock_movement(actor, movement_id, company, branch, *, reason) -> dict:
+    clean_reason = (reason or "").strip()
+    if len(clean_reason) < 3:
+        raise ValidationError({"reason": "A reversal reason of at least 3 characters is required."})
+    with transaction.atomic():
+        movement = (
+            StockMovement.objects.select_for_update()
+            .filter(pk=movement_id, company=company, branch=branch)
+            .first()
+        )
+        if movement is None:
+            raise NotFound("Stock movement not found.")
+        if movement.movement_type not in (
+            StockMovement.MovementType.OPENING,
+            StockMovement.MovementType.PURCHASE_IN,
+        ):
+            raise ValidationError(
+                {"movement_type": "Only OPENING or PURCHASE_IN stock entries can be reversed."}
+            )
+        product = (
+            InventoryProduct.objects.select_for_update()
+            .filter(pk=movement.product_id, company=company, branch=branch)
+            .first()
+        )
+        if product is None:
+            raise NotFound("Inventory product not found.")
+        batches = list(
+            StockBatch.objects.select_for_update().filter(source_movement=movement)
+        )
+        if len(batches) != 1:
+            raise DomainConflict(
+                "This stock entry has no reversible batch layer.",
+                code="STOCK_BATCH_MISSING",
+            )
+        batch = batches[0]
+        if batch.remaining_qty <= 0:
+            raise DomainConflict(
+                "This stock entry has already been reversed or fully consumed.",
+                code="STOCK_BATCH_ALREADY_USED",
+            )
+        if batch.remaining_qty < batch.initial_qty:
+            raise DomainConflict(
+                "Cannot reverse this stock entry because some units from this batch have already been used.",
+                code="STOCK_BATCH_ALREADY_USED",
+            )
+        qty_to_reverse = _q2(batch.initial_qty)
+        if product.stock_qty < qty_to_reverse:
+            raise DomainConflict(
+                "Cannot reverse because current product stock is less than this batch quantity.",
+                code="STOCK_BALANCE_INSUFFICIENT",
+            )
+
+        linked_entry = (
+            SupplierLedgerEntry.objects.select_for_update()
+            .filter(
+                company=company,
+                stock_movement=movement,
+                reversal__isnull=True,
+            )
+            .first()
+        )
+        supplier_entry_reversed = False
+        if linked_entry is not None:
+            reverse_supplier_entry(
+                actor,
+                linked_entry.supplier_id,
+                linked_entry.pk,
+                company,
+                reason=f"Stock entry reversed: {clean_reason}",
+            )
+            supplier_entry_reversed = True
+
+        batch.remaining_qty = Decimal("0.00")
+        batch.save(update_fields=["remaining_qty", "updated_at"])
+
+        product.stock_qty = _q2(product.stock_qty - qty_to_reverse)
+        _sync_product_fifo_purchase_price(product)
+        product.save(update_fields=["stock_qty", "purchase_price", "updated_at"])
+
+        ref_label = f"REV:{movement.reference or movement.movement_type}"[:200]
+        adj_movement = StockMovement.objects.create(
+            company=company,
+            branch=branch,
+            product=product,
+            movement_type=StockMovement.MovementType.ADJUSTMENT,
+            quantity=qty_to_reverse,
+            balance_after=product.stock_qty,
+            unit_purchase_price=batch.unit_purchase_price,
+            unit_retail_price=batch.unit_retail_price,
+            reference=ref_label,
+            note=clean_reason,
+            created_by=actor,
+        )
+        record_event(
+            action="inventory.stock.reverse",
+            actor=actor,
+            subject=actor,
+            company=company,
+            branch=branch,
+            resource=product,
+            reason=clean_reason,
+            metadata={
+                "product_id": str(product.pk),
+                "movement_id": str(movement.pk),
+                "batch_id": str(batch.pk),
+                "quantity": format(qty_to_reverse, ".2f"),
+                "balance_after": format(product.stock_qty, ".2f"),
+                "linked_supplier_entry_reversed": supplier_entry_reversed,
+            },
+        )
+        return {
+            "product": product_data(product),
+            "adjustment_movement": movement_data(adj_movement),
+            "reversed_movement_id": str(movement.pk),
+            "linked_supplier_entry_reversed": supplier_entry_reversed,
+        }
 
 
 def record_stock_in(

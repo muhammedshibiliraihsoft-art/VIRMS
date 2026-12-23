@@ -17,6 +17,7 @@ from apps.inventory.models import (
     SupplierLedgerEntry,
 )
 from apps.inventory.serializers import (
+    InventoryMovementReverseSerializer,
     InventoryProductCreateSerializer,
     InventoryProductUpdateSerializer,
     InventoryStockInSerializer,
@@ -218,6 +219,31 @@ class InventoryProductDetailView(InventoryAPIView):
         )
         return Response(body, status=status_code)
 
+    def delete(self, request, product_id):
+        explicit_company = (
+            request.data.get("company_id")
+            if isinstance(request.data, dict)
+            else None
+        )
+        actor, company, scope, product = self._get_product(
+            request, product_id, explicit_company_id=explicit_company
+        )
+        branch = services.resolve_authorized_branch(company, scope, product.branch_id)
+        status_code, body = services.execute_inventory_idempotent_write(
+            actor=actor,
+            company=company,
+            branch=branch,
+            method="DELETE",
+            path=request.path,
+            key=request.headers.get("Idempotency-Key"),
+            body={"product_id": str(product.pk)},
+            operation=lambda: (
+                200,
+                services.delete_product(actor, product, company),
+            ),
+        )
+        return Response(body, status=status_code)
+
 
 class InventoryProductStockInView(InventoryAPIView):
     def post(self, request, product_id):
@@ -267,7 +293,11 @@ class InventoryMovementListView(InventoryAPIView):
         _actor, company, scope = services.resolve_inventory_company_and_scope(
             request.user, company_id
         )
-        queryset = StockMovement.objects.filter(company=company).select_related("product")
+        queryset = (
+            StockMovement.objects.filter(company=company)
+            .select_related("product")
+            .prefetch_related("created_batches")
+        )
 
         branch_id = request.query_params.get("branch_id")
         if branch_id:
@@ -294,6 +324,41 @@ class InventoryMovementListView(InventoryAPIView):
         return self.paginate(
             queryset.order_by("-created_at", "-id"), services.movement_data
         )
+
+
+class InventoryMovementReverseView(InventoryAPIView):
+    def post(self, request, movement_id):
+        serializer = InventoryMovementReverseSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        company_id = _resolve_company_id(request, data.pop("company_id", None))
+        actor, company, scope = services.resolve_inventory_company_and_scope(
+            request.user, company_id
+        )
+        movement = (
+            StockMovement.objects.filter(pk=movement_id, company=company).first()
+        )
+        if movement is None:
+            raise NotFound("Stock movement not found.")
+        if not scope.is_company_reader and movement.branch_id not in scope.allowed_branch_ids:
+            raise NotFound("Stock movement not found.")
+        branch = services.resolve_authorized_branch(company, scope, movement.branch_id)
+        status_code, body = services.execute_inventory_idempotent_write(
+            actor=actor,
+            company=company,
+            branch=branch,
+            method="POST",
+            path=request.path,
+            key=request.headers.get("Idempotency-Key"),
+            body={"movement_id": str(movement.pk), **data},
+            operation=lambda: (
+                200,
+                services.reverse_stock_movement(
+                    actor, movement.pk, company, branch, reason=data["reason"]
+                ),
+            ),
+        )
+        return Response(body, status=status_code)
 
 
 class SupplierListCreateView(InventoryAPIView):
@@ -422,6 +487,39 @@ class SupplierDetailUpdateView(InventoryAPIView):
             operation=lambda: (
                 200,
                 services.supplier_data(services.update_supplier(actor, supplier, data)),
+            ),
+        )
+        return Response(body, status=status_code)
+
+    def delete(self, request, supplier_id):
+        explicit_company = (
+            request.data.get("company_id")
+            if isinstance(request.data, dict)
+            else None
+        )
+        company_id = _resolve_company_id(request, explicit_company)
+        actor, company, _scope = services.resolve_inventory_company_and_scope(
+            request.user, company_id
+        )
+        supplier = (
+            Supplier.objects.select_related("branch")
+            .filter(pk=supplier_id, company=company)
+            .first()
+        )
+        if supplier is None:
+            raise NotFound("Shop / Supplier not found.")
+        status_code, body = services.execute_inventory_idempotent_write(
+            actor=actor,
+            company=company,
+            branch=supplier.branch,
+            method="DELETE",
+            path=request.path,
+            key=request.headers.get("Idempotency-Key"),
+            body={"supplier_id": str(supplier.pk)},
+            allow_company_wide=True,
+            operation=lambda: (
+                200,
+                services.delete_supplier(actor, supplier, company),
             ),
         )
         return Response(body, status=status_code)

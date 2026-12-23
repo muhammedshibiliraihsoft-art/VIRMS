@@ -56,6 +56,30 @@ export function useCreateInventoryProduct(userId: string, companyId: string) {
     mutationFn: (input: CreateInventoryProductInput) => inventoryApi.createProduct(input),
     onSuccess: async () => {
       await invalidateInventoryAndPool(queryClient, userId, companyId);
+      await queryClient.invalidateQueries({ queryKey: ['inventory-suppliers', userId, companyId] });
+    },
+  });
+}
+
+export function useDeleteInventoryProduct(userId: string, companyId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (productId: string) => inventoryApi.deleteProduct(companyId, productId),
+    onSuccess: async () => {
+      await invalidateInventoryAndPool(queryClient, userId, companyId);
+      await queryClient.invalidateQueries({ queryKey: ['inventory-suppliers', userId, companyId] });
+    },
+  });
+}
+
+export function useReverseStockMovement(userId: string, companyId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ movementId, reason }: { movementId: string; reason: string }) =>
+      inventoryApi.reverseMovement(companyId, movementId, reason),
+    onSuccess: async () => {
+      await invalidateInventoryAndPool(queryClient, userId, companyId);
+      await queryClient.invalidateQueries({ queryKey: ['inventory-suppliers', userId, companyId] });
     },
   });
 }
@@ -141,6 +165,18 @@ export function useUpdateSupplier(userId: string, companyId: string) {
       inventoryApi.updateSupplier(companyId, supplierId, input),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['inventory-suppliers', userId, companyId] });
+      await invalidateInventoryAndPool(queryClient, userId, companyId);
+    },
+  });
+}
+
+export function useDeleteSupplier(userId: string, companyId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (supplierId: string) => inventoryApi.deleteSupplier(companyId, supplierId),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['inventory-suppliers', userId, companyId] });
+      await invalidateInventoryAndPool(queryClient, userId, companyId);
     },
   });
 }
