@@ -65,7 +65,7 @@ function makeCostDraftRow(mode: 'manual' | 'inventory' = 'manual'): CostDraftRow
   };
 }
 
-import { istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
+import { istDateTimeLocal, istLocalToIso, shiftIstDateTimeLocal } from '../../utils/istDate';
 import { formatPaiseDecimal, parseStrictPaise } from '../../utils/money';
 
 function localDateTime(): string {
@@ -977,14 +977,50 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                   </label>
                 )}
                 {['pay', 'refund', 'receipt'].includes(inlineAction.kind) && (
-                  <label className="flex flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
-                    <span>Date & Time</span>
-                    <input
-                      type="datetime-local"
-                      value={actionDate}
-                      onChange={(e) => setActionDate(e.target.value)}
-                      className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900"
-                    />
+                  <label className="flex flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300 sm:col-span-2">
+                    <span>Date &amp; Time</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        aria-label="Previous day"
+                        onClick={() => setActionDate((prev) => shiftIstDateTimeLocal(prev, -1))}
+                        className="h-9 shrink-0 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs font-bold hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800 cursor-pointer"
+                      >
+                        ‹ Prev
+                      </button>
+                      <input
+                        type="datetime-local"
+                        value={actionDate}
+                        onClick={(e) => {
+                          try {
+                            (e.currentTarget as HTMLInputElement & { showPicker?: () => void }).showPicker?.();
+                          } catch {}
+                        }}
+                        onChange={(e) => {
+                          if (e.target.value) setActionDate(e.target.value);
+                        }}
+                        className="h-9 min-w-[170px] flex-1 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs [color-scheme:light] dark:border-zinc-700 dark:bg-zinc-900 dark:text-white dark:[color-scheme:dark]"
+                      />
+                      <button
+                        type="button"
+                        aria-label="Next day"
+                        onClick={() => {
+                          const next = shiftIstDateTimeLocal(actionDate, 1);
+                          const now = localDateTime();
+                          setActionDate(next > now ? now : next);
+                        }}
+                        className="h-9 shrink-0 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs font-bold hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800 cursor-pointer"
+                      >
+                        Next ›
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActionDate(localDateTime())}
+                        className="h-9 shrink-0 rounded-lg border border-[var(--theme-primary)]/40 bg-[var(--theme-primary)]/10 px-2 text-xs font-bold text-[var(--theme-primary)] hover:bg-[var(--theme-primary)]/20 cursor-pointer"
+                      >
+                        Now
+                      </button>
+                    </div>
                   </label>
                 )}
               </div>
