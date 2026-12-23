@@ -1175,18 +1175,6 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                       <div className={`font-extrabold tabular-nums ${rec.is_void ? 'line-through text-gray-400' : 'text-emerald-700 dark:text-emerald-400'}`}>
                         {formatMoney(rec.amount)}
                       </div>
-                      {!isInvRow && (
-                        <div className="mt-2.5">
-                          <SupplierSelectField
-                            userId={userId}
-                            companyId={companyId}
-                            branchId={activeJob.branch_id}
-                            value={row.supplier_id}
-                            onChange={(supId) => updateRow((r) => ({ ...r, supplier_id: supId }))}
-                            disabled={addExpensesMutation.isPending}
-                          />
-                        </div>
-                      )}
                     </div>
                     {activeJob && canWrite && !rec.is_void && (
                       <GarageReceiptCorrection
