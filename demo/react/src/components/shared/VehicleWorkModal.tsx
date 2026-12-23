@@ -15,6 +15,7 @@ interface Props {
   canWrite: boolean;
   initialVehicle?: WorkVehicle | null;
   initialDate?: string;
+  initialMode?: 'view' | 'edit';
   onClose: () => void;
 }
 
@@ -24,9 +25,17 @@ interface EditorProps {
   userId: string;
   canWrite: boolean;
   onBusyChange: (busy: boolean) => void;
+  onSaved?: () => void;
+  onCancel?: () => void;
 }
 
-function WorkerEditor({ day, companyId, userId, canWrite, onBusyChange, onOpenAttendance }: EditorProps & { onOpenAttendance: () => void }) {
+function formatDisplayDate(isoDate: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec((isoDate || '').trim());
+  if (!match) return isoDate;
+  return `${match[3]}-${match[2]}-${match[1]}`;
+}
+
+function WorkerEditor({ day, companyId, userId, canWrite, onBusyChange, onOpenAttendance, onSaved, onCancel }: EditorProps & { onOpenAttendance: () => void }) {
   const queryClient = useQueryClient();
   const [selected, setSelected] = useState(() => new Set(day.workers.map(worker => worker.id)));
   const attendance = useQuery({
@@ -44,8 +53,10 @@ function WorkerEditor({ day, companyId, userId, canWrite, onBusyChange, onOpenAt
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['vehicle-work', userId, companyId, day.vehicle_id] }),
+        queryClient.invalidateQueries({ queryKey: ['labour-recent', userId, companyId] }),
         queryClient.invalidateQueries({ queryKey: ['companies', userId, companyId, 'vehicle-management'] }),
       ]);
+      onSaved?.();
     },
     onSettled: () => onBusyChange(false),
   });
@@ -106,16 +117,38 @@ function WorkerEditor({ day, companyId, userId, canWrite, onBusyChange, onOpenAt
       ))}
       {save.isError && <p role="alert" className="text-xs text-red-600">{save.error instanceof Error ? save.error.message : 'Could not save workers.'}</p>}
       {save.isSuccess && <p role="status" className="text-xs text-emerald-700">Workers saved.</p>}
-      {canWrite && <button type="button" disabled={!attendance.isSuccess || save.isPending || missing.some(worker => selected.has(worker.id))} onClick={() => save.mutate()} className="min-h-10 rounded-lg bg-[var(--theme-primary)] px-4 text-xs font-bold text-white disabled:opacity-40">{save.isPending ? 'Saving…' : 'Save workers'}</button>}
+      <div className="flex flex-wrap items-center gap-2">
+        {canWrite && (
+          <button
+            type="button"
+            disabled={!attendance.isSuccess || save.isPending || missing.some(worker => selected.has(worker.id))}
+            onClick={() => save.mutate()}
+            className="min-h-10 rounded-lg bg-[var(--theme-primary)] px-4 text-xs font-bold text-white disabled:opacity-40 cursor-pointer"
+          >
+            {save.isPending ? 'Saving…' : 'Save workers'}
+          </button>
+        )}
+        {onCancel && (
+          <button
+            type="button"
+            disabled={save.isPending}
+            onClick={onCancel}
+            className="min-h-10 rounded-lg border border-[#e5ddd4] bg-white px-4 text-xs font-bold text-gray-700 hover:bg-gray-50 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200 cursor-pointer"
+          >
+            Back
+          </button>
+        )}
+      </div>
     </section>
   );
 }
 
-export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle = null, initialDate, onClose }: Props) {
+export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle = null, initialDate, initialMode, onClose }: Props) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const [vehicle, setVehicle] = useState<WorkVehicle | null>(initialVehicle);
   const [date, setDate] = useState(() => initialDate || istDateString());
+  const [mode, setMode] = useState<'view' | 'edit'>(() => initialMode ?? (initialVehicle ? 'view' : 'edit'));
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -138,13 +171,13 @@ export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle =
   const summary = useQuery({
     queryKey: ['vehicle-work', userId, companyId, vehicle?.id, 'summary'],
     queryFn: ({ signal }) => garageApi.vehicleWorkSummary(companyId, vehicle!.id, signal),
-    enabled: Boolean(vehicle),
+    enabled: Boolean(vehicle && mode === 'edit'),
     retry: false,
   });
   const history = useQuery({
     queryKey: ['vehicle-work', userId, companyId, vehicle?.id, 'history', historyPage],
     queryFn: ({ signal }) => garageApi.vehicleWorkHistory(companyId, vehicle!.id, historyPage, signal),
-    enabled: Boolean(vehicle && showHistory),
+    enabled: Boolean(vehicle && mode === 'edit' && showHistory),
     retry: false,
   });
 
@@ -206,7 +239,64 @@ export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle =
               </>}
             </fieldset>
           )}
-          {vehicle && <>
+          {vehicle && mode === 'view' && (
+            <div className="space-y-4">
+              <div>
+                <p className="text-sm font-extrabold text-gray-950 dark:text-white">
+                  {vehicle.registration} · {vehicle.model}
+                  {vehicle.branch_name ? (
+                    <span className="font-medium text-gray-500 dark:text-gray-400"> — {vehicle.branch_name}</span>
+                  ) : null}
+                </p>
+                <p className="mt-0.5 text-xs text-gray-500 dark:text-gray-400">{formatDisplayDate(date)}</p>
+              </div>
+
+              <section className="space-y-2" aria-label="Assigned workers">
+                <h3 className="text-xs font-bold uppercase tracking-wide text-gray-500 dark:text-gray-400">
+                  Workers
+                </h3>
+                {day.isPending && <p role="status" className="text-xs">Loading workers…</p>}
+                {day.isError && (
+                  <p role="alert" className="text-xs text-red-600">
+                    Work could not be loaded.{' '}
+                    <button type="button" className="underline" onClick={() => void day.refetch()}>
+                      Try again
+                    </button>
+                  </p>
+                )}
+                {day.data && day.data.workers.length === 0 && (
+                  <p className="rounded-xl border border-dashed border-[#e5ddd4] px-3 py-4 text-center text-xs text-gray-500 dark:border-zinc-700 dark:text-gray-400">
+                    No workers assigned for this date.
+                  </p>
+                )}
+                {day.data && day.data.workers.length > 0 && (
+                  <ul className="divide-y divide-[#efe7df] rounded-2xl border border-[#e5ddd4] bg-white/70 dark:divide-zinc-800 dark:border-zinc-700 dark:bg-zinc-900/50">
+                    {day.data.workers.map((worker) => (
+                      <li
+                        key={worker.id}
+                        className="flex items-center px-3.5 py-2.5 text-xs font-bold text-gray-950 dark:text-white"
+                      >
+                        {worker.name}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+
+              {canWrite && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setMode('edit')}
+                    className="min-h-10 w-full rounded-xl bg-[var(--theme-primary)] px-4 text-xs font-bold text-white transition hover:opacity-95 active:scale-[0.99] cursor-pointer"
+                  >
+                    {day.data && day.data.workers.length === 0 ? 'Add / Edit workers' : 'Edit'}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          {vehicle && mode === 'edit' && <>
             <p className="text-xs"><strong>{vehicle.registration} · {vehicle.model}</strong> — {vehicle.branch_name}</p>
             {summary.isPending && <p role="status" className="text-xs">Loading summary…</p>}
             {summary.isError && <p role="alert" className="text-xs text-red-600">Summary could not be loaded.</p>}
@@ -264,7 +354,19 @@ export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle =
             </div>
             {date && day.isPending && <p role="status" className="text-xs">Loading work…</p>}
             {day.isError && <p role="alert" className="text-xs text-red-600">Work could not be loaded. <button type="button" className="underline" onClick={() => void day.refetch()}>Try again</button></p>}
-            {day.data && <WorkerEditor key={`${day.data.vehicle_id}:${day.data.work_date}:${day.data.version}`} day={day.data} companyId={companyId} userId={userId} canWrite={canWrite} onBusyChange={setBusy} onOpenAttendance={() => setAttendanceModalOpen(true)} />}
+            {day.data && (
+              <WorkerEditor
+                key={`${day.data.vehicle_id}:${day.data.work_date}:${day.data.version}`}
+                day={day.data}
+                companyId={companyId}
+                userId={userId}
+                canWrite={canWrite}
+                onBusyChange={setBusy}
+                onOpenAttendance={() => setAttendanceModalOpen(true)}
+                onSaved={() => setMode('view')}
+                onCancel={() => setMode('view')}
+              />
+            )}
             <button type="button" className="min-h-10 text-xs font-bold underline" onClick={() => setShowHistory(previous => !previous)}>{showHistory ? 'Hide work history' : 'View work history'}</button>
             {showHistory && history.isPending && <p role="status" className="text-xs">Loading history…</p>}
             {showHistory && history.isError && <p role="alert" className="text-xs text-red-600">History could not be loaded.</p>}

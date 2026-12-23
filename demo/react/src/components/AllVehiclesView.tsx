@@ -176,7 +176,6 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   const [partialCreatedVehicle, setPartialCreatedVehicle] = useState<{ id: string; branch_id: string; registration: string; image_url?: string | null } | null>(null);
   const [selectedCustomerVehicle, setSelectedCustomerVehicle] = useState<VehicleRegisterRow | null>(null);
   const [selectedWorkVehicle, setSelectedWorkVehicle] = useState<VehicleRegisterRow | null>(null);
-  const [expandedWorkersId, setExpandedWorkersId] = useState<string | null>(null);
 
   const isCompanyWideManager = Boolean(
     currentCompany?.company_wide_roles.includes('owner') ||
@@ -749,19 +748,11 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                           {moduleQuery.data?.modules.some(row => row.code === 'labour' && row.state === 'enabled') && (() => {
                             const workerCount = veh.source.worker_count;
                             const hasSummary = workerCount !== null && workerCount !== undefined;
-                            const isExpanded = expandedWorkersId === veh.id;
                             return (
                               <button
                                 type="button"
                                 aria-label={`Workers for ${veh.number}`}
-                                aria-expanded={hasSummary ? isExpanded : undefined}
-                                onClick={() => {
-                                  if (hasSummary) {
-                                    setExpandedWorkersId(isExpanded ? null : veh.id);
-                                  } else {
-                                    setSelectedWorkVehicle(veh.source);
-                                  }
-                                }}
+                                onClick={() => setSelectedWorkVehicle(veh.source)}
                                 className={`h-7 shrink-0 whitespace-nowrap rounded-full border px-2 text-[10px] font-bold transition cursor-pointer ${
                                   hasSummary && workerCount > 0
                                     ? 'border-[var(--theme-primary)]/40 bg-[var(--theme-primary)]/10 text-[var(--theme-primary)]'
@@ -783,20 +774,6 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                           </button>
                         </div>
                       </div>
-                      {expandedWorkersId === veh.id && veh.source.worker_count !== null && veh.source.worker_count !== undefined && (
-                        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-[#e2d8ce] bg-[#faf8f5] px-2.5 py-1.5 text-[10px] text-gray-700 dark:border-zinc-800 dark:bg-zinc-900/70 dark:text-gray-200">
-                          <span className="truncate font-semibold tabular-nums">
-                            {veh.source.worker_count} workers · {veh.source.work_days ?? 0} days · {veh.source.worker_days ?? 0} worker-days
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedWorkVehicle(veh.source)}
-                            className="shrink-0 font-bold text-[var(--theme-primary)] hover:underline cursor-pointer"
-                          >
-                            Manage
-                          </button>
-                        </div>
-                      )}
                     </div>
                   );
                 })}
@@ -1206,8 +1183,8 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
             <form
               onSubmit={(event) => {
                 event.preventDefault();
-                if (!regNumber.trim() || !regModel.trim() || !regBranchId || !customerName.trim()) {
-                  setRegisterError('Registration, model, branch and customer name are required.');
+                if (!regNumber.trim() || !regModel.trim() || !regBranchId) {
+                  setRegisterError('Registration, model and branch are required.');
                   return;
                 }
                 setRegisterError(null);

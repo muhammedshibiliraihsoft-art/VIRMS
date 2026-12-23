@@ -50,6 +50,8 @@ vi.mock('../../api/accountingApi', () => ({
 }));
 vi.mock('../../api/inventoryQueries', () => ({
   useInventoryProducts: mocks.useInventoryProducts,
+  useSuppliers: () => ({ data: { results: [], count: 0 }, isPending: false, isError: false }),
+  useCreateSupplier: () => ({ mutateAsync: vi.fn(), isPending: false }),
 }));
 vi.mock('../../auth/RolePresentationContext', () => ({ useCanPresentBusinessWriteActions: mocks.canWrite }));
 
@@ -275,8 +277,8 @@ describe('AllVehiclesView live Vehicle register', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Register Vehicle/i }));
     fireEvent.change(await screen.findByLabelText('Registration *'), { target: { value: 'KL10ZZ9999' } });
     fireEvent.change(screen.getByLabelText('Model / description *'), { target: { value: 'Swift' } });
-    fireEvent.change(screen.getByLabelText('Customer name *'), { target: { value: 'Nikhil' } });
-    fireEvent.change(screen.getByLabelText('Customer phone'), { target: { value: '9847000001' } });
+    fireEvent.change(screen.getByLabelText('Customer name (optional)'), { target: { value: 'Nikhil' } });
+    fireEvent.change(screen.getByLabelText('Customer phone (optional)'), { target: { value: '9847000001' } });
     const initialCalls = vi.mocked(phase5Api.vehicleRegister).mock.calls.length;
 
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
