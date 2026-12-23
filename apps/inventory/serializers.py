@@ -37,6 +37,7 @@ class InventoryProductCreateSerializer(serializers.Serializer):
         required=False,
         default=Decimal("0.00"),
     )
+    add_opening_to_supplier_credit = serializers.BooleanField(required=False, default=False)
     reference = serializers.CharField(
         max_length=120, required=False, allow_blank=True, default="", trim_whitespace=True
     )
@@ -148,5 +149,10 @@ class SupplierLedgerEntryCreateSerializer(serializers.Serializer):
 
 
 class SupplierLedgerReversalSerializer(serializers.Serializer):
+    company_id = serializers.UUIDField(required=False)
+    reason = serializers.CharField(max_length=500, trim_whitespace=True)
+
+
+class InventoryMovementReverseSerializer(serializers.Serializer):
     company_id = serializers.UUIDField(required=False)
     reason = serializers.CharField(max_length=500, trim_whitespace=True)

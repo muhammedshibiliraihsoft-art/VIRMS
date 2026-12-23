@@ -38,7 +38,7 @@ function serializeBodyForSignature(body: unknown): string {
 export async function acquireIdempotencyIntent(
   namespace: 'phase5' | 'accounting' | 'inventory',
   scopeParts: string[],
-  method: 'POST' | 'PATCH',
+  method: 'POST' | 'PATCH' | 'DELETE',
   path: string,
   body: unknown,
   unavailableMessage: string,

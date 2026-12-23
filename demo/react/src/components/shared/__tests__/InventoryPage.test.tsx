@@ -35,9 +35,13 @@ vi.mock('../../../api/inventoryApi', () => ({
     listProducts: vi.fn(),
     createProduct: vi.fn(),
     updateProduct: vi.fn(),
+    deleteProduct: vi.fn(),
     recordStockIn: vi.fn(),
     listMovements: vi.fn(),
+    reverseMovement: vi.fn(),
     listSuppliers: vi.fn(),
+    updateSupplier: vi.fn(),
+    deleteSupplier: vi.fn(),
   },
 }));
 

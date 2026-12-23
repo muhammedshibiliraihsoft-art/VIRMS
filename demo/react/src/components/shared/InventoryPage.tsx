@@ -5,7 +5,9 @@ import {
   Package,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
+  Trash2,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
@@ -18,9 +20,11 @@ import {
 } from '../../api/inventoryApi';
 import {
   useCreateInventoryProduct,
+  useDeleteInventoryProduct,
   useInventoryMovements,
   useInventoryProducts,
   useRecordStockIn,
+  useReverseStockMovement,
   useSuppliers,
   useUpdateInventoryProduct,
 } from '../../api/inventoryQueries';
@@ -209,6 +213,8 @@ export const InventoryPage: React.FC = () => {
 
   const [addOpen, setAddOpen] = useState(false);
   const [editProduct, setEditProduct] = useState<InventoryProduct | null>(null);
+  const [deleteTargetProduct, setDeleteTargetProduct] = useState<InventoryProduct | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [stockInProduct, setStockInProduct] = useState<InventoryProduct | null>(null);
   const [historyState, setHistoryState] = useState<{
     product?: InventoryProduct | null;
@@ -339,6 +345,23 @@ export const InventoryPage: React.FC = () => {
         />
       ) : (
         <>
+
+      {actionNotice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+        >
+          <span>{actionNotice}</span>
+          <button
+            type="button"
+            onClick={() => setActionNotice(null)}
+            aria-label="Dismiss notice"
+            className="rounded p-0.5 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Compact KPI Summary Strip */}
       <PageKpiRow
@@ -586,6 +609,17 @@ export const InventoryPage: React.FC = () => {
                                     <History className="h-3 w-3" />
                                     History
                                   </button>
+                                  {canWrite && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setDeleteTargetProduct(product)}
+                                      aria-label={`Delete ${product.name}`}
+                                      className="inline-flex items-center gap-1 rounded-md border border-red-200 px-2.5 py-1 text-[11px] font-bold text-red-600 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40 cursor-pointer"
+                                    >
+                                      <Trash2 className="h-3 w-3" />
+                                      Delete
+                                    </button>
+                                  )}
                                 </div>
                               </td>
                             </tr>
@@ -674,6 +708,17 @@ export const InventoryPage: React.FC = () => {
                           >
                             History
                           </button>
+                          {canWrite && (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteTargetProduct(product)}
+                              aria-label={`Delete ${product.name}`}
+                              className="inline-flex items-center gap-1 rounded-lg border border-red-200 px-2.5 py-1.5 text-xs font-bold text-red-600 hover:bg-red-50 dark:border-red-900 dark:text-red-400"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Delete
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -756,6 +801,16 @@ export const InventoryPage: React.FC = () => {
                         >
                           History
                         </button>
+                        {canWrite && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteTargetProduct(product)}
+                            aria-label={`Delete ${product.name}`}
+                            className="h-7 rounded-lg border border-red-200 px-2 text-[10px] font-bold text-red-600 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40 cursor-pointer"
+                          >
+                            Delete
+                          </button>
+                        )}
                       </div>
                     </div>
                   );
@@ -828,7 +883,22 @@ export const InventoryPage: React.FC = () => {
           companyId={companyId}
           branchId={branchFilter || undefined}
           product={historyState.product ?? null}
+          canWrite={canWrite}
           onClose={() => setHistoryState(null)}
+        />
+      )}
+
+      {/* 5. Delete / Deactivate Product Modal */}
+      {deleteTargetProduct && (
+        <DeleteProductModal
+          userId={userId}
+          companyId={companyId}
+          product={deleteTargetProduct}
+          onDeleted={(msg) => {
+            setActionNotice(msg);
+            setDeleteTargetProduct(null);
+          }}
+          onClose={() => setDeleteTargetProduct(null)}
         />
       )}
         </>
@@ -860,9 +930,22 @@ const AddProductModal: React.FC<{
   const [retailPrice, setRetailPrice] = useState('');
   const [defaultFittingCharge, setDefaultFittingCharge] = useState('0.00');
   const [openingStock, setOpeningStock] = useState('0.00');
+  const [addOpeningToCredit, setAddOpeningToCredit] = useState(true);
   const [reference, setReference] = useState('');
   const [note, setNote] = useState('');
   const [nameError, setNameError] = useState<string | null>(null);
+
+  const openingCreditTotal = useMemo(() => {
+    const qty = Number(openingStock || 0);
+    const price = Number(purchasePrice || 0);
+    if (!Number.isFinite(qty) || !Number.isFinite(price) || qty <= 0 || price <= 0) return 0;
+    return qty * price;
+  }, [openingStock, purchasePrice]);
+
+  const selectedDefaultSupplier = useMemo(
+    () => (suppliersQuery.data?.results ?? []).find((s) => s.id === defaultSupplierId) ?? null,
+    [defaultSupplierId, suppliersQuery.data?.results],
+  );
 
   const submitProduct = async () => {
     try {
@@ -878,6 +961,9 @@ const AddProductModal: React.FC<{
         retail_price: retailPrice,
         default_fitting_charge: defaultFittingCharge || '0.00',
         opening_stock: openingStock || '0.00',
+        ...(defaultSupplierId && openingCreditTotal > 0 && addOpeningToCredit
+          ? { add_opening_to_supplier_credit: true }
+          : {}),
         reference: reference.trim(),
         note: note.trim(),
       });
@@ -1071,6 +1157,21 @@ const AddProductModal: React.FC<{
             />
           </label>
         </div>
+
+        {defaultSupplierId && openingCreditTotal > 0 && (
+          <label className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={addOpeningToCredit}
+              onChange={(e) => setAddOpeningToCredit(e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-amber-400 accent-[var(--theme-primary)]"
+            />
+            <span>
+              Add opening stock (<strong>{formatCurrency(openingCreditTotal)}</strong>) to{' '}
+              <strong>{selectedDefaultSupplier?.name ?? 'selected shop'}</strong> credit balance.
+            </span>
+          </label>
+        )}
 
         {confirmWithoutSupplier && !defaultSupplierId && (
           <div
@@ -1473,9 +1574,19 @@ const StockInModal: React.FC<{
           </select>
           {supplierId && (
             <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
-              {supplierId === product.default_supplier_id
-                ? "Default supplier selected — change here if bought from another shop. Adds stock-in total to credit balance."
-                : "Adds this stock-in purchase total to the selected shop's credit balance."}
+              {(() => {
+                const selectedSup = (suppliersQuery.data?.results ?? []).find((s) => s.id === supplierId);
+                const qty = Number(quantity || 0);
+                const unitCost = purchasePrice !== '' ? Number(purchasePrice) : Number(product.purchase_price);
+                const preview = Number.isFinite(qty) && Number.isFinite(unitCost) && qty > 0 && unitCost > 0 ? qty * unitCost : 0;
+                const prefix =
+                  preview > 0
+                    ? `${formatCurrency(preview)} will be added to ${selectedSup?.name ?? 'selected shop'} credit balance. `
+                    : '';
+                return supplierId === product.default_supplier_id
+                  ? `${prefix}Default supplier selected — change here if bought from another shop.`
+                  : `${prefix}Adds this stock-in purchase total to the selected shop's credit balance.`;
+              })()}
             </span>
           )}
         </label>
@@ -1522,15 +1633,78 @@ const StockInModal: React.FC<{
   );
 };
 
+const DeleteProductModal: React.FC<{
+  userId: string;
+  companyId: string;
+  product: InventoryProduct;
+  onDeleted: (message: string) => void;
+  onClose: () => void;
+}> = ({ userId, companyId, product, onDeleted, onClose }) => {
+  const deleteMutation = useDeleteInventoryProduct(userId, companyId);
+  return (
+    <ModalFrame
+      title={`Delete ${product.name}?`}
+      subtitle="Safe removal respects stock and transaction history."
+      onClose={onClose}
+      busy={deleteMutation.isPending}
+      maxWidthClass="max-w-md"
+    >
+      <div className="space-y-3 text-xs text-gray-700 dark:text-gray-300">
+        {deleteMutation.isError && (
+          <ErrorBanner>{errorMessage(deleteMutation.error)}</ErrorBanner>
+        )}
+        <p>
+          If this product has no stock movements or vehicle/garage links, it will be{' '}
+          <strong>permanently deleted</strong>.
+        </p>
+        <p>
+          If it has history, it will be safely <strong>deactivated</strong> so past reports and stock logs remain intact.
+        </p>
+        <div className="flex items-center justify-end gap-2 pt-2">
+          <button
+            type="button"
+            disabled={deleteMutation.isPending}
+            onClick={onClose}
+            className="h-9 rounded-xl border border-[#e2d8ce] px-3.5 font-bold dark:border-zinc-700 cursor-pointer"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={deleteMutation.isPending}
+            onClick={async () => {
+              try {
+                const res = await deleteMutation.mutateAsync(product.id);
+                onDeleted(res.message);
+              } catch {
+                // ErrorBanner displays deleteMutation.error
+              }
+            }}
+            className="h-9 rounded-xl bg-red-600 px-4 font-bold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+          >
+            {deleteMutation.isPending ? 'Removing…' : 'Confirm Delete'}
+          </button>
+        </div>
+      </div>
+    </ModalFrame>
+  );
+};
+
 const MovementHistoryModal: React.FC<{
   userId: string;
   companyId: string;
   branchId?: string;
   product: InventoryProduct | null;
+  canWrite: boolean;
   onClose: () => void;
-}> = ({ userId, companyId, branchId, product, onClose }) => {
+}> = ({ userId, companyId, branchId, product, canWrite, onClose }) => {
   const [movementType, setMovementType] = useState<InventoryMovementType | ''>('');
   const [page, setPage] = useState(1);
+  const [reverseTargetId, setReverseTargetId] = useState<string | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
+  const [reverseError, setReverseError] = useState<string | null>(null);
+  const [reverseNotice, setReverseNotice] = useState<string | null>(null);
+  const reverseMutation = useReverseStockMovement(userId, companyId);
 
   const movementsQuery = useInventoryMovements(userId, {
     companyId,
@@ -1581,6 +1755,78 @@ const MovementHistoryModal: React.FC<{
       {movementsQuery.isError && (
         <ErrorBanner>{errorMessage(movementsQuery.error)}</ErrorBanner>
       )}
+      {reverseError && <div className="mb-3"><ErrorBanner>{reverseError}</ErrorBanner></div>}
+      {reverseNotice && (
+        <p
+          role="status"
+          className="mb-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+        >
+          {reverseNotice}
+        </p>
+      )}
+      {reverseTargetId && (
+        <div className="mb-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <p className="font-bold">Reverse unused stock entry</p>
+          <p className="mt-0.5 text-[11px]">
+            Removes this batch from stock, refreshes FIFO purchase price, and reverses any linked unpaid supplier credit bill.
+          </p>
+          <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+            <input
+              type="text"
+              maxLength={500}
+              value={reverseReason}
+              onChange={(e) => setReverseReason(e.target.value)}
+              placeholder="Reason (min 3 characters, e.g. Wrong purchase price)"
+              className="h-9 flex-1 rounded-lg border border-amber-300 bg-white px-3 text-xs text-gray-900 dark:border-amber-700 dark:bg-zinc-950 dark:text-white"
+            />
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                disabled={reverseMutation.isPending}
+                onClick={async () => {
+                  const clean = reverseReason.trim();
+                  if (clean.length < 3) {
+                    setReverseError('Please enter a reason of at least 3 characters.');
+                    return;
+                  }
+                  setReverseError(null);
+                  setReverseNotice(null);
+                  try {
+                    const res = await reverseMutation.mutateAsync({
+                      movementId: reverseTargetId,
+                      reason: clean,
+                    });
+                    setReverseTargetId(null);
+                    setReverseReason('');
+                    setReverseNotice(
+                      res.linked_supplier_entry_reversed
+                        ? 'Stock entry reversed and linked supplier credit entry reversed.'
+                        : 'Stock entry reversed.',
+                    );
+                  } catch (err) {
+                    setReverseError(errorMessage(err));
+                  }
+                }}
+                className="h-9 rounded-lg bg-red-600 px-3 font-bold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+              >
+                {reverseMutation.isPending ? 'Reversing…' : 'Confirm Reverse'}
+              </button>
+              <button
+                type="button"
+                disabled={reverseMutation.isPending}
+                onClick={() => {
+                  setReverseTargetId(null);
+                  setReverseReason('');
+                  setReverseError(null);
+                }}
+                className="h-9 rounded-lg border border-amber-400 px-3 font-bold hover:bg-amber-100 dark:border-amber-700 dark:hover:bg-amber-900/40 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {movementsQuery.isSuccess && rows.length === 0 && (
         <p className="py-6 text-center text-xs text-gray-500">
           No stock movements recorded yet.
@@ -1598,7 +1844,8 @@ const MovementHistoryModal: React.FC<{
                   <th className="py-2 pr-3 text-right">Balance</th>
                   <th className="py-2 pr-3 text-right">Purchase / Retail</th>
                   <th className="py-2 pr-3">Reference</th>
-                  <th className="py-2">Date</th>
+                  <th className="py-2 pr-3">Date</th>
+                  {canWrite && <th className="py-2 text-right">Action</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#f2ebe5] dark:divide-zinc-800">
@@ -1629,9 +1876,29 @@ const MovementHistoryModal: React.FC<{
                     <td className="py-2.5 pr-3 text-gray-600 dark:text-gray-300">
                       {row.reference || '—'}
                     </td>
-                    <td className="py-2.5 text-[11px] text-gray-500">
+                    <td className="py-2.5 pr-3 text-[11px] text-gray-500">
                       {new Date(row.created_at).toLocaleString()}
                     </td>
+                    {canWrite && (
+                      <td className="py-2.5 text-right">
+                        {row.can_reverse && (
+                          <button
+                            type="button"
+                            disabled={reverseMutation.isPending}
+                            onClick={() => {
+                              setReverseError(null);
+                              setReverseNotice(null);
+                              setReverseReason('');
+                              setReverseTargetId(row.id);
+                            }}
+                            className="inline-flex h-6 items-center gap-1 rounded-full border border-red-200 px-2 text-[10px] font-bold text-red-600 hover:bg-red-50 disabled:opacity-40 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40 cursor-pointer"
+                          >
+                            <RotateCcw className="h-2.5 w-2.5" />
+                            Reverse
+                          </button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

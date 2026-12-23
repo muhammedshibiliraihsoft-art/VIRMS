@@ -5,8 +5,10 @@ import {
   Plus,
   Printer,
   RotateCcw,
+  RotateCw,
   Search,
   Store,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -17,9 +19,11 @@ import {
 import {
   useCreateSupplier,
   useCreateSupplierEntry,
+  useDeleteSupplier,
   useReverseSupplierEntry,
   useSupplierEntries,
   useSuppliers,
+  useUpdateSupplier,
 } from '../../api/inventoryQueries';
 import { ApiError } from '../../api/apiError';
 import { buildFormalDocumentHtml } from '../../utils/formalPrint';
@@ -139,9 +143,14 @@ export const SupplierCreditPanel: React.FC<Props> = ({
 
   const [statementSupplier, setStatementSupplier] = useState<InventorySupplier | null>(null);
   const [reverseError, setReverseError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<InventorySupplier | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<string | null>(null);
 
   const suppliersQuery = useSuppliers(userId, companyId, { search });
   const createSupplier = useCreateSupplier(userId, companyId);
+  const updateSupplier = useUpdateSupplier(userId, companyId);
+  const deleteSupplier = useDeleteSupplier(userId, companyId);
   const createEntry = useCreateSupplierEntry(userId, companyId);
   const reverseEntry = useReverseSupplierEntry(userId, companyId);
   const entriesQuery = useSupplierEntries(userId, companyId, statementSupplier?.id);
@@ -364,6 +373,23 @@ export const SupplierCreditPanel: React.FC<Props> = ({
         </p>
       )}
 
+      {actionNotice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+        >
+          <span>{actionNotice}</span>
+          <button
+            type="button"
+            onClick={() => setActionNotice(null)}
+            aria-label="Dismiss notice"
+            className="rounded p-0.5 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       <LockedTableShell>
         <table className="w-full min-w-[680px] border-collapse text-left text-xs">
           <thead className={LOCKED_TABLE_THEAD_CLASS}>
@@ -402,7 +428,14 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                     className="hover:bg-gray-50/70 dark:hover:bg-zinc-800/40 transition-colors"
                   >
                     <td className="px-4 py-3">
-                      <div className="font-bold text-gray-950 dark:text-white">{sup.name}</div>
+                      <div className="flex flex-wrap items-center gap-1.5 font-bold text-gray-950 dark:text-white">
+                        <span>{sup.name}</span>
+                        {!sup.is_active && (
+                          <span className="rounded-full border border-gray-200 bg-gray-100 px-1.5 py-0.5 text-[9px] font-bold uppercase text-gray-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-400">
+                            Inactive
+                          </span>
+                        )}
+                      </div>
                       {sup.notes && (
                         <div className="text-[11px] text-gray-500 dark:text-gray-400">
                           {sup.notes}
@@ -431,7 +464,7 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                     </td>
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex flex-wrap justify-end gap-1.5">
-                        {canWrite && (
+                        {canWrite && sup.is_active && (
                           <>
                             <button
                               type="button"
@@ -463,6 +496,42 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                           <FileText className="h-3 w-3" />
                           Statement
                         </button>
+                        {canWrite && sup.is_active && (
+                          <button
+                            type="button"
+                            aria-label={`Delete ${sup.name}`}
+                            onClick={() => {
+                              setDeleteError(null);
+                              setDeleteTarget(sup);
+                            }}
+                            className="inline-flex h-7 items-center gap-1 rounded-full border border-red-200 bg-white px-2.5 text-[11px] font-bold text-red-600 hover:bg-red-50 dark:border-red-900 dark:bg-zinc-800 dark:text-red-400 dark:hover:bg-red-950/40 cursor-pointer"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            Delete
+                          </button>
+                        )}
+                        {canWrite && !sup.is_active && (
+                          <button
+                            type="button"
+                            disabled={updateSupplier.isPending}
+                            onClick={async () => {
+                              setActionNotice(null);
+                              try {
+                                await updateSupplier.mutateAsync({
+                                  supplierId: sup.id,
+                                  input: { is_active: true },
+                                });
+                                setActionNotice(`${sup.name} reactivated.`);
+                              } catch (err) {
+                                setActionNotice(errMsg(err));
+                              }
+                            }}
+                            className="inline-flex h-7 items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300 cursor-pointer"
+                          >
+                            <RotateCw className="h-3 w-3" />
+                            Reactivate
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -877,6 +946,68 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                   )}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </ModalBackdrop>
+      )}
+
+      {/* Delete / Deactivate Shop Modal */}
+      {deleteTarget && (
+        <ModalBackdrop
+          title={`Remove ${deleteTarget.name}?`}
+          subtitle="Safe deletion respects credit ledger and product history."
+          onClose={() => setDeleteTarget(null)}
+          busy={deleteSupplier.isPending}
+          maxWidth="max-w-md"
+        >
+          <div className="space-y-3 text-xs text-gray-700 dark:text-gray-300">
+            {deleteError && (
+              <p
+                role="alert"
+                className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 font-semibold text-red-700 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+              >
+                {deleteError}
+              </p>
+            )}
+            <p>
+              If this shop has no credit entries or linked products, it will be{' '}
+              <strong>permanently deleted</strong>.
+            </p>
+            <p>
+              If it has ledger history or linked products, it will be safely{' '}
+              <strong>deactivated</strong> so your balances and history stay intact.
+            </p>
+            {Number(deleteTarget.balance_due) > 0 && (
+              <p className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
+                Current balance due: {fmtINR(deleteTarget.balance_due)}
+              </p>
+            )}
+            <div className="flex items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                disabled={deleteSupplier.isPending}
+                onClick={() => setDeleteTarget(null)}
+                className="h-9 rounded-xl border border-[#e2d8ce] px-3.5 font-bold dark:border-zinc-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deleteSupplier.isPending}
+                onClick={async () => {
+                  setDeleteError(null);
+                  try {
+                    const res = await deleteSupplier.mutateAsync(deleteTarget.id);
+                    setActionNotice(res.message);
+                    setDeleteTarget(null);
+                  } catch (err) {
+                    setDeleteError(errMsg(err));
+                  }
+                }}
+                className="h-9 rounded-xl bg-red-600 px-4 font-bold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+              >
+                {deleteSupplier.isPending ? 'Removing…' : 'Confirm Delete'}
+              </button>
             </div>
           </div>
         </ModalBackdrop>

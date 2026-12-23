@@ -267,3 +267,138 @@ class SupplierCreditLedgerTests(TestCase):
         self.assertEqual(cleared.status_code, 200, cleared.content)
         self.assertIsNone(cleared.data["default_supplier_id"])
         self.assertIsNone(cleared.data["default_supplier_name"])
+
+    def test_delete_supplier_unreferenced_vs_referenced(self):
+        unused = self._create_supplier("Temp Shop", "del-sup-unused")
+        res = self.client.delete(
+            f"/api/v1/inventory/suppliers/{unused['id']}/?company_id={self.company.pk}",
+            HTTP_IDEMPOTENCY_KEY="del-sup-unused-key",
+        )
+        self.assertEqual(res.status_code, 200, res.content)
+        self.assertEqual(res.data["mode"], "deleted")
+        self.assertFalse(Supplier.objects.filter(pk=unused["id"]).exists())
+
+        used = self._create_supplier("Linked Shop", "del-sup-used")
+        bill = self.client.post(
+            f"/api/v1/inventory/suppliers/{used['id']}/entries/",
+            {
+                "company_id": str(self.company.pk),
+                "entry_type": "PURCHASE",
+                "amount": "500.00",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="del-sup-used-bill",
+        )
+        self.assertEqual(bill.status_code, 201, bill.content)
+        res2 = self.client.delete(
+            f"/api/v1/inventory/suppliers/{used['id']}/?company_id={self.company.pk}",
+            HTTP_IDEMPOTENCY_KEY="del-sup-used-key",
+        )
+        self.assertEqual(res2.status_code, 200, res2.content)
+        self.assertEqual(res2.data["mode"], "deactivated")
+        self.assertTrue(Supplier.objects.filter(pk=used["id"], is_active=False).exists())
+
+    def test_delete_product_unreferenced_vs_referenced(self):
+        unused = self.client.post(
+            "/api/v1/inventory/products/",
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "name": "Temp Part",
+                "purchase_price": "100.00",
+                "retail_price": "150.00",
+                "opening_stock": "0.00",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="del-prod-unused-create",
+        )
+        self.assertEqual(unused.status_code, 201, unused.content)
+        del_res = self.client.delete(
+            f"/api/v1/inventory/products/{unused.data['id']}/?company_id={self.company.pk}",
+            HTTP_IDEMPOTENCY_KEY="del-prod-unused-key",
+        )
+        self.assertEqual(del_res.status_code, 200, del_res.content)
+        self.assertEqual(del_res.data["mode"], "deleted")
+
+        with_stock = self.client.post(
+            "/api/v1/inventory/products/",
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "name": "Stocked Part",
+                "purchase_price": "200.00",
+                "retail_price": "300.00",
+                "opening_stock": "2.00",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="del-prod-used-create",
+        )
+        self.assertEqual(with_stock.status_code, 201, with_stock.content)
+        deact_res = self.client.delete(
+            f"/api/v1/inventory/products/{with_stock.data['id']}/?company_id={self.company.pk}",
+            HTTP_IDEMPOTENCY_KEY="del-prod-used-key",
+        )
+        self.assertEqual(deact_res.status_code, 200, deact_res.content)
+        self.assertEqual(deact_res.data["mode"], "deactivated")
+        self.assertFalse(deact_res.data["product"]["is_active"])
+
+    def test_add_opening_to_supplier_credit_and_reverse_stock_movement(self):
+        sup = self._create_supplier("Opening Credit Shop", "open-cred-sup")
+        prod = self.client.post(
+            "/api/v1/inventory/products/",
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "name": "Spark Plug",
+                "purchase_price": "150.00",
+                "retail_price": "250.00",
+                "opening_stock": "4.00",
+                "default_supplier_id": sup["id"],
+                "add_opening_to_supplier_credit": True,
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="open-cred-prod",
+        )
+        self.assertEqual(prod.status_code, 201, prod.content)
+        entries = self.client.get(
+            f"/api/v1/inventory/suppliers/{sup['id']}/entries/?company_id={self.company.pk}"
+        )
+        self.assertEqual(entries.status_code, 200, entries.content)
+        self.assertEqual(entries.data["supplier"]["balance_due"], "600.00")
+
+        movements = self.client.get(
+            f"/api/v1/inventory/movements/?company_id={self.company.pk}&product_id={prod.data['id']}"
+        )
+        self.assertEqual(movements.status_code, 200, movements.content)
+        opening_mov = movements.data["results"][0]
+        self.assertTrue(opening_mov["can_reverse"])
+
+        rev = self.client.post(
+            f"/api/v1/inventory/movements/{opening_mov['id']}/reverse/",
+            {
+                "company_id": str(self.company.pk),
+                "reason": "Entered wrong purchase price",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="open-cred-rev",
+        )
+        self.assertEqual(rev.status_code, 200, rev.content)
+        self.assertTrue(rev.data["linked_supplier_entry_reversed"])
+        self.assertEqual(rev.data["product"]["stock_qty"], "0.00")
+
+        entries_after = self.client.get(
+            f"/api/v1/inventory/suppliers/{sup['id']}/entries/?company_id={self.company.pk}"
+        )
+        self.assertEqual(entries_after.data["supplier"]["balance_due"], "0.00")
+
+        again = self.client.post(
+            f"/api/v1/inventory/movements/{opening_mov['id']}/reverse/",
+            {
+                "company_id": str(self.company.pk),
+                "reason": "Retry reverse",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="open-cred-rev-2",
+        )
+        self.assertEqual(again.status_code, 409, again.content)
+        self.assertEqual(again.data["code"], "STOCK_BATCH_ALREADY_USED")
