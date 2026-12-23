@@ -125,6 +125,7 @@ export const SupplierCreditPanel: React.FC<Props> = ({
   defaultBranchId = null,
 }) => {
   const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'active' | 'all' | 'inactive'>('active');
   const [addOpen, setAddOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newPhone, setNewPhone] = useState('');
@@ -147,7 +148,10 @@ export const SupplierCreditPanel: React.FC<Props> = ({
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
-  const suppliersQuery = useSuppliers(userId, companyId, { search });
+  const suppliersQuery = useSuppliers(userId, companyId, {
+    search,
+    isActive: statusFilter === 'all' ? undefined : statusFilter === 'active',
+  });
   const createSupplier = useCreateSupplier(userId, companyId);
   const updateSupplier = useUpdateSupplier(userId, companyId);
   const deleteSupplier = useDeleteSupplier(userId, companyId);
@@ -340,14 +344,26 @@ export const SupplierCreditPanel: React.FC<Props> = ({
       />
 
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div className="relative w-full sm:max-w-xs">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search shop name or phone…"
-            className="h-9 w-full rounded-full border border-[#e2d8ce] bg-white pl-9 pr-3 text-xs text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
-          />
+        <div className="flex flex-1 flex-wrap items-center gap-2">
+          <div className="relative w-full sm:max-w-xs">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search shop name or phone…"
+              className="h-9 w-full rounded-full border border-[#e2d8ce] bg-white pl-9 pr-3 text-xs text-gray-900 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+            />
+          </div>
+          <select
+            aria-label="Filter shop status"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'active' | 'all' | 'inactive')}
+            className="h-9 rounded-full border border-[#e2d8ce] bg-white px-3 text-xs font-semibold text-gray-800 outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+          >
+            <option value="active">Active Only</option>
+            <option value="all">All Status</option>
+            <option value="inactive">Inactive Only</option>
+          </select>
         </div>
         {canWrite && (
           <button

@@ -6,6 +6,7 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  RotateCw,
   Search,
   Trash2,
   X,
@@ -203,10 +204,11 @@ export const InventoryPage: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'products' | 'suppliers'>('products');
   const [search, setSearch] = useState('');
   const [branchFilter, setBranchFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('active');
   const [lowStockOnly, setLowStockOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [viewMode, setViewMode] = useState<EntityViewMode>('rows');
+  const reactivateMutation = useUpdateInventoryProduct(userId, companyId);
 
   const suppliersBadgeQuery = useSuppliers(userId, companyId, { enabled: Boolean(userId && companyId) });
   const totalSupplierDue = Number(suppliersBadgeQuery.data?.summary.total_balance_due ?? 0);
@@ -609,7 +611,7 @@ export const InventoryPage: React.FC = () => {
                                     <History className="h-3 w-3" />
                                     History
                                   </button>
-                                  {canWrite && (
+                                  {canWrite && product.is_active && (
                                     <button
                                       type="button"
                                       onClick={() => setDeleteTargetProduct(product)}
@@ -618,6 +620,29 @@ export const InventoryPage: React.FC = () => {
                                     >
                                       <Trash2 className="h-3 w-3" />
                                       Delete
+                                    </button>
+                                  )}
+                                  {canWrite && !product.is_active && (
+                                    <button
+                                      type="button"
+                                      disabled={reactivateMutation.isPending}
+                                      onClick={async () => {
+                                        setActionNotice(null);
+                                        try {
+                                          await reactivateMutation.mutateAsync({
+                                            productId: product.id,
+                                            input: { is_active: true },
+                                          });
+                                          setActionNotice(`${product.name} reactivated.`);
+                                        } catch (err) {
+                                          setActionNotice(errorMessage(err));
+                                        }
+                                      }}
+                                      aria-label={`Reactivate ${product.name}`}
+                                      className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-700 hover:bg-emerald-100 disabled:opacity-40 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300 cursor-pointer"
+                                    >
+                                      <RotateCw className="h-3 w-3" />
+                                      Reactivate
                                     </button>
                                   )}
                                 </div>
@@ -708,7 +733,7 @@ export const InventoryPage: React.FC = () => {
                           >
                             History
                           </button>
-                          {canWrite && (
+                          {canWrite && product.is_active && (
                             <button
                               type="button"
                               onClick={() => setDeleteTargetProduct(product)}
@@ -717,6 +742,28 @@ export const InventoryPage: React.FC = () => {
                             >
                               <Trash2 className="h-3 w-3" />
                               Delete
+                            </button>
+                          )}
+                          {canWrite && !product.is_active && (
+                            <button
+                              type="button"
+                              disabled={reactivateMutation.isPending}
+                              onClick={async () => {
+                                setActionNotice(null);
+                                try {
+                                  await reactivateMutation.mutateAsync({
+                                    productId: product.id,
+                                    input: { is_active: true },
+                                  });
+                                  setActionNotice(`${product.name} reactivated.`);
+                                } catch (err) {
+                                  setActionNotice(errorMessage(err));
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1.5 text-xs font-bold text-emerald-700 disabled:opacity-40 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300"
+                            >
+                              <RotateCw className="h-3 w-3" />
+                              Reactivate
                             </button>
                           )}
                         </div>
@@ -801,7 +848,7 @@ export const InventoryPage: React.FC = () => {
                         >
                           History
                         </button>
-                        {canWrite && (
+                        {canWrite && product.is_active && (
                           <button
                             type="button"
                             onClick={() => setDeleteTargetProduct(product)}
@@ -809,6 +856,27 @@ export const InventoryPage: React.FC = () => {
                             className="h-7 rounded-lg border border-red-200 px-2 text-[10px] font-bold text-red-600 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40 cursor-pointer"
                           >
                             Delete
+                          </button>
+                        )}
+                        {canWrite && !product.is_active && (
+                          <button
+                            type="button"
+                            disabled={reactivateMutation.isPending}
+                            onClick={async () => {
+                              setActionNotice(null);
+                              try {
+                                await reactivateMutation.mutateAsync({
+                                  productId: product.id,
+                                  input: { is_active: true },
+                                });
+                                setActionNotice(`${product.name} reactivated.`);
+                              } catch (err) {
+                                setActionNotice(errorMessage(err));
+                              }
+                            }}
+                            className="h-7 rounded-lg border border-emerald-200 bg-emerald-50 px-2 text-[10px] font-bold text-emerald-700 disabled:opacity-40 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300 cursor-pointer"
+                          >
+                            Reactivate
                           </button>
                         )}
                       </div>
@@ -1725,7 +1793,7 @@ const MovementHistoryModal: React.FC<{
           : 'Chronological stock ledger across all inventory products.'
       }
       onClose={onClose}
-      maxWidthClass="max-w-3xl"
+      maxWidthClass="max-w-4xl"
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <select
@@ -1770,16 +1838,16 @@ const MovementHistoryModal: React.FC<{
           <p className="mt-0.5 text-[11px]">
             Removes this batch from stock, refreshes FIFO purchase price, and reverses any linked unpaid supplier credit bill.
           </p>
-          <div className="mt-2 flex flex-col gap-2 sm:flex-row">
+          <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
             <input
               type="text"
               maxLength={500}
               value={reverseReason}
               onChange={(e) => setReverseReason(e.target.value)}
               placeholder="Reason (min 3 characters, e.g. Wrong purchase price)"
-              className="h-9 flex-1 rounded-lg border border-amber-300 bg-white px-3 text-xs text-gray-900 dark:border-amber-700 dark:bg-zinc-950 dark:text-white"
+              className="h-9 min-w-[200px] flex-1 rounded-lg border border-amber-300 bg-white px-3 text-xs text-gray-900 dark:border-amber-700 dark:bg-zinc-950 dark:text-white"
             />
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 disabled={reverseMutation.isPending}
@@ -1807,7 +1875,7 @@ const MovementHistoryModal: React.FC<{
                     setReverseError(errorMessage(err));
                   }
                 }}
-                className="h-9 rounded-lg bg-red-600 px-3 font-bold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                className="h-9 whitespace-nowrap rounded-lg bg-red-600 px-3 font-bold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
               >
                 {reverseMutation.isPending ? 'Reversing…' : 'Confirm Reverse'}
               </button>
@@ -1819,7 +1887,7 @@ const MovementHistoryModal: React.FC<{
                   setReverseReason('');
                   setReverseError(null);
                 }}
-                className="h-9 rounded-lg border border-amber-400 px-3 font-bold hover:bg-amber-100 dark:border-amber-700 dark:hover:bg-amber-900/40 cursor-pointer"
+                className="h-9 whitespace-nowrap rounded-lg border border-amber-400 px-3 font-bold hover:bg-amber-100 dark:border-amber-700 dark:hover:bg-amber-900/40 cursor-pointer"
               >
                 Cancel
               </button>
@@ -1880,7 +1948,7 @@ const MovementHistoryModal: React.FC<{
                       {new Date(row.created_at).toLocaleString()}
                     </td>
                     {canWrite && (
-                      <td className="py-2.5 text-right">
+                      <td className="py-2.5 pl-2 text-right whitespace-nowrap">
                         {row.can_reverse && (
                           <button
                             type="button"
@@ -1891,7 +1959,7 @@ const MovementHistoryModal: React.FC<{
                               setReverseReason('');
                               setReverseTargetId(row.id);
                             }}
-                            className="inline-flex h-6 items-center gap-1 rounded-full border border-red-200 px-2 text-[10px] font-bold text-red-600 hover:bg-red-50 disabled:opacity-40 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40 cursor-pointer"
+                            className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-full border border-red-200 px-2.5 text-[10px] font-bold text-red-600 hover:bg-red-50 disabled:opacity-40 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40 cursor-pointer"
                           >
                             <RotateCcw className="h-2.5 w-2.5" />
                             Reverse
