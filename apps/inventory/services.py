@@ -856,14 +856,21 @@ def reverse_stock_movement(actor, movement_id, company, branch, *, reason) -> di
                 code="STOCK_BALANCE_INSUFFICIENT",
             )
 
-        linked_entry = (
-            SupplierLedgerEntry.objects.select_for_update()
-            .filter(
+        linked_entry_id = (
+            SupplierLedgerEntry.objects.filter(
                 company=company,
                 stock_movement=movement,
                 reversal__isnull=True,
             )
+            .values_list("pk", flat=True)
             .first()
+        )
+        linked_entry = (
+            SupplierLedgerEntry.objects.select_for_update()
+            .filter(pk=linked_entry_id)
+            .first()
+            if linked_entry_id is not None
+            else None
         )
         supplier_entry_reversed = False
         if linked_entry is not None:
