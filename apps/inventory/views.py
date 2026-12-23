@@ -9,11 +9,21 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from apps.inventory import services
-from apps.inventory.models import InventoryProduct, StockBatch, StockMovement
+from apps.inventory.models import (
+    InventoryProduct,
+    StockBatch,
+    StockMovement,
+    Supplier,
+    SupplierLedgerEntry,
+)
 from apps.inventory.serializers import (
     InventoryProductCreateSerializer,
     InventoryProductUpdateSerializer,
     InventoryStockInSerializer,
+    SupplierCreateSerializer,
+    SupplierLedgerEntryCreateSerializer,
+    SupplierLedgerReversalSerializer,
+    SupplierUpdateSerializer,
 )
 from apps.tenants.selectors import current_interval
 
@@ -280,3 +290,265 @@ class InventoryMovementListView(InventoryAPIView):
         return self.paginate(
             queryset.order_by("-created_at", "-id"), services.movement_data
         )
+
+
+class SupplierListCreateView(InventoryAPIView):
+    def get(self, request):
+        allowed = {"page", "company_id", "search", "is_active"}
+        if set(request.query_params) - allowed:
+            raise ValidationError({"query": "Unsupported query parameter."})
+
+        company_id = _resolve_company_id(request)
+        _actor, company, _scope = services.resolve_inventory_company_and_scope(
+            request.user, company_id
+        )
+        qs = Supplier.objects.filter(company=company).select_related("branch")
+        search = (request.query_params.get("search") or "").strip()
+        if search:
+            qs = qs.filter(Q(name__icontains=search) | Q(phone__icontains=search))
+        is_active = request.query_params.get("is_active")
+        if is_active is not None:
+            lowered = is_active.lower()
+            if lowered in ("true", "1"):
+                qs = qs.filter(is_active=True)
+            elif lowered in ("false", "0"):
+                qs = qs.filter(is_active=False)
+            else:
+                raise ValidationError({"is_active": "Must be true or false."})
+
+        suppliers = list(qs.order_by("-is_active", "name", "id"))
+        totals_map = services.supplier_totals_bulk([s.pk for s in suppliers], company)
+        results = [services.supplier_data(s, totals_map.get(s.pk)) for s in suppliers]
+        summary = {
+            "total_suppliers": len(suppliers),
+            "active_suppliers": sum(1 for s in suppliers if s.is_active),
+            "total_purchased": format(
+                sum((totals_map[s.pk]["total_purchased"] for s in suppliers), Decimal("0.00")),
+                ".2f",
+            ),
+            "total_paid": format(
+                sum((totals_map[s.pk]["total_paid"] for s in suppliers), Decimal("0.00")),
+                ".2f",
+            ),
+            "total_returned": format(
+                sum((totals_map[s.pk]["total_returned"] for s in suppliers), Decimal("0.00")),
+                ".2f",
+            ),
+            "total_balance_due": format(
+                sum((totals_map[s.pk]["balance_due"] for s in suppliers), Decimal("0.00")),
+                ".2f",
+            ),
+        }
+        return Response({"results": results, "count": len(results), "summary": summary})
+
+    def post(self, request):
+        serializer = SupplierCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        company_id = _resolve_company_id(request, data.pop("company_id", None))
+        branch_id = data.pop("branch_id", None)
+        actor, company, scope = services.resolve_inventory_company_and_scope(
+            request.user, company_id
+        )
+        branch = (
+            services.resolve_authorized_branch(company, scope, branch_id)
+            if branch_id
+            else None
+        )
+        status_code, body = services.execute_inventory_idempotent_write(
+            actor=actor,
+            company=company,
+            branch=branch,
+            method="POST",
+            path=request.path,
+            key=request.headers.get("Idempotency-Key"),
+            body=data,
+            allow_company_wide=True,
+            operation=lambda: (
+                201,
+                services.supplier_data(
+                    services.create_supplier(actor, company, branch, **data)
+                ),
+            ),
+        )
+        return Response(body, status=status_code)
+
+
+class SupplierDetailUpdateView(InventoryAPIView):
+    def get(self, request, supplier_id):
+        if set(request.query_params) - {"company_id"}:
+            raise ValidationError({"query": "Unsupported query parameter."})
+        company_id = _resolve_company_id(request)
+        _actor, company, _scope = services.resolve_inventory_company_and_scope(
+            request.user, company_id
+        )
+        supplier = (
+            Supplier.objects.select_related("branch")
+            .filter(pk=supplier_id, company=company)
+            .first()
+        )
+        if supplier is None:
+            raise NotFound("Shop / Supplier not found.")
+        return Response(services.supplier_data(supplier))
+
+    def patch(self, request, supplier_id):
+        serializer = SupplierUpdateSerializer(data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        company_id = _resolve_company_id(request, data.pop("company_id", None))
+        actor, company, _scope = services.resolve_inventory_company_and_scope(
+            request.user, company_id
+        )
+        supplier = (
+            Supplier.objects.select_related("branch")
+            .filter(pk=supplier_id, company=company)
+            .first()
+        )
+        if supplier is None:
+            raise NotFound("Shop / Supplier not found.")
+        status_code, body = services.execute_inventory_idempotent_write(
+            actor=actor,
+            company=company,
+            branch=supplier.branch,
+            method="PATCH",
+            path=request.path,
+            key=request.headers.get("Idempotency-Key"),
+            body={"supplier_id": str(supplier.pk), **data},
+            allow_company_wide=True,
+            operation=lambda: (
+                200,
+                services.supplier_data(services.update_supplier(actor, supplier, data)),
+            ),
+        )
+        return Response(body, status=status_code)
+
+
+class SupplierLedgerEntryListCreateView(InventoryAPIView):
+    def get(self, request, supplier_id):
+        allowed = {"company_id"}
+        if set(request.query_params) - allowed:
+            raise ValidationError({"query": "Unsupported query parameter."})
+        company_id = _resolve_company_id(request)
+        _actor, company, _scope = services.resolve_inventory_company_and_scope(
+            request.user, company_id
+        )
+        supplier = (
+            Supplier.objects.select_related("branch")
+            .filter(pk=supplier_id, company=company)
+            .first()
+        )
+        if supplier is None:
+            raise NotFound("Shop / Supplier not found.")
+        entries = list(
+            SupplierLedgerEntry.objects.filter(company=company, supplier=supplier)
+            .select_related("reversal")
+            .order_by("effective_at", "created_at", "id")
+        )
+        running = Decimal("0.00")
+        rows = []
+        for entry in entries:
+            is_rev = hasattr(entry, "reversal")
+            if not is_rev:
+                if entry.entry_type == SupplierLedgerEntry.EntryType.PURCHASE:
+                    running += entry.amount
+                else:
+                    running -= entry.amount
+            rows.append(services.supplier_entry_data(entry, running))
+        rows.reverse()
+        return Response(
+            {
+                "supplier": services.supplier_data(supplier),
+                "results": rows,
+                "count": len(rows),
+            }
+        )
+
+    def post(self, request, supplier_id):
+        serializer = SupplierLedgerEntryCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        company_id = _resolve_company_id(request, data.pop("company_id", None))
+        branch_id = data.pop("branch_id", None)
+        actor, company, scope = services.resolve_inventory_company_and_scope(
+            request.user, company_id
+        )
+        supplier = Supplier.objects.filter(pk=supplier_id, company=company).first()
+        if supplier is None:
+            raise NotFound("Shop / Supplier not found.")
+        branch = (
+            services.resolve_authorized_branch(company, scope, branch_id)
+            if branch_id
+            else supplier.branch
+        )
+
+        def _op():
+            sup, entry, paired, totals = services.record_supplier_entry(
+                actor, supplier.pk, company, branch, **data
+            )
+            return (
+                201,
+                {
+                    "supplier": services.supplier_data(sup, totals),
+                    "entry": services.supplier_entry_data(entry),
+                    "paired_payment": (
+                        services.supplier_entry_data(paired) if paired is not None else None
+                    ),
+                },
+            )
+
+        status_code, body = services.execute_inventory_idempotent_write(
+            actor=actor,
+            company=company,
+            branch=branch,
+            method="POST",
+            path=request.path,
+            key=request.headers.get("Idempotency-Key"),
+            body={"supplier_id": str(supplier.pk), **data},
+            allow_company_wide=True,
+            operation=_op,
+        )
+        return Response(body, status=status_code)
+
+
+class SupplierLedgerEntryReverseView(InventoryAPIView):
+    def post(self, request, supplier_id, entry_id):
+        serializer = SupplierLedgerReversalSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = dict(serializer.validated_data)
+        company_id = _resolve_company_id(request, data.pop("company_id", None))
+        actor, company, _scope = services.resolve_inventory_company_and_scope(
+            request.user, company_id
+        )
+        supplier = Supplier.objects.filter(pk=supplier_id, company=company).first()
+        if supplier is None:
+            raise NotFound("Shop / Supplier not found.")
+
+        def _op():
+            sup, entry, reversal, totals = services.reverse_supplier_entry(
+                actor, supplier.pk, entry_id, company, reason=data["reason"]
+            )
+            return (
+                200,
+                {
+                    "supplier": services.supplier_data(sup, totals),
+                    "entry": services.supplier_entry_data(entry),
+                    "reversal_id": str(reversal.pk),
+                },
+            )
+
+        status_code, body = services.execute_inventory_idempotent_write(
+            actor=actor,
+            company=company,
+            branch=supplier.branch,
+            method="POST",
+            path=request.path,
+            key=request.headers.get("Idempotency-Key"),
+            body={
+                "supplier_id": str(supplier.pk),
+                "entry_id": str(entry_id),
+                **data,
+            },
+            allow_company_wide=True,
+            operation=_op,
+        )
+        return Response(body, status=status_code)

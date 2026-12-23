@@ -21,6 +21,7 @@ import {
   useInventoryMovements,
   useInventoryProducts,
   useRecordStockIn,
+  useSuppliers,
   useUpdateInventoryProduct,
 } from '../../api/inventoryQueries';
 import { ApiError } from '../../api/apiError';
@@ -29,6 +30,7 @@ import { EntityViewToggle, EntityViewMode } from './EntityViewToggle';
 import { LockedTableShell, LOCKED_TABLE_THEAD_CLASS, LOCKED_TABLE_TBODY_CLASS, ENTITY_CARD_GRID_CLASS } from './LockedTableShell';
 import { useAccountingCategories } from '../../api/accountingQueries';
 import { SmartCategorySelect } from './SmartCategorySelect';
+import { SupplierCreditPanel } from './SupplierCreditPanel';
 
 const ErrorBanner: React.FC<{ children: React.ReactNode }> = ({ children }) => (
   <p
@@ -194,12 +196,16 @@ export const InventoryPage: React.FC = () => {
     [branchesQuery.data, currentCompany?.branches],
   );
 
+  const [activeTab, setActiveTab] = useState<'products' | 'suppliers'>('products');
   const [search, setSearch] = useState('');
   const [branchFilter, setBranchFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
   const [lowStockOnly, setLowStockOnly] = useState(false);
   const [page, setPage] = useState(1);
   const [viewMode, setViewMode] = useState<EntityViewMode>('rows');
+
+  const suppliersBadgeQuery = useSuppliers(userId, companyId, { enabled: Boolean(userId && companyId) });
+  const totalSupplierDue = Number(suppliersBadgeQuery.data?.summary.total_balance_due ?? 0);
 
   const [addOpen, setAddOpen] = useState(false);
   const [editProduct, setEditProduct] = useState<InventoryProduct | null>(null);
@@ -269,26 +275,70 @@ export const InventoryPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setHistoryState({ product: null })}
-            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[#e2d8ce] bg-white px-3 text-xs font-bold text-gray-800 transition hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100 dark:hover:bg-zinc-800 cursor-pointer"
-          >
-            <History className="h-3.5 w-3.5" />
-            <span>All Movements</span>
-          </button>
-          {canWrite && (
+          <div className="inline-flex rounded-full border border-[#e2d8ce] bg-gray-100/80 p-0.5 text-xs font-bold dark:border-zinc-700 dark:bg-zinc-800">
             <button
               type="button"
-              onClick={() => setAddOpen(true)}
-              className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#18181b] px-3.5 text-xs font-bold text-white shadow-xs transition hover:bg-black active:scale-95 dark:bg-white dark:text-black cursor-pointer"
+              onClick={() => setActiveTab('products')}
+              className={`rounded-full px-3 py-1 transition cursor-pointer ${
+                activeTab === 'products'
+                  ? 'bg-white text-gray-950 shadow-xs dark:bg-zinc-900 dark:text-white'
+                  : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
+              }`}
             >
-              <Plus className="h-3.5 w-3.5 text-[var(--theme-primary)]" />
-              <span>Add Product</span>
+              Products &amp; Stock
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('suppliers')}
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition cursor-pointer ${
+                activeTab === 'suppliers'
+                  ? 'bg-white text-gray-950 shadow-xs dark:bg-zinc-900 dark:text-white'
+                  : 'text-gray-600 hover:text-gray-900 dark:text-gray-400 dark:hover:text-white'
+              }`}
+            >
+              <span>Suppliers &amp; Credit</span>
+              {totalSupplierDue > 0 && (
+                <span className="rounded-full bg-red-600 px-1.5 py-0 text-[10px] font-extrabold text-white">
+                  {formatCurrency(totalSupplierDue)}
+                </span>
+              )}
+            </button>
+          </div>
+          {activeTab === 'products' && (
+            <>
+              <button
+                type="button"
+                onClick={() => setHistoryState({ product: null })}
+                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[#e2d8ce] bg-white px-3 text-xs font-bold text-gray-800 transition hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <History className="h-3.5 w-3.5" />
+                <span>All Movements</span>
+              </button>
+              {canWrite && (
+                <button
+                  type="button"
+                  onClick={() => setAddOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#18181b] px-3.5 text-xs font-bold text-white shadow-xs transition hover:bg-black active:scale-95 dark:bg-white dark:text-black cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5 text-[var(--theme-primary)]" />
+                  <span>Add Product</span>
+                </button>
+              )}
+            </>
           )}
         </div>
       </div>
+
+      {activeTab === 'suppliers' ? (
+        <SupplierCreditPanel
+          companyId={companyId}
+          companyName={currentCompany?.name ?? 'VIRMS'}
+          userId={userId}
+          canWrite={canWrite}
+          defaultBranchId={branchFilter || branches[0]?.id || null}
+        />
+      ) : (
+        <>
 
       {/* Compact KPI Summary Strip */}
       <PageKpiRow
@@ -778,6 +828,8 @@ export const InventoryPage: React.FC = () => {
           onClose={() => setHistoryState(null)}
         />
       )}
+        </>
+      )}
     </div>
   );
 };
@@ -1205,9 +1257,11 @@ const StockInModal: React.FC<{
   onClose: () => void;
 }> = ({ userId, companyId, product, onClose }) => {
   const mutation = useRecordStockIn(userId, companyId);
+  const suppliersQuery = useSuppliers(userId, companyId, { isActive: true });
   const [quantity, setQuantity] = useState('');
   const [purchasePrice, setPurchasePrice] = useState('');
   const [retailPrice, setRetailPrice] = useState('');
+  const [supplierId, setSupplierId] = useState('');
   const [reference, setReference] = useState('');
   const [note, setNote] = useState('');
 
@@ -1222,6 +1276,7 @@ const StockInModal: React.FC<{
           quantity,
           ...(purchasePrice !== '' ? { purchase_price: purchasePrice } : {}),
           ...(retailPrice !== '' ? { retail_price: retailPrice } : {}),
+          ...(supplierId ? { supplier_id: supplierId } : {}),
           reference: reference.trim(),
           note: note.trim(),
         },
@@ -1294,6 +1349,28 @@ const StockInModal: React.FC<{
             />
           </label>
         </div>
+
+        <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
+          <span>Credit Supplier / Shop (Optional)</span>
+          <select
+            value={supplierId}
+            onChange={(e) => setSupplierId(e.target.value)}
+            className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
+          >
+            <option value="">Paid / No credit shop</option>
+            {(suppliersQuery.data?.results ?? []).map((sup) => (
+              <option key={sup.id} value={sup.id}>
+                {sup.name}
+                {Number(sup.balance_due) > 0 ? ` (Due: ${formatCurrency(sup.balance_due)})` : ''}
+              </option>
+            ))}
+          </select>
+          {supplierId && (
+            <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+              Adds this stock-in purchase total to the selected shop&apos;s credit balance.
+            </span>
+          )}
+        </label>
 
         <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
           <span>Reference (Optional)</span>

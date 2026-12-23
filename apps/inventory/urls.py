@@ -5,6 +5,10 @@ from apps.inventory.views import (
     InventoryProductDetailView,
     InventoryProductListCreateView,
     InventoryProductStockInView,
+    SupplierDetailUpdateView,
+    SupplierLedgerEntryListCreateView,
+    SupplierLedgerEntryReverseView,
+    SupplierListCreateView,
 )
 
 app_name = "inventory"
@@ -18,4 +22,16 @@ urlpatterns = [
         name="product-stock-in",
     ),
     path("movements/", InventoryMovementListView.as_view(), name="movement-list"),
+    path("suppliers/", SupplierListCreateView.as_view(), name="supplier-list-create"),
+    path("suppliers/<uuid:supplier_id>/", SupplierDetailUpdateView.as_view(), name="supplier-detail"),
+    path(
+        "suppliers/<uuid:supplier_id>/entries/",
+        SupplierLedgerEntryListCreateView.as_view(),
+        name="supplier-entry-list-create",
+    ),
+    path(
+        "suppliers/<uuid:supplier_id>/entries/<uuid:entry_id>/reverse/",
+        SupplierLedgerEntryReverseView.as_view(),
+        name="supplier-entry-reverse",
+    ),
 ]

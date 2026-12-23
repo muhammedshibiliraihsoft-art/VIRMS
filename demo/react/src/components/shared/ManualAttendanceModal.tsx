@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, X } from 'lucide-react';
 import { garageApi, type LabourAttendanceStatus } from '../../api/garageApi';
-import { istDateString } from '../../utils/istDate';
+import { istDateString, shiftIstDate } from '../../utils/istDate';
 
 interface ManualAttendanceModalProps {
   companyId: string;
@@ -155,23 +155,59 @@ export const ManualAttendanceModal: React.FC<ManualAttendanceModalProps> = ({
 
         <div className="flex-1 space-y-3 overflow-y-auto p-4 text-gray-950 dark:text-white">
           <div className="flex flex-wrap items-end justify-between gap-2">
-            <label className="min-w-0 flex-1 text-xs font-bold">
-              <span>Date</span>
-              <input
-                type="date"
-                max={istDateString()}
-                value={date}
-                disabled={save.isPending}
-                onChange={(event) => {
-                  if (event.target.value) {
-                    setDate(event.target.value);
+            <div className="min-w-0 flex-1 text-xs font-bold">
+              <label htmlFor="manual-attendance-date">Date</label>
+              <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={save.isPending}
+                  aria-label="Previous day"
+                  onClick={() => {
+                    setDate((prev) => shiftIstDate(prev, -1));
                     setDrafts({});
                     setSavedMessage(null);
-                  }
-                }}
-                className="mt-1 h-10 w-full rounded-2xl border border-white/85 bg-white/80 px-3 text-xs font-semibold shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),0_2px_8px_rgba(15,23,42,0.05)] dark:border-white/15 dark:bg-zinc-950/75"
-              />
-            </label>
+                  }}
+                  className="h-10 shrink-0 rounded-2xl border border-white/85 bg-white/80 px-2.5 text-xs font-bold shadow-[0_2px_8px_rgba(15,23,42,0.05)] disabled:opacity-40 dark:border-white/15 dark:bg-zinc-950/75 cursor-pointer"
+                >
+                  ‹ Prev
+                </button>
+                <input
+                  id="manual-attendance-date"
+                  type="date"
+                  max={istDateString()}
+                  value={date}
+                  disabled={save.isPending}
+                  onChange={(event) => {
+                    if (event.target.value) {
+                      setDate(event.target.value);
+                      setDrafts({});
+                      setSavedMessage(null);
+                    }
+                  }}
+                  onClick={(event) => {
+                    try {
+                      (event.currentTarget as HTMLInputElement & { showPicker?: () => void }).showPicker?.();
+                    } catch {}
+                  }}
+                  className="h-10 min-w-[130px] flex-1 rounded-2xl border border-white/85 bg-white/80 px-3 text-xs font-semibold shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),0_2px_8px_rgba(15,23,42,0.05)] [color-scheme:light] dark:border-white/15 dark:bg-zinc-950/75 dark:text-white dark:[color-scheme:dark]"
+                />
+                <button
+                  type="button"
+                  disabled={save.isPending || date >= istDateString()}
+                  aria-label="Next day"
+                  onClick={() => {
+                    const next = shiftIstDate(date, 1);
+                    const today = istDateString();
+                    setDate(next > today ? today : next);
+                    setDrafts({});
+                    setSavedMessage(null);
+                  }}
+                  className="h-10 shrink-0 rounded-2xl border border-white/85 bg-white/80 px-2.5 text-xs font-bold shadow-[0_2px_8px_rgba(15,23,42,0.05)] disabled:opacity-40 dark:border-white/15 dark:bg-zinc-950/75 cursor-pointer"
+                >
+                  Next ›
+                </button>
+              </div>
+            </div>
             {rows.length > 0 && (
               <button
                 type="button"

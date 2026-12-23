@@ -1,11 +1,14 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CreateInventoryProductInput,
+  CreateSupplierEntryInput,
+  CreateSupplierInput,
   inventoryApi,
   InventoryProductListFilters,
   RecordStockInInput,
   StockMovementListFilters,
   UpdateInventoryProductInput,
+  UpdateSupplierInput,
 } from './inventoryApi';
 import { queryKeys } from './queryKeys';
 
@@ -85,6 +88,88 @@ export function useRecordStockIn(userId: string, companyId: string) {
     }) => inventoryApi.recordStockIn(productId, input),
     onSuccess: async () => {
       await invalidateInventoryAndPool(queryClient, userId, companyId);
+      await queryClient.invalidateQueries({ queryKey: ['inventory-suppliers', userId, companyId] });
+    },
+  });
+}
+
+export function useSuppliers(
+  userId: string,
+  companyId: string,
+  opts?: { search?: string; isActive?: boolean; enabled?: boolean },
+) {
+  return useQuery({
+    queryKey: ['inventory-suppliers', userId, companyId, opts?.search ?? '', opts?.isActive ?? 'all'] as const,
+    queryFn: ({ signal }) =>
+      inventoryApi.listSuppliers(
+        companyId,
+        { search: opts?.search, isActive: opts?.isActive },
+        signal,
+      ),
+    enabled: Boolean(userId && companyId) && (opts?.enabled ?? true),
+    retry: false,
+  });
+}
+
+export function useSupplierEntries(
+  userId: string,
+  companyId: string,
+  supplierId: string | null | undefined,
+) {
+  return useQuery({
+    queryKey: ['inventory-suppliers', userId, companyId, 'entries', supplierId ?? ''] as const,
+    queryFn: ({ signal }) => inventoryApi.listSupplierEntries(companyId, supplierId!, signal),
+    enabled: Boolean(userId && companyId && supplierId),
+    retry: false,
+  });
+}
+
+export function useCreateSupplier(userId: string, companyId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: CreateSupplierInput) => inventoryApi.createSupplier(input),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['inventory-suppliers', userId, companyId] });
+    },
+  });
+}
+
+export function useUpdateSupplier(userId: string, companyId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ supplierId, input }: { supplierId: string; input: UpdateSupplierInput }) =>
+      inventoryApi.updateSupplier(companyId, supplierId, input),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['inventory-suppliers', userId, companyId] });
+    },
+  });
+}
+
+export function useCreateSupplierEntry(userId: string, companyId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({ supplierId, input }: { supplierId: string; input: CreateSupplierEntryInput }) =>
+      inventoryApi.createSupplierEntry(supplierId, input),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['inventory-suppliers', userId, companyId] });
+    },
+  });
+}
+
+export function useReverseSupplierEntry(userId: string, companyId: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: ({
+      supplierId,
+      entryId,
+      reason,
+    }: {
+      supplierId: string;
+      entryId: string;
+      reason: string;
+    }) => inventoryApi.reverseSupplierEntry(companyId, supplierId, entryId, reason),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['inventory-suppliers', userId, companyId] });
     },
   });
 }

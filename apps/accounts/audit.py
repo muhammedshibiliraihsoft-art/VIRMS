@@ -99,6 +99,12 @@ ACTIONS = {
     "inventory.product.create",
     "inventory.product.update",
     "inventory.stock.in",
+    "inventory.supplier.create",
+    "inventory.supplier.update",
+    "inventory.supplier.purchase",
+    "inventory.supplier.payment",
+    "inventory.supplier.return",
+    "inventory.supplier.entry.reverse",
     "labour.person.create",
     "labour.person.update",
     "labour.person.status",
@@ -344,6 +350,11 @@ METADATA_KEYS = {
     "marked_count",
     "auto_confirmed",
     "auto_reconfirmed_from_sale_correction",
+    "supplier_id",
+    "entry_id",
+    "entry_type",
+    "payment_mode",
+    "paid_now",
 }
 
 
