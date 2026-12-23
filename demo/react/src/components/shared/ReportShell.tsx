@@ -20,6 +20,14 @@ import { downloadTenantReportXlsx, fetchTenantReport, useReportQuery, type LiveR
 import { downloadFormalCsv, type FormalDocumentSpec } from '../../utils/formalPrint';
 import { istDateString } from '../../utils/istDate';
 import { FormalPrintModal } from './FormalPrintModal';
+import { ReportColorHint } from './ReportColorHint';
+import {
+  getActivityBadgeClass,
+  getAmountTextClass,
+  getSummaryCardValueClass,
+  isBadgeColumn,
+  resolveActiveColorHints,
+} from './reportColorPalette';
 
 interface ReportShellProps {
   activeRoute: string;
@@ -35,6 +43,7 @@ const ALL_REPORT_CARDS = [
   { id: 'Garage-wise', title: 'Garage-wise Performance', category: 'Branch', desc: 'Attributed components and receipts by workshop' },
   { id: 'Vehicle Cost', title: 'Vehicle Cost Ledger', category: 'Vehicles', desc: 'Purchase, expense and parts issue breakdown' },
   { id: 'Investor Fund Report', title: 'Investor Fund Report', category: 'Investment', desc: 'Capital summary, per-Investor vehicle cost & detailed fund utilization' },
+  { id: 'Investor Fund Utilization', title: 'Investor Fund Utilization', category: 'Investment', desc: 'Chronological fund rotation timeline: Credits, Vehicle Uses, Recoveries & Returns', companyWideOnly: true },
   { id: 'Investor Income & Expense', title: 'Investor Income & Expense', category: 'Investment', desc: 'Chronological Income & Expense register filterable by type and Investor' },
   { id: 'Company Expenses', title: 'Expense Register', category: 'Accounting', desc: 'Vehicle and company operational expenses' },
   { id: 'Garage Jobs', title: 'Garage Jobs & Work Orders', category: 'Operations', desc: 'Work order billings, receipts and balances' },
@@ -47,7 +56,7 @@ const ALL_REPORT_CARDS = [
   { id: 'Customer Garage Receivables', title: 'Customer Garage Receivables', category: 'Operations', desc: 'Unpaid customer repair and service invoices' },
   { id: 'Running Capital', title: 'Running Capital Ledger', category: 'Accounting', desc: 'Vehicle-linked company capital and recoveries' },
   { id: 'Company Result', title: 'Operational Cash Result', category: 'Financial', desc: 'Operating cash flow and margin components' },
-  { id: 'Owner Distribution', title: 'Owner Distribution', category: 'Governance', desc: 'Confirmed Company periods, Owner snapshots and partial payouts' },
+  { id: 'Owner Distribution', title: 'Owner Distribution', category: 'Governance', desc: 'Confirmed Company periods, Owner snapshots and partial payouts', companyWideOnly: true },
 ];
 
 function formatDecimalINR(val: string | number | null | undefined): string {
@@ -102,11 +111,21 @@ export const ReportShell: React.FC<ReportShellProps> = ({
     isIncomeExpenseReport || isFundUtilizationReport || isVehicleCostReport;
   const supportsDetailMode = isVehicleCostReport || isFundUtilizationReport;
 
+  const visibleReportCards = ALL_REPORT_CARDS.filter(
+    (card) => !('companyWideOnly' in card && card.companyWideOnly) || isCompanyWideReader,
+  );
+
+  const isFundUtilizationOnly =
+    currentReportKey === 'Investor Fund Utilization' ||
+    currentReportKey === 'investor-fund-utilization';
+
   useEffect(() => {
-    if (isFundUtilizationReport || isVehicleCostReport) {
+    if (isFundUtilizationOnly) {
+      setDetailMode('detailed');
+    } else if (isFundUtilizationReport || isVehicleCostReport) {
       setDetailMode('summary');
     }
-  }, [isFundUtilizationReport, isVehicleCostReport]);
+  }, [isFundUtilizationOnly, isFundUtilizationReport, isVehicleCostReport]);
 
   const investorsQuery = useQuery({
     queryKey: ['reports', 'investors', currentCompany?.id ?? ''],
@@ -160,6 +179,7 @@ export const ReportShell: React.FC<ReportShellProps> = ({
   const rows = report?.rows ?? [];
   const summary = report?.summary ?? [];
   const pagination = report?.pagination;
+  const activeColorHints = resolveActiveColorHints(columns, rows, summary);
 
   const [printOpen, setPrintOpen] = useState(false);
   const [printLoading, setPrintLoading] = useState(false);
@@ -441,13 +461,15 @@ export const ReportShell: React.FC<ReportShellProps> = ({
             <Printer className="w-3.5 h-3.5" />
             <span>Print / A4 PDF</span>
           </button>
+
+          <ReportColorHint activeKeys={activeColorHints} />
         </div>
       </div>
 
       {/* Report Switcher Pills (If in Directory mode) */}
       {isDirectory && (
         <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
-          {ALL_REPORT_CARDS.map((r) => (
+          {visibleReportCards.map((r) => (
             <button
               key={r.id}
               type="button"
@@ -500,7 +522,9 @@ export const ReportShell: React.FC<ReportShellProps> = ({
               </span>
               <span
                 className={`text-xl sm:text-2xl font-bold tracking-tight my-auto ${
-                  idx === 0 ? 'text-white' : 'text-gray-950 dark:text-white'
+                  idx === 0
+                    ? 'text-white'
+                    : getSummaryCardValueClass(card.label, card.value) ?? 'text-gray-950 dark:text-white'
                 }`}
               >
                 {card.value}
@@ -644,20 +668,40 @@ export const ReportShell: React.FC<ReportShellProps> = ({
                     key={rowIdx}
                     className="hover:bg-gray-50/70 dark:hover:bg-zinc-800/40 transition-colors"
                   >
-                    {columns.map((col) => (
-                      <td
-                        key={col.key}
-                        className={`py-3 px-4 font-medium text-gray-900 dark:text-gray-100 ${
-                          col.align === 'right'
-                            ? 'text-right font-mono font-semibold'
-                            : col.align === 'center'
-                            ? 'text-center'
-                            : 'text-left'
-                        }`}
-                      >
-                        {formatValue(row[col.key], col.format)}
-                      </td>
-                    ))}
+                    {columns.map((col) => {
+                      const rawCell = row[col.key];
+                      const badgeCls = isBadgeColumn(col.key)
+                        ? getActivityBadgeClass(rawCell)
+                        : null;
+                      const amountCls =
+                        col.format === 'currency'
+                          ? getAmountTextClass(col.key, rawCell, row)
+                          : null;
+                      return (
+                        <td
+                          key={col.key}
+                          className={`py-3 px-4 font-medium ${
+                            amountCls ?? 'text-gray-900 dark:text-gray-100'
+                          } ${
+                            col.align === 'right'
+                              ? 'text-right font-mono font-semibold'
+                              : col.align === 'center'
+                              ? 'text-center'
+                              : 'text-left'
+                          }`}
+                        >
+                          {badgeCls ? (
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold whitespace-nowrap ${badgeCls}`}
+                            >
+                              {formatValue(rawCell, col.format)}
+                            </span>
+                          ) : (
+                            formatValue(rawCell, col.format)
+                          )}
+                        </td>
+                      );
+                    })}
                   </tr>
                 ))
               )}
@@ -665,20 +709,29 @@ export const ReportShell: React.FC<ReportShellProps> = ({
             {report?.totals && columns.length > 0 && (
               <tfoot>
                 <tr className="border-t-2 border-[#e2d8ce] dark:border-zinc-700 bg-gray-50/80 dark:bg-zinc-800/50 font-bold">
-                  {columns.map((col) => (
-                    <td
-                      key={col.key}
-                      className={`py-3 px-4 text-gray-950 dark:text-white ${
-                        col.align === 'right'
-                          ? 'text-right font-mono'
-                          : col.align === 'center'
-                          ? 'text-center'
-                          : 'text-left'
-                      }`}
-                    >
-                      {formatValue(report.totals?.[col.key], col.format)}
-                    </td>
-                  ))}
+                  {columns.map((col) => {
+                    const totalVal = report.totals?.[col.key];
+                    const totalCls =
+                      col.format === 'currency'
+                        ? getAmountTextClass(col.key, totalVal, report.totals ?? undefined)
+                        : null;
+                    return (
+                      <td
+                        key={col.key}
+                        className={`py-3 px-4 ${
+                          totalCls ?? 'text-gray-950 dark:text-white'
+                        } ${
+                          col.align === 'right'
+                            ? 'text-right font-mono'
+                            : col.align === 'center'
+                            ? 'text-center'
+                            : 'text-left'
+                        }`}
+                      >
+                        {formatValue(totalVal, col.format)}
+                      </td>
+                    );
+                  })}
                 </tr>
               </tfoot>
             )}
