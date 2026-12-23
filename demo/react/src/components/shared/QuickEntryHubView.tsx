@@ -36,6 +36,7 @@ import { GarageNewJob } from './GarageNewJob';
 import { VehicleWorkModal } from './VehicleWorkModal';
 import { OvertimeModal } from './OvertimeModal';
 import { ManualAttendanceModal } from './ManualAttendanceModal';
+import { DateTimeStepField } from './DateTimeStepField';
 import {
   EMPTY_INVENTORY_ATTACHMENT,
   InventoryAttachmentSection,
@@ -1107,7 +1108,9 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
         {mobileChoice && (
           <div
             className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-900/35 p-4 backdrop-blur-md"
-            onClick={() => setMobileChoice(null)}
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setMobileChoice(null);
+            }}
             onKeyDown={(event) => {
               if (event.key === 'Escape') setMobileChoice(null);
             }}
@@ -1117,7 +1120,6 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
               aria-modal="true"
               aria-label={mobileChoice === 'vehicle' ? 'Choose vehicle type' : mobileChoice === 'expense' ? 'Choose expense type' : 'Choose where to look'}
               className="w-full max-w-lg space-y-3.5 rounded-3xl border border-white/85 bg-white/85 p-4 shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.95),0_24px_60px_rgba(15,23,42,0.22)] backdrop-blur-2xl dark:border-white/15 dark:bg-zinc-900/88"
-              onClick={(event) => event.stopPropagation()}
             >
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-sm font-extrabold text-gray-950 dark:text-white">
@@ -1261,7 +1263,11 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
         aria-modal="true"
         aria-label={activeSpec.title}
         className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-md"
-        onClick={() => { if (!submitMutation.isPending && !jobBusy) setMobileFormOpen(false); }}
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !submitMutation.isPending && !jobBusy) {
+            setMobileFormOpen(false);
+          }
+        }}
         onKeyDown={(event) => {
           if (event.key === 'Escape' && !submitMutation.isPending && !jobBusy) { event.preventDefault(); setMobileFormOpen(false); }
           if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && actionId !== 'garage_job' && !submitMutation.isPending) {
@@ -1276,13 +1282,13 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
           else if (!event.shiftKey && document.activeElement === items[items.length - 1]) { event.preventDefault(); items[0].focus(); }
         }}
       >
-      <div className="max-h-[90dvh] w-full max-w-xl overflow-y-auto rounded-3xl" onClick={(event) => event.stopPropagation()}>
+      <div className="max-h-[90dvh] w-full max-w-xl overflow-y-auto rounded-3xl">
       {actionId === 'garage_job' ? (
         <div className="rounded-2xl border border-[#e2d8ce] bg-white p-4 shadow-xs max-sm:rounded-3xl max-sm:border-white/85 max-sm:bg-white/85 max-sm:shadow-[inset_0_1px_1.5px_rgba(255,255,255,0.95),0_24px_60px_rgba(15,23,42,0.22)] max-sm:backdrop-blur-2xl dark:border-zinc-800 dark:bg-zinc-900 dark:max-sm:border-white/15 dark:max-sm:bg-zinc-900/88">
           <GarageNewJob
             companyId={companyId}
             userId={userId}
-            onClose={() => mobile ? setMobileFormOpen(false) : selectAction(ENTRY_ACTIONS.find((a) => a.id === 'garage_cost')!)}
+            onClose={() => setMobileFormOpen(false)}
             onBusyChange={setJobBusy}
             onCreated={async (created) => {
               await invalidateAllQuickCaches();
@@ -2310,43 +2316,37 @@ export const QuickEntryHubView: React.FC<QuickEntryHubViewProps> = ({
 
             {/* Date Picker */}
             {actionId === 'register_vehicle' && (
-              <label className={labelClass}>
+              <div className={`${labelClass} sm:col-span-2`}>
                 <span>Purchase Date *</span>
-                <input
+                <DateTimeStepField
                   required
-                  type="datetime-local"
                   value={form.purchased_at ?? localDateTime()}
-                  onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch {} }}
-                  onChange={(e) => updateField('purchased_at', e.target.value)}
-                  className={inputClass}
+                  onChange={(next) => updateField('purchased_at', next)}
+                  inputClassName={`${inputClass} min-w-[170px] flex-1`}
                 />
-              </label>
+              </div>
             )}
             {actionId === 'confirm_sale' && (
-              <label className={labelClass}>
+              <div className={`${labelClass} sm:col-span-2`}>
                 <span>Sold Date *</span>
-                <input
+                <DateTimeStepField
                   required
-                  type="datetime-local"
                   value={form.sold_at ?? localDateTime()}
-                  onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch {} }}
-                  onChange={(e) => updateField('sold_at', e.target.value)}
-                  className={inputClass}
+                  onChange={(next) => updateField('sold_at', next)}
+                  inputClassName={`${inputClass} min-w-[170px] flex-1`}
                 />
-              </label>
+              </div>
             )}
             {['fund_credit', 'return_principal', 'vehicle_expense', 'pay_seller', 'buyer_receipt', 'garage_receipt', 'labour_payment', 'company_income', 'company_expense', 'account_transfer'].includes(actionId) && (
-              <label className={labelClass}>
-                <span>Date & Time *</span>
-                <input
+              <div className={`${labelClass} sm:col-span-2`}>
+                <span>Date &amp; Time *</span>
+                <DateTimeStepField
                   required
-                  type="datetime-local"
                   value={form.effective_at ?? localDateTime()}
-                  onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch {} }}
-                  onChange={(e) => updateField('effective_at', e.target.value)}
-                  className={inputClass}
+                  onChange={(next) => updateField('effective_at', next)}
+                  inputClassName={`${inputClass} min-w-[170px] flex-1`}
                 />
-              </label>
+              </div>
             )}
           </div>
 

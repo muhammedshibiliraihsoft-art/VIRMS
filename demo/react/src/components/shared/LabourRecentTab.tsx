@@ -457,6 +457,7 @@ export const LabourRecentTab: React.FC<Props> = ({
             branch_name: workTarget.branch_name,
           }}
           initialDate={workTarget.date}
+          initialMode="view"
           onClose={() => setWorkTarget(null)}
         />
       )}
