@@ -76,7 +76,9 @@ class InventoryProductListCreateView(InventoryAPIView):
         _actor, company, scope = services.resolve_inventory_company_and_scope(
             request.user, company_id
         )
-        queryset = InventoryProduct.objects.filter(company=company)
+        queryset = InventoryProduct.objects.filter(company=company).select_related(
+            "category", "default_supplier"
+        )
 
         branch_id = request.query_params.get("branch_id")
         if branch_id:
@@ -171,9 +173,11 @@ class InventoryProductDetailView(InventoryAPIView):
         actor, company, scope = services.resolve_inventory_company_and_scope(
             request.user, company_id
         )
-        product = InventoryProduct.objects.filter(
-            pk=product_id, company=company
-        ).first()
+        product = (
+            InventoryProduct.objects.filter(pk=product_id, company=company)
+            .select_related("category", "default_supplier")
+            .first()
+        )
         if product is None:
             raise NotFound("Inventory product not found.")
         if not scope.is_company_reader and product.branch_id not in scope.allowed_branch_ids:

@@ -37,6 +37,7 @@ vi.mock('../../../api/inventoryApi', () => ({
     updateProduct: vi.fn(),
     recordStockIn: vi.fn(),
     listMovements: vi.fn(),
+    listSuppliers: vi.fn(),
   },
 }));
 
@@ -77,6 +78,18 @@ beforeEach(() => {
     next: null,
     previous: null,
     results: [sampleProduct],
+  });
+  mockedApi.listSuppliers.mockResolvedValue({
+    count: 0,
+    results: [],
+    summary: {
+      total_suppliers: 0,
+      active_suppliers: 0,
+      total_purchased: '0.00',
+      total_paid: '0.00',
+      total_returned: '0.00',
+      total_balance_due: '0.00',
+    },
   });
   mockedApi.listMovements.mockResolvedValue({
     count: 1,
@@ -128,6 +141,10 @@ describe('InventoryPage', () => {
     fireEvent.change(numberInputs[0], { target: { value: '500.00' } });
     fireEvent.change(numberInputs[1], { target: { value: '800.00' } });
     fireEvent.click(within(addDialog).getByRole('button', { name: 'Create Product' }));
+    const confirmWithoutSupplierBtn = await within(addDialog).findByRole('button', {
+      name: /OK, Create Without Supplier/i,
+    });
+    fireEvent.click(confirmWithoutSupplierBtn);
     await waitFor(() =>
       expect(mockedApi.createProduct).toHaveBeenCalledWith(
         expect.objectContaining({

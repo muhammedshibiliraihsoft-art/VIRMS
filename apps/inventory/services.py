@@ -316,6 +316,7 @@ def execute_inventory_idempotent_write(
 def product_data(product: InventoryProduct) -> dict:
     margin = _q2(product.retail_price - product.purchase_price)
     prod_category = getattr(product, "category", None)
+    prod_supplier = getattr(product, "default_supplier", None)
     return {
         "id": str(product.pk),
         "company_id": str(product.company_id),
@@ -324,6 +325,8 @@ def product_data(product: InventoryProduct) -> dict:
         "sku": product.sku,
         "category_id": str(product.category_id) if product.category_id else None,
         "category_name": prod_category.label if prod_category else None,
+        "default_supplier_id": str(product.default_supplier_id) if product.default_supplier_id else None,
+        "default_supplier_name": prod_supplier.name if prod_supplier else None,
         "unit": product.unit,
         "purchase_price": format(product.purchase_price, ".2f"),
         "retail_price": format(product.retail_price, ".2f"),
@@ -426,6 +429,17 @@ def _resolve_inventory_category(company, category_id):
     return category
 
 
+def _resolve_default_supplier(company, supplier_id, *, current_supplier_id=None):
+    if supplier_id is None:
+        return None
+    supplier = Supplier.objects.filter(company=company, pk=supplier_id).first()
+    if supplier is None:
+        raise ValidationError({"default_supplier_id": "Supplier not found."})
+    if not supplier.is_active and supplier.pk != current_supplier_id:
+        raise ValidationError({"default_supplier_id": "Select an active supplier."})
+    return supplier
+
+
 def create_product(
     actor,
     company,
@@ -434,6 +448,7 @@ def create_product(
     name,
     sku="",
     category_id=None,
+    default_supplier_id=None,
     unit="pcs",
     purchase_price,
     retail_price,
@@ -456,6 +471,7 @@ def create_product(
     if q_opening < 0:
         raise ValidationError({"opening_stock": "Opening stock cannot be negative."})
     prod_category = _resolve_inventory_category(company, category_id)
+    default_supplier = _resolve_default_supplier(company, default_supplier_id)
 
     with transaction.atomic():
         Branch.objects.select_for_update().filter(pk=branch.pk).first()
@@ -474,6 +490,7 @@ def create_product(
                 name=clean_name,
                 sku=clean_sku,
                 category=prod_category,
+                default_supplier=default_supplier,
                 unit=clean_unit,
                 purchase_price=q_purchase,
                 retail_price=q_retail,
@@ -524,6 +541,7 @@ def create_product(
                 "purchase_price": format(q_purchase, ".2f"),
                 "retail_price": format(q_retail, ".2f"),
                 "default_fitting_charge": format(q_fitting, ".2f"),
+                **({"supplier_id": str(default_supplier.pk)} if default_supplier is not None else {}),
             },
         )
         return product
@@ -571,6 +589,12 @@ def update_product(actor, product: InventoryProduct, data: dict) -> InventoryPro
         locked.sku = clean_sku
         if "category_id" in data:
             locked.category = _resolve_inventory_category(locked.company, data.get("category_id"))
+        if "default_supplier_id" in data:
+            locked.default_supplier = _resolve_default_supplier(
+                locked.company,
+                data.get("default_supplier_id"),
+                current_supplier_id=locked.default_supplier_id,
+            )
         locked.unit = clean_unit
         locked.purchase_price = q_purchase
         _sync_product_fifo_purchase_price(locked)
@@ -594,6 +618,7 @@ def update_product(actor, product: InventoryProduct, data: dict) -> InventoryPro
                 "purchase_price": format(locked.purchase_price, ".2f"),
                 "retail_price": format(locked.retail_price, ".2f"),
                 "default_fitting_charge": format(locked.default_fitting_charge, ".2f"),
+                **({"supplier_id": str(locked.default_supplier_id)} if locked.default_supplier_id else {}),
             },
         )
         return locked

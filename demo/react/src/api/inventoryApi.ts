@@ -20,6 +20,8 @@ export interface InventoryProduct {
   sku: string;
   category_id?: string | null;
   category_name?: string | null;
+  default_supplier_id?: string | null;
+  default_supplier_name?: string | null;
   unit: string;
   purchase_price: string;
   retail_price: string;
@@ -77,6 +79,7 @@ export interface CreateInventoryProductInput {
   name: string;
   sku?: string;
   category_id?: string | null;
+  default_supplier_id?: string | null;
   unit?: string;
   purchase_price: string;
   retail_price: string;
@@ -90,6 +93,7 @@ export interface UpdateInventoryProductInput {
   name?: string;
   sku?: string;
   category_id?: string | null;
+  default_supplier_id?: string | null;
   unit?: string;
   purchase_price?: string;
   retail_price?: string;

@@ -512,6 +512,7 @@ export const InventoryPage: React.FC = () => {
                                 <div className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
                                   {product.sku ? `SKU: ${product.sku}` : 'No SKU'}
                                   {branchName ? ` · ${branchName}` : ''}
+                                  {product.default_supplier_name ? ` · Supplier: ${product.default_supplier_name}` : ''}
                                   {product.updated_at ? ` · Updated ${new Date(product.updated_at).toLocaleDateString('en-IN')}` : ''}
                                 </div>
                               </td>
@@ -611,6 +612,7 @@ export const InventoryPage: React.FC = () => {
                             </div>
                             <div className="text-[11px] text-gray-500">
                               {product.sku ? `SKU: ${product.sku}` : 'No SKU'} · {product.unit}
+                              {product.default_supplier_name ? ` · ${product.default_supplier_name}` : ''}
                             </div>
                           </div>
                           <span
@@ -698,6 +700,7 @@ export const InventoryPage: React.FC = () => {
                             <div className="mt-0.5 truncate text-[10px] text-gray-500">
                               {product.sku ? `SKU: ${product.sku}` : 'No SKU'} · {product.unit}
                               {branchName ? ` · ${branchName}` : ''}
+                              {product.default_supplier_name ? ` · ${product.default_supplier_name}` : ''}
                             </div>
                           </div>
                           <span className={`shrink-0 rounded-full px-2 py-0.5 text-[9px] font-bold ${badge.cls}`}>
@@ -845,10 +848,13 @@ const AddProductModal: React.FC<{
 }> = ({ userId, companyId, branches, defaultBranchId, onClose }) => {
   const mutation = useCreateInventoryProduct(userId, companyId);
   const categoriesQuery = useAccountingCategories();
+  const suppliersQuery = useSuppliers(userId, companyId, { isActive: true });
   const [branchId, setBranchId] = useState(defaultBranchId);
   const [name, setName] = useState('');
   const [sku, setSku] = useState('');
   const [categoryId, setCategoryId] = useState('');
+  const [defaultSupplierId, setDefaultSupplierId] = useState('');
+  const [confirmWithoutSupplier, setConfirmWithoutSupplier] = useState(false);
   const [unit, setUnit] = useState('pcs');
   const [purchasePrice, setPurchasePrice] = useState('');
   const [retailPrice, setRetailPrice] = useState('');
@@ -858,14 +864,7 @@ const AddProductModal: React.FC<{
   const [note, setNote] = useState('');
   const [nameError, setNameError] = useState<string | null>(null);
 
-  const handleSubmit = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (mutation.isPending) return;
-    if (!name.trim()) {
-      setNameError('Product name is required.');
-      return;
-    }
-    setNameError(null);
+  const submitProduct = async () => {
     try {
       await mutation.mutateAsync({
         company_id: companyId,
@@ -873,6 +872,7 @@ const AddProductModal: React.FC<{
         name: name.trim(),
         sku: sku.trim(),
         ...(categoryId ? { category_id: categoryId } : {}),
+        ...(defaultSupplierId ? { default_supplier_id: defaultSupplierId } : {}),
         unit: unit.trim() || 'pcs',
         purchase_price: purchasePrice,
         retail_price: retailPrice,
@@ -885,6 +885,21 @@ const AddProductModal: React.FC<{
     } catch {
       // ErrorBanner displays mutation.error
     }
+  };
+
+  const handleSubmit = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (mutation.isPending) return;
+    if (!name.trim()) {
+      setNameError('Product name is required.');
+      return;
+    }
+    setNameError(null);
+    if (!defaultSupplierId && !confirmWithoutSupplier) {
+      setConfirmWithoutSupplier(true);
+      return;
+    }
+    await submitProduct();
   };
 
   return (
@@ -1029,6 +1044,25 @@ const AddProductModal: React.FC<{
           </label>
 
           <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
+            <span>Default Supplier / Shop (Optional)</span>
+            <select
+              value={defaultSupplierId}
+              onChange={(e) => {
+                setDefaultSupplierId(e.target.value);
+                if (e.target.value) setConfirmWithoutSupplier(false);
+              }}
+              className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
+            >
+              <option value="">No supplier selected</option>
+              {(suppliersQuery.data?.results ?? []).map((sup) => (
+                <option key={sup.id} value={sup.id}>
+                  {sup.name}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
             <span>Note (Optional)</span>
             <input
               value={note}
@@ -1037,6 +1071,38 @@ const AddProductModal: React.FC<{
             />
           </label>
         </div>
+
+        {confirmWithoutSupplier && !defaultSupplierId && (
+          <div
+            role="alert"
+            className="rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200"
+          >
+            <p className="font-bold">Supplier is not selected for this product.</p>
+            <p className="mt-0.5 text-[11px] font-medium">
+              You can select one now, or click OK to continue and add/change it later from Edit Product.
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={mutation.isPending}
+                onClick={async () => {
+                  await submitProduct();
+                }}
+                className="h-8 rounded-lg bg-amber-700 px-3 text-xs font-bold text-white hover:bg-amber-800 disabled:opacity-50 dark:bg-amber-600 dark:hover:bg-amber-500 cursor-pointer"
+              >
+                {mutation.isPending ? 'Saving…' : 'OK, Create Without Supplier'}
+              </button>
+              <button
+                type="button"
+                disabled={mutation.isPending}
+                onClick={() => setConfirmWithoutSupplier(false)}
+                className="h-8 rounded-lg border border-amber-400 px-3 text-xs font-bold text-amber-900 hover:bg-amber-100 dark:border-amber-700 dark:text-amber-200 dark:hover:bg-amber-900/40 cursor-pointer"
+              >
+                Go Back &amp; Select
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="flex items-center justify-end gap-2 pt-2">
           <button
@@ -1068,9 +1134,11 @@ const EditProductModal: React.FC<{
 }> = ({ userId, companyId, product, onClose }) => {
   const mutation = useUpdateInventoryProduct(userId, companyId);
   const categoriesQuery = useAccountingCategories();
+  const suppliersQuery = useSuppliers(userId, companyId, { isActive: true });
   const [name, setName] = useState(product.name);
   const [sku, setSku] = useState(product.sku);
   const [categoryId, setCategoryId] = useState(product.category_id ?? '');
+  const [defaultSupplierId, setDefaultSupplierId] = useState(product.default_supplier_id ?? '');
   const [unit, setUnit] = useState(product.unit);
   const [purchasePrice, setPurchasePrice] = useState(product.purchase_price);
   const [retailPrice, setRetailPrice] = useState(product.retail_price);
@@ -1096,6 +1164,7 @@ const EditProductModal: React.FC<{
           name: name.trim(),
           sku: sku.trim(),
           category_id: categoryId || null,
+          default_supplier_id: defaultSupplierId || null,
           unit: unit.trim() || 'pcs',
           purchase_price: purchasePrice,
           retail_price: retailPrice,
@@ -1216,6 +1285,28 @@ const EditProductModal: React.FC<{
               className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
             />
           </label>
+
+          <label className="flex flex-col gap-1 text-xs font-bold text-gray-700 dark:text-gray-300">
+            <span>Default Supplier / Shop (Optional)</span>
+            <select
+              value={defaultSupplierId}
+              onChange={(e) => setDefaultSupplierId(e.target.value)}
+              className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
+            >
+              <option value="">No supplier selected</option>
+              {product.default_supplier_id &&
+                !(suppliersQuery.data?.results ?? []).some((s) => s.id === product.default_supplier_id) && (
+                  <option value={product.default_supplier_id}>
+                    {product.default_supplier_name ?? 'Current Supplier'} (Inactive)
+                  </option>
+                )}
+              {(suppliersQuery.data?.results ?? []).map((sup) => (
+                <option key={sup.id} value={sup.id}>
+                  {sup.name}
+                </option>
+              ))}
+            </select>
+          </label>
         </div>
 
         <label className="flex items-center gap-2 pt-1 text-xs font-bold text-gray-700 dark:text-gray-300">
@@ -1261,9 +1352,21 @@ const StockInModal: React.FC<{
   const [quantity, setQuantity] = useState('');
   const [purchasePrice, setPurchasePrice] = useState('');
   const [retailPrice, setRetailPrice] = useState('');
-  const [supplierId, setSupplierId] = useState('');
+  const [supplierId, setSupplierId] = useState(product.default_supplier_id ?? '');
+  const [supplierTouched, setSupplierTouched] = useState(false);
   const [reference, setReference] = useState('');
   const [note, setNote] = useState('');
+
+  useEffect(() => {
+    if (
+      !supplierTouched &&
+      suppliersQuery.isSuccess &&
+      product.default_supplier_id &&
+      !suppliersQuery.data.results.some((sup) => sup.id === product.default_supplier_id)
+    ) {
+      setSupplierId('');
+    }
+  }, [product.default_supplier_id, supplierTouched, suppliersQuery.data?.results, suppliersQuery.isSuccess]);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -1354,7 +1457,10 @@ const StockInModal: React.FC<{
           <span>Credit Supplier / Shop (Optional)</span>
           <select
             value={supplierId}
-            onChange={(e) => setSupplierId(e.target.value)}
+            onChange={(e) => {
+              setSupplierTouched(true);
+              setSupplierId(e.target.value);
+            }}
             className="h-10 rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-medium dark:border-zinc-700 dark:bg-zinc-950"
           >
             <option value="">Paid / No credit shop</option>
@@ -1367,7 +1473,9 @@ const StockInModal: React.FC<{
           </select>
           {supplierId && (
             <span className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
-              Adds this stock-in purchase total to the selected shop&apos;s credit balance.
+              {supplierId === product.default_supplier_id
+                ? "Default supplier selected — change here if bought from another shop. Adds stock-in total to credit balance."
+                : "Adds this stock-in purchase total to the selected shop's credit balance."}
             </span>
           )}
         </label>
