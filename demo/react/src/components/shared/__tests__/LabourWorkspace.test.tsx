@@ -40,6 +40,7 @@ describe('Labour workspace', () => {
   it('loads an assigned worker and payment history', async () => {
     renderView();
     fireEvent.click(await screen.findByRole('button', { name: /Worker/ }));
+    fireEvent.click(await screen.findByRole('tab', { name: 'Payments' }));
     expect(await screen.findByText('No payments recorded.')).toBeInTheDocument();
     expect(garageApi.payments).toHaveBeenCalledWith('company', 'person', 1, expect.any(AbortSignal));
   });
