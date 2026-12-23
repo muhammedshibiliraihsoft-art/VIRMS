@@ -333,6 +333,192 @@ class StockMovementBatchAllocation(TimestampedUUIDModel):
         raise ValidationError("Stock movement batch allocations are retained.")
 
 
+def normalize_supplier_name(value):
+    return " ".join((value or "").split()).lower()
+
+
+class Supplier(TimestampedUUIDModel):
+    """Outside shop / parts supplier for tracking credit purchases and payable balances."""
+
+    company = models.ForeignKey(
+        "tenants.Tenant",
+        on_delete=models.PROTECT,
+        related_name="inventory_suppliers",
+    )
+    branch = models.ForeignKey(
+        "tenants.Branch",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="inventory_suppliers",
+    )
+    name = models.CharField(max_length=160)
+    normalized_name = models.CharField(max_length=160, editable=False)
+    phone = models.CharField(max_length=40, blank=True, default="")
+    notes = models.CharField(max_length=500, blank=True, default="")
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="inventory_suppliers_created",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(name__regex=r"\S") & Q(normalized_name__regex=r"\S"),
+                name="inventory_supplier_name_ck",
+            ),
+            models.UniqueConstraint(
+                fields=("company", "normalized_name"),
+                condition=Q(is_active=True),
+                name="inventory_supplier_active_name_uq",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("company", "is_active", "name"),
+                name="inventory_supplier_scope_idx",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        self.name = (self.name or "").strip()
+        self.normalized_name = normalize_supplier_name(self.name)
+        self.phone = (self.phone or "").strip()
+        self.notes = (self.notes or "").strip()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Suppliers are retained; deactivate instead.")
+
+    def __str__(self):
+        return self.name
+
+
+class SupplierLedgerEntry(TimestampedUUIDModel):
+    """Append-only credit purchase, payment, or return entry for a Supplier."""
+
+    class EntryType(models.TextChoices):
+        PURCHASE = "PURCHASE", "Credit Purchase"
+        PAYMENT = "PAYMENT", "Payment"
+        RETURN = "RETURN", "Return / Credit Note"
+
+    class PaymentMode(models.TextChoices):
+        NONE = "", "—"
+        CASH = "CASH", "Cash"
+        BANK = "BANK", "Bank"
+        UPI = "UPI", "UPI"
+
+    company = models.ForeignKey(
+        "tenants.Tenant",
+        on_delete=models.PROTECT,
+        related_name="supplier_ledger_entries",
+    )
+    branch = models.ForeignKey(
+        "tenants.Branch",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="supplier_ledger_entries",
+    )
+    supplier = models.ForeignKey(
+        Supplier,
+        on_delete=models.PROTECT,
+        related_name="entries",
+    )
+    entry_type = models.CharField(max_length=16, choices=EntryType.choices)
+    amount = models.DecimalField(max_digits=38, decimal_places=2)
+    payment_mode = models.CharField(
+        max_length=16, choices=PaymentMode.choices, blank=True, default=""
+    )
+    reference = models.CharField(max_length=200, blank=True, default="")
+    description = models.CharField(max_length=500, blank=True, default="")
+    effective_at = models.DateTimeField(default=timezone.now)
+    stock_movement = models.ForeignKey(
+        StockMovement,
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="supplier_entries",
+    )
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="supplier_ledger_entries_created",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(amount__gt=0),
+                name="supplier_entry_amount_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(entry_type__in=("PURCHASE", "PAYMENT", "RETURN")),
+                name="supplier_entry_type_ck",
+            ),
+            models.CheckConstraint(
+                condition=Q(payment_mode__in=("", "CASH", "BANK", "UPI")),
+                name="supplier_entry_pay_mode_ck",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=("company", "supplier", "effective_at", "id"),
+                name="supplier_entry_scope_idx",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Supplier ledger entries are append-only.")
+        self.reference = (self.reference or "").strip()
+        self.description = (self.description or "").strip()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Supplier ledger entries are retained.")
+
+
+class SupplierLedgerReversal(TimestampedUUIDModel):
+    """Append-only reversal marking a mistaken SupplierLedgerEntry inactive."""
+
+    company = models.ForeignKey(
+        "tenants.Tenant",
+        on_delete=models.PROTECT,
+        related_name="supplier_ledger_reversals",
+    )
+    entry = models.OneToOneField(
+        SupplierLedgerEntry,
+        on_delete=models.PROTECT,
+        related_name="reversal",
+    )
+    reason = models.CharField(max_length=500)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="supplier_ledger_reversals_created",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(reason__regex=r"\S"),
+                name="supplier_reversal_reason_ck",
+            ),
+        ]
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise ValidationError("Supplier ledger reversals are append-only.")
+        self.reason = (self.reason or "").strip()
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError("Supplier ledger reversals are retained.")
+
+
 class InventoryIdempotencyRecord(TimestampedUUIDModel):
     tenant = models.ForeignKey(
         "tenants.Tenant", on_delete=models.PROTECT, related_name="inventory_idempotency"

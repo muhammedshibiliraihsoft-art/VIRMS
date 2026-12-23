@@ -55,6 +55,41 @@ export interface GarageWork { id: string; description: string; actor_id: string;
 export interface VehicleWorker { id: string; name: string }
 export interface VehicleWorkDay { vehicle_id: string; work_date: string; version: number; workers: VehicleWorker[] }
 export interface VehicleWorkSummary { vehicle_id: string; worker_count: number; work_days: number; worker_days: number }
+export interface LabourRecentWorker { id: string; name: string; branch_name: string }
+export interface LabourRecentAttendanceDay {
+  date: string;
+  present_count: number;
+  half_day_count: number;
+  absent_count: number;
+  present_workers: LabourRecentWorker[];
+  half_day_workers: LabourRecentWorker[];
+  absent_workers: LabourRecentWorker[];
+}
+export interface LabourRecentVehicleWorkItem {
+  vehicle_id: string;
+  registration: string;
+  model: string;
+  branch_name: string;
+  worker_count: number;
+  workers: LabourRecentWorker[];
+}
+export interface LabourRecentVehicleWorkDay {
+  date: string;
+  vehicles: LabourRecentVehicleWorkItem[];
+}
+export interface LabourRecentResponse {
+  range: { from_date: string; to_date: string };
+  summary: {
+    attendance_days_count: number;
+    present_total: number;
+    half_day_total: number;
+    absent_total: number;
+    vehicle_work_days_count: number;
+    vehicle_work_entries: number;
+  };
+  attendance_days: LabourRecentAttendanceDay[];
+  vehicle_work_days: LabourRecentVehicleWorkDay[];
+}
 export interface VehicleWorkHistory { work_date: string; version: number; workers: VehicleWorker[] }
 export interface VehicleWorkSaved { vehicle_id: string; work_date: string; version: number; person_ids: string[] }
 export interface LabourOvertimeRate { person_id: string; date: string; hourly_rate: string | null; effective_on: string | null; version: number }
@@ -692,6 +727,22 @@ export const garageApi = {
   async vehicleWorkHistory(companyId: string, vehicleId: string, page = 1, signal?: AbortSignal): Promise<ApiPage<VehicleWorkHistory>> {
     requireId(vehicleId);
     return parsePage(await requestApi(path(companyId, 'labour', `vehicles/${encodeURIComponent(vehicleId)}/work-history/?page=${page}`), { signal }), parseVehicleWorkHistory);
+  },
+  async recentActivity(
+    companyId: string,
+    params?: { fromDate?: string; toDate?: string; branchId?: string; search?: string },
+    signal?: AbortSignal,
+  ): Promise<LabourRecentResponse> {
+    const query = new URLSearchParams();
+    if (params?.fromDate) query.set('from_date', params.fromDate);
+    if (params?.toDate) query.set('to_date', params.toDate);
+    if (params?.branchId) query.set('branch_id', params.branchId);
+    if (params?.search?.trim()) query.set('search', params.search.trim());
+    const qs = query.toString();
+    return requestApi<LabourRecentResponse>(
+      path(companyId, 'labour', `recent/${qs ? `?${qs}` : ''}`),
+      { signal },
+    );
   },
   async jobSummary(companyId: string, branchId?: string, signal?: AbortSignal): Promise<GarageJobSummary> {
     const query = branchId ? `?branch_id=${encodeURIComponent(branchId)}` : '';

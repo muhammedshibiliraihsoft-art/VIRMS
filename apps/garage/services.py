@@ -901,6 +901,157 @@ def list_labour_daily_attendance(*, actor, company_id, attendance_date=None, bra
     }
 
 
+def list_labour_recent_activity(
+    *, actor, company_id, from_date=None, to_date=None, branch_id=None, search=""
+):
+    """Read-only recent Attendance and Vehicle Work history, strictly separated."""
+    from datetime import timedelta
+
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        raise NotFound("Company not found.")
+    current = require_action(actor, "labour.attendance.read", company=company)
+    require_action(current, "labour.person.read", company=company)
+
+    today = timezone.localdate(timezone=BUSINESS_TIME_ZONE)
+    end_date = to_date or today
+    start_date = from_date or (end_date - timedelta(days=6))
+    if start_date > end_date:
+        raise ValidationError({"from_date": "From date cannot be after To date."})
+    if (end_date - start_date).days > 62:
+        raise ValidationError({"from_date": "Date range cannot exceed 62 days."})
+
+    search_term = (search or "").strip().lower()
+    people = list(
+        list_labour_people(
+            actor=current, company_id=company_id, branch_id=branch_id, is_active=None
+        )
+    )
+    allowed_person_ids = [p.pk for p in people]
+
+    att_qs = (
+        LabourAttendance.objects.filter(
+            tenant=company,
+            person_id__in=allowed_person_ids,
+            attendance_date__gte=start_date,
+            attendance_date__lte=end_date,
+        )
+        .select_related("person", "branch")
+        .order_by("-attendance_date", "person__name", "id")
+    )
+    att_by_date = {}
+    present_total = half_day_total = absent_total = 0
+    for row in att_qs:
+        if search_term and search_term not in (row.person.name or "").lower():
+            continue
+        dkey = row.attendance_date.isoformat()
+        bucket = att_by_date.setdefault(
+            dkey,
+            {
+                "date": dkey,
+                "present_count": 0,
+                "half_day_count": 0,
+                "absent_count": 0,
+                "present_workers": [],
+                "half_day_workers": [],
+                "absent_workers": [],
+            },
+        )
+        worker_item = {
+            "id": str(row.person_id),
+            "name": row.person.name,
+            "branch_name": row.branch.name if row.branch else "",
+        }
+        if row.status == LabourAttendance.Status.PRESENT:
+            bucket["present_count"] += 1
+            bucket["present_workers"].append(worker_item)
+            present_total += 1
+        elif row.status == LabourAttendance.Status.HALF_DAY:
+            bucket["half_day_count"] += 1
+            bucket["half_day_workers"].append(worker_item)
+            half_day_total += 1
+        elif row.status == LabourAttendance.Status.ABSENT:
+            bucket["absent_count"] += 1
+            bucket["absent_workers"].append(worker_item)
+            absent_total += 1
+    attendance_days = sorted(att_by_date.values(), key=lambda x: x["date"], reverse=True)
+
+    # Vehicle work days (strictly separate list, respecting branch & vehicle.read scope)
+    scope = business_scope(actor=current, company=company)
+    active_members = (
+        VehicleWorkMember.objects.filter(is_active=True)
+        .select_related("person", "person__branch")
+        .order_by("person__name", "person_id")
+    )
+    work_qs = (
+        VehicleWorkDay.objects.filter(
+            tenant=company,
+            work_date__gte=start_date,
+            work_date__lte=end_date,
+            members__is_active=True,
+        )
+        .distinct()
+        .select_related("vehicle", "branch")
+        .prefetch_related(Prefetch("members", queryset=active_members, to_attr="active_members"))
+        .order_by("-work_date", "vehicle__registration", "id")
+    )
+    if branch_id is not None:
+        work_qs = work_qs.filter(branch_id=branch_id)
+    elif not scope.is_company_reader:
+        work_qs = work_qs.filter(branch_id__in=scope.allowed_branch_ids)
+
+    work_by_date = {}
+    vehicle_work_entries = 0
+    for wd in work_qs:
+        members = [
+            {
+                "id": str(m.person_id),
+                "name": m.person.name,
+                "branch_name": m.person.branch.name if m.person.branch else "",
+            }
+            for m in getattr(wd, "active_members", [])
+            if m.person_id in allowed_person_ids
+        ]
+        if not members:
+            continue
+        if search_term:
+            veh_hit = (
+                search_term in (wd.vehicle.registration or "").lower()
+                or search_term in (wd.vehicle.model or "").lower()
+            )
+            worker_hit = any(search_term in (m["name"] or "").lower() for m in members)
+            if not veh_hit and not worker_hit:
+                continue
+        dkey = wd.work_date.isoformat()
+        bucket = work_by_date.setdefault(dkey, {"date": dkey, "vehicles": []})
+        bucket["vehicles"].append(
+            {
+                "vehicle_id": str(wd.vehicle_id),
+                "registration": wd.vehicle.registration,
+                "model": wd.vehicle.model,
+                "branch_name": wd.branch.name if wd.branch else "",
+                "worker_count": len(members),
+                "workers": members,
+            }
+        )
+        vehicle_work_entries += 1
+    vehicle_work_days = sorted(work_by_date.values(), key=lambda x: x["date"], reverse=True)
+
+    return {
+        "range": {"from_date": start_date.isoformat(), "to_date": end_date.isoformat()},
+        "summary": {
+            "attendance_days_count": len(attendance_days),
+            "present_total": present_total,
+            "half_day_total": half_day_total,
+            "absent_total": absent_total,
+            "vehicle_work_days_count": len(vehicle_work_days),
+            "vehicle_work_entries": vehicle_work_entries,
+        },
+        "attendance_days": attendance_days,
+        "vehicle_work_days": vehicle_work_days,
+    }
+
+
 def list_person_attendance(*, actor, company_id, person_id, date_from=None, date_to=None):
     company = Tenant.objects.filter(pk=company_id, is_active=True).first()
     if company is None:

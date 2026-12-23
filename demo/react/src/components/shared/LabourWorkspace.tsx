@@ -14,10 +14,11 @@ import { queryKeys } from '../../api/queryKeys';
 import { hasCompanyBranchReadRole, useCompanyModuleStates } from '../../api/queries';
 import { useAuth } from '../../auth/AuthContext';
 import { LabourPaymentCorrection } from './LabourPaymentCorrection';
-import { istDateString, istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
+import { istDateString, istDateTimeLocal, istLocalToIso, shiftIstDate } from '../../utils/istDate';
 import { OvertimeModal } from './OvertimeModal';
 import { AbsenceReviewDialog } from './AbsenceReviewDialog';
 import { SalaryCreditList } from './SalaryCreditList';
+import { LabourRecentTab } from './LabourRecentTab';
 
 function currentLocalTime(): string {
   return istDateTimeLocal();
@@ -64,7 +65,7 @@ export const LabourWorkspace: React.FC = () => {
   const accountingOn = modules.isSuccess && modules.data.modules.some(row => row.code === 'accounting' && row.state === 'enabled');
   const canWrite = !!currentCompany?.roles.includes('accountant') && labourOn;
 
-  const [activeTab, setActiveTab] = useState<'workers' | 'attendance'>('workers');
+  const [activeTab, setActiveTab] = useState<'workers' | 'attendance' | 'recent_attendance' | 'recent_work'>('workers');
   const [page, setPage] = useState(1);
   const [branchPage, setBranchPage] = useState(1);
   const [paymentPage, setPaymentPage] = useState(1);
@@ -472,6 +473,30 @@ export const LabourWorkspace: React.FC = () => {
                 <CalendarCheck2 className="h-3.5 w-3.5" />
                 <span>Daily Attendance</span>
               </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setActiveTab('recent_attendance')}
+                className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                  activeTab === 'recent_attendance'
+                    ? 'bg-[#18181b] text-white dark:bg-white dark:text-black'
+                    : 'text-gray-600 hover:text-gray-950 dark:text-gray-300'
+                }`}
+              >
+                <span>Recent Attendance</span>
+              </button>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => setActiveTab('recent_work')}
+                className={`inline-flex items-center gap-1 rounded-full px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                  activeTab === 'recent_work'
+                    ? 'bg-[#18181b] text-white dark:bg-white dark:text-black'
+                    : 'text-gray-600 hover:text-gray-950 dark:text-gray-300'
+                }`}
+              >
+                <span>Recent Vehicle Work</span>
+              </button>
             </div>
           )}
           {canWrite && !creating && (
@@ -589,8 +614,17 @@ export const LabourWorkspace: React.FC = () => {
             />
           </div>
           {activeTab === 'attendance' && (
-            <div className="flex items-center gap-1.5 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <span className="text-[11px] font-semibold text-gray-500">Date</span>
+              <button
+                type="button"
+                disabled={busy}
+                aria-label="Previous day"
+                onClick={() => setAttendanceDate(prev => shiftIstDate(prev, -1))}
+                className="rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-xs font-bold hover:bg-gray-50 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white cursor-pointer"
+              >
+                ‹
+              </button>
               <input
                 type="date"
                 aria-label="Attendance date"
@@ -598,8 +632,36 @@ export const LabourWorkspace: React.FC = () => {
                 max={currentLocalDate()}
                 value={attendanceDate}
                 onChange={e => { if (e.target.value) setAttendanceDate(e.target.value); }}
-                className="rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                onClick={e => {
+                  try {
+                    (e.currentTarget as HTMLInputElement & { showPicker?: () => void }).showPicker?.();
+                  } catch {}
+                }}
+                className="rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-xs [color-scheme:light] dark:border-zinc-700 dark:bg-zinc-900 dark:text-white dark:[color-scheme:dark]"
               />
+              <button
+                type="button"
+                disabled={busy || attendanceDate >= currentLocalDate()}
+                aria-label="Next day"
+                onClick={() => {
+                  const next = shiftIstDate(attendanceDate, 1);
+                  const today = currentLocalDate();
+                  setAttendanceDate(next > today ? today : next);
+                }}
+                className="rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-xs font-bold hover:bg-gray-50 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-white cursor-pointer"
+              >
+                ›
+              </button>
+              {attendanceDate !== currentLocalDate() && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setAttendanceDate(currentLocalDate())}
+                  className="rounded-lg border border-[var(--theme-primary)]/40 bg-[var(--theme-primary)]/10 px-2 py-1.5 text-[11px] font-bold text-[var(--theme-primary)] cursor-pointer"
+                >
+                  Today
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1004,6 +1066,36 @@ export const LabourWorkspace: React.FC = () => {
             </div>
           )}
         </section>
+      )}
+
+      {/* TAB 3: RECENT ATTENDANCE (SEPARATE) */}
+      {activeTab === 'recent_attendance' && supportsAttendance && (
+        <LabourRecentTab
+          mode="attendance"
+          companyId={companyId}
+          userId={userId}
+          branchId={filterBranchId || undefined}
+          canWrite={canWrite}
+          onOpenAttendanceDate={date => {
+            setAttendanceDate(date);
+            setActiveTab('attendance');
+          }}
+        />
+      )}
+
+      {/* TAB 4: RECENT VEHICLE WORK (SEPARATE) */}
+      {activeTab === 'recent_work' && supportsAttendance && (
+        <LabourRecentTab
+          mode="vehicle_work"
+          companyId={companyId}
+          userId={userId}
+          branchId={filterBranchId || undefined}
+          canWrite={canWrite}
+          onOpenAttendanceDate={date => {
+            setAttendanceDate(date);
+            setActiveTab('attendance');
+          }}
+        />
       )}
 
       {/* WORKER DETAIL & SALARY POPUP MODAL */}

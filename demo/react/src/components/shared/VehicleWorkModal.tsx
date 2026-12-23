@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { X } from 'lucide-react';
 import { garageApi, VehicleWorkDay } from '../../api/garageApi';
 import { phase5Api, VehicleRegisterRow } from '../../api/phase5Api';
-import { istDateString } from '../../utils/istDate';
+import { istDateString, shiftIstDate } from '../../utils/istDate';
 import { GlassSelect } from './GlassSelect';
 import { ManualAttendanceModal } from './ManualAttendanceModal';
 
@@ -14,6 +14,7 @@ interface Props {
   userId: string;
   canWrite: boolean;
   initialVehicle?: WorkVehicle | null;
+  initialDate?: string;
   onClose: () => void;
 }
 
@@ -110,16 +111,16 @@ function WorkerEditor({ day, companyId, userId, canWrite, onBusyChange, onOpenAt
   );
 }
 
-export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle = null, onClose }: Props) {
+export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle = null, initialDate, onClose }: Props) {
   const closeRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   const [vehicle, setVehicle] = useState<WorkVehicle | null>(initialVehicle);
-  const [date, setDate] = useState(istDateString);
+  const [date, setDate] = useState(() => initialDate || istDateString());
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
   const [historyPage, setHistoryPage] = useState(1);
-  const [showHistory, setShowHistory] = useState(false);
+  const [showHistory, setShowHistory] = useState(() => Boolean(initialVehicle));
   const [busy, setBusy] = useState(false);
   const [attendanceModalOpen, setAttendanceModalOpen] = useState(false);
   const vehicles = useQuery({
@@ -206,7 +207,56 @@ export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle =
             {summary.isError && <p role="alert" className="text-xs text-red-600">Summary could not be loaded.</p>}
             {summary.data && <div className="grid grid-cols-3 gap-2 rounded-lg bg-gray-50 p-3 text-xs dark:bg-zinc-800"><span><strong>{summary.data.worker_count}</strong><br />Workers</span><span><strong>{summary.data.work_days}</strong><br />Work days</span><span><strong>{summary.data.worker_days}</strong><br />Worker days</span></div>}
             <label className="block text-xs font-bold" htmlFor="vehicle-work-date">Date</label>
-            <input id="vehicle-work-date" type="date" max={istDateString()} value={date} disabled={busy} onChange={event => setDate(event.target.value)} className="h-10 w-full rounded-lg border border-gray-300 px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950" />
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={busy}
+                aria-label="Previous day"
+                onClick={() => setDate(prev => shiftIstDate(prev, -1))}
+                className="h-10 shrink-0 rounded-lg border border-gray-300 bg-white px-2.5 text-xs font-bold hover:bg-gray-50 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                ‹ Prev
+              </button>
+              <input
+                id="vehicle-work-date"
+                type="date"
+                max={istDateString()}
+                value={date}
+                disabled={busy}
+                onChange={event => {
+                  if (event.target.value) setDate(event.target.value);
+                }}
+                onClick={event => {
+                  try {
+                    (event.currentTarget as HTMLInputElement & { showPicker?: () => void }).showPicker?.();
+                  } catch {}
+                }}
+                className="h-10 min-w-[140px] flex-1 rounded-lg border border-gray-300 bg-white px-3 text-xs font-semibold [color-scheme:light] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white dark:[color-scheme:dark]"
+              />
+              <button
+                type="button"
+                disabled={busy || date >= istDateString()}
+                aria-label="Next day"
+                onClick={() => {
+                  const next = shiftIstDate(date, 1);
+                  const today = istDateString();
+                  setDate(next > today ? today : next);
+                }}
+                className="h-10 shrink-0 rounded-lg border border-gray-300 bg-white px-2.5 text-xs font-bold hover:bg-gray-50 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                Next ›
+              </button>
+              {date !== istDateString() && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => setDate(istDateString())}
+                  className="h-10 shrink-0 rounded-lg border border-[var(--theme-primary)]/40 bg-[var(--theme-primary)]/10 px-2.5 text-xs font-bold text-[var(--theme-primary)] hover:bg-[var(--theme-primary)]/20 disabled:opacity-40 cursor-pointer"
+                >
+                  Today
+                </button>
+              )}
+            </div>
             {date && day.isPending && <p role="status" className="text-xs">Loading work…</p>}
             {day.isError && <p role="alert" className="text-xs text-red-600">Work could not be loaded. <button type="button" className="underline" onClick={() => void day.refetch()}>Try again</button></p>}
             {day.data && <WorkerEditor key={`${day.data.vehicle_id}:${day.data.work_date}:${day.data.version}`} day={day.data} companyId={companyId} userId={userId} canWrite={canWrite} onBusyChange={setBusy} onOpenAttendance={() => setAttendanceModalOpen(true)} />}

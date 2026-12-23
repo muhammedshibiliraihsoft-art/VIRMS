@@ -6,6 +6,8 @@ import re
 
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
+from django.db.models import Sum
+from django.utils import timezone
 from rest_framework.exceptions import NotFound, ValidationError
 
 from apps.accounts.audit import record_event
@@ -19,6 +21,10 @@ from apps.inventory.models import (
     StockBatch,
     StockMovement,
     StockMovementBatchAllocation,
+    Supplier,
+    SupplierLedgerEntry,
+    SupplierLedgerReversal,
+    normalize_supplier_name,
 )
 from apps.tenants.models import Branch, BranchAssignment, Tenant
 from apps.tenants.selectors import current_interval
@@ -211,8 +217,11 @@ def resolve_authorized_branch(company, scope, branch_id, *, allow_inactive=False
     return branch
 
 
-def require_inventory_accountant(actor, company, branch):
-    if branch is None or branch.tenant_id != company.pk or not branch.is_active:
+def require_inventory_accountant(actor, company, branch, *, allow_company_wide=False):
+    if branch is None:
+        if not allow_company_wide:
+            raise NotFound("Branch not found.")
+    elif branch.tenant_id != company.pk or not branch.is_active:
         raise NotFound("Branch not found.")
     membership = (
         actor.tenant_memberships.filter(tenant=company)
@@ -228,19 +237,24 @@ def require_inventory_accountant(actor, company, branch):
     if grants.filter(branch__isnull=True).exists():
         return
     if (
-        grants.filter(branch=branch).exists()
+        branch is not None
+        and grants.filter(branch=branch).exists()
         and BranchAssignment.objects.filter(membership=membership, branch=branch)
         .filter(current_interval())
         .exists()
     ):
         return
+    if branch is None and grants.exists():
+        return
     raise PermissionDenied("Only Accountant roles can create or modify inventory.")
 
 
 def execute_inventory_idempotent_write(
-    *, actor, company, branch, method, path, key, body, operation
+    *, actor, company, branch, method, path, key, body, operation, allow_company_wide=False
 ):
-    require_inventory_accountant(actor, company, branch)
+    require_inventory_accountant(
+        actor, company, branch, allow_company_wide=allow_company_wide
+    )
     if key is not None:
         if not key or len(key) > 128:
             raise ValidationError(
@@ -261,13 +275,14 @@ def execute_inventory_idempotent_write(
         )
         if locked_company is None:
             raise NotFound("Company not found.")
-        locked_branch = (
-            Branch.objects.select_for_update()
-            .filter(pk=branch.pk, tenant=locked_company, is_active=True)
-            .first()
-        )
-        if locked_branch is None:
-            raise NotFound("Branch not found.")
+        if branch is not None:
+            locked_branch = (
+                Branch.objects.select_for_update()
+                .filter(pk=branch.pk, tenant=locked_company, is_active=True)
+                .first()
+            )
+            if locked_branch is None:
+                raise NotFound("Branch not found.")
         if key is not None:
             existing = InventoryIdempotencyRecord.objects.filter(
                 tenant=company, actor=actor, key=key
@@ -595,6 +610,7 @@ def record_stock_in(
     retail_price=None,
     reference="",
     note="",
+    supplier_id=None,
 ):
     q_qty = _q2(quantity)
     if q_qty <= 0:
@@ -668,7 +684,385 @@ def record_stock_in(
                 "reference": movement.reference,
             },
         )
+        if supplier_id is not None:
+            total_cost = _q2(q_qty * batch_purchase_price)
+            if total_cost > 0:
+                record_supplier_entry(
+                    actor,
+                    supplier_id,
+                    company,
+                    branch,
+                    entry_type=SupplierLedgerEntry.EntryType.PURCHASE,
+                    amount=total_cost,
+                    reference=movement.reference,
+                    description=(
+                        f"Stock In: {product.name} × {q_qty}"
+                        + (f" ({movement.note})" if movement.note else "")
+                    ),
+                    effective_at=movement.created_at,
+                    stock_movement=movement,
+                )
         return product, movement
+
+
+def _supplier_totals(supplier_id, company) -> dict:
+    active_entries = SupplierLedgerEntry.objects.filter(
+        company=company, supplier_id=supplier_id, reversal__isnull=True
+    )
+    rows = active_entries.values("entry_type").annotate(total=Sum("amount"))
+    totals = {
+        SupplierLedgerEntry.EntryType.PURCHASE: Decimal("0.00"),
+        SupplierLedgerEntry.EntryType.PAYMENT: Decimal("0.00"),
+        SupplierLedgerEntry.EntryType.RETURN: Decimal("0.00"),
+    }
+    for row in rows:
+        totals[row["entry_type"]] = _q2(row["total"] or Decimal("0.00"))
+    purchased = totals[SupplierLedgerEntry.EntryType.PURCHASE]
+    paid = totals[SupplierLedgerEntry.EntryType.PAYMENT]
+    returned = totals[SupplierLedgerEntry.EntryType.RETURN]
+    balance_due = max(Decimal("0.00"), _q2(purchased - paid - returned))
+    return {
+        "total_purchased": purchased,
+        "total_paid": paid,
+        "total_returned": returned,
+        "balance_due": balance_due,
+    }
+
+
+def supplier_totals_bulk(supplier_ids, company) -> dict:
+    if not supplier_ids:
+        return {}
+    rows = (
+        SupplierLedgerEntry.objects.filter(
+            company=company, supplier_id__in=supplier_ids, reversal__isnull=True
+        )
+        .values("supplier_id", "entry_type")
+        .annotate(total=Sum("amount"))
+    )
+    raw = {}
+    for row in rows:
+        bucket = raw.setdefault(
+            row["supplier_id"],
+            {
+                "PURCHASE": Decimal("0.00"),
+                "PAYMENT": Decimal("0.00"),
+                "RETURN": Decimal("0.00"),
+            },
+        )
+        bucket[row["entry_type"]] = _q2(row["total"] or Decimal("0.00"))
+    out = {}
+    for sid in supplier_ids:
+        b = raw.get(sid) or {
+            "PURCHASE": Decimal("0.00"),
+            "PAYMENT": Decimal("0.00"),
+            "RETURN": Decimal("0.00"),
+        }
+        purchased = b["PURCHASE"]
+        paid = b["PAYMENT"]
+        returned = b["RETURN"]
+        out[sid] = {
+            "total_purchased": purchased,
+            "total_paid": paid,
+            "total_returned": returned,
+            "balance_due": max(Decimal("0.00"), _q2(purchased - paid - returned)),
+        }
+    return out
+
+
+def supplier_data(supplier: Supplier, totals=None) -> dict:
+    t = totals if totals is not None else _supplier_totals(supplier.pk, supplier.company)
+    return {
+        "id": str(supplier.pk),
+        "company_id": str(supplier.company_id),
+        "branch_id": str(supplier.branch_id) if supplier.branch_id else None,
+        "branch_name": supplier.branch.name if supplier.branch_id and supplier.branch else None,
+        "name": supplier.name,
+        "phone": supplier.phone,
+        "notes": supplier.notes,
+        "is_active": supplier.is_active,
+        "total_purchased": format(t["total_purchased"], ".2f"),
+        "total_paid": format(t["total_paid"], ".2f"),
+        "total_returned": format(t["total_returned"], ".2f"),
+        "balance_due": format(t["balance_due"], ".2f"),
+        "created_at": supplier.created_at.isoformat(),
+        "updated_at": supplier.updated_at.isoformat(),
+    }
+
+
+def supplier_entry_data(entry: SupplierLedgerEntry, running_balance=None) -> dict:
+    reversal = None
+    try:
+        reversal = entry.reversal
+    except SupplierLedgerReversal.DoesNotExist:
+        reversal = None
+    return {
+        "id": str(entry.pk),
+        "supplier_id": str(entry.supplier_id),
+        "company_id": str(entry.company_id),
+        "branch_id": str(entry.branch_id) if entry.branch_id else None,
+        "entry_type": entry.entry_type,
+        "amount": format(entry.amount, ".2f"),
+        "payment_mode": entry.payment_mode,
+        "reference": entry.reference,
+        "description": entry.description,
+        "effective_at": entry.effective_at.isoformat(),
+        "stock_movement_id": str(entry.stock_movement_id) if entry.stock_movement_id else None,
+        "is_reversed": reversal is not None,
+        "reversal_reason": reversal.reason if reversal is not None else None,
+        "reversed_at": reversal.created_at.isoformat() if reversal is not None else None,
+        "running_balance": format(running_balance, ".2f") if running_balance is not None else None,
+        "created_by_id": str(entry.created_by_id),
+        "created_at": entry.created_at.isoformat(),
+    }
+
+
+def create_supplier(actor, company, branch, *, name, phone="", notes=""):
+    clean_name = (name or "").strip()
+    if not clean_name:
+        raise ValidationError({"name": "Shop / Supplier name is required."})
+    norm = normalize_supplier_name(clean_name)
+    with transaction.atomic():
+        if Supplier.objects.filter(
+            company=company, normalized_name=norm, is_active=True
+        ).exists():
+            raise DomainConflict(
+                "An active shop / supplier with this name already exists.",
+                code="SUPPLIER_DUPLICATE_NAME",
+            )
+        supplier = Supplier.objects.create(
+            company=company,
+            branch=branch,
+            name=clean_name,
+            phone=(phone or "").strip(),
+            notes=(notes or "").strip(),
+            created_by=actor,
+        )
+        record_event(
+            action="inventory.supplier.create",
+            actor=actor,
+            subject=actor,
+            company=company,
+            branch=branch,
+            resource=supplier,
+            metadata={"supplier_id": str(supplier.pk), "name": supplier.name},
+        )
+        return supplier
+
+
+def update_supplier(actor, supplier, data: dict):
+    with transaction.atomic():
+        locked = Supplier.objects.select_for_update().get(pk=supplier.pk)
+        next_name = (data["name"] if "name" in data else locked.name).strip()
+        next_active = data["is_active"] if "is_active" in data else locked.is_active
+        if not next_name:
+            raise ValidationError({"name": "Shop / Supplier name is required."})
+        next_norm = normalize_supplier_name(next_name)
+        if next_active and Supplier.objects.filter(
+            company=locked.company, normalized_name=next_norm, is_active=True
+        ).exclude(pk=locked.pk).exists():
+            raise DomainConflict(
+                "An active shop / supplier with this name already exists.",
+                code="SUPPLIER_DUPLICATE_NAME",
+            )
+        locked.name = next_name
+        if "phone" in data:
+            locked.phone = (data["phone"] or "").strip()
+        if "notes" in data:
+            locked.notes = (data["notes"] or "").strip()
+        locked.is_active = next_active
+        locked.save()
+        record_event(
+            action="inventory.supplier.update",
+            actor=actor,
+            subject=actor,
+            company=locked.company,
+            branch=locked.branch,
+            resource=locked,
+            metadata={
+                "supplier_id": str(locked.pk),
+                "name": locked.name,
+                "is_active": locked.is_active,
+            },
+        )
+        return locked
+
+
+def record_supplier_entry(
+    actor,
+    supplier_id,
+    company,
+    branch,
+    *,
+    entry_type,
+    amount,
+    paid_now_amount=Decimal("0.00"),
+    payment_mode="",
+    reference="",
+    description="",
+    effective_at=None,
+    stock_movement=None,
+):
+    q_amount = _q2(amount)
+    q_paid_now = _q2(paid_now_amount or Decimal("0.00"))
+    if q_amount <= 0:
+        raise ValidationError({"amount": "Amount must be greater than zero."})
+    if entry_type not in SupplierLedgerEntry.EntryType.values:
+        raise ValidationError({"entry_type": "Invalid entry type."})
+    when = effective_at or timezone.now()
+    if when > timezone.now():
+        raise ValidationError({"effective_at": "Entry date cannot be in the future."})
+    clean_mode = (payment_mode or "").strip().upper()
+    if clean_mode not in ("", "CASH", "BANK", "UPI"):
+        raise ValidationError({"payment_mode": "Payment mode must be CASH, BANK, or UPI."})
+
+    with transaction.atomic():
+        supplier = (
+            Supplier.objects.select_for_update()
+            .filter(pk=supplier_id, company=company)
+            .first()
+        )
+        if supplier is None:
+            raise NotFound("Shop / Supplier not found.")
+        if not supplier.is_active:
+            raise DomainConflict(
+                "Cannot record entries for an inactive shop / supplier.",
+                code="SUPPLIER_INACTIVE",
+            )
+        if entry_type == SupplierLedgerEntry.EntryType.PURCHASE:
+            if q_paid_now < 0 or q_paid_now > q_amount:
+                raise ValidationError(
+                    {"paid_now_amount": "Paid now must be between 0 and the bill amount."}
+                )
+            entry_mode = ""
+        else:
+            totals_before = _supplier_totals(supplier.pk, company)
+            if q_amount > totals_before["balance_due"]:
+                raise DomainConflict(
+                    "Amount exceeds the current Supplier balance due.",
+                    code="SUPPLIER_BALANCE_EXCEEDED",
+                )
+            q_paid_now = Decimal("0.00")
+            entry_mode = (
+                clean_mode or "CASH"
+                if entry_type == SupplierLedgerEntry.EntryType.PAYMENT
+                else ""
+            )
+
+        entry = SupplierLedgerEntry.objects.create(
+            company=company,
+            branch=branch if branch is not None else supplier.branch,
+            supplier=supplier,
+            entry_type=entry_type,
+            amount=q_amount,
+            payment_mode=entry_mode,
+            reference=(reference or "").strip(),
+            description=(description or "").strip(),
+            effective_at=when,
+            stock_movement=stock_movement,
+            created_by=actor,
+        )
+        paired_payment = None
+        if entry_type == SupplierLedgerEntry.EntryType.PURCHASE and q_paid_now > 0:
+            paired_payment = SupplierLedgerEntry.objects.create(
+                company=company,
+                branch=branch if branch is not None else supplier.branch,
+                supplier=supplier,
+                entry_type=SupplierLedgerEntry.EntryType.PAYMENT,
+                amount=q_paid_now,
+                payment_mode=clean_mode or "CASH",
+                reference=(reference or "").strip(),
+                description=(
+                    f"Paid at purchase: {entry.description}"
+                    if entry.description
+                    else "Paid at purchase"
+                ),
+                effective_at=when,
+                created_by=actor,
+            )
+
+        action_map = {
+            SupplierLedgerEntry.EntryType.PURCHASE: "inventory.supplier.purchase",
+            SupplierLedgerEntry.EntryType.PAYMENT: "inventory.supplier.payment",
+            SupplierLedgerEntry.EntryType.RETURN: "inventory.supplier.return",
+        }
+        record_event(
+            action=action_map[entry_type],
+            actor=actor,
+            subject=actor,
+            company=company,
+            branch=entry.branch,
+            resource=entry,
+            metadata={
+                "supplier_id": str(supplier.pk),
+                "entry_id": str(entry.pk),
+                "entry_type": entry_type,
+                "amount": format(q_amount, ".2f"),
+                "paid_now": format(q_paid_now, ".2f"),
+                "payment_mode": paired_payment.payment_mode if paired_payment else entry_mode,
+                "reference": entry.reference,
+            },
+        )
+        updated_totals = _supplier_totals(supplier.pk, company)
+        return supplier, entry, paired_payment, updated_totals
+
+
+def reverse_supplier_entry(actor, supplier_id, entry_id, company, *, reason):
+    clean_reason = (reason or "").strip()
+    if len(clean_reason) < 3:
+        raise ValidationError({"reason": "A reversal reason of at least 3 characters is required."})
+    with transaction.atomic():
+        supplier = (
+            Supplier.objects.select_for_update()
+            .filter(pk=supplier_id, company=company)
+            .first()
+        )
+        if supplier is None:
+            raise NotFound("Shop / Supplier not found.")
+        entry = (
+            SupplierLedgerEntry.objects.select_for_update()
+            .filter(pk=entry_id, company=company, supplier=supplier)
+            .first()
+        )
+        if entry is None:
+            raise NotFound("Supplier ledger entry not found.")
+        if SupplierLedgerReversal.objects.filter(entry=entry).exists():
+            raise DomainConflict(
+                "This entry has already been reversed.",
+                code="SUPPLIER_ENTRY_ALREADY_REVERSED",
+            )
+        totals = _supplier_totals(supplier.pk, company)
+        if entry.entry_type == SupplierLedgerEntry.EntryType.PURCHASE:
+            remaining_purchased = _q2(totals["total_purchased"] - entry.amount)
+            settled = _q2(totals["total_paid"] + totals["total_returned"])
+            if remaining_purchased < settled:
+                raise DomainConflict(
+                    "Cannot reverse this purchase because payments/returns exceed the remaining purchased total. Reverse those first.",
+                    code="SUPPLIER_REVERSAL_EXCEEDS_BALANCE",
+                )
+        reversal = SupplierLedgerReversal.objects.create(
+            company=company,
+            entry=entry,
+            reason=clean_reason,
+            created_by=actor,
+        )
+        record_event(
+            action="inventory.supplier.entry.reverse",
+            actor=actor,
+            subject=actor,
+            company=company,
+            branch=entry.branch,
+            resource=entry,
+            reason=clean_reason,
+            metadata={
+                "supplier_id": str(supplier.pk),
+                "entry_id": str(entry.pk),
+                "reversal_id": str(reversal.pk),
+                "entry_type": entry.entry_type,
+                "amount": format(entry.amount, ".2f"),
+            },
+        )
+        updated_totals = _supplier_totals(supplier.pk, company)
+        return supplier, entry, reversal, updated_totals
 
 
 def lock_and_quote_stock(

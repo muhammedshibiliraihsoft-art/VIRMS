@@ -63,3 +63,20 @@ export function isFutureIstDateTime(value?: string): boolean {
   const parsed = Date.parse(iso);
   return !Number.isNaN(parsed) && parsed > Date.now();
 }
+
+/** Shifts a YYYY-MM-DD calendar date by deltaDays without timezone drift. */
+export function shiftIstDate(dateStr: string, deltaDays: number): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec((dateStr || '').trim());
+  const base = match
+    ? new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])))
+    : (() => {
+        const today = istDateString();
+        const t = /^(\d{4})-(\d{2})-(\d{2})$/.exec(today);
+        return t ? new Date(Date.UTC(Number(t[1]), Number(t[2]) - 1, Number(t[3]))) : new Date();
+      })();
+  base.setUTCDate(base.getUTCDate() + deltaDays);
+  const y = base.getUTCFullYear();
+  const m = String(base.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(base.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}

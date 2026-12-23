@@ -104,6 +104,95 @@ export interface RecordStockInInput {
   retail_price?: string;
   reference?: string;
   note?: string;
+  supplier_id?: string | null;
+}
+
+export type SupplierEntryType = 'PURCHASE' | 'PAYMENT' | 'RETURN';
+export type SupplierPaymentMode = '' | 'CASH' | 'BANK' | 'UPI';
+
+export interface InventorySupplier {
+  id: string;
+  company_id: string;
+  branch_id: string | null;
+  branch_name: string | null;
+  name: string;
+  phone: string;
+  notes: string;
+  is_active: boolean;
+  total_purchased: string;
+  total_paid: string;
+  total_returned: string;
+  balance_due: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SupplierSummary {
+  total_suppliers: number;
+  active_suppliers: number;
+  total_purchased: string;
+  total_paid: string;
+  total_returned: string;
+  total_balance_due: string;
+}
+
+export interface SupplierListResponse {
+  results: InventorySupplier[];
+  count: number;
+  summary: SupplierSummary;
+}
+
+export interface SupplierLedgerEntry {
+  id: string;
+  supplier_id: string;
+  company_id: string;
+  branch_id: string | null;
+  entry_type: SupplierEntryType;
+  amount: string;
+  payment_mode: SupplierPaymentMode;
+  reference: string;
+  description: string;
+  effective_at: string;
+  stock_movement_id: string | null;
+  is_reversed: boolean;
+  reversal_reason: string | null;
+  reversed_at: string | null;
+  running_balance: string | null;
+  created_by_id: string;
+  created_at: string;
+}
+
+export interface SupplierEntriesResponse {
+  supplier: InventorySupplier;
+  results: SupplierLedgerEntry[];
+  count: number;
+}
+
+export interface CreateSupplierInput {
+  company_id: string;
+  branch_id?: string | null;
+  name: string;
+  phone?: string;
+  notes?: string;
+}
+
+export interface UpdateSupplierInput {
+  name?: string;
+  phone?: string;
+  notes?: string;
+  is_active?: boolean;
+}
+
+export interface CreateSupplierEntryInput {
+  company_id: string;
+  branch_id?: string | null;
+  entry_type: SupplierEntryType;
+  amount: string;
+  paid_now_amount?: string;
+  payment_mode?: SupplierPaymentMode;
+  reference?: string;
+  description?: string;
+  effective_at?: string;
 }
 
 export interface StockMovementListFilters {
@@ -367,5 +456,95 @@ export const inventoryApi = {
     }
     const payload = await requestApi<unknown>(`inventory/movements/?${query}`, { signal });
     return parsePage(payload, parseMovement);
+  },
+
+  async listSuppliers(
+    companyId: string,
+    opts?: { search?: string; isActive?: boolean },
+    signal?: AbortSignal,
+  ): Promise<SupplierListResponse> {
+    requireUuid(companyId, 'companyId');
+    const query = new URLSearchParams({ company_id: companyId });
+    if (opts?.search?.trim()) query.set('search', opts.search.trim());
+    if (opts?.isActive !== undefined) query.set('is_active', String(opts.isActive));
+    return requestApi<SupplierListResponse>(`inventory/suppliers/?${query}`, { signal });
+  },
+
+  async createSupplier(input: CreateSupplierInput): Promise<InventorySupplier> {
+    requireUuid(input.company_id, 'company_id');
+    return inventoryMutation<InventorySupplier>(
+      input.company_id,
+      'POST',
+      'inventory/suppliers/',
+      input,
+    );
+  },
+
+  async updateSupplier(
+    companyId: string,
+    supplierId: string,
+    input: UpdateSupplierInput,
+  ): Promise<InventorySupplier> {
+    requireUuid(companyId, 'companyId');
+    requireUuid(supplierId, 'supplierId');
+    return inventoryMutation<InventorySupplier>(
+      companyId,
+      'PATCH',
+      `inventory/suppliers/${encodeURIComponent(supplierId)}/?company_id=${encodeURIComponent(companyId)}`,
+      { company_id: companyId, ...input },
+    );
+  },
+
+  async listSupplierEntries(
+    companyId: string,
+    supplierId: string,
+    signal?: AbortSignal,
+  ): Promise<SupplierEntriesResponse> {
+    requireUuid(companyId, 'companyId');
+    requireUuid(supplierId, 'supplierId');
+    const query = new URLSearchParams({ company_id: companyId });
+    return requestApi<SupplierEntriesResponse>(
+      `inventory/suppliers/${encodeURIComponent(supplierId)}/entries/?${query}`,
+      { signal },
+    );
+  },
+
+  async createSupplierEntry(
+    supplierId: string,
+    input: CreateSupplierEntryInput,
+  ): Promise<{
+    supplier: InventorySupplier;
+    entry: SupplierLedgerEntry;
+    paired_payment: SupplierLedgerEntry | null;
+  }> {
+    requireUuid(input.company_id, 'company_id');
+    requireUuid(supplierId, 'supplierId');
+    return inventoryMutation(
+      input.company_id,
+      'POST',
+      `inventory/suppliers/${encodeURIComponent(supplierId)}/entries/`,
+      input,
+    );
+  },
+
+  async reverseSupplierEntry(
+    companyId: string,
+    supplierId: string,
+    entryId: string,
+    reason: string,
+  ): Promise<{
+    supplier: InventorySupplier;
+    entry: SupplierLedgerEntry;
+    reversal_id: string;
+  }> {
+    requireUuid(companyId, 'companyId');
+    requireUuid(supplierId, 'supplierId');
+    requireUuid(entryId, 'entryId');
+    return inventoryMutation(
+      companyId,
+      'POST',
+      `inventory/suppliers/${encodeURIComponent(supplierId)}/entries/${encodeURIComponent(entryId)}/reverse/`,
+      { company_id: companyId, reason },
+    );
   },
 };

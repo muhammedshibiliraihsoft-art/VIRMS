@@ -504,6 +504,27 @@ class LabourDailyAttendanceView(GarageView):
         )
 
 
+class LabourRecentActivityView(GarageView):
+    def get(self, request, company_id):
+        allowed = {"from_date", "to_date", "branch_id", "search"}
+        if set(request.query_params) - allowed:
+            raise serializers.ValidationError({"query": "Unsupported query parameter."})
+        from_date = _parse_date_query(request.query_params.get("from_date"), "from_date")
+        to_date = _parse_date_query(request.query_params.get("to_date"), "to_date")
+        branch_id = _parse_uuid_query(request.query_params.get("branch_id"), "branch_id")
+        search = (request.query_params.get("search") or "").strip()
+        return Response(
+            services.list_labour_recent_activity(
+                actor=request.user,
+                company_id=company_id,
+                from_date=from_date,
+                to_date=to_date,
+                branch_id=branch_id,
+                search=search,
+            )
+        )
+
+
 class LabourBulkAttendanceView(GarageView):
     def post(self, request, company_id):
         serializer = LabourBulkAttendanceSerializer(data=request.data)
