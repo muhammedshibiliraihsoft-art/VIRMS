@@ -449,6 +449,20 @@ class SupplierLedgerEntry(TimestampedUUIDModel):
         on_delete=models.PROTECT,
         related_name="supplier_entries",
     )
+    vehicle_expense = models.ForeignKey(
+        "vehicles.VehicleExpense",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="supplier_entries",
+    )
+    garage_cost = models.ForeignKey(
+        "garage.GarageCustomerCost",
+        null=True,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="supplier_entries",
+    )
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
@@ -468,6 +482,14 @@ class SupplierLedgerEntry(TimestampedUUIDModel):
             models.CheckConstraint(
                 condition=Q(payment_mode__in=("", "CASH", "BANK", "UPI")),
                 name="supplier_entry_pay_mode_ck",
+            ),
+            models.CheckConstraint(
+                condition=~(
+                    (Q(stock_movement__isnull=False) & Q(vehicle_expense__isnull=False))
+                    | (Q(stock_movement__isnull=False) & Q(garage_cost__isnull=False))
+                    | (Q(vehicle_expense__isnull=False) & Q(garage_cost__isnull=False))
+                ),
+                name="supplier_entry_single_source_ck",
             ),
         ]
         indexes = [

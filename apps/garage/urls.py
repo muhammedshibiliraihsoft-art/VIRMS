@@ -1,5 +1,5 @@
 from django.urls import path
-from apps.garage.views import CompanyGaragePoolSummaryView, GarageReceiptCorrectionView, JobCustomerChargeView, JobCustomerCostBatchView, JobCustomerCostCancelView, JobCustomerCostCorrectionView, JobCustomerCostPaymentCorrectionView, JobCustomerCostPaymentView, JobCustomerCostRefundPreviewView, JobCustomerCostRefundView, JobCustomerCostView, JobCustomerReceiptView, JobDashboardSummaryView, JobDetailView, JobListCreateView, JobPrintView, JobRevenueSummaryView, JobStatusHistoryView, JobStatusView, JobStockCostCreateView, JobStockCostView, JobWorkView
+from apps.garage.views import CompanyGaragePoolSummaryView, GarageReceiptCorrectionView, JobCustomerChargeView, JobCustomerCostBatchView, JobCustomerCostCancelView, JobCustomerCostCorrectionView, JobCustomerCostPaymentCorrectionView, JobCustomerCostPaymentView, JobCustomerCostRefundPreviewView, JobCustomerCostRefundView, JobCustomerCostSupplierReturnView, JobCustomerCostView, JobCustomerReceiptView, JobDashboardSummaryView, JobDetailView, JobListCreateView, JobPrintView, JobRevenueSummaryView, JobStatusHistoryView, JobStatusView, JobStockCostCreateView, JobStockCostView, JobWorkView
 
 urlpatterns = [
     path("jobs/dashboard-summary/", JobDashboardSummaryView.as_view(), name="job-dashboard-summary"),
@@ -14,6 +14,7 @@ urlpatterns = [
     path("jobs/<uuid:job_id>/customer-costs/batch/", JobCustomerCostBatchView.as_view(), name="job-customer-cost-batch"),
     path("jobs/<uuid:job_id>/customer-costs/<uuid:cost_id>/corrections/", JobCustomerCostCorrectionView.as_view(), name="job-customer-cost-correction"),
     path("jobs/<uuid:job_id>/customer-costs/<uuid:cost_id>/cancel/", JobCustomerCostCancelView.as_view(), name="job-customer-cost-cancel"),
+    path("jobs/<uuid:job_id>/customer-costs/<uuid:cost_id>/supplier-return/", JobCustomerCostSupplierReturnView.as_view(), name="job-customer-cost-supplier-return"),
     path("jobs/<uuid:job_id>/customer-costs/<uuid:cost_id>/payments/", JobCustomerCostPaymentView.as_view(), name="job-customer-cost-payments"),
     path("jobs/<uuid:job_id>/customer-costs/<uuid:cost_id>/refund-preview/", JobCustomerCostRefundPreviewView.as_view(), name="job-customer-cost-refund-preview"),
     path("jobs/<uuid:job_id>/customer-costs/<uuid:cost_id>/refunds/", JobCustomerCostRefundView.as_view(), name="job-customer-cost-refunds"),

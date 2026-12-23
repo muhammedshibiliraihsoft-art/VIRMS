@@ -133,7 +133,7 @@ export const SupplierCreditPanel: React.FC<Props> = ({
   const [addError, setAddError] = useState<string | null>(null);
 
   const [billSupplier, setBillSupplier] = useState<InventorySupplier | null>(null);
-  const [billType, setBillType] = useState<SupplierEntryType>('PURCHASE');
+  const [billType, setBillType] = useState<SupplierEntryType>('PAYMENT');
   const [billAmount, setBillAmount] = useState('');
   const [billPaidNow, setBillPaidNow] = useState('');
   const [billMode, setBillMode] = useState<SupplierPaymentMode>('CASH');
@@ -389,6 +389,10 @@ export const SupplierCreditPanel: React.FC<Props> = ({
         </p>
       )}
 
+      <p className="text-[11px] text-gray-500 dark:text-gray-400">
+        Credit purchases are recorded directly from <strong>Vehicle Expenses</strong>, <strong>Garage Costs</strong>, or <strong>Inventory → + Stock</strong>. Use this page for payments, returns, statements, and managing shops.
+      </p>
+
       {actionNotice && (
         <div
           role="status"
@@ -484,20 +488,21 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                           <>
                             <button
                               type="button"
-                              onClick={() => openEntryModal(sup, 'PURCHASE')}
-                              className="inline-flex h-7 items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 text-[11px] font-bold text-amber-800 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-300 cursor-pointer"
-                            >
-                              <Plus className="h-3 w-3" />
-                              Credit Bill
-                            </button>
-                            <button
-                              type="button"
                               disabled={due <= 0}
                               onClick={() => openEntryModal(sup, 'PAYMENT')}
                               className="inline-flex h-7 items-center gap-1 rounded-full bg-emerald-600 px-2.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-40 cursor-pointer"
                             >
                               <IndianRupee className="h-3 w-3" />
                               Pay
+                            </button>
+                            <button
+                              type="button"
+                              disabled={due <= 0}
+                              onClick={() => openEntryModal(sup, 'RETURN')}
+                              className="inline-flex h-7 items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 text-[11px] font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-40 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300 cursor-pointer"
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              Return
                             </button>
                           </>
                         )}
@@ -645,7 +650,7 @@ export const SupplierCreditPanel: React.FC<Props> = ({
         >
           <form onSubmit={handleSaveEntry} className="space-y-3">
             <div className="flex gap-1.5 rounded-full bg-gray-100 p-1 text-xs font-bold dark:bg-zinc-800">
-              {(['PURCHASE', 'PAYMENT', 'RETURN'] as SupplierEntryType[]).map((t) => (
+              {(['PAYMENT', 'RETURN'] as SupplierEntryType[]).map((t) => (
                 <button
                   key={t}
                   type="button"

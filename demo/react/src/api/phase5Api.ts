@@ -890,6 +890,12 @@ export interface Phase5Expense {
   inventory_purchase_unit_price?: string | null;
   inventory_retail_unit_price?: string | null;
   fitting_charge?: string;
+  supplier_id?: string | null;
+  supplier_name?: string | null;
+  supplier_entry_id?: string | null;
+  supplier_purchase_total?: string;
+  supplier_return_total?: string;
+  supplier_net_credit?: string;
   investor_id: string | null;
   investor_fund_amount: string;
   running_capital_amount: string;
@@ -2948,11 +2954,21 @@ export const phase5Api = {
       effective_at?: string | null;
       investor_id?: string | null;
       company_only?: boolean;
+      supplier_id?: string | null;
       reason: string;
     },
   ) {
     requireUuid(expenseId, 'Expense id');
     return phase5Mutation<unknown>(companyId, actorId, 'vehicle-management', `expenses/${expenseId}/corrections/`, payload, 'POST').then(parseExpense);
+  },
+  supplierReturnExpense(
+    companyId: string,
+    actorId: string,
+    expenseId: string,
+    payload: { amount: string; reason: string; reference?: string; effective_at?: string | null },
+  ) {
+    requireUuid(expenseId, 'Expense id');
+    return phase5Mutation<unknown>(companyId, actorId, 'vehicle-management', `expenses/${expenseId}/supplier-return/`, payload, 'POST').then(parseExpense);
   },
   reverseVehicleExpense(
     companyId: string,

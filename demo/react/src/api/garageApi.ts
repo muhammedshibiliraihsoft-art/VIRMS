@@ -235,6 +235,12 @@ export interface GarageCustomerCost {
   inventory_purchase_unit_price?: string | null;
   inventory_retail_unit_price?: string | null;
   fitting_charge?: string;
+  supplier_id?: string | null;
+  supplier_name?: string | null;
+  supplier_entry_id?: string | null;
+  supplier_purchase_total?: string;
+  supplier_return_total?: string;
+  supplier_net_credit?: string;
   is_cancelled?: boolean;
   stock_returned?: boolean;
   original_amount?: string;
@@ -1027,6 +1033,7 @@ export const garageApi = {
       inventory_quantity?: string;
       inventory_price_type?: 'PURCHASE' | 'RETAIL';
       fitting_charge?: string;
+      supplier_id?: string | null;
     },
   ): Promise<GarageCustomerCost> {
     requireId(jobId);
@@ -1045,6 +1052,7 @@ export const garageApi = {
       inventory_quantity?: string;
       inventory_price_type?: 'PURCHASE' | 'RETAIL';
       fitting_charge?: string;
+      supplier_id?: string | null;
     }>,
   ): Promise<{ job_id: string; count: number; results: GarageCustomerCost[] }> {
     requireId(jobId);
@@ -1116,9 +1124,13 @@ export const garageApi = {
     requireId(jobId); requireId(receiptId); requireId(body.expected_event_id);
     return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/receipts/${encodeURIComponent(receiptId)}/corrections/`, body, 'POST', parseCashCorrectionResult);
   },
-  async correctCustomerCost(companyId: string, userId: string, jobId: string, costId: string, body: { amount?: string; description?: string; category_id?: string | null; expected_version: number; reason: string }): Promise<GarageCustomerCost> {
+  async correctCustomerCost(companyId: string, userId: string, jobId: string, costId: string, body: { amount?: string; description?: string; category_id?: string | null; supplier_id?: string | null; expected_version: number; reason: string }): Promise<GarageCustomerCost> {
     requireId(jobId); requireId(costId);
     return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/customer-costs/${encodeURIComponent(costId)}/corrections/`, body, 'POST', parseCost);
+  },
+  async supplierReturnCustomerCost(companyId: string, userId: string, jobId: string, costId: string, body: { amount: string; reason: string; reference?: string }): Promise<GarageCustomerCost> {
+    requireId(jobId); requireId(costId);
+    return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/customer-costs/${encodeURIComponent(costId)}/supplier-return/`, body, 'POST', parseCost);
   },
   async cancelCustomerCost(companyId: string, userId: string, jobId: string, costId: string, body: { reason: string }): Promise<GarageCustomerCost> {
     requireId(jobId); requireId(costId);
