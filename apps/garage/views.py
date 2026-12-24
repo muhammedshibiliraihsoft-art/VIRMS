@@ -157,6 +157,10 @@ class LabourStatusSerializer(serializers.Serializer):
     expected_version = serializers.IntegerField(min_value=0)
 
 
+class LabourDeleteSerializer(serializers.Serializer):
+    expected_version = serializers.IntegerField(min_value=0)
+
+
 class LabourPersonUpdateSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=160, trim_whitespace=True)
     phone = serializers.CharField(max_length=40, required=False, allow_blank=True, allow_null=True, default=None, trim_whitespace=True)
@@ -636,6 +640,20 @@ class LabourPersonDetailView(GarageView):
         serializer = LabourPersonUpdateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         result = services.update_labour_person(actor=request.user, company_id=company_id, person_id=person_id, key=request.headers.get("Idempotency-Key"), path=request.path, **serializer.validated_data)
+        return Response(result.body, status=result.status)
+
+    def delete(self, request, company_id, person_id):
+        raw_data = request.data if isinstance(request.data, dict) and "expected_version" in request.data else request.query_params
+        serializer = LabourDeleteSerializer(data={"expected_version": raw_data.get("expected_version")})
+        serializer.is_valid(raise_exception=True)
+        result = services.delete_labour_person(
+            actor=request.user,
+            company_id=company_id,
+            person_id=person_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
         return Response(result.body, status=result.status)
 
 

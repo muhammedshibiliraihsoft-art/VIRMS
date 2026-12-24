@@ -82,6 +82,8 @@ export const LabourWorkspace: React.FC = () => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedFallback, setSelectedFallback] = useState<LabourPerson | null>(null);
   const [overtimePerson, setOvertimePerson] = useState<LabourPerson | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<LabourPerson | null>(null);
+  const [deleteMessage, setDeleteMessage] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [paying, setPaying] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -307,6 +309,29 @@ export const LabourWorkspace: React.FC = () => {
     },
   });
 
+  const deletePerson = useMutation({
+    mutationFn: (person: LabourPerson) =>
+      garageApi.deletePerson(companyId, userId, person.id, person.status_version),
+    onSuccess: async result => {
+      setDeleteTarget(null);
+      setDeleteMessage(result.message || (result.mode === 'deleted' ? 'Worker permanently deleted.' : 'Worker deactivated.'));
+      await invalidateLabourAll();
+      if (result.mode === 'deleted') {
+        if (selectedId === result.person_id) setSelectedId(null);
+        setSelectedFallback(null);
+        setPaying(false);
+        setEditing(false);
+      } else if (result.person) {
+        setSelectedId(result.person.id);
+        setSelectedFallback(result.person);
+        setPaying(false);
+      }
+    },
+    onError: () => {
+      void invalidateLabourAll();
+    },
+  });
+
   const payment = useMutation({
     mutationFn: (person: LabourPerson) =>
       garageApi.payPerson(companyId, userId, person.id, {
@@ -383,7 +408,7 @@ export const LabourWorkspace: React.FC = () => {
     else saveBulkAttendance.mutate(submission);
   };
 
-  const busy = correctionBusy || create.isPending || update.isPending || changeStatus.isPending || payment.isPending || saveBulkAttendance.isPending || reviewAbsence.isPending || Boolean(absenceReview);
+  const busy = correctionBusy || create.isPending || update.isPending || changeStatus.isPending || deletePerson.isPending || payment.isPending || saveBulkAttendance.isPending || reviewAbsence.isPending || Boolean(absenceReview);
 
   useEffect(() => {
     setSelectedId(null);
@@ -1202,6 +1227,14 @@ export const LabourWorkspace: React.FC = () => {
                   <button type="button" disabled={busy} onClick={() => changeStatus.mutate(selected)} className="rounded-lg border border-gray-300 px-3 py-2 text-xs font-semibold dark:border-zinc-700 cursor-pointer">
                     {selected.is_active ? 'Deactivate' : 'Activate'}
                   </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => { deletePerson.reset(); setDeleteMessage(null); setDeleteTarget(selected); }}
+                    className="rounded-lg border border-red-300 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40 cursor-pointer"
+                  >
+                    Delete
+                  </button>
                   {selected.is_active && accountingOn && (
                     <button type="button" disabled={busy} onClick={() => { setDetailTab('overview'); openPaymentFor(selected); }} className="rounded-lg bg-[#18181b] px-3 py-2 text-xs font-bold text-white dark:bg-white dark:text-black cursor-pointer">
                       Record payment
@@ -1216,6 +1249,7 @@ export const LabourWorkspace: React.FC = () => {
               )}
             </div>
             {changeStatus.isError && <p role="alert" className="text-xs text-red-600">{changeStatus.error instanceof Error ? changeStatus.error.message : 'Status change failed.'}</p>}
+            {deleteMessage && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">{deleteMessage}</p>}
 
             <div role="tablist" aria-label="Worker detail tabs" className="flex gap-1.5 border-b border-gray-200 pb-2 dark:border-zinc-800">
               {([
@@ -1477,6 +1511,52 @@ export const LabourWorkspace: React.FC = () => {
             });
           }}
         />
+      )}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-worker-title"
+          onClick={e => { if (e.target === e.currentTarget && !deletePerson.isPending) setDeleteTarget(null); }}
+        >
+          <section className="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-5 shadow-xl dark:border-zinc-800 dark:bg-zinc-950 space-y-4">
+            <div className="space-y-1.5">
+              <h3 id="delete-worker-title" className="text-base font-bold text-gray-950 dark:text-white">
+                Delete {deleteTarget.name}?
+              </h3>
+              <p className="text-xs leading-relaxed text-gray-600 dark:text-zinc-400">
+                If this worker has <strong>no</strong> attendance, overtime, vehicle work, status, wage-change, or payment history, the record will be <strong>permanently deleted</strong>.
+              </p>
+              <p className="text-xs leading-relaxed text-gray-600 dark:text-zinc-400">
+                If any history exists, the worker will be <strong>safely deactivated</strong> instead so all salary and audit records are preserved.
+              </p>
+            </div>
+            {deletePerson.isError && (
+              <p role="alert" className="text-xs text-red-600">
+                {deletePerson.error instanceof Error ? deletePerson.error.message : 'Could not delete worker.'}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletePerson.isPending}
+                onClick={() => { deletePerson.reset(); setDeleteTarget(null); }}
+                className="rounded-lg border border-gray-300 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 dark:border-zinc-700 dark:text-zinc-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletePerson.isPending}
+                onClick={() => deletePerson.mutate(deleteTarget)}
+                className="rounded-lg bg-red-600 px-3 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+              >
+                {deletePerson.isPending ? 'Deleting...' : 'Confirm Delete'}
+              </button>
+            </div>
+          </section>
+        </div>
       )}
     </div>
   );

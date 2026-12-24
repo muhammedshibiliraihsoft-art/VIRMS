@@ -1000,6 +1000,33 @@ export const garageApi = {
     requireId(personId);
     return phase5Mutation(companyId, userId, 'labour', `people/${encodeURIComponent(personId)}/status/`, { is_active: isActive, expected_version: expectedVersion }, 'POST', parsePerson);
   },
+  async deletePerson(
+    companyId: string,
+    userId: string,
+    personId: string,
+    expectedVersion: number,
+  ): Promise<{ deleted: boolean; mode: 'deleted' | 'deactivated'; person_id: string; person?: LabourPerson; message: string }> {
+    requireId(personId);
+    return phase5Mutation(
+      companyId,
+      userId,
+      'labour',
+      `people/${encodeURIComponent(personId)}/`,
+      { expected_version: expectedVersion },
+      'DELETE',
+      (value: unknown) => {
+        if (!value || typeof value !== 'object') throw new Error('Invalid delete response.');
+        const row = value as Record<string, unknown>;
+        return {
+          deleted: Boolean(row.deleted),
+          mode: row.mode === 'deactivated' ? 'deactivated' : 'deleted',
+          person_id: String(row.person_id ?? personId),
+          person: row.person ? parsePerson(row.person) : undefined,
+          message: String(row.message ?? ''),
+        };
+      },
+    );
+  },
   async payments(companyId: string, personId: string, page = 1, signal?: AbortSignal): Promise<ApiPage<LabourPayment>> {
     requireId(personId);
     return parsePage(await requestApi(path(companyId, 'labour', `people/${encodeURIComponent(personId)}/payments/?page=${page}`), { signal }), parseLabourPayment);

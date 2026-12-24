@@ -111,6 +111,7 @@ ACTIONS = {
     "labour.person.create",
     "labour.person.update",
     "labour.person.status",
+    "labour.person.delete",
     "labour.person.wage_update",
     "labour.attendance.mark",
     "labour.vehicle_work.manage",

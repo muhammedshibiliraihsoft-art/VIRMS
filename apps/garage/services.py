@@ -1889,6 +1889,131 @@ def change_labour_status(*, actor, company_id, person_id, is_active, expected_ve
         branch_id=preview.branch_id, require_active_branch=False, authorize_replay=lambda current, company, branch: _require_job_action(current, "labour.person.status", company, branch))
 
 
+def delete_labour_person(*, actor, company_id, person_id, expected_version, key, path):
+    from apps.garage.models import LabourOvertimeRate
+
+    preview = _preview_scoped_labour_person(actor=actor, company_id=company_id, person_id=person_id, action="labour.person.delete")
+
+    def operation(company, branch, revisions, current):
+        person = LabourPerson.objects.select_for_update().filter(tenant=company, branch=branch, pk=person_id).first()
+        if person is None:
+            raise NotFound("Labour person not found.")
+        _require_job_action(current, "labour.person.delete", company, branch, person)
+        if not branch.is_active:
+            raise DomainConflict("Selected Branch is inactive.", code="GARAGE_BRANCH_INACTIVE")
+        if person.status_version != expected_version:
+            raise DomainConflict("Labour status changed; reload and retry.", code="LABOUR_STATUS_CONFLICT")
+
+        has_non_wage_refs = (
+            LabourPayment.objects.filter(person=person).exists()
+            or LabourAttendance.objects.filter(person=person).exists()
+            or LabourOvertime.objects.filter(person=person).exists()
+            or LabourOvertimeRate.objects.filter(person=person).exists()
+            or LabourSalaryCreditChoice.objects.filter(person=person).exists()
+            or VehicleWorkMember.objects.filter(person=person).exists()
+            or VehicleWorkRevision.objects.filter(person=person).exists()
+            or LabourStatusChange.objects.filter(person=person).exists()
+        )
+        wage_rows = list(LabourWageChange.objects.filter(person=person).order_by("version").values("id", "version", "note"))
+        only_initial_wage = (
+            len(wage_rows) == 1
+            and wage_rows[0]["version"] == 1
+            and wage_rows[0]["note"] == "Initial wage rate"
+        )
+        has_wage_refs = bool(wage_rows) and not only_initial_wage
+
+        if has_non_wage_refs or has_wage_refs:
+            totals_map = _labour_salary_totals_map(person_ids=[person.pk])
+            totals = totals_map.get(person.pk)
+            was_active = person.is_active
+            if was_active:
+                LabourStatusChange.objects.create(
+                    person=person,
+                    version=person.status_version + 1,
+                    is_active=False,
+                    actor=current,
+                    module_revision=revisions[CompanyModuleCode.LABOUR],
+                )
+                person.is_active = False
+                person.status_version += 1
+                person.save(update_fields=("is_active", "status_version", "updated_at"))
+            record_event(
+                action="labour.person.delete",
+                actor=current,
+                subject=current,
+                company=company,
+                branch=branch,
+                resource=person,
+                metadata={
+                    "labour_person_id": str(person.pk),
+                    "name": person.name,
+                    "mode": "deactivated",
+                    "was_active": str(was_active),
+                },
+            )
+            due = totals.get("balance_due", Decimal("0.00")) if totals else Decimal("0.00")
+            if due > 0:
+                message = f"Worker deactivated because history exists — balance due is still ₹{format(due, '.2f')}."
+            elif was_active:
+                message = "Worker deactivated because attendance, work, wage, or payment history exists."
+            else:
+                message = "Worker is already inactive and cannot be permanently deleted because history exists."
+            return DomainMutationResult(
+                200,
+                {
+                    "deleted": True,
+                    "mode": "deactivated",
+                    "person_id": str(person.pk),
+                    "person": labour_person_data(person, totals=totals),
+                    "message": message,
+                },
+            )
+
+        pid = str(person.pk)
+        pname = person.name
+        record_event(
+            action="labour.person.delete",
+            actor=current,
+            subject=current,
+            company=company,
+            branch=branch,
+            resource=person,
+            metadata={
+                "labour_person_id": pid,
+                "name": pname,
+                "mode": "deleted",
+            },
+        )
+        if only_initial_wage:
+            LabourWageChange.objects.filter(pk=wage_rows[0]["id"]).delete()
+        LabourPerson.objects.filter(pk=person.pk).delete()
+        return DomainMutationResult(
+            200,
+            {
+                "deleted": True,
+                "mode": "deleted",
+                "person_id": pid,
+                "message": "Worker permanently deleted.",
+            },
+        )
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="DELETE",
+        path=path,
+        key=key,
+        body={"expected_version": expected_version},
+        action="labour.person.delete",
+        module_codes=(CompanyModuleCode.LABOUR,),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+        branch_id=preview.branch_id,
+        require_active_branch=False,
+        authorize_replay=lambda current, company, branch: _require_job_action(current, "labour.person.delete", company, branch),
+    )
+
+
 def labour_payment_data(payment):
     corrections = getattr(payment, "ordered_corrections", None)
     correction = (corrections[0] if corrections else None) if corrections is not None else payment.corrections.select_related("replacement_event", "previous_event").order_by("-version").first()

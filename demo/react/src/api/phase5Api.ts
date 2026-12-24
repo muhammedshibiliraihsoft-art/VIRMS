@@ -2287,7 +2287,7 @@ export async function phase5Mutation<T>(
   module: 'investment' | 'vehicle-management' | 'garage' | 'labour',
   suffix: string,
   body: unknown,
-  method: Extract<ApiMethod, 'POST' | 'PATCH'> = 'POST',
+  method: Extract<ApiMethod, 'POST' | 'PATCH' | 'DELETE'> = 'POST',
   validate?: (value: unknown) => T,
 ): Promise<T> {
   requireUuid(userId, 'User id');

@@ -9,7 +9,7 @@ import { accountingAccounts } from '../../../api/accountingApi';
 vi.mock('../../../auth/AuthContext', () => ({ useAuth: () => ({ status: 'authenticated', user: { id: 'user' }, currentCompany: { id: 'company', roles: ['accountant'] } }) }));
 vi.mock('../../../api/queries', () => ({ hasCompanyBranchReadRole: () => true, useCompanyModuleStates: () => ({ isSuccess: true, data: { modules: [{ code: 'labour', state: 'enabled' }, { code: 'accounting', state: 'enabled' }] } }) }));
 vi.mock('../../../api/authApi', () => ({ authApi: { branches: vi.fn().mockResolvedValue({ previous: null, next: null, results: [{ id: 'branch', name: 'Central' }] }) } }));
-vi.mock('../../../api/garageApi', () => ({ garageApi: { people: vi.fn(), payments: vi.fn(), createPerson: vi.fn(), updatePerson: vi.fn(), setPersonStatus: vi.fn(), payPerson: vi.fn() } }));
+vi.mock('../../../api/garageApi', () => ({ garageApi: { people: vi.fn(), payments: vi.fn(), createPerson: vi.fn(), updatePerson: vi.fn(), setPersonStatus: vi.fn(), deletePerson: vi.fn(), payPerson: vi.fn() } }));
 vi.mock('../../../api/accountingApi', () => ({ accountingAccounts: vi.fn() }));
 
 const person = { id: 'person', branch_id: 'branch', branch_name: 'Central', name: 'Worker', phone: '', is_active: true, status_version: 0, updated_at: '2026-11-17T00:00:00Z' };
@@ -94,5 +94,38 @@ describe('Labour workspace', () => {
     const activateBtn = await screen.findByRole('button', { name: 'Activate' });
     fireEvent.click(activateBtn);
     await waitFor(() => expect(garageApi.setPersonStatus).toHaveBeenLastCalledWith('company', 'user', 'person', true, 1));
+  });
+
+  it('opens confirmation dialog and permanently deletes an unreferenced worker', async () => {
+    vi.mocked(garageApi.deletePerson).mockResolvedValue({
+      deleted: true,
+      mode: 'deleted',
+      person_id: 'person',
+      message: 'Worker permanently deleted.',
+    });
+    renderView();
+    fireEvent.click(await screen.findByRole('button', { name: /Worker/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    expect(screen.getByRole('dialog')).toHaveTextContent('permanently deleted');
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
+    await waitFor(() => expect(garageApi.deletePerson).toHaveBeenCalledWith('company', 'user', 'person', 0));
+    expect(await screen.findByRole('status')).toHaveTextContent('Worker permanently deleted.');
+  });
+
+  it('safely deactivates a worker when backend reports existing history', async () => {
+    const deactivated = { ...person, is_active: false, status_version: 1, updated_at: '2026-11-20T00:00:00Z' };
+    vi.mocked(garageApi.deletePerson).mockResolvedValue({
+      deleted: true,
+      mode: 'deactivated',
+      person_id: 'person',
+      person: deactivated as never,
+      message: 'Worker deactivated because attendance, work, wage, or payment history exists.',
+    });
+    renderView();
+    fireEvent.click(await screen.findByRole('button', { name: /Worker/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm Delete' }));
+    await waitFor(() => expect(garageApi.deletePerson).toHaveBeenCalledWith('company', 'user', 'person', 0));
+    expect(await screen.findByRole('status')).toHaveTextContent('deactivated because');
   });
 });
