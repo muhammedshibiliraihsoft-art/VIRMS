@@ -136,19 +136,16 @@ describe('InventoryPage', () => {
     const unitSelect = within(addDialog).getByLabelText('Unit') as HTMLSelectElement;
     expect(unitSelect.tagName).toBe('SELECT');
     expect(unitSelect.value).toBe('pcs');
+    fireEvent.click(within(addDialog).getByRole('button', { name: /More details/i }));
     expect(within(addDialog).getByPlaceholderText('Auto-generated if left blank')).toBeTruthy();
     mockedApi.createProduct.mockResolvedValueOnce(sampleProduct);
     fireEvent.change(within(addDialog).getByPlaceholderText(/Power Steering Pump/i), {
       target: { value: 'Brake Pad' },
     });
     const numberInputs = addDialog.querySelectorAll('input[type="number"]');
-    fireEvent.change(numberInputs[0], { target: { value: '500.00' } });
-    fireEvent.change(numberInputs[1], { target: { value: '800.00' } });
+    fireEvent.change(numberInputs[1], { target: { value: '500.00' } });
+    fireEvent.change(numberInputs[2], { target: { value: '800.00' } });
     fireEvent.click(within(addDialog).getByRole('button', { name: 'Create Product' }));
-    const confirmWithoutSupplierBtn = await within(addDialog).findByRole('button', {
-      name: /OK, Create Without Supplier/i,
-    });
-    fireEvent.click(confirmWithoutSupplierBtn);
     await waitFor(() =>
       expect(mockedApi.createProduct).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -210,6 +207,6 @@ describe('InventoryPage', () => {
     const histDialog = await screen.findByRole('dialog', {
       name: 'Stock History — Power Steering Pump',
     });
-    expect(await within(histDialog).findByText('OPENING')).toBeTruthy();
+    expect(await within(histDialog).findAllByText('Opening Stock')).toBeTruthy();
   });
 });

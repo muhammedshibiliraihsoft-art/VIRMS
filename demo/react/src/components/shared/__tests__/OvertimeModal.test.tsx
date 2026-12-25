@@ -45,6 +45,8 @@ describe('OvertimeModal', () => {
     const aliOption = await within(dialog).findByRole('option', { name: /Ali/ });
     expect(within(dialog).queryByRole('option', { name: /Manu/ })).not.toBeInTheDocument();
     await user.click(aliOption);
+    expect(within(dialog).queryByRole('spinbutton', { name: 'Overtime hours' })).not.toBeInTheDocument();
+    await user.click(await within(dialog).findByRole('button', { name: '+ Add overtime' }));
     const rate = await within(dialog).findByRole('spinbutton', { name: 'Overtime rate per hour' });
     await waitFor(() => expect(rate).toHaveValue(150));
     await user.clear(rate);

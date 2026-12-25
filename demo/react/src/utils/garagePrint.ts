@@ -570,6 +570,9 @@ function customerSheetBody(data: GaragePrintData): string {
   }
   const retailSumCents = lineItems.reduce((sum, item) => sum + item.totalCents, 0);
   const displayTotal = data.customer_charge !== null ? data.customer_charge : (lineItems.length > 0 ? fromCents(retailSumCents) : null);
+  const discountCents = cents(data.customer_charge_discount ?? '0.00');
+  const discountStr = fromCents(discountCents);
+  const grossStr = displayTotal !== null ? fromCents(cents(displayTotal) + discountCents) : null;
   const totalQty = lineItems.reduce((sum, item) => sum + item.qty, 0);
   const rowsHtml = lineItems.length === 0
     ? '<tr><td colspan="6" class="gs-c">No customer charge has been recorded.</td></tr>'
@@ -585,7 +588,7 @@ function customerSheetBody(data: GaragePrintData): string {
     '<colgroup><col style="width:6%" /><col style="width:48%" /><col style="width:10%" /><col style="width:12%" /><col style="width:10%" /><col style="width:14%" /></colgroup>',
     '<thead><tr><th class="gs-c">S/n</th><th>Description of Goods</th><th class="gs-num">Qty</th><th class="gs-num">Rate</th><th class="gs-num">Discount</th><th class="gs-num">Total</th></tr></thead>',
     `<tbody>${rowsHtml}<tr class="gs-spacer"><td></td><td></td><td></td><td></td><td></td><td></td></tr></tbody>`,
-    `<tfoot><tr><td></td><td>Total (${escapeHtml(String(lineItems.length))} ${lineItems.length === 1 ? 'item' : 'items'})</td><td class="gs-num">${escapeHtml(totalQty.toFixed(2))}</td><td></td><td class="gs-num">0.00</td><td class="gs-num">${escapeHtml(formatMoney(displayTotal))}</td></tr></tfoot>`,
+    `<tfoot><tr><td></td><td>Total (${escapeHtml(String(lineItems.length))} ${lineItems.length === 1 ? 'item' : 'items'})</td><td class="gs-num">${escapeHtml(totalQty.toFixed(2))}</td><td></td><td class="gs-num">${escapeHtml(formatMoney(discountStr))}</td><td class="gs-num">${escapeHtml(formatMoney(displayTotal))}</td></tr></tfoot>`,
     '</table></div>',
     '<div class="gs-bottom-grid">',
     '<div class="gs-words-box">',
@@ -596,7 +599,8 @@ function customerSheetBody(data: GaragePrintData): string {
     `<p class="gp-badge gp-badge-${status.tone}" style="align-self:flex-start;">${escapeHtml(status.label)}</p>`,
     '</div>',
     '<div class="gs-totals-box">',
-    `<div class="gs-tot-row"><span>Discount</span><span>0.00</span></div>`,
+    ...(discountCents > 0 && grossStr !== null ? [`<div class="gs-tot-row"><span>Gross Amount</span><span>${escapeHtml(formatMoney(grossStr))}</span></div>`] : []),
+    `<div class="gs-tot-row"><span>Discount</span><span>${escapeHtml(formatMoney(discountStr))}</span></div>`,
     `<div class="gs-tot-row"><span>Received Amt</span><span>${escapeHtml(formatMoney(data.received))}</span></div>`,
     `<div class="gs-tot-row gs-strong"><span>Net Amount</span><span>${escapeHtml(formatMoney(displayTotal))}</span></div>`,
     `<div class="gs-tot-row"><span>Balance Amt</span><span>${escapeHtml(formatMoney(data.outstanding))}</span></div>`,

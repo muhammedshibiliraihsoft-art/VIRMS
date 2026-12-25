@@ -374,14 +374,18 @@ export const InventoryAttachmentSection: React.FC<Props> = ({
                   onChange={(e) => setNewName(e.target.value)}
                   className="h-8 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950"
                 />
-                <input
-                  type="text"
+                <select
                   aria-label="Product unit"
-                  placeholder="Unit (pcs, ltr...)"
                   value={newUnit}
                   onChange={(e) => setNewUnit(e.target.value)}
                   className="h-8 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-950"
-                />
+                >
+                  {['pcs', 'ltr', 'set', 'box', 'kg', 'mtr', 'pair', 'pack'].map((u) => (
+                    <option key={u} value={u}>
+                      {u}
+                    </option>
+                  ))}
+                </select>
                 <input
                   type="number"
                   min="0.01"

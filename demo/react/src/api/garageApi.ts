@@ -7,7 +7,12 @@ export interface GarageJob {
   vehicle_registration: string; vehicle_model: string; branch_name: string;
   context: 'STOCK' | 'EXTERNAL_CUSTOMER'; contact_name: string; contact_phone: string;
   status: 'OPEN' | 'COMPLETED'; status_version: number; created_at: string;
-  customer_charge?: string | null; charge_version?: number; received?: string;
+  customer_charge?: string | null;
+  customer_charge_discount?: string | null;
+  customer_charge_discount_reason?: string;
+  customer_charge_gross?: string | null;
+  charge_version?: number;
+  received?: string;
   outstanding?: string | null; customer_cost_total?: string;
   vehicle_investor_id?: string | null; vehicle_investor_name?: string | null;
 }
@@ -214,7 +219,18 @@ export interface LabourSalarySummary {
 export interface LabourPayment { id: string; event_id: string; actor_id: string; amount: string; effective_at: string; note: string; is_void?: boolean }
 export interface LabourPaymentCorrection { id: string; version: number; previous_amount: string; replacement_amount: string | null; reason: string; actor_id: string; created_at: string }
 export interface LabourCorrectionResult { id: string; reversal_event_id: string; replacement_event_id: string | null }
-export interface GarageCharge { id: string; version: number; amount: string; reason: string; reference: string; actor_id: string; created_at: string }
+export interface GarageCharge {
+  id: string;
+  version: number;
+  amount: string;
+  discount_amount?: string;
+  discount_reason?: string;
+  gross_amount?: string;
+  reason: string;
+  reference: string;
+  actor_id: string;
+  created_at: string;
+}
 export interface GarageCustomerCost {
   id: string;
   version: number;
@@ -222,6 +238,9 @@ export interface GarageCustomerCost {
   category_id?: string | null;
   category_name?: string | null;
   amount: string;
+  discount_amount?: string;
+  discount_reason?: string;
+  gross_amount?: string;
   paid: string;
   refunded: string;
   payable: string;
@@ -829,7 +848,13 @@ export const garageApi = {
     companyId: string,
     page = 1,
     signal?: AbortSignal,
-    filters?: { branchId?: string; context?: GarageJob['context']; status?: GarageJob['status']; search?: string },
+    filters?: {
+      branchId?: string;
+      context?: GarageJob['context'];
+      status?: GarageJob['status'];
+      paymentStatus?: 'unpaid' | 'paid';
+      search?: string;
+    },
   ): Promise<ApiPage<GarageJob>> {
     const query = new URLSearchParams({ page: String(page) });
     if (filters?.branchId) {
@@ -838,6 +863,7 @@ export const garageApi = {
     }
     if (filters?.context) query.set('context', filters.context);
     if (filters?.status) query.set('status', filters.status);
+    if (filters?.paymentStatus) query.set('payment_status', filters.paymentStatus);
     if (filters?.search?.trim()) query.set('search', filters.search.trim());
     return parsePage(await requestApi(path(companyId, 'garage', `jobs/?${query}`), { signal }), parseJob);
   },
@@ -1000,6 +1026,33 @@ export const garageApi = {
     requireId(personId);
     return phase5Mutation(companyId, userId, 'labour', `people/${encodeURIComponent(personId)}/status/`, { is_active: isActive, expected_version: expectedVersion }, 'POST', parsePerson);
   },
+  async deletePerson(
+    companyId: string,
+    userId: string,
+    personId: string,
+    expectedVersion: number,
+  ): Promise<{ deleted: boolean; mode: 'deleted' | 'deactivated'; person_id: string; person?: LabourPerson; message: string }> {
+    requireId(personId);
+    return phase5Mutation(
+      companyId,
+      userId,
+      'labour',
+      `people/${encodeURIComponent(personId)}/`,
+      { expected_version: expectedVersion },
+      'DELETE',
+      (value: unknown) => {
+        if (!value || typeof value !== 'object') throw new Error('Invalid delete response.');
+        const row = value as Record<string, unknown>;
+        return {
+          deleted: Boolean(row.deleted),
+          mode: row.mode === 'deactivated' ? 'deactivated' : 'deleted',
+          person_id: String(row.person_id ?? personId),
+          person: row.person ? parsePerson(row.person) : undefined,
+          message: String(row.message ?? ''),
+        };
+      },
+    );
+  },
   async payments(companyId: string, personId: string, page = 1, signal?: AbortSignal): Promise<ApiPage<LabourPayment>> {
     requireId(personId);
     return parsePage(await requestApi(path(companyId, 'labour', `people/${encodeURIComponent(personId)}/payments/?page=${page}`), { signal }), parseLabourPayment);
@@ -1016,7 +1069,7 @@ export const garageApi = {
     requireId(personId); requireId(paymentId); requireId(body.expected_event_id);
     return phase5Mutation(companyId, userId, 'labour', `people/${encodeURIComponent(personId)}/payments/${encodeURIComponent(paymentId)}/corrections/`, body, 'POST', parseCashCorrectionResult);
   },
-  async charge(companyId: string, userId: string, jobId: string, body: { amount: string; expected_version: number; reason: string; reference?: string }): Promise<GarageCharge> {
+  async charge(companyId: string, userId: string, jobId: string, body: { amount: string; discount_amount?: string; discount_reason?: string; expected_version: number; reason: string; reference?: string }): Promise<GarageCharge> {
     requireId(jobId);
     return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/charges/`, body, 'POST', parseCharge);
   },
@@ -1028,6 +1081,8 @@ export const garageApi = {
       description: string;
       category_id?: string;
       amount?: string;
+      discount_amount?: string;
+      discount_reason?: string;
       reference?: string;
       inventory_product_id?: string;
       inventory_quantity?: string;
@@ -1047,6 +1102,8 @@ export const garageApi = {
       description: string;
       category_id?: string;
       amount?: string;
+      discount_amount?: string;
+      discount_reason?: string;
       reference?: string;
       inventory_product_id?: string;
       inventory_quantity?: string;
@@ -1124,7 +1181,7 @@ export const garageApi = {
     requireId(jobId); requireId(receiptId); requireId(body.expected_event_id);
     return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/receipts/${encodeURIComponent(receiptId)}/corrections/`, body, 'POST', parseCashCorrectionResult);
   },
-  async correctCustomerCost(companyId: string, userId: string, jobId: string, costId: string, body: { amount?: string; description?: string; category_id?: string | null; supplier_id?: string | null; expected_version: number; reason: string }): Promise<GarageCustomerCost> {
+  async correctCustomerCost(companyId: string, userId: string, jobId: string, costId: string, body: { amount?: string; discount_amount?: string; discount_reason?: string; description?: string; category_id?: string | null; supplier_id?: string | null; expected_version: number; reason: string }): Promise<GarageCustomerCost> {
     requireId(jobId); requireId(costId);
     return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/customer-costs/${encodeURIComponent(costId)}/corrections/`, body, 'POST', parseCost);
   },

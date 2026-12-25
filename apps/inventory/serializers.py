@@ -126,6 +126,12 @@ class SupplierLedgerEntryCreateSerializer(serializers.Serializer):
     amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.01")
     )
+    discount_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00")
+    )
+    discount_reason = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True
+    )
     paid_now_amount = serializers.DecimalField(
         max_digits=38,
         decimal_places=2,

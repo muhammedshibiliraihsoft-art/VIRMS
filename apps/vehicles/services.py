@@ -169,8 +169,12 @@ def _purchase_effective_state(purchase):
     seller_name_row = next((row for row in corrections if getattr(row, "seller_name", None) is not None), None)
     seller_phone_row = next((row for row in corrections if getattr(row, "seller_phone", None) is not None), None)
     purchased_at_row = next((row for row in corrections if getattr(row, "purchased_at", None) is not None), None)
+    discount_row = next((row for row in corrections if getattr(row, "discount_amount", None) is not None), None)
+    discount_reason_row = next((row for row in corrections if getattr(row, "discount_reason", None) is not None), None)
     return {
         "purchase_cost": latest.purchase_cost if latest else purchase.purchase_cost,
+        "discount_amount": discount_row.discount_amount if discount_row else (getattr(purchase, "discount_amount", None) or Decimal("0.00")),
+        "discount_reason": discount_reason_row.discount_reason if discount_reason_row else (getattr(purchase, "discount_reason", None) or ""),
         "investor_fund_amount": latest.investor_fund_amount if latest else purchase.investor_fund_amount,
         "running_capital_amount": latest.running_capital_amount if latest else purchase.running_capital_amount,
         "investor": getattr(investor_override, "investor", None) if investor_override else getattr(purchase, "investor", None),
@@ -429,6 +433,8 @@ def _purchase_data(purchase):
     correction = state["correction"]
     reversal = _purchase_reversal(purchase)
     cost = state["purchase_cost"]
+    discount_amount = state["discount_amount"]
+    discount_reason = state["discount_reason"]
     investor_fund_amount = state["investor_fund_amount"]
     running_capital_amount = state["running_capital_amount"]
     funded_amount = _money_sum(investor_fund_amount, running_capital_amount)
@@ -437,12 +443,16 @@ def _purchase_data(purchase):
     with localcontext() as context:
         context.prec = 80
         seller_paid = Decimal(paid) - Decimal(refunded)
+        gross_purchase_cost = Decimal(cost) + Decimal(discount_amount)
     payload = {
         "id": str(purchase.pk),
         "vehicle_id": str(purchase.vehicle_id),
         "company_id": str(purchase.tenant_id),
         "branch_id": str(purchase.branch_id),
         "purchase_cost": format(cost, ".2f"),
+        "discount_amount": format(discount_amount, ".2f"),
+        "discount_reason": discount_reason,
+        "gross_purchase_cost": format(gross_purchase_cost, ".2f"),
         "seller_name": state["seller_name"],
         "seller_phone": state["seller_phone"],
         "investor_id": str(state["investor_id"]) if state["investor_id"] else None,
@@ -519,9 +529,13 @@ def _expense_effective_state(expense):
     desc_override = next((row for row in corrections if getattr(row, "has_description_override", False)), None)
     date_override = next((row for row in corrections if getattr(row, "new_effective_at", None) is not None), None)
     inv_override = next((row for row in corrections if getattr(row, "has_investor_override", False)), None)
+    discount_override = next((row for row in corrections if getattr(row, "discount_amount", None) is not None), None)
+    discount_reason_override = next((row for row in corrections if getattr(row, "discount_reason", None) is not None), None)
     reversal = _expense_reversal(expense)
     return {
         "amount": latest.amount if latest else expense.amount,
+        "discount_amount": discount_override.discount_amount if discount_override else (getattr(expense, "discount_amount", None) or Decimal("0.00")),
+        "discount_reason": discount_reason_override.discount_reason if discount_reason_override else (getattr(expense, "discount_reason", None) or ""),
         "investor_fund_amount": latest.investor_fund_amount if latest else getattr(expense, "investor_fund_amount", Decimal("0.00")),
         "running_capital_amount": latest.running_capital_amount if latest else getattr(expense, "running_capital_amount", Decimal("0.00")),
         "category": cat_override.category if cat_override else getattr(expense, "category", None),
@@ -604,6 +618,11 @@ def _expense_data(expense):
     raw_running = state["running_capital_amount"]
     inactive = stock_returned or is_reversed
     amount = Decimal("0.00") if inactive else raw_amount
+    eff_discount = Decimal("0.00") if inactive else state["discount_amount"]
+    eff_discount_reason = "" if inactive else state["discount_reason"]
+    with localcontext() as context:
+        context.prec = 80
+        gross_amount = Decimal(amount) + Decimal(eff_discount)
     fund_amount = Decimal("0.00") if inactive else raw_fund
     running_amount = Decimal("0.00") if inactive else raw_running
     cache = getattr(expense, "_prefetched_objects_cache", {})
@@ -631,6 +650,9 @@ def _expense_data(expense):
         "branch_id": str(expense.branch_id),
         "amount": format(amount, ".2f"),
         "original_amount": format(raw_amount, ".2f"),
+        "discount_amount": format(eff_discount, ".2f"),
+        "discount_reason": eff_discount_reason,
+        "gross_amount": format(gross_amount, ".2f"),
         "stock_returned": stock_returned,
         "is_reversed": is_reversed,
         "is_post_settlement": bool(getattr(expense, "is_post_settlement", False)),
@@ -702,6 +724,8 @@ def _sale_effective_state(sale):
     buyer_corr = next((row for row in reversed(corrections) if getattr(row, "has_buyer_override", False)), None)
     sold_at_corr = next((row for row in reversed(corrections) if getattr(row, "has_sold_at_override", False)), None)
     handover_corr = next((row for row in reversed(corrections) if getattr(row, "has_handover_override", False)), None)
+    discount_corr = next((row for row in reversed(corrections) if getattr(row, "discount_amount", None) is not None), None)
+    discount_reason_corr = next((row for row in reversed(corrections) if getattr(row, "discount_reason", None) is not None), None)
 
     try:
         handover_record = sale.handover_record
@@ -727,6 +751,8 @@ def _sale_effective_state(sale):
         "correction": latest,
         "correction_version": latest.version if latest else 0,
         "sale_price": Decimal(latest.sale_price if latest else getattr(sale, "sale_price", Decimal("0.00"))),
+        "discount_amount": Decimal(discount_corr.discount_amount if discount_corr else (getattr(sale, "discount_amount", None) or Decimal("0.00"))),
+        "discount_reason": discount_reason_corr.discount_reason if discount_reason_corr else (getattr(sale, "discount_reason", None) or ""),
         "buyer_name": buyer_corr.buyer_name if buyer_corr else getattr(sale, "buyer_name", ""),
         "buyer_phone": buyer_corr.buyer_phone if buyer_corr else getattr(sale, "buyer_phone", ""),
         "sold_at": sold_at_corr.new_sold_at if sold_at_corr else getattr(sale, "sold_at", None),
@@ -992,6 +1018,9 @@ def _sale_data(sale):
         )
         recovered_investor_principal = max(Decimal("0.00"), gross_recovered_investor - Decimal(refund_debited))
         price = Decimal(state["sale_price"])
+        discount_amount = Decimal(state["discount_amount"])
+        discount_reason = state["discount_reason"]
+        gross_sale_price = price + discount_amount
         received = sum((Decimal(row.amount) for row in receipts), Decimal("0.00"))
         refunded = sum((Decimal(row.amount) for row in refunds), Decimal("0.00"))
         net_received = received - refunded
@@ -1007,6 +1036,9 @@ def _sale_data(sale):
         "branch_id": str(sale.branch_id),
         "branch_name": sale.branch.name,
         "sale_price": format(price, ".2f"),
+        "discount_amount": format(discount_amount, ".2f"),
+        "discount_reason": discount_reason,
+        "gross_sale_price": format(gross_sale_price, ".2f"),
         "investor_funded": _vehicle_uses_investor_fund(sale.vehicle),
         "buyer_name": state["buyer_name"],
         "buyer_phone": state["buyer_phone"],
@@ -1273,6 +1305,36 @@ def vehicle_register_projection(
         vehicles = vehicles.filter(confirmed_sale__isnull=False, is_fully_paid_sold=True)
     elif status == "advanced":
         vehicles = vehicles.filter(confirmed_sale__isnull=False, is_fully_paid_sold=False)
+    elif status == "unpaid":
+        from apps.garage.models import GarageCustomerCharge, GarageCustomerReceipt, GarageReceiptCorrection
+        cust_charge_sq = GarageCustomerCharge.objects.filter(
+            job_id=OuterRef("pk")
+        ).order_by("-version").values("amount")[:1]
+        cust_rec_orig_sq = GarageCustomerReceipt.objects.filter(
+            job_id=OuterRef("pk")
+        ).order_by().values("job_id").annotate(total=Sum("event__amount")).values("total")[:1]
+        cust_rec_adj_sq = GarageReceiptCorrection.objects.filter(
+            receipt__job_id=OuterRef("pk")
+        ).order_by().values("receipt__job_id").annotate(
+            total=Sum(
+                Coalesce(F("replacement_event__amount"), zero, output_field=money)
+                - F("previous_event__amount")
+            )
+        ).values("total")[:1]
+        unpaid_customer_jobs = customer_jobs.annotate(
+            _c_charge=Subquery(cust_charge_sq, output_field=money),
+            _c_received=ExpressionWrapper(
+                Coalesce(Subquery(cust_rec_orig_sq, output_field=money), zero, output_field=money)
+                + Coalesce(Subquery(cust_rec_adj_sq, output_field=money), zero, output_field=money),
+                output_field=money,
+            ),
+        ).filter(_c_charge__isnull=False, _c_charge__gt=F("_c_received"))
+        vehicles = vehicles.annotate(
+            has_unpaid_customer_job=Exists(unpaid_customer_jobs.filter(vehicle_id=OuterRef("pk"))),
+        ).filter(
+            Q(confirmed_sale__isnull=False, is_fully_paid_sold=False)
+            | Q(has_unpaid_customer_job=True)
+        )
     elif status == "purchased":
         vehicles = vehicles.filter(
             has_stock_purchase=True,
@@ -3002,8 +3064,13 @@ def create_purchase(
     running_capital_amount="0.00", purchased_at=None, initial_payment_amount="0.00",
     initial_payment_account_id=None, initial_payment_effective_at=None,
     initial_payment_kind=None, image=None, allow_future_date=False,
+    discount_amount="0.00", discount_reason="",
 ):
     purchase_cost = _money(purchase_cost)
+    discount_amount = _money(discount_amount or "0.00")
+    if discount_amount < 0:
+        raise ValidationError({"discount_amount": "Discount cannot be negative."})
+    discount_reason = (discount_reason or "").strip()
     investor_fund_amount = _money(investor_fund_amount)
     running_capital_amount = _money(running_capital_amount)
     initial_payment_amount = _money(initial_payment_amount)
@@ -3037,6 +3104,8 @@ def create_purchase(
         "vehicle_id": str(vehicle_id),
         "branch_id": str(branch_id),
         "purchase_cost": format(purchase_cost, ".2f"),
+        "discount_amount": format(discount_amount, ".2f"),
+        "discount_reason": discount_reason,
         "seller_name": seller_name.strip(),
         "seller_phone": seller_phone.strip(),
         "investor_id": str(investor_id) if investor_id else None,
@@ -3123,6 +3192,8 @@ def create_purchase(
             vehicle=vehicle,
             branch=branch,
             purchase_cost=purchase_cost,
+            discount_amount=discount_amount,
+            discount_reason=discount_reason,
             seller_name=body["seller_name"],
             seller_phone=body["seller_phone"],
             investor=investor,
@@ -3227,11 +3298,16 @@ def create_stock_vehicle_with_purchase(
     purchased_at=None, initial_payment_amount="0.00",
     initial_payment_account_id=None, initial_payment_effective_at=None,
     initial_payment_kind=None, image=None, allow_future_date=False,
+    discount_amount="0.00", discount_reason="",
 ):
     """Atomically register a Stock Vehicle and record its Purchase in one transaction."""
     registration = registration.strip()
     model = model.strip()
     purchase_cost = _money(purchase_cost)
+    discount_amount = _money(discount_amount or "0.00")
+    if discount_amount < 0:
+        raise ValidationError({"discount_amount": "Discount cannot be negative."})
+    discount_reason = (discount_reason or "").strip()
     investor_fund_amount = _money(investor_fund_amount)
     running_capital_amount = _money(running_capital_amount)
     initial_payment_amount = _money(initial_payment_amount)
@@ -3271,6 +3347,8 @@ def create_stock_vehicle_with_purchase(
         "registration": registration,
         "model": model,
         "purchase_cost": format(purchase_cost, ".2f"),
+        "discount_amount": format(discount_amount, ".2f"),
+        "discount_reason": discount_reason,
         "seller_name": seller_name.strip(),
         "seller_phone": seller_phone.strip(),
         "investor_id": str(investor_id) if investor_id else None,
@@ -3360,6 +3438,8 @@ def create_stock_vehicle_with_purchase(
             vehicle=vehicle,
             branch=branch,
             purchase_cost=purchase_cost,
+            discount_amount=discount_amount,
+            discount_reason=discount_reason,
             seller_name=body["seller_name"],
             seller_phone=body["seller_phone"],
             investor=investor,
@@ -3943,8 +4023,14 @@ def _normalize_expense_input(
     company_only=False,
     post_settlement=False,
     supplier_id=None,
+    discount_amount=Decimal("0.00"),
+    discount_reason="",
 ):
     has_inventory = inventory_product_id is not None
+    clean_discount = _money(discount_amount or Decimal("0.00"))
+    if clean_discount < 0:
+        raise ValidationError({"discount_amount": "Discount cannot be negative."})
+    clean_discount_reason = (discount_reason or "").strip()
     if has_inventory and supplier_id is not None:
         raise ValidationError(
             {"supplier_id": "Do not select a Credit Shop when attaching an Inventory Product; credit is tracked on Stock In."}
@@ -3970,6 +4056,8 @@ def _normalize_expense_input(
     desc = (description or "").strip()
     body = {
         "amount": format(normalized_amount, ".2f") if normalized_amount is not None else None,
+        "discount_amount": format(clean_discount, ".2f"),
+        "discount_reason": clean_discount_reason,
         "description": desc,
         "category_id": str(category_id) if category_id else None,
         "inventory_product_id": str(inventory_product_id) if inventory_product_id else None,
@@ -3990,6 +4078,8 @@ def _normalize_expense_input(
     return {
         "has_inventory": has_inventory,
         "amount": normalized_amount,
+        "discount_amount": clean_discount,
+        "discount_reason": clean_discount_reason,
         "description": desc,
         "category_id": category_id,
         "inventory_product_id": inventory_product_id,
@@ -4163,6 +4253,8 @@ def _record_single_vehicle_expense(
         vehicle=vehicle,
         branch=branch,
         amount=effective_amount,
+        discount_amount=item["discount_amount"],
+        discount_reason=item["discount_reason"],
         description=expense_description,
         category=expense_category,
         inventory_product=inv_product,
@@ -4247,9 +4339,12 @@ def create_vehicle_expense(
     inventory_product_id=None, inventory_quantity=None,
     inventory_price_type=None, fitting_charge=Decimal("0.00"),
     company_only=False, post_settlement=False, supplier_id=None,
+    discount_amount=Decimal("0.00"), discount_reason="",
 ):
     item = _normalize_expense_input(
         amount=amount,
+        discount_amount=discount_amount,
+        discount_reason=discount_reason,
         description=description,
         category_id=category_id,
         investor_id=investor_id,
@@ -5142,10 +5237,16 @@ def correct_purchase(
     seller_phone=None,
     purchased_at=None,
     allow_future_date=False,
+    discount_amount=_UNSET,
+    discount_reason=_UNSET,
 ):
     from uuid import UUID
 
     purchase_cost = _money(purchase_cost)
+    parsed_discount = _money(discount_amount) if discount_amount not in (_UNSET, None) else None
+    if parsed_discount is not None and parsed_discount < 0:
+        raise ValidationError({"discount_amount": "Discount cannot be negative."})
+    parsed_discount_reason = (discount_reason or "").strip() if discount_reason not in (_UNSET, None) else None
     if investor_fund_amount is not None:
         investor_fund_amount = _money(investor_fund_amount)
     if running_capital_amount is not None:
@@ -5189,6 +5290,10 @@ def correct_purchase(
         body["seller_phone"] = seller_phone.strip()
     if purchased_at is not None:
         body["purchased_at"] = purchased_at.isoformat()
+    if parsed_discount is not None:
+        body["discount_amount"] = format(parsed_discount, ".2f")
+    if parsed_discount_reason is not None:
+        body["discount_reason"] = parsed_discount_reason
 
     uploaded_state = {}
 
@@ -5504,6 +5609,8 @@ def correct_purchase(
             tenant=company, purchase=purchase, branch=purchase.branch,
             version=(prior.version + 1 if prior else 1),
             previous_purchase_cost=old_cost, purchase_cost=purchase_cost,
+            discount_amount=parsed_discount,
+            discount_reason=parsed_discount_reason,
             previous_investor_fund_amount=old_fund, investor_fund_amount=new_fund,
             previous_running_capital_amount=old_running, running_capital_amount=new_running,
             investor=target_investor if recompute_snapshot else None,
@@ -6047,8 +6154,13 @@ def correct_vehicle_expense(
     effective_at=_UNSET, investor_id=_UNSET, company_only=_UNSET,
     supplier_id=_UNSET,
     allow_completed_garage_override=False,
+    discount_amount=_UNSET, discount_reason=_UNSET,
 ):
     reason = (reason or "").strip()
+    parsed_discount = _money(discount_amount) if discount_amount not in (_UNSET, None) else None
+    if parsed_discount is not None and parsed_discount < 0:
+        raise ValidationError({"discount_amount": "Discount cannot be negative."})
+    parsed_discount_reason = (discount_reason or "").strip() if discount_reason not in (_UNSET, None) else None
     if company_only is True and investor_id not in (_UNSET, None):
         raise ValidationError({"investor_id": "Company-only expense cannot also select an Investor."})
     preview = _preview_scoped_expense(
@@ -6083,6 +6195,10 @@ def correct_vehicle_expense(
         body["company_only"] = bool(company_only)
     if supplier_id is not _UNSET:
         body["supplier_id"] = str(supplier_id) if supplier_id else None
+    if parsed_discount is not None:
+        body["discount_amount"] = format(parsed_discount, ".2f")
+    if parsed_discount_reason is not None:
+        body["discount_reason"] = parsed_discount_reason
 
     uploaded_state = {}
 
@@ -6315,6 +6431,8 @@ def correct_vehicle_expense(
             tenant=company, expense=expense, branch=expense.branch,
             version=(prior.version + 1 if prior else 1),
             previous_amount=old_amount, amount=target_amount,
+            discount_amount=parsed_discount,
+            discount_reason=parsed_discount_reason,
             previous_investor_fund_amount=old_fund, investor_fund_amount=new_fund,
             previous_running_capital_amount=old_running, running_capital_amount=new_running,
             category=override_category if has_category_override else None,
@@ -7185,8 +7303,13 @@ def create_sale(*, actor, company_id, key, path, vehicle_id, branch_id, sale_pri
                 buyer_name, buyer_phone, sold_at=None,
                 is_handed_over=True, handover_at=None,
                 initial_receipt_amount=Decimal("0.00"), initial_receipt_account_id=None,
-                initial_receipt_reference=""):
+                initial_receipt_reference="",
+                discount_amount=Decimal("0.00"), discount_reason=""):
     sale_price = _money(sale_price)
+    discount_amount = _money(discount_amount or Decimal("0.00"))
+    if discount_amount < 0:
+        raise ValidationError({"discount_amount": "Discount cannot be negative."})
+    discount_reason = (discount_reason or "").strip()
     initial_receipt_amount = _money(initial_receipt_amount or Decimal("0.00"))
     initial_receipt_reference = (initial_receipt_reference or "").strip()
     buyer_name = (buyer_name or "").strip()
@@ -7197,7 +7320,10 @@ def create_sale(*, actor, company_id, key, path, vehicle_id, branch_id, sale_pri
     effective_handover_at = (handover_at or sold_at) if is_handed_over else None
     body = {
         "vehicle_id": str(vehicle_id), "branch_id": str(branch_id),
-        "sale_price": format(sale_price, ".2f"), "buyer_name": buyer_name,
+        "sale_price": format(sale_price, ".2f"),
+        "discount_amount": format(discount_amount, ".2f"),
+        "discount_reason": discount_reason,
+        "buyer_name": buyer_name,
         "buyer_phone": buyer_phone,
         "sold_at": sold_at.isoformat() if sold_at_was_supplied else None,
         "is_handed_over": is_handed_over,
@@ -7261,6 +7387,7 @@ def create_sale(*, actor, company_id, key, path, vehicle_id, branch_id, sale_pri
                 raise DomainConflict("Sale funding changed; reload before recording the Buyer Receipt.", code="SALE_SOURCE_CHANGED")
         sale = VehicleSale.objects.create(
             tenant=company, vehicle=vehicle, branch=branch, sale_price=sale_price,
+            discount_amount=discount_amount, discount_reason=discount_reason,
             buyer_name=buyer_name, buyer_phone=buyer_phone, sold_at=sold_at,
             is_handed_over=is_handed_over, handover_at=effective_handover_at,
             actor=locked_actor,
@@ -7614,6 +7741,7 @@ def correct_sale(
     *, actor, company_id, sale_id, key, path, reason,
     sale_price=None, buyer_name=None, buyer_phone=None,
     sold_at=None, is_handed_over=None, handover_at=None,
+    discount_amount=None, discount_reason=None,
 ):
     from apps.investment.models import (
         InvestorExitRequest,
@@ -7623,6 +7751,10 @@ def correct_sale(
     )
 
     parsed_price = _money(sale_price) if sale_price is not None else None
+    parsed_discount = _money(discount_amount) if discount_amount is not None else None
+    if parsed_discount is not None and parsed_discount < 0:
+        raise ValidationError({"discount_amount": "Discount cannot be negative."})
+    cleaned_discount_reason = discount_reason.strip() if discount_reason is not None else None
     cleaned_buyer_name = buyer_name.strip() if buyer_name is not None else None
     cleaned_buyer_phone = buyer_phone.strip() if buyer_phone is not None else None
     parsed_sold_at = _as_aware_datetime(sold_at) if sold_at is not None else None
@@ -7641,6 +7773,10 @@ def correct_sale(
     body = {"sale_id": str(sale_id), "reason": reason}
     if parsed_price is not None:
         body["sale_price"] = format(parsed_price, ".2f")
+    if parsed_discount is not None:
+        body["discount_amount"] = format(parsed_discount, ".2f")
+    if cleaned_discount_reason is not None:
+        body["discount_reason"] = cleaned_discount_reason
     if cleaned_buyer_name is not None:
         body["buyer_name"] = cleaned_buyer_name
     if cleaned_buyer_phone is not None:
@@ -7710,6 +7846,10 @@ def correct_sale(
         if target_price <= 0:
             raise ValidationError({"sale_price": "Sale price must be greater than zero."})
         price_changed = target_price != old_price
+        discount_changed = (
+            (parsed_discount is not None and parsed_discount != effective["discount_amount"])
+            or (cleaned_discount_reason is not None and cleaned_discount_reason != effective["discount_reason"])
+        )
 
         final_buyer_name = cleaned_buyer_name if cleaned_buyer_name is not None else effective["buyer_name"]
         final_buyer_phone = cleaned_buyer_phone if cleaned_buyer_phone is not None else effective["buyer_phone"]
@@ -7762,13 +7902,15 @@ def correct_sale(
                 final_handover_bool = True
                 final_handover_at = parsed_handover_at
 
-        if not (price_changed or buyer_changed or sold_at_changed or has_handover_override):
+        if not (price_changed or discount_changed or buyer_changed or sold_at_changed or has_handover_override):
             raise ValidationError({"sale_price": "Change the Sale price or Sale details before saving."})
 
         correction = VehicleSaleCorrection.objects.create(
             tenant=company, sale=sale, branch=sale.branch,
             version=(prior.version + 1 if prior else 1), previous_sale_price=old_price,
             sale_price=target_price,
+            discount_amount=parsed_discount,
+            discount_reason=cleaned_discount_reason,
             has_buyer_override=buyer_changed,
             buyer_name=final_buyer_name if buyer_changed else "",
             buyer_phone=final_buyer_phone if buyer_changed else "",

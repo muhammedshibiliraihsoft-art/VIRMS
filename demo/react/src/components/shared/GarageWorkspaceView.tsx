@@ -25,6 +25,7 @@ const GarageJobsWorkspace: React.FC = () => {
   const [branchFilter, setBranchFilter] = useState('');
   const [contextFilter, setContextFilter] = useState<'ALL' | 'STOCK' | 'EXTERNAL_CUSTOMER'>('ALL');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'OPEN' | 'COMPLETED'>('ALL');
+  const [paymentFilter, setPaymentFilter] = useState<'ALL' | 'unpaid' | 'paid'>('ALL');
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -45,7 +46,7 @@ const GarageJobsWorkspace: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [searchInput]);
 
-  useEffect(() => { setPage(1); setBranchFilter(''); setContextFilter('ALL'); setStatusFilter('ALL'); setSearchInput(''); setDebouncedSearch(''); setSelectedId(null); setWorkPage(1); setDescription(''); setCreating(false); setCreatingBusy(false); setFinanceBusy(false); }, [companyId, userId]);
+  useEffect(() => { setPage(1); setBranchFilter(''); setContextFilter('ALL'); setStatusFilter('ALL'); setPaymentFilter('ALL'); setSearchInput(''); setDebouncedSearch(''); setSelectedId(null); setWorkPage(1); setDescription(''); setCreating(false); setCreatingBusy(false); setFinanceBusy(false); }, [companyId, userId]);
   const branchesQuery = useQuery({
     queryKey: queryKeys.branches(userId, companyId, 0),
     queryFn: async ({ signal }) => {
@@ -64,11 +65,12 @@ const GarageJobsWorkspace: React.FC = () => {
   });
   const branches = useMemo(() => branchesQuery.data ?? currentCompany?.branches ?? [], [branchesQuery.data, currentCompany?.branches]);
   const jobs = useQuery({
-    queryKey: ['garage', userId, companyId, 'jobs', page, branchFilter, contextFilter, statusFilter, debouncedSearch],
+    queryKey: ['garage', userId, companyId, 'jobs', page, branchFilter, contextFilter, statusFilter, paymentFilter, debouncedSearch],
     queryFn: ({ signal }) => garageApi.jobs(companyId, page, signal, {
       branchId: branchFilter || undefined,
       context: contextFilter === 'ALL' ? undefined : contextFilter,
       status: statusFilter === 'ALL' ? undefined : statusFilter,
+      paymentStatus: paymentFilter === 'ALL' ? undefined : paymentFilter,
       search: debouncedSearch || undefined,
     }),
     enabled: allowed,
@@ -119,6 +121,11 @@ const GarageJobsWorkspace: React.FC = () => {
             <option value="OPEN">Open</option>
             <option value="COMPLETED">Completed</option>
           </select>
+          <select aria-label="Filter by Payment" value={paymentFilter} onChange={e => { setPaymentFilter(e.target.value as 'ALL' | 'unpaid' | 'paid'); setPage(1); }} className="h-8 rounded-full border border-[#e2d8ce] bg-white px-3 text-xs font-semibold dark:border-zinc-700 dark:bg-zinc-900">
+            <option value="ALL">All Payments</option>
+            <option value="unpaid">Unpaid</option>
+            <option value="paid">Paid</option>
+          </select>
           <input
             type="text"
             maxLength={80}
@@ -152,7 +159,9 @@ const GarageJobsWorkspace: React.FC = () => {
           viewMode === 'rows' ? (
             <>
             <div className="space-y-2 md:hidden">
-              {jobs.data.results.map(row => (
+              {jobs.data.results.map(row => {
+                const isUnpaid = row.context === 'EXTERNAL_CUSTOMER' && row.customer_charge != null && Number(row.outstanding ?? '0') > 0;
+                return (
                 <button
                   key={row.id}
                   type="button"
@@ -160,7 +169,7 @@ const GarageJobsWorkspace: React.FC = () => {
                   onClick={() => {
                     setSelectedId(row.id); setWorkPage(1); setDescription(''); addWork.reset(); changeStatus.reset();
                   }}
-                  className="w-full rounded-xl border border-[#e5ddd4] bg-white p-3 text-left shadow-xs transition active:scale-[0.99] disabled:opacity-60 dark:border-zinc-800 dark:bg-zinc-900"
+                  className={`w-full rounded-xl border p-3 text-left shadow-xs transition active:scale-[0.99] disabled:opacity-60 ${isUnpaid ? 'border-red-300 bg-red-50/70 dark:border-red-900/70 dark:bg-red-950/25' : 'border-[#e5ddd4] bg-white dark:border-zinc-800 dark:bg-zinc-900'}`}
                 >
                   <div className="flex items-start justify-between gap-2">
                     <span className="min-w-0 text-sm font-extrabold text-gray-950 dark:text-white break-words">
@@ -177,12 +186,13 @@ const GarageJobsWorkspace: React.FC = () => {
                     <span className="rounded-full border border-[#e2d8ce] bg-[#faf7f4] px-2 py-0.5 text-[9px] font-bold text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-300">
                       {row.context === 'STOCK' ? 'Stock' : 'Customer'}
                     </span>
-                    <span className="font-bold tabular-nums text-gray-900 dark:text-gray-100">
+                    <span className={`font-bold tabular-nums ${isUnpaid ? 'text-red-700 dark:text-red-300' : 'text-gray-900 dark:text-gray-100'}`}>
                       {row.customer_charge != null ? `₹${row.customer_charge} · Due ₹${row.outstanding}` : '—'}
                     </span>
                   </div>
                 </button>
-              ))}
+                );
+              })}
               <div className="flex items-center justify-between gap-2 pt-1 text-xs text-gray-500">
                 <span>Page {page} · {jobs.data.count} jobs</span>
                 <span className="flex gap-2">
@@ -214,14 +224,16 @@ const GarageJobsWorkspace: React.FC = () => {
                   </tr>
                 </thead>
                 <tbody className={LOCKED_TABLE_TBODY_CLASS}>
-                  {jobs.data.results.map(row => (
+                  {jobs.data.results.map(row => {
+                    const isUnpaid = row.context === 'EXTERNAL_CUSTOMER' && row.customer_charge != null && Number(row.outstanding ?? '0') > 0;
+                    return (
                     <tr
                       key={row.id}
                       onClick={() => {
                         if (financeBusy || addWork.isPending || changeStatus.isPending) return;
                         setSelectedId(row.id); setWorkPage(1); setDescription(''); addWork.reset(); changeStatus.reset();
                       }}
-                      className="cursor-pointer hover:bg-[var(--theme-primary-subtle)]"
+                      className={`cursor-pointer ${isUnpaid ? 'bg-red-50/60 hover:bg-red-100/60 dark:bg-red-950/20 dark:hover:bg-red-950/35' : 'hover:bg-[var(--theme-primary-subtle)]'}`}
                     >
                       <td className="px-3.5 py-2.5">
                         <button
@@ -253,7 +265,8 @@ const GarageJobsWorkspace: React.FC = () => {
                         </span>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </LockedTableShell>
@@ -261,13 +274,15 @@ const GarageJobsWorkspace: React.FC = () => {
             </>
           ) : (
             <div className={ENTITY_CARD_GRID_CLASS}>
-              {jobs.data.results.map(row => (
+              {jobs.data.results.map(row => {
+                const isUnpaid = row.context === 'EXTERNAL_CUSTOMER' && row.customer_charge != null && Number(row.outstanding ?? '0') > 0;
+                return (
                 <button
                   type="button"
                   key={row.id}
                   disabled={financeBusy || addWork.isPending || changeStatus.isPending}
                   onClick={() => { setSelectedId(row.id); setWorkPage(1); setDescription(''); addWork.reset(); changeStatus.reset(); }}
-                  className="flex flex-col justify-between rounded-lg border border-[#e5ddd4] bg-white p-3 text-left transition hover:border-[#dfd4c8] dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700 cursor-pointer"
+                  className={`flex flex-col justify-between rounded-lg border p-3 text-left transition cursor-pointer ${isUnpaid ? 'border-red-300 bg-red-50/75 hover:border-red-400 dark:border-red-900/70 dark:bg-red-950/25 dark:hover:border-red-800' : 'border-[#e5ddd4] bg-white hover:border-[#dfd4c8] dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700'}`}
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2">
@@ -280,12 +295,13 @@ const GarageJobsWorkspace: React.FC = () => {
                     <div className="mt-0.5 truncate text-[10px] text-gray-500">{row.branch_name} · {row.context === 'STOCK' ? 'Stock' : row.contact_name}</div>
                   </div>
                   {row.customer_charge != null && (
-                    <div className="mt-2 border-t border-[#f0eae4] pt-2 text-[11px] font-bold tabular-nums text-gray-900 dark:border-zinc-800 dark:text-gray-100">
+                    <div className={`mt-2 border-t pt-2 text-[11px] font-bold tabular-nums ${isUnpaid ? 'border-red-200 text-red-700 dark:border-red-900/60 dark:text-red-300' : 'border-[#f0eae4] text-gray-900 dark:border-zinc-800 dark:text-gray-100'}`}>
                       Charge ₹{row.customer_charge} · Due ₹{row.outstanding}
                     </div>
                   )}
                 </button>
-              ))}
+                );
+              })}
             </div>
           )
         )}

@@ -66,6 +66,7 @@ export const LabourWorkspace: React.FC = () => {
   const canWrite = !!currentCompany?.roles.includes('accountant') && labourOn;
 
   const [activeTab, setActiveTab] = useState<'workers' | 'attendance' | 'recent_attendance' | 'recent_work'>('workers');
+  const [detailTab, setDetailTab] = useState<'overview' | 'attendance' | 'payments'>('overview');
   const [page, setPage] = useState(1);
   const [branchPage, setBranchPage] = useState(1);
   const [paymentPage, setPaymentPage] = useState(1);
@@ -81,6 +82,8 @@ export const LabourWorkspace: React.FC = () => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedFallback, setSelectedFallback] = useState<LabourPerson | null>(null);
   const [overtimePerson, setOvertimePerson] = useState<LabourPerson | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<LabourPerson | null>(null);
+  const [deleteMessage, setDeleteMessage] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [paying, setPaying] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -209,6 +212,7 @@ export const LabourWorkspace: React.FC = () => {
   const invalidateLabourAll = () =>
     Promise.all([
       client.invalidateQueries({ queryKey: ['labour', userId, companyId] }),
+      client.invalidateQueries({ queryKey: ['labour-recent', userId, companyId] }),
     ]);
 
   const [nameError, setNameError] = useState<string | null>(null);
@@ -305,6 +309,29 @@ export const LabourWorkspace: React.FC = () => {
     },
   });
 
+  const deletePerson = useMutation({
+    mutationFn: (person: LabourPerson) =>
+      garageApi.deletePerson(companyId, userId, person.id, person.status_version),
+    onSuccess: async result => {
+      setDeleteTarget(null);
+      setDeleteMessage(result.message || (result.mode === 'deleted' ? 'Worker permanently deleted.' : 'Worker deactivated.'));
+      await invalidateLabourAll();
+      if (result.mode === 'deleted') {
+        if (selectedId === result.person_id) setSelectedId(null);
+        setSelectedFallback(null);
+        setPaying(false);
+        setEditing(false);
+      } else if (result.person) {
+        setSelectedId(result.person.id);
+        setSelectedFallback(result.person);
+        setPaying(false);
+      }
+    },
+    onError: () => {
+      void invalidateLabourAll();
+    },
+  });
+
   const payment = useMutation({
     mutationFn: (person: LabourPerson) =>
       garageApi.payPerson(companyId, userId, person.id, {
@@ -381,7 +408,7 @@ export const LabourWorkspace: React.FC = () => {
     else saveBulkAttendance.mutate(submission);
   };
 
-  const busy = correctionBusy || create.isPending || update.isPending || changeStatus.isPending || payment.isPending || saveBulkAttendance.isPending || reviewAbsence.isPending || Boolean(absenceReview);
+  const busy = correctionBusy || create.isPending || update.isPending || changeStatus.isPending || deletePerson.isPending || payment.isPending || saveBulkAttendance.isPending || reviewAbsence.isPending || Boolean(absenceReview);
 
   useEffect(() => {
     setSelectedId(null);
@@ -526,7 +553,7 @@ export const LabourWorkspace: React.FC = () => {
       </div>
 
       {/* Live KPI Summary Strip */}
-      {salarySummary.isSuccess && (
+      {salarySummary.isSuccess && activeTab === 'workers' && (
         <section aria-label="Labour salary summary" className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
           <div className="rounded-xl border border-[#e5ddd4] bg-white p-3 dark:border-zinc-800 dark:bg-zinc-900">
             <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-gray-500">
@@ -603,16 +630,19 @@ export const LabourWorkspace: React.FC = () => {
               <option key={b.id} value={b.id}>{b.name}</option>
             ))}
           </select>
-          <div className="flex items-center gap-1.5 text-xs">
-            <span className="text-[11px] font-semibold text-gray-500">Month</span>
-            <input
-              type="month"
-              aria-label="Salary month"
-              value={selectedMonth}
-              onChange={e => { if (e.target.value) { setSelectedMonth(e.target.value); setAttPage(1); } }}
-              className="rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-xs dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
-            />
-          </div>
+          {activeTab === 'workers' && (
+            <div className="flex items-center gap-1.5 text-xs">
+              <span className="text-[11px] font-semibold text-gray-500">Month</span>
+              <input
+                type="month"
+                aria-label="Salary month"
+                value={selectedMonth}
+                onClick={e => { try { (e.currentTarget as HTMLInputElement & { showPicker?: () => void }).showPicker?.(); } catch {} }}
+                onChange={e => { if (e.target.value) { setSelectedMonth(e.target.value); setAttPage(1); } }}
+                className="rounded-lg border border-gray-300 bg-white px-2 py-1.5 text-xs [color-scheme:light] dark:border-zinc-700 dark:bg-zinc-900 dark:text-white dark:[color-scheme:dark]"
+              />
+            </div>
+          )}
           {activeTab === 'attendance' && (
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <span className="text-[11px] font-semibold text-gray-500">Date</span>
@@ -1065,6 +1095,21 @@ export const LabourWorkspace: React.FC = () => {
               })}
             </div>
           )}
+          {canWrite && dailyAttendance.isSuccess && Object.keys(draftMarks).length > 0 && (
+            <div className="sticky bottom-2 z-20 flex items-center justify-between gap-2 rounded-xl border border-[#e5ddd4] bg-white/95 px-3 py-2 shadow-lg backdrop-blur-md dark:border-zinc-700 dark:bg-zinc-900/95">
+              <span className="text-xs font-bold text-gray-700 dark:text-gray-200">
+                {Object.keys(draftMarks).length} unsaved change{Object.keys(draftMarks).length === 1 ? '' : 's'}
+              </span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={beginAttendanceSave}
+                className="min-h-9 rounded-lg bg-[var(--theme-primary)] px-4 text-xs font-bold text-white disabled:opacity-40 cursor-pointer"
+              >
+                {saveBulkAttendance.isPending ? 'Saving…' : `Save Changes (${Object.keys(draftMarks).length})`}
+              </button>
+            </div>
+          )}
         </section>
       )}
 
@@ -1107,11 +1152,22 @@ export const LabourWorkspace: React.FC = () => {
             if (event.target === event.currentTarget && !busy) {
               setSelectedId(null);
               setSelectedFallback(null);
+              setDetailTab('overview');
             }
           }}
         >
           <section
+            role="dialog"
+            aria-modal="true"
             aria-label="Labour details"
+            onKeyDown={event => {
+              if (event.key === 'Escape' && !busy) {
+                event.preventDefault();
+                setSelectedId(null);
+                setSelectedFallback(null);
+                setDetailTab('overview');
+              }
+            }}
             className="w-full max-w-2xl max-h-[90vh] overflow-y-auto space-y-3 rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
           >
             <div className="flex justify-between gap-2">
@@ -1131,8 +1187,9 @@ export const LabourWorkspace: React.FC = () => {
                 onClick={() => {
                   setSelectedId(null);
                   setSelectedFallback(null);
+                  setDetailTab('overview');
                 }}
-                className="text-xs font-semibold text-gray-500 hover:text-gray-900 cursor-pointer"
+                className="text-xs font-semibold text-gray-500 hover:text-gray-900 dark:hover:text-white cursor-pointer"
               >
                 Close
               </button>
@@ -1160,32 +1217,69 @@ export const LabourWorkspace: React.FC = () => {
                 </div>
               </div>
             )}
-            {selected.open_salary_credit && Number(selected.open_salary_credit) > 0 && (
+
+            <div className="flex flex-wrap gap-2">
+              {canWrite && (
+                <>
+                  <button type="button" disabled={busy} onClick={() => { setDetailTab('overview'); openEditFor(selected); }} className="rounded-lg border border-gray-300 px-3 py-2 text-xs font-semibold dark:border-zinc-700 cursor-pointer">
+                    Edit details
+                  </button>
+                  <button type="button" disabled={busy} onClick={() => changeStatus.mutate(selected)} className="rounded-lg border border-gray-300 px-3 py-2 text-xs font-semibold dark:border-zinc-700 cursor-pointer">
+                    {selected.is_active ? 'Deactivate' : 'Activate'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => { deletePerson.reset(); setDeleteMessage(null); setDeleteTarget(selected); }}
+                    className="rounded-lg border border-red-300 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40 cursor-pointer"
+                  >
+                    Delete
+                  </button>
+                  {selected.is_active && accountingOn && (
+                    <button type="button" disabled={busy} onClick={() => { setDetailTab('overview'); openPaymentFor(selected); }} className="rounded-lg bg-[#18181b] px-3 py-2 text-xs font-bold text-white dark:bg-white dark:text-black cursor-pointer">
+                      Record payment
+                    </button>
+                  )}
+                </>
+              )}
+              {labourOn && currentCompany?.roles?.some(role => role === 'owner' || role === 'accountant') && (
+                <button type="button" disabled={busy} onClick={() => setOvertimePerson(selected)} className="rounded-lg border border-gray-300 px-3 py-2 text-xs font-bold dark:border-zinc-700 cursor-pointer">
+                  Overtime
+                </button>
+              )}
+            </div>
+            {changeStatus.isError && <p role="alert" className="text-xs text-red-600">{changeStatus.error instanceof Error ? changeStatus.error.message : 'Status change failed.'}</p>}
+            {deleteMessage && <p role="status" className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300">{deleteMessage}</p>}
+
+            <div role="tablist" aria-label="Worker detail tabs" className="flex gap-1.5 border-b border-gray-200 pb-2 dark:border-zinc-800">
+              {([
+                { id: 'overview' as const, label: 'Overview' },
+                ...(supportsPersonAtt ? [{ id: 'attendance' as const, label: `Attendance (${selectedMonth})` }] : []),
+                { id: 'payments' as const, label: 'Payments' },
+              ]).map(tab => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={detailTab === tab.id}
+                  onClick={() => setDetailTab(tab.id)}
+                  className={`rounded-full px-3 py-1 text-xs font-bold transition cursor-pointer ${
+                    detailTab === tab.id
+                      ? 'bg-[#18181b] text-white dark:bg-white dark:text-black'
+                      : 'border border-gray-200 bg-gray-50 text-gray-600 hover:bg-gray-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-300'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            {detailTab === 'overview' && selected.open_salary_credit && Number(selected.open_salary_credit) > 0 && (
               <SalaryCreditList key={selected.id} companyId={companyId} userId={userId} personId={selected.id} canApply={!!canWrite} />
             )}
 
-            {canWrite && (
-              <div className="flex flex-wrap gap-2">
-                <button type="button" disabled={busy} onClick={() => openEditFor(selected)} className="rounded-lg border border-gray-300 px-3 py-2 text-xs font-semibold">
-                  Edit details
-                </button>
-                <button type="button" disabled={busy} onClick={() => changeStatus.mutate(selected)} className="rounded-lg border border-gray-300 px-3 py-2 text-xs font-semibold">
-                  {selected.is_active ? 'Deactivate' : 'Activate'}
-                </button>
-                {selected.is_active && accountingOn && (
-                  <button type="button" disabled={busy} onClick={() => openPaymentFor(selected)} className="rounded-lg bg-[#18181b] px-3 py-2 text-xs font-bold text-white dark:bg-white dark:text-black">
-                    Record payment
-                  </button>
-                )}
-              </div>
-            )}
-            {labourOn && currentCompany?.roles?.some(role => role === 'owner' || role === 'accountant') && (
-              <button type="button" disabled={busy} onClick={() => setOvertimePerson(selected)} className="min-h-10 rounded-lg border border-gray-300 px-3 text-xs font-bold dark:border-zinc-700">Overtime</button>
-            )}
-            {changeStatus.isError && <p role="alert" className="text-xs text-red-600">{changeStatus.error instanceof Error ? changeStatus.error.message : 'Status change failed.'}</p>}
-
             {/* Edit Form */}
-            {editing && canWrite && (
+            {detailTab === 'overview' && editing && canWrite && (
               <form
                 onSubmit={event => {
                   event.preventDefault();
@@ -1273,7 +1367,7 @@ export const LabourWorkspace: React.FC = () => {
             )}
 
             {/* Payment Form */}
-            {paying && canWrite && accountingOn && (
+            {detailTab === 'overview' && paying && canWrite && accountingOn && (
               <form
                 onSubmit={event => {
                   event.preventDefault();
@@ -1293,7 +1387,15 @@ export const LabourWorkspace: React.FC = () => {
                   <label htmlFor="labour-amount" className="block text-xs">Amount</label>
                   <input id="labour-amount" type="number" min="0.01" step="0.01" required value={amount} onChange={event => setAmount(event.target.value)} className={inputClass} />
                   <label htmlFor="labour-date" className="block text-xs">Payment date and time</label>
-                  <input id="labour-date" type="datetime-local" required value={effectiveAt} onChange={event => setEffectiveAt(event.target.value)} className={inputClass} />
+                  <input
+                    id="labour-date"
+                    type="datetime-local"
+                    required
+                    value={effectiveAt}
+                    onClick={event => { try { (event.currentTarget as HTMLInputElement & { showPicker?: () => void }).showPicker?.(); } catch {} }}
+                    onChange={event => { if (event.target.value) setEffectiveAt(event.target.value); }}
+                    className={`${inputClass} [color-scheme:light] dark:[color-scheme:dark]`}
+                  />
                   <label htmlFor="labour-note" className="block text-xs">Note (optional)</label>
                   <input id="labour-note" maxLength={500} value={note} onChange={event => setNote(event.target.value)} className={inputClass} />
                   {payment.isError && <p role="alert" className="text-xs text-red-600">{payment.error instanceof Error ? payment.error.message : 'Payment failed.'}</p>}
@@ -1306,16 +1408,23 @@ export const LabourWorkspace: React.FC = () => {
             )}
 
             {/* Attendance History inside modal */}
-            {supportsPersonAtt && (
-              <div className="space-y-1.5 border-t border-gray-100 pt-2 dark:border-zinc-800">
-                <h4 className="text-xs font-bold">Attendance ({selectedMonth})</h4>
+            {detailTab === 'attendance' && supportsPersonAtt && (
+              <div className="space-y-2 pt-1">
                 {personAtt.isPending && <p role="status" className="text-xs">Loading attendance…</p>}
+                {personAtt.isError && (
+                  <p role="alert" className="text-xs text-red-600">
+                    Attendance could not be loaded.{' '}
+                    <button type="button" className="underline" onClick={() => void personAtt.refetch()}>
+                      Retry
+                    </button>
+                  </p>
+                )}
                 {personAtt.isSuccess && (
                   <>
                     {personAtt.data.results.length === 0 ? (
                       <p className="text-xs text-gray-500">No attendance logged for {selectedMonth}.</p>
                     ) : (
-                      <ul className="max-h-40 overflow-y-auto divide-y divide-gray-100 text-xs dark:divide-zinc-800">
+                      <ul className="max-h-60 overflow-y-auto divide-y divide-gray-100 text-xs dark:divide-zinc-800">
                         {personAtt.data.results.map(att => (
                           <li key={att.id} className="flex items-center justify-between gap-2 py-1.5">
                             <span>
@@ -1329,43 +1438,53 @@ export const LabourWorkspace: React.FC = () => {
                         ))}
                       </ul>
                     )}
+                    {(personAtt.data.previous || personAtt.data.next) && (
+                      <div className="flex gap-3 text-xs pt-1">
+                        <button type="button" disabled={busy || !personAtt.data.previous} onClick={() => setAttPage(p => Math.max(1, p - 1))} className="disabled:opacity-40 cursor-pointer">Previous</button>
+                        <span>Page {attPage}</span>
+                        <button type="button" disabled={busy || !personAtt.data.next} onClick={() => setAttPage(p => p + 1)} className="disabled:opacity-40 cursor-pointer">Next</button>
+                      </div>
+                    )}
                   </>
                 )}
               </div>
             )}
 
             {/* Payment History */}
-            <h4 className="text-xs font-bold border-t border-gray-100 pt-2 dark:border-zinc-800">Payment history</h4>
-            {payments.isPending && <p role="status" className="text-xs">Loading payments…</p>}
-            {payments.isError && <p role="alert" className="text-xs text-red-600">Payments could not be loaded.</p>}
-            {payments.isSuccess && (
-              <>
-                <ul className="space-y-3 text-xs">
-                  {payments.data.results.map(row => (
-                    <li key={row.id} className="space-y-2">
-                      <p>
-                        {row.is_void ? 'Voided payment' : `₹${row.amount}`} · {new Date(row.effective_at).toLocaleString()}
-                        {row.note ? ` · ${row.note}` : ''}
-                      </p>
-                      <LabourPaymentCorrection
-                        companyId={companyId}
-                        userId={userId}
-                        personId={selected.id}
-                        payment={row}
-                        disabled={busy}
-                        canCorrect={!!canWrite && accountingOn}
-                        onBusyChange={setCorrectionBusy}
-                      />
-                    </li>
-                  ))}
-                </ul>
-                {payments.data.results.length === 0 && <p className="text-xs text-gray-500">No payments recorded.</p>}
-                <div className="flex gap-3 text-xs">
-                  <button type="button" disabled={busy || !payments.data.previous} onClick={() => setPaymentPage(p => p - 1)} className="disabled:opacity-40">Previous</button>
-                  <span>Page {paymentPage}</span>
-                  <button type="button" disabled={busy || !payments.data.next} onClick={() => setPaymentPage(p => p + 1)} className="disabled:opacity-40">Next</button>
-                </div>
-              </>
+            {detailTab === 'payments' && (
+              <div className="space-y-2 pt-1">
+                {payments.isPending && <p role="status" className="text-xs">Loading payments…</p>}
+                {payments.isError && <p role="alert" className="text-xs text-red-600">Payments could not be loaded.</p>}
+                {payments.isSuccess && (
+                  <>
+                    <ul className="space-y-3 text-xs">
+                      {payments.data.results.map(row => (
+                        <li key={row.id} className="space-y-2 rounded-lg border border-gray-100 p-2.5 dark:border-zinc-800">
+                          <p>
+                            {row.is_void ? 'Voided payment' : `₹${row.amount}`} · {new Date(row.effective_at).toLocaleString()}
+                            {row.note ? ` · ${row.note}` : ''}
+                          </p>
+                          <LabourPaymentCorrection
+                            companyId={companyId}
+                            userId={userId}
+                            personId={selected.id}
+                            payment={row}
+                            disabled={busy}
+                            canCorrect={!!canWrite && accountingOn}
+                            onBusyChange={setCorrectionBusy}
+                          />
+                        </li>
+                      ))}
+                    </ul>
+                    {payments.data.results.length === 0 && <p className="text-xs text-gray-500">No payments recorded.</p>}
+                    <div className="flex gap-3 text-xs">
+                      <button type="button" disabled={busy || !payments.data.previous} onClick={() => setPaymentPage(p => p - 1)} className="disabled:opacity-40 cursor-pointer">Previous</button>
+                      <span>Page {paymentPage}</span>
+                      <button type="button" disabled={busy || !payments.data.next} onClick={() => setPaymentPage(p => p + 1)} className="disabled:opacity-40 cursor-pointer">Next</button>
+                    </div>
+                  </>
+                )}
+              </div>
             )}
           </section>
         </div>
@@ -1392,6 +1511,52 @@ export const LabourWorkspace: React.FC = () => {
             });
           }}
         />
+      )}
+      {deleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-worker-title"
+          onClick={e => { if (e.target === e.currentTarget && !deletePerson.isPending) setDeleteTarget(null); }}
+        >
+          <section className="w-full max-w-md rounded-2xl border border-gray-200 bg-white p-5 shadow-xl dark:border-zinc-800 dark:bg-zinc-950 space-y-4">
+            <div className="space-y-1.5">
+              <h3 id="delete-worker-title" className="text-base font-bold text-gray-950 dark:text-white">
+                Delete {deleteTarget.name}?
+              </h3>
+              <p className="text-xs leading-relaxed text-gray-600 dark:text-zinc-400">
+                If this worker has <strong>no</strong> attendance, overtime, vehicle work, status, wage-change, or payment history, the record will be <strong>permanently deleted</strong>.
+              </p>
+              <p className="text-xs leading-relaxed text-gray-600 dark:text-zinc-400">
+                If any history exists, the worker will be <strong>safely deactivated</strong> instead so all salary and audit records are preserved.
+              </p>
+            </div>
+            {deletePerson.isError && (
+              <p role="alert" className="text-xs text-red-600">
+                {deletePerson.error instanceof Error ? deletePerson.error.message : 'Could not delete worker.'}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={deletePerson.isPending}
+                onClick={() => { deletePerson.reset(); setDeleteTarget(null); }}
+                className="rounded-lg border border-gray-300 px-3 py-2 text-xs font-semibold text-gray-700 hover:bg-gray-50 dark:border-zinc-700 dark:text-zinc-200 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletePerson.isPending}
+                onClick={() => deletePerson.mutate(deleteTarget)}
+                className="rounded-lg bg-red-600 px-3 py-2 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-60 cursor-pointer"
+              >
+                {deletePerson.isPending ? 'Deleting...' : 'Confirm Delete'}
+              </button>
+            </div>
+          </section>
+        </div>
       )}
     </div>
   );

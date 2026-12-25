@@ -143,6 +143,7 @@ BUSINESS_WRITE_ACTIONS = {
     "labour.person.create",
     "labour.person.update",
     "labour.person.status",
+    "labour.person.delete",
     "labour.attendance.mark",
     "labour.vehicle_work.manage",
     "labour.overtime.manage",

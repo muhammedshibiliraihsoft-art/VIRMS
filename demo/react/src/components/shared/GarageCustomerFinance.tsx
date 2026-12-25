@@ -17,6 +17,7 @@ import {
 import { useInventoryProducts } from '../../api/inventoryQueries';
 import { SmartCategorySelect } from './SmartCategorySelect';
 import { SupplierSelectField } from './SupplierSelectField';
+import { DateTimeStepField } from './DateTimeStepField';
 
 type Action = 'charge' | 'cost' | 'costCorrection' | 'receipt' | 'supplierReturn';
 interface Props { companyId: string; userId: string; job: GarageJob; accountingEnabled: boolean; canWrite?: boolean; canSettleAccounting?: boolean; disabled?: boolean; onBusyChange?: (busy: boolean) => void }
@@ -25,6 +26,8 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
   const client = useQueryClient();
   const [action, setAction] = useState<Action | null>(null);
   const [amount, setAmount] = useState('');
+  const [discountAmount, setDiscountAmount] = useState('');
+  const [discountReason, setDiscountReason] = useState('');
   const [description, setDescription] = useState('');
   const [costCategoryId, setCostCategoryId] = useState('');
   const [supplierId, setSupplierId] = useState('');
@@ -84,9 +87,11 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
       const correcting = (job.charge_version ?? 0) > 0;
       if (correcting && !description.trim()) throw new Error('Reason for correction is required.');
       if (!correcting && !voucher.trim()) throw new Error('Voucher / bill number is required.');
+      const disc = discountAmount.trim() && Number(discountAmount) > 0 ? discountAmount.trim() : '';
+      const discReason = discountReason.trim();
       return garageApi.charge(companyId, userId, job.id, correcting
-        ? { amount, expected_version: chargeVersion, reason: description.trim() }
-        : { amount, expected_version: chargeVersion, reason: description.trim(), reference: voucher.trim() });
+        ? { amount, ...(disc ? { discount_amount: disc } : {}), ...(discReason ? { discount_reason: discReason } : {}), expected_version: chargeVersion, reason: description.trim() }
+        : { amount, ...(disc ? { discount_amount: disc } : {}), ...(discReason ? { discount_reason: discReason } : {}), expected_version: chargeVersion, reason: description.trim(), reference: voucher.trim() });
     }
     if (action === 'cost') {
       if (!voucher.trim()) throw new Error('Voucher / bill number is required.');
@@ -101,8 +106,12 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
           fitting_charge: invAttachment.fittingCharge || '0.00',
         });
       }
+      const disc = discountAmount.trim() && Number(discountAmount) > 0 ? discountAmount.trim() : '';
+      const discReason = discountReason.trim();
       return garageApi.customerCost(companyId, userId, job.id, {
         amount,
+        ...(disc ? { discount_amount: disc } : {}),
+        ...(discReason ? { discount_reason: discReason } : {}),
         description: description.trim(),
         ...(costCategoryId ? { category_id: costCategoryId } : {}),
         ...(supplierId ? { supplier_id: supplierId } : {}),
@@ -121,7 +130,15 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
     }
     if (action === 'costCorrection' && correctingCost) {
       if (!description.trim()) throw new Error('Reason for correction is required.');
-      return garageApi.correctCustomerCost(companyId, userId, job.id, correctingCost.id, { amount, expected_version: correctingCost.version, reason: description.trim() });
+      const disc = discountAmount.trim() && Number(discountAmount) > 0 ? discountAmount.trim() : '';
+      const discReason = discountReason.trim();
+      return garageApi.correctCustomerCost(companyId, userId, job.id, correctingCost.id, {
+        amount,
+        ...(disc ? { discount_amount: disc } : {}),
+        ...(discReason ? { discount_reason: discReason } : {}),
+        expected_version: correctingCost.version,
+        reason: description.trim(),
+      });
     }
     if (action === 'receipt') {
       if (!reference.trim()) throw new Error('Receipt reference is required.');
@@ -150,7 +167,7 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
       client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'history', job.id] }),
       client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'print', job.id] }),
     ]);
-    setAction(null); setAmount(''); setDescription(''); setCostCategoryId(''); setSupplierId(''); setReturningCost(null); setReference(''); setVoucher(''); setAccountId(''); setReceiptDate(''); setInvAttachment(EMPTY_INVENTORY_ATTACHMENT);
+    setAction(null); setAmount(''); setDiscountAmount(''); setDiscountReason(''); setDescription(''); setCostCategoryId(''); setSupplierId(''); setReturningCost(null); setReference(''); setVoucher(''); setAccountId(''); setReceiptDate(''); setInvAttachment(EMPTY_INVENTORY_ATTACHMENT);
   }, onError: () => { printAfterReceipt.current = false; }, onSettled: () => onBusyChange?.(false) });
   const cancelCostMutation = useMutation({
     mutationFn: async () => {
@@ -174,7 +191,7 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
     },
     onSettled: () => onBusyChange?.(false),
   });
-  const choose = (next: Action, cost?: GarageCustomerCost) => { mutation.reset(); cancelCostMutation.reset(); printAfterReceipt.current = false; setCancellingCost(null); setCancelReason(''); setAction(next); setChargeVersion(job.charge_version ?? 0); setCorrectingCost(cost ?? null); setReturningCost(next === 'supplierReturn' ? (cost ?? null) : null); setAmount(next === 'supplierReturn' ? (cost?.supplier_net_credit ?? cost?.amount ?? '') : (cost?.amount ?? '')); setDescription(''); setCostCategoryId(''); setSupplierId(next === 'costCorrection' ? (cost?.supplier_id ?? '') : ''); setReference(''); setVoucher(cost?.reference ?? ''); setAccountId(''); setReceiptDate(''); setInvAttachment(EMPTY_INVENTORY_ATTACHMENT); };
+  const choose = (next: Action, cost?: GarageCustomerCost) => { mutation.reset(); cancelCostMutation.reset(); printAfterReceipt.current = false; setCancellingCost(null); setCancelReason(''); setAction(next); setChargeVersion(job.charge_version ?? 0); setCorrectingCost(cost ?? null); setReturningCost(next === 'supplierReturn' ? (cost ?? null) : null); setAmount(next === 'supplierReturn' ? (cost?.supplier_net_credit ?? cost?.amount ?? '') : (cost?.amount ?? '')); setDiscountAmount(next === 'charge' ? (job.customer_charge_discount ?? '') : (cost?.discount_amount ?? '')); setDiscountReason(next === 'charge' ? (job.customer_charge_discount_reason ?? '') : (cost?.discount_reason ?? '')); setDescription(''); setCostCategoryId(''); setSupplierId(next === 'costCorrection' ? (cost?.supplier_id ?? '') : ''); setReference(''); setVoucher(cost?.reference ?? ''); setAccountId(''); setReceiptDate(''); setInvAttachment(EMPTY_INVENTORY_ATTACHMENT); };
   const openPrint = (document: GaragePrintDocument, receiptId?: string | null) => {
     setPrintMenuOpen(false);
     if (document === 'charge' && job.customer_charge != null && Number(job.outstanding ?? '0') > 0) {
@@ -230,7 +247,36 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
         </fieldset>
       </form>
     )}
-    {paymentCostId && costs.data?.results.find(cost => cost.id === paymentCostId) && <GarageCostPayments key={paymentCostId} companyId={companyId} userId={userId} jobId={job.id} cost={costs.data.results.find(cost => cost.id === paymentCostId)!} canWrite={canWrite} canSettle={canSettleAccounting} accountingEnabled={accountingEnabled} disabled={disabled || anyPending} onBusyChange={onBusyChange ?? (() => {})} onClose={() => setPaymentCostId(null)} />}
+    {paymentCostId && costs.data?.results.find(cost => cost.id === paymentCostId) && (
+      <div
+        className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1px]"
+        role="presentation"
+        onMouseDown={event => {
+          if (event.target === event.currentTarget && !disabled && !anyPending) setPaymentCostId(null);
+        }}
+      >
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Cost payments dialog"
+          className="w-full max-w-xl max-h-[88vh] overflow-y-auto rounded-2xl border border-gray-200 bg-white p-3 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+        >
+          <GarageCostPayments
+            key={paymentCostId}
+            companyId={companyId}
+            userId={userId}
+            jobId={job.id}
+            cost={costs.data.results.find(cost => cost.id === paymentCostId)!}
+            canWrite={canWrite}
+            canSettle={canSettleAccounting}
+            accountingEnabled={accountingEnabled}
+            disabled={disabled || anyPending}
+            onBusyChange={onBusyChange ?? (() => {})}
+            onClose={() => setPaymentCostId(null)}
+          />
+        </div>
+      </div>
+    )}
     {history && <GarageCustomerHistory key={`${history.kind}:${history.costId ?? ''}`} companyId={companyId} userId={userId} jobId={job.id} kind={history.kind} costId={history.costId} canCorrect={canSettleAccounting && accountingEnabled} disabled={disabled || anyPending} onBusyChange={onBusyChange} onPrint={(kind, id) => kind === 'receipts' ? openPrint('receipt', id) : openPrint('charge')} onClose={() => setHistory(null)} />}
     {(canWrite || canSettleAccounting) && <fieldset disabled={disabled} className="space-y-3"><div className="flex flex-wrap gap-2 text-xs">
       {canWrite && job.status === 'OPEN' && <><button type="button" disabled={anyPending} onClick={() => choose('charge')} className="rounded border border-gray-300 px-3 py-2">{job.customer_charge == null ? 'Set charge' : 'Correct charge'}</button><button type="button" disabled={anyPending} onClick={() => choose('cost')} className="rounded border border-gray-300 px-3 py-2">Add cost</button></>}
@@ -255,6 +301,18 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
             <label htmlFor="garage-finance-amount" className="block text-xs">Amount</label>
             <input id="garage-finance-amount" type="number" min={action === 'charge' ? '0' : '0.01'} step="0.01" required value={amount} onChange={event => setAmount(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" />
           </>
+        )}
+        {(action === 'charge' || action === 'cost' || action === 'costCorrection') && (
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div>
+              <label htmlFor="garage-finance-discount" className="block text-xs">Discount (₹, optional)</label>
+              <input id="garage-finance-discount" type="number" min="0" step="0.01" placeholder="0.00" value={discountAmount} onChange={event => setDiscountAmount(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" />
+            </div>
+            <div>
+              <label htmlFor="garage-finance-discount-reason" className="block text-xs">Discount reason (optional)</label>
+              <input id="garage-finance-discount-reason" maxLength={500} placeholder="Optional note" value={discountReason} onChange={event => setDiscountReason(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" />
+            </div>
+          </div>
         )}
         {action === 'cost' && (
           <SmartCategorySelect
@@ -285,7 +343,7 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
         )}
         {action !== 'receipt' && <><label htmlFor="garage-finance-description" className="block text-xs">{action === 'cost' ? 'Description (optional)' : action === 'charge' && (job.charge_version ?? 0) === 0 ? 'Note (optional)' : action === 'supplierReturn' ? 'Reason for return (min 3 chars)' : 'Reason for correction'}</label><input id="garage-finance-description" value={description} onChange={event => setDescription(event.target.value)} required={action === 'costCorrection' || action === 'supplierReturn' || (action === 'charge' && (job.charge_version ?? 0) > 0)} maxLength={500} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" />{action === 'cost' && <p className="text-xs text-gray-500">Records the cost; it does not record a payment.</p>}</>}
         {needsVoucher && <><label htmlFor="garage-finance-voucher" className="block text-xs">Voucher / bill number</label><input id="garage-finance-voucher" required maxLength={200} value={voucher} onChange={event => setVoucher(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" /><p className="text-xs text-gray-500">Enter a unique bill / voucher number for this Company.</p></>}
-        {action === 'receipt' && <><label htmlFor="garage-receipt-account" className="block text-xs">Cash / Bank account</label><select id="garage-receipt-account" value={accountId} onChange={event => setAccountId(event.target.value)} required className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900"><option value="">Select account</option>{activeAccounts.map(account => <option key={account.id} value={account.id}>{account.label} · {account.account_type}</option>)}</select>{accounts.isPending && <p role="status" className="text-xs">Loading accounts…</p>}{accounts.isError && <p role="alert" className="text-xs text-red-600">Accounts could not be loaded.</p>}<label htmlFor="garage-receipt-reference" className="block text-xs">Receipt reference</label><input id="garage-receipt-reference" required maxLength={200} value={reference} onChange={event => setReference(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" /><label htmlFor="garage-receipt-date" className="block text-xs">Received date and time (optional)</label><input id="garage-receipt-date" type="datetime-local" value={receiptDate} onClick={event => { try { (event.currentTarget as HTMLInputElement & { showPicker?: () => void }).showPicker?.(); } catch {} }} onChange={event => setReceiptDate(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs [color-scheme:light] dark:bg-zinc-900 dark:text-white dark:[color-scheme:dark]" /><p className="text-xs text-gray-500">Leave blank to use the current time. Only record money actually received. Outstanding ₹{job.outstanding ?? '—'}.</p></>}
+        {action === 'receipt' && <><label htmlFor="garage-receipt-account" className="block text-xs">Cash / Bank account</label><select id="garage-receipt-account" value={accountId} onChange={event => setAccountId(event.target.value)} required className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900"><option value="">Select account</option>{activeAccounts.map(account => <option key={account.id} value={account.id}>{account.label} · {account.account_type}</option>)}</select>{accounts.isPending && <p role="status" className="text-xs">Loading accounts…</p>}{accounts.isError && <p role="alert" className="text-xs text-red-600">Accounts could not be loaded.</p>}<label htmlFor="garage-receipt-reference" className="block text-xs">Receipt reference</label><input id="garage-receipt-reference" required maxLength={200} value={reference} onChange={event => setReference(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" /><label htmlFor="garage-receipt-date" className="block text-xs">Received date and time (optional)</label><DateTimeStepField id="garage-receipt-date" value={receiptDate} disabled={mutation.isPending} onChange={setReceiptDate} /><p className="text-xs text-gray-500">Leave blank to use the current time. Only record money actually received. Outstanding ₹{job.outstanding ?? '—'}.</p></>}
         {chargeChanged && <p role="alert" className="text-xs text-red-600">The charge changed. Cancel and reopen the form to review the latest amount.</p>}
         {mutation.isError && <p role="alert" className="text-xs text-red-600">{mutation.error instanceof Error ? mutation.error.message : 'Could not save.'}</p>}
         <div className="flex flex-wrap gap-2"><button type="submit" onClick={() => { printAfterReceipt.current = false; }} disabled={chargeChanged || mutation.isPending || (action === 'receipt' && (!accounts.isSuccess || !accountId)) || (isInventoryCost && Boolean(invCalc.stockError))} className="rounded bg-[var(--theme-primary)] px-3 py-2 text-xs text-white disabled:opacity-40">{mutation.isPending ? 'Saving…' : 'Save'}</button>{action === 'receipt' && <button type="button" disabled={chargeChanged || mutation.isPending || !accounts.isSuccess || !accountId} onClick={() => { printAfterReceipt.current = true; formRef.current?.requestSubmit(); }} className="rounded border border-gray-300 px-3 py-2 text-xs disabled:opacity-40">{mutation.isPending ? 'Saving…' : 'Save & print'}</button>}<button type="button" onClick={() => { printAfterReceipt.current = false; setAction(null); }} className="rounded border border-gray-300 px-3 py-2 text-xs">Cancel</button></div>
@@ -300,6 +358,6 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
         <button type="button" onClick={() => setUnpaidPrompt(false)} className="block w-full rounded border border-gray-300 px-3 py-2 text-xs">Cancel</button>
       </section>
     </div>}
-    {printState && <GaragePrintModal companyId={companyId} userId={userId} jobId={job.id} document={printState.document} receiptId={printState.receiptId ?? null} onClose={() => setPrintState(null)} />}
+    {printState && <GaragePrintModal companyId={companyId} userId={userId} jobId={job.id} document={printState.document} receiptId={printState.receiptId ?? null} canCompleteOnPrint={canWrite} onClose={() => setPrintState(null)} />}
   </div>;
 };

@@ -3122,7 +3122,7 @@ function fieldsForAction(kind: FormAction, context: {
   const date = (key = 'effective_at', label = 'Effective date and time'): FieldSpec => ({ key, label, type: 'datetime' });
   const text = (key: string, label: string, required = true, help?: string): FieldSpec => ({ key, label, type: 'text', required, help });
   switch (kind.kind) {
-    case 'vehicle': return [text('registration', 'Registration'), text('model', 'Model / description'), ...branchFields, money('purchase_cost', 'Purchase cost'), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), ...(context.companyAccountant ? [money('running_capital_amount', 'Running Capital allocation', false)] : []), money('initial_payment_amount', 'Initial seller payment (0 allowed)', false), ...vehiclePaymentFields, date('purchased_at', 'Purchase date')];
+    case 'vehicle': return [text('registration', 'Registration'), text('model', 'Model / description'), ...branchFields, money('purchase_cost', 'Purchase cost'), money('discount_amount', 'Discount (₹, optional)', false), text('discount_reason', 'Discount reason (optional)', false), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), ...(context.companyAccountant ? [money('running_capital_amount', 'Running Capital allocation', false)] : []), money('initial_payment_amount', 'Initial seller payment (0 allowed)', false), ...vehiclePaymentFields, date('purchased_at', 'Purchase date')];
     case 'vehicleEdit': return [
       text('registration', 'Registration'),
       text('model', 'Model / description'),
@@ -3137,7 +3137,7 @@ function fieldsForAction(kind: FormAction, context: {
         text('reason', 'Reason (required for cost/funding changes)', false),
       ] : []),
     ];
-    case 'purchase': return [money('purchase_cost', 'Purchase cost'), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), ...(context.companyAccountant ? [money('running_capital_amount', 'Running Capital allocation', false)] : []), money('initial_payment_amount', 'Initial seller payment (0 allowed)', false), ...purchasePaymentFields, date('purchased_at', 'Purchase date')];
+    case 'purchase': return [money('purchase_cost', 'Purchase cost'), money('discount_amount', 'Discount (₹, optional)', false), text('discount_reason', 'Discount reason (optional)', false), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), ...(context.companyAccountant ? [money('running_capital_amount', 'Running Capital allocation', false)] : []), money('initial_payment_amount', 'Initial seller payment (0 allowed)', false), ...purchasePaymentFields, date('purchased_at', 'Purchase date')];
     case 'purchasePayment': {
       const p = context.purchase;
       const unfundedCents = p ? (moneyCents(p.purchase_cost) - moneyCents(p.investor_fund_amount) - moneyCents(p.running_capital_amount)) : 0n;
@@ -3168,8 +3168,8 @@ function fieldsForAction(kind: FormAction, context: {
       },
       text('reason', 'Reason for Investor reassignment'),
     ];
-    case 'purchaseCorrection': return [money('purchase_cost', 'Corrected purchase cost'), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), ...(context.companyAccountant ? [money('running_capital_amount', 'Running Capital allocation', false)] : []), date('purchased_at', 'Purchase date'), text('reason', 'Reason')];
-    case 'expense': return [...(context.hideExpenseAmount ? [] : [money('amount', 'Total vehicle expense')]), text('description', 'Expense description (optional)', false), ...(context.companyAccountant && context.investmentOn ? [{ key: 'investor_id', label: 'Investor', type: 'select' as const, options: context.investors.map((investor) => ({ value: investor.id, label: investor.name })), help: 'Available Investor Fund is used first; Company Running Capital covers the balance.' }] : []), date()];
+    case 'purchaseCorrection': return [money('purchase_cost', 'Corrected purchase cost'), money('discount_amount', 'Discount (₹, optional)', false), text('discount_reason', 'Discount reason (optional)', false), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), ...(context.companyAccountant ? [money('running_capital_amount', 'Running Capital allocation', false)] : []), date('purchased_at', 'Purchase date'), text('reason', 'Reason')];
+    case 'expense': return [...(context.hideExpenseAmount ? [] : [money('amount', 'Total vehicle expense')]), money('discount_amount', 'Discount (₹, optional)', false), text('discount_reason', 'Discount reason (optional)', false), text('description', 'Expense description (optional)', false), ...(context.companyAccountant && context.investmentOn ? [{ key: 'investor_id', label: 'Investor', type: 'select' as const, options: context.investors.map((investor) => ({ value: investor.id, label: investor.name })), help: 'Available Investor Fund is used first; Company Running Capital covers the balance.' }] : []), date()];
     case 'expensePayment': return [...accountFields, money('amount', 'Installment amount'), text('reference', 'External reference (bank ID / cash voucher)'), date()];
     case 'expenseRefund': {
       const fields: FieldSpec[] = [...accountFields, money('amount', 'Actual refund received')];
@@ -3194,6 +3194,8 @@ function fieldsForAction(kind: FormAction, context: {
         : [];
       return [
         money('amount', 'Expense amount'),
+        money('discount_amount', 'Discount (₹, optional)', false),
+        text('discount_reason', 'Discount reason (optional)', false),
         { key: 'category_id', label: 'Expense category (optional)', type: 'select', required: false, options: [] },
         text('description', 'Description'),
         ...fundFields,
@@ -3222,6 +3224,8 @@ function fieldsForAction(kind: FormAction, context: {
         : [];
       return [
         money('sale_price', 'Sale price'),
+        money('discount_amount', 'Discount (₹, optional)', false),
+        text('discount_reason', 'Discount reason (optional)', false),
         text('buyer_name', 'Buyer name'),
         text('buyer_phone', 'Buyer phone'),
         money('initial_receipt_amount', 'Payment received at sale (0 allowed)', false),
@@ -3243,6 +3247,8 @@ function fieldsForAction(kind: FormAction, context: {
       }] : []), date()];
     case 'saleCorrection': return [
       money('sale_price', 'Corrected sale price', false),
+      money('discount_amount', 'Discount (₹, optional)', false),
+      text('discount_reason', 'Discount reason (optional)', false),
       text('buyer_name', 'Buyer name', false),
       text('buyer_phone', 'Buyer phone', false),
       date('sold_at', 'Sale date and time'),
@@ -3323,7 +3329,10 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
       validateExplicitFunding(values.purchase_cost, investorFund, explicitRunningCapital);
       return { module: 'vehicle-management', suffix: 'stock-vehicles/', body: {
         registration: values.registration, model: values.model, branch_id: values.branch_id,
-        purchase_cost: values.purchase_cost, seller_name: values.seller_name, seller_phone: values.seller_phone ?? '',
+        purchase_cost: values.purchase_cost,
+        ...(values.discount_amount?.trim() ? { discount_amount: values.discount_amount.trim() } : {}),
+        ...(values.discount_reason?.trim() ? { discount_reason: values.discount_reason.trim() } : {}),
+        seller_name: values.seller_name, seller_phone: values.seller_phone ?? '',
         investor_id: fundUsed ? values.investor_id : null, investor_fund_amount: investorFund,
         running_capital_amount: explicitRunningCapital,
         purchased_at: values.purchased_at ? toIso(values.purchased_at) : undefined,
@@ -3339,7 +3348,10 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
       validateExplicitFunding(values.purchase_cost, investorFund, explicitRunningCapital);
       return { module: 'vehicle-management', suffix: 'purchases/', body: {
         vehicle_id: context.selectedVehicle.id, branch_id: context.selectedVehicle.branch_id,
-        purchase_cost: values.purchase_cost, seller_name: values.seller_name, seller_phone: values.seller_phone ?? '',
+        purchase_cost: values.purchase_cost,
+        ...(values.discount_amount?.trim() ? { discount_amount: values.discount_amount.trim() } : {}),
+        ...(values.discount_reason?.trim() ? { discount_reason: values.discount_reason.trim() } : {}),
+        seller_name: values.seller_name, seller_phone: values.seller_phone ?? '',
         investor_id: fundUsed ? values.investor_id : null, investor_fund_amount: investorFund,
         running_capital_amount: explicitRunningCapital,
         purchased_at: values.purchased_at ? toIso(values.purchased_at) : undefined,
@@ -3407,6 +3419,8 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
         suffix: `purchases/${action.targetId}/corrections/`,
         body: {
           purchase_cost: validated.cost,
+          ...(values.discount_amount?.trim() ? { discount_amount: values.discount_amount.trim() } : {}),
+          ...(values.discount_reason !== undefined && values.discount_reason.trim() ? { discount_reason: values.discount_reason.trim() } : {}),
           ...(checkInvestor ? {
             investor_id: validated.investorId,
             investor_fund_amount: validated.fund,
@@ -3436,6 +3450,8 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
       }
       return { module: 'vehicle-management', suffix: `vehicles/${context.selectedVehicle.id}/expenses/`, body: {
         amount,
+        ...(values.discount_amount?.trim() ? { discount_amount: values.discount_amount.trim() } : {}),
+        ...(values.discount_reason?.trim() ? { discount_reason: values.discount_reason.trim() } : {}),
         description: (values.description ?? '').trim(),
         ...(values.category_id ? { category_id: values.category_id } : {}),
         investor_id: values.investor_id || null,
@@ -3470,6 +3486,8 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
         suffix: `expenses/${action.targetId}/corrections/`,
         body: {
           amount,
+          ...(values.discount_amount?.trim() ? { discount_amount: values.discount_amount.trim() } : {}),
+          ...(values.discount_reason?.trim() ? { discount_reason: values.discount_reason.trim() } : {}),
           category_id: values.category_id || null,
           description: values.description ?? '',
           ...(values.effective_at ? { effective_at: toIso(values.effective_at) } : {}),
@@ -3510,6 +3528,8 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
         vehicle_id: context.selectedVehicle.id,
         branch_id: context.selectedVehicle.branch_id,
         sale_price: values.sale_price,
+        ...(values.discount_amount?.trim() ? { discount_amount: values.discount_amount.trim() } : {}),
+        ...(values.discount_reason?.trim() ? { discount_reason: values.discount_reason.trim() } : {}),
         buyer_name: values.buyer_name,
         buyer_phone: values.buyer_phone,
         sold_at: values.sold_at ? toIso(values.sold_at) : undefined,
@@ -3543,6 +3563,8 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
         suffix: `sales/${action.targetId}/corrections/`,
         body: {
           ...(values.sale_price?.trim() ? { sale_price: values.sale_price.trim() } : {}),
+          ...(values.discount_amount?.trim() ? { discount_amount: values.discount_amount.trim() } : {}),
+          ...(values.discount_reason?.trim() ? { discount_reason: values.discount_reason.trim() } : {}),
           ...(values.buyer_name?.trim() && values.buyer_name.trim() !== targetSale?.buyer_name ? { buyer_name: values.buyer_name.trim() } : {}),
           ...(values.buyer_phone?.trim() && values.buyer_phone.trim() !== targetSale?.buyer_phone ? { buyer_phone: values.buyer_phone.trim() } : {}),
           ...(values.sold_at ? { sold_at: toIso(values.sold_at) } : {}),
@@ -4580,10 +4602,24 @@ function VehiclePanel(props: {
   detailPage: number; detailHasPrevious: boolean; detailHasNext: boolean; onDetailPage: (page: number) => void; expenseRunningCapitalTotal?: string;
 }) {
   const { currentCompany, user } = useAuth();
+  const detailQueryClient = useQueryClient();
   const runningView = props.routeKey === 'Running Capital';
   const hideRegisterButton = runningView || props.routeKey === 'Sold Vehicles';
   const [viewMode, setViewMode] = useState<EntityViewMode>('cards');
   const [vehiclePrintOpen, setVehiclePrintOpen] = useState(false);
+  const openStockJobQuery = useQuery({
+    queryKey: ['garage', user?.id, currentCompany?.id, 'vehicle-open-stock-job', props.selectedVehicle?.id],
+    queryFn: async ({ signal }) => {
+      const page = await garageApi.jobs(currentCompany!.id, 1, signal, {
+        context: 'STOCK',
+        status: 'OPEN',
+        search: props.selectedVehicle!.registration,
+      });
+      return page.results.find((row) => row.vehicle_id === props.selectedVehicle!.id) ?? null;
+    },
+    enabled: vehiclePrintOpen && Boolean(currentCompany?.id) && Boolean(props.selectedVehicle?.id),
+    retry: false,
+  });
   const workSummaryQuery = useQuery({
     queryKey: ['vehicle-work-summary', user?.id, currentCompany?.id, props.selectedVehicle?.id],
     queryFn: ({ signal }) => garageApi.vehicleWorkSummary(currentCompany!.id, props.selectedVehicle!.id, signal),
@@ -5251,6 +5287,13 @@ function VehiclePanel(props: {
           ...printInput,
           workSummary: ws ? { workerCount: ws.worker_count, workDays: ws.work_days, workerDays: ws.worker_days } : null,
         });
+        const openStockJob = openStockJobQuery.data ?? null;
+        const handoverPending = Boolean(props.sale && !props.sale.is_handed_over);
+        const receivableNum = props.sale ? Number(props.sale.receivable ?? '0') : 0;
+        const unpaidWarn =
+          props.sale && Number.isFinite(receivableNum) && receivableNum > 0
+            ? `Warning: Unpaid balance — ₹${props.sale.receivable} due. Completing work or handover does not record payment.`
+            : null;
         return (
           <FormalPrintModal
             spec={customerSpec}
@@ -5260,6 +5303,47 @@ function VehiclePanel(props: {
             ]}
             defaultCopyId="customer"
             csvFilename={`vehicle-${props.selectedVehicle.registration.toLowerCase().replace(/\s+/g, '-')}`}
+            printConfirm={
+              currentCompany && user && (openStockJob || handoverPending)
+                ? {
+                    hasOpenJob: Boolean(openStockJob),
+                    jobLabel: openStockJob
+                      ? `Mark Stock garage job (${openStockJob.vehicle_registration}) as Completed`
+                      : undefined,
+                    hasHandoverPending: handoverPending,
+                    handoverLabel: 'Mark handed over?',
+                    unpaidWarning: unpaidWarn,
+                    unsoldActionLabel: 'Confirm Sale…',
+                    onUnsoldAction:
+                      !props.selectedVehicle.is_sold && props.purchase && !runningView
+                        ? () => props.onSale(props.selectedVehicle!)
+                        : undefined,
+                    onConfirm: async ({ completeJob, markHandedOver }) => {
+                      if (completeJob && openStockJob) {
+                        await garageApi.setStatus(
+                          currentCompany.id,
+                          user.id,
+                          openStockJob.id,
+                          'COMPLETED',
+                          openStockJob.status_version,
+                        );
+                      }
+                      if (markHandedOver && props.sale) {
+                        await phase5Api.recordSaleHandover(
+                          currentCompany.id,
+                          user.id,
+                          props.sale.id,
+                          {},
+                        );
+                      }
+                      await Promise.all([
+                        detailQueryClient.invalidateQueries({ queryKey: ['garage', user.id, currentCompany.id] }),
+                        detailQueryClient.invalidateQueries({ queryKey: ['phase5', user.id, currentCompany.id] }),
+                      ]);
+                    },
+                  }
+                : undefined
+            }
             onClose={() => setVehiclePrintOpen(false)}
           />
         );

@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  InventoryProduct,
   InventorySupplier,
   SupplierEntryType,
   SupplierPaymentMode,
@@ -30,7 +31,7 @@ import {
 import { ApiError } from '../../api/apiError';
 import { buildFormalDocumentHtml } from '../../utils/formalPrint';
 import { printHtml } from '../../utils/garagePrint';
-import { istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
+import { istDateString, istLocalToIso } from '../../utils/istDate';
 import { PageKpiRow } from './PageKpiRow';
 import {
   LockedTableShell,
@@ -137,19 +138,24 @@ export const SupplierCreditPanel: React.FC<Props> = ({
   const [billSupplier, setBillSupplier] = useState<InventorySupplier | null>(null);
   const [billType, setBillType] = useState<SupplierEntryType>('PAYMENT');
   const [billAmount, setBillAmount] = useState('');
-  const [billPaidNow, setBillPaidNow] = useState('');
+  const [billDiscount, setBillDiscount] = useState('');
+  const [billDiscountReason, setBillDiscountReason] = useState('');
   const [billMode, setBillMode] = useState<SupplierPaymentMode>('CASH');
   const [billRef, setBillRef] = useState('');
   const [billDesc, setBillDesc] = useState('');
-  const [billDate, setBillDate] = useState(istDateTimeLocal);
+  const [billDate, setBillDate] = useState(istDateString);
   const [billError, setBillError] = useState<string | null>(null);
   const [returnMode, setReturnMode] = useState<'product' | 'amount'>('product');
   const [returnProductId, setReturnProductId] = useState('');
+  const [returnProductSearch, setReturnProductSearch] = useState('');
+  const [selectedReturnProductState, setSelectedReturnProductState] = useState<InventoryProduct | null>(null);
   const [returnQty, setReturnQty] = useState('');
   const [returnUnitPrice, setReturnUnitPrice] = useState('');
 
   const [statementSupplier, setStatementSupplier] = useState<InventorySupplier | null>(null);
   const [reverseError, setReverseError] = useState<string | null>(null);
+  const [reverseTargetId, setReverseTargetId] = useState<string | null>(null);
+  const [reverseReason, setReverseReason] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<InventorySupplier | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
@@ -167,7 +173,12 @@ export const SupplierCreditPanel: React.FC<Props> = ({
   const entriesQuery = useSupplierEntries(userId, companyId, statementSupplier?.id);
   const productsQuery = useInventoryProducts(
     userId,
-    { companyId, isActive: true, page: 1 },
+    {
+      companyId,
+      isActive: true,
+      page: 1,
+      ...(returnProductSearch.trim() ? { search: returnProductSearch.trim() } : {}),
+    },
     { enabled: Boolean(userId && companyId && billSupplier && billType === 'RETURN') },
   );
 
@@ -181,10 +192,13 @@ export const SupplierCreditPanel: React.FC<Props> = ({
     });
   }, [billSupplier, productsQuery.data?.results]);
 
-  const selectedReturnProduct = useMemo(
-    () => availableProducts.find((p) => p.id === returnProductId) ?? null,
-    [availableProducts, returnProductId],
-  );
+  const selectedReturnProduct = useMemo(() => {
+    if (!returnProductId) return null;
+    return (
+      availableProducts.find((p) => p.id === returnProductId) ??
+      (selectedReturnProductState?.id === returnProductId ? selectedReturnProductState : null)
+    );
+  }, [availableProducts, returnProductId, selectedReturnProductState]);
 
   const computedReturnAmount = useMemo(() => {
     if (!selectedReturnProduct) return 0;
@@ -197,26 +211,19 @@ export const SupplierCreditPanel: React.FC<Props> = ({
   const suppliers = suppliersQuery.data?.results ?? [];
   const summary = suppliersQuery.data?.summary;
 
-  const addedToCredit = useMemo(() => {
-    const a = Number(billAmount || 0);
-    const p = Number(billPaidNow || 0);
-    if (!Number.isFinite(a) || a <= 0) return 0;
-    const paid = Number.isFinite(p) && p > 0 ? p : 0;
-    return Math.max(0, a - paid);
-  }, [billAmount, billPaidNow]);
-
   const openEntryModal = (supplier: InventorySupplier, type: SupplierEntryType) => {
     setBillSupplier(supplier);
     setBillType(type);
     setBillAmount('');
-    setBillPaidNow('');
     setBillMode('CASH');
     setBillRef('');
     setBillDesc('');
-    setBillDate(istDateTimeLocal());
+    setBillDate(istDateString());
     setBillError(null);
     setReturnMode(type === 'RETURN' ? 'product' : 'amount');
     setReturnProductId('');
+    setReturnProductSearch('');
+    setSelectedReturnProductState(null);
     setReturnQty('');
     setReturnUnitPrice('');
   };
@@ -273,7 +280,7 @@ export const SupplierCreditPanel: React.FC<Props> = ({
             ...(returnUnitPrice !== '' ? { unit_price: Number(returnUnitPrice).toFixed(2) } : {}),
             reference: billRef.trim(),
             description: billDesc.trim(),
-            effective_at: istLocalToIso(billDate),
+            effective_at: istLocalToIso(`${billDate}T12:00`),
           },
         });
         setActionNotice(
@@ -298,16 +305,13 @@ export const SupplierCreditPanel: React.FC<Props> = ({
           branch_id: defaultBranchId || billSupplier.branch_id || null,
           entry_type: billType,
           amount: amt.toFixed(2),
-          ...(billType === 'PURCHASE' && Number(billPaidNow || 0) > 0
-            ? {
-                paid_now_amount: Number(billPaidNow).toFixed(2),
-                payment_mode: billMode || 'CASH',
-              }
+          ...(billType === 'PURCHASE' && billDiscount.trim()
+            ? { discount_amount: Number(billDiscount).toFixed(2), discount_reason: billDiscountReason.trim() }
             : {}),
           ...(billType === 'PAYMENT' ? { payment_mode: billMode || 'CASH' } : {}),
           reference: billRef.trim(),
           description: billDesc.trim(),
-          effective_at: istLocalToIso(billDate),
+          effective_at: istLocalToIso(`${billDate}T12:00`),
         },
       });
       setBillSupplier(null);
@@ -316,11 +320,10 @@ export const SupplierCreditPanel: React.FC<Props> = ({
     }
   };
 
-  const handleReverse = async (entryId: string) => {
-    if (!statementSupplier) return;
-    const reason = window.prompt('Reason for reversing this entry (min 3 characters):');
-    if (reason === null) return;
-    if (reason.trim().length < 3) {
+  const confirmReverseEntry = async () => {
+    if (!statementSupplier || !reverseTargetId) return;
+    const clean = reverseReason.trim();
+    if (clean.length < 3) {
       setReverseError('Please enter a reason of at least 3 characters.');
       return;
     }
@@ -328,9 +331,11 @@ export const SupplierCreditPanel: React.FC<Props> = ({
     try {
       await reverseEntry.mutateAsync({
         supplierId: statementSupplier.id,
-        entryId,
-        reason: reason.trim(),
+        entryId: reverseTargetId,
+        reason: clean,
       });
+      setReverseTargetId(null);
+      setReverseReason('');
     } catch (err) {
       setReverseError(errMsg(err));
     }
@@ -485,6 +490,103 @@ export const SupplierCreditPanel: React.FC<Props> = ({
         </div>
       )}
 
+      {/* Mobile Supplier Cards */}
+      <div className="space-y-2 md:hidden">
+        {suppliersQuery.isPending ? (
+          <p className="rounded-xl border border-[#f0eae3] bg-white px-4 py-6 text-center text-xs text-gray-500 dark:border-zinc-800 dark:bg-zinc-900">
+            Loading shops &amp; credit balances…
+          </p>
+        ) : suppliers.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[#e2d8ce] bg-white px-4 py-8 text-center text-xs text-gray-500 dark:border-zinc-700 dark:bg-zinc-900">
+            <Store className="mx-auto mb-2 h-6 w-6 opacity-40" />
+            <p className="font-semibold">No shops / suppliers added yet.</p>
+          </div>
+        ) : (
+          suppliers.map((sup) => {
+            const due = Number(sup.balance_due);
+            return (
+              <article
+                key={sup.id}
+                className="space-y-2 rounded-xl border border-[#ede7e1] bg-white p-3 text-xs dark:border-zinc-800 dark:bg-zinc-900"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5 font-bold text-gray-950 dark:text-white">
+                      <span>{sup.name}</span>
+                      {!sup.is_active && (
+                        <span className="rounded-full border border-gray-200 bg-gray-100 px-1.5 py-0.5 text-[9px] font-bold uppercase text-gray-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-400">
+                          Inactive
+                        </span>
+                      )}
+                    </div>
+                    {sup.phone && <div className="text-[11px] text-gray-500">{sup.phone}</div>}
+                  </div>
+                  <div className="text-right font-mono font-extrabold">
+                    {due > 0 ? (
+                      <span className="text-red-600 dark:text-red-400">{fmtINR(sup.balance_due)}</span>
+                    ) : (
+                      <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
+                        Settled
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2 rounded-lg bg-[#faf7f4] px-2.5 py-1.5 text-[11px] dark:bg-zinc-950/50">
+                  <div>
+                    <span className="text-gray-500">Purchased: </span>
+                    <strong className="font-mono">{fmtINR(sup.total_purchased)}</strong>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-gray-500">Paid: </span>
+                    <strong className="font-mono text-emerald-700 dark:text-emerald-400">{fmtINR(sup.total_paid)}</strong>
+                  </div>
+                </div>
+                <div className="flex flex-wrap justify-end gap-1.5">
+                  {canWrite && sup.is_active && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={due <= 0}
+                        title={due <= 0 ? 'No balance due to pay' : undefined}
+                        onClick={() => openEntryModal(sup, 'PAYMENT')}
+                        className="inline-flex h-8 items-center gap-1 rounded-full bg-emerald-600 px-3 text-[11px] font-bold text-white disabled:opacity-40 cursor-pointer"
+                      >
+                        <IndianRupee className="h-3 w-3" />
+                        Pay
+                      </button>
+                      <button
+                        type="button"
+                        disabled={due <= 0}
+                        title={due <= 0 ? 'No balance due to return against' : undefined}
+                        onClick={() => openEntryModal(sup, 'RETURN')}
+                        className="inline-flex h-8 items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-3 text-[11px] font-bold text-sky-700 disabled:opacity-40 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300 cursor-pointer"
+                      >
+                        <RotateCcw className="h-3 w-3" />
+                        Return
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setReverseError(null);
+                      setReverseTargetId(null);
+                      setReverseReason('');
+                      setStatementSupplier(sup);
+                    }}
+                    className="inline-flex h-8 items-center gap-1 rounded-full border border-[#e2d8ce] bg-white px-3 text-[11px] font-bold text-gray-800 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200 cursor-pointer"
+                  >
+                    <FileText className="h-3 w-3" />
+                    Statement
+                  </button>
+                </div>
+              </article>
+            );
+          })
+        )}
+      </div>
+
+      <div className="hidden md:block">
       <LockedTableShell>
         <table className="w-full min-w-[680px] border-collapse text-left text-xs">
           <thead className={LOCKED_TABLE_THEAD_CLASS}>
@@ -573,6 +675,7 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                             <button
                               type="button"
                               disabled={due <= 0}
+                              title={due <= 0 ? 'No balance due to return against' : undefined}
                               onClick={() => openEntryModal(sup, 'RETURN')}
                               className="inline-flex h-7 items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 text-[11px] font-bold text-sky-700 hover:bg-sky-100 disabled:opacity-40 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-300 cursor-pointer"
                             >
@@ -637,6 +740,7 @@ export const SupplierCreditPanel: React.FC<Props> = ({
           </tbody>
         </table>
       </LockedTableShell>
+      </div>
 
       {/* Add Shop Modal */}
       {addOpen && (
@@ -744,22 +848,20 @@ export const SupplierCreditPanel: React.FC<Props> = ({
               ))}
             </div>
 
-            {billType !== 'PURCHASE' && (
-              <div className="flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs dark:border-red-900/50 dark:bg-red-950/40">
-                <span className="font-semibold text-red-700 dark:text-red-300">
-                  Current Due: <strong>{fmtINR(billSupplier.balance_due)}</strong>
-                </span>
-                {Number(billSupplier.balance_due) > 0 && (billType === 'PAYMENT' || returnMode === 'amount') && (
-                  <button
-                    type="button"
-                    onClick={() => setBillAmount(billSupplier.balance_due)}
-                    className="rounded-full bg-red-600 px-2.5 py-1 text-[10px] font-bold text-white cursor-pointer"
-                  >
-                    {billType === 'RETURN' ? 'Return Full Balance' : 'Pay Full Balance'}
-                  </button>
-                )}
-              </div>
-            )}
+            <div className="flex items-center justify-between rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs dark:border-red-900/50 dark:bg-red-950/40">
+              <span className="font-semibold text-red-700 dark:text-red-300">
+                Current Due: <strong>{fmtINR(billSupplier.balance_due)}</strong>
+              </span>
+              {Number(billSupplier.balance_due) > 0 && (billType === 'PAYMENT' || returnMode === 'amount') && (
+                <button
+                  type="button"
+                  onClick={() => setBillAmount(billSupplier.balance_due)}
+                  className="rounded-full bg-red-600 px-2.5 py-1 text-[10px] font-bold text-white cursor-pointer"
+                >
+                  {billType === 'RETURN' ? 'Return Full Balance' : 'Pay Full Balance'}
+                </button>
+              )}
+            </div>
 
             {billType === 'RETURN' && (
               <div className="flex gap-1.5 rounded-full bg-sky-50 p-1 text-[11px] font-bold dark:bg-sky-950/30">
@@ -796,35 +898,75 @@ export const SupplierCreditPanel: React.FC<Props> = ({
 
             {billType === 'RETURN' && returnMode === 'product' ? (
               <div className="space-y-3">
-                <div>
-                  <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-gray-700 dark:text-gray-300">
                     Select Product to Return *
                   </label>
-                  <select
-                    required
-                    value={returnProductId}
-                    onChange={(e) => {
-                      const nextId = e.target.value;
-                      setReturnProductId(nextId);
-                      const match = availableProducts.find((p) => p.id === nextId);
-                      setReturnUnitPrice(match ? match.purchase_price : '');
-                    }}
-                    className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
-                  >
-                    <option value="">
-                      {productsQuery.isPending
-                        ? 'Loading products…'
-                        : availableProducts.length === 0
-                          ? 'No stocked products — use Amount Return'
-                          : 'Choose product…'}
-                    </option>
-                    {availableProducts.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.default_supplier_id === billSupplier.id ? '★ ' : ''}
-                        {p.name} — {p.stock_qty} {p.unit} in stock @ {fmtINR(p.purchase_price)}
-                      </option>
-                    ))}
-                  </select>
+                  {selectedReturnProduct ? (
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50/70 px-3 py-2 text-xs dark:border-sky-900/50 dark:bg-sky-950/30">
+                      <div className="min-w-0">
+                        <div className="font-bold text-sky-950 dark:text-sky-100">{selectedReturnProduct.name}</div>
+                        <div className="text-[11px] text-sky-800 dark:text-sky-300">
+                          {selectedReturnProduct.stock_qty} {selectedReturnProduct.unit} in stock @ {fmtINR(selectedReturnProduct.purchase_price)}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReturnProductId('');
+                          setSelectedReturnProductState(null);
+                          setReturnUnitPrice('');
+                        }}
+                        className="rounded-lg border border-sky-300 px-2 py-1 text-[11px] font-bold text-sky-800 hover:bg-sky-100 dark:border-sky-800 dark:text-sky-200 cursor-pointer"
+                      >
+                        Change
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="relative">
+                        <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-gray-400" />
+                        <input
+                          type="search"
+                          aria-label="Search product to return"
+                          value={returnProductSearch}
+                          onChange={(e) => setReturnProductSearch(e.target.value)}
+                          placeholder="Search stocked product name or SKU…"
+                          className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white pl-9 pr-3 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                        />
+                      </div>
+                      <div className="max-h-40 overflow-y-auto divide-y divide-[#f2ebe5] rounded-xl border border-[#e2d8ce] bg-white dark:divide-zinc-800 dark:border-zinc-700 dark:bg-zinc-950">
+                        {productsQuery.isPending ? (
+                          <p className="px-3 py-3 text-center text-xs text-gray-500">Loading products…</p>
+                        ) : availableProducts.length === 0 ? (
+                          <p className="px-3 py-3 text-center text-xs text-gray-500">
+                            No stocked products found — try another search or switch to Amount Return.
+                          </p>
+                        ) : (
+                          availableProducts.map((p) => (
+                            <button
+                              key={p.id}
+                              type="button"
+                              onClick={() => {
+                                setReturnProductId(p.id);
+                                setSelectedReturnProductState(p);
+                                setReturnUnitPrice(p.purchase_price);
+                              }}
+                              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-sky-50 dark:hover:bg-sky-950/30 cursor-pointer"
+                            >
+                              <span className="font-semibold text-gray-900 dark:text-white">
+                                {p.default_supplier_id === billSupplier.id ? '★ ' : ''}
+                                {p.name}
+                              </span>
+                              <span className="shrink-0 text-[11px] text-gray-500 tabular-nums">
+                                {p.stock_qty} {p.unit} · {fmtINR(p.purchase_price)}
+                              </span>
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -871,7 +1013,7 @@ export const SupplierCreditPanel: React.FC<Props> = ({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
-                  {billType === 'PURCHASE' ? 'Bill Amount (₹) *' : 'Amount (₹) *'}
+                  Amount (₹) *
                 </label>
                 <input
                   required
@@ -884,22 +1026,7 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                 />
               </div>
 
-              {billType === 'PURCHASE' ? (
-                <div>
-                  <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
-                    Paid Now (₹, optional)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    value={billPaidNow}
-                    onChange={(e) => setBillPaidNow(e.target.value)}
-                    placeholder="0.00 (Full credit)"
-                    className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-mono dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
-                  />
-                </div>
-              ) : billType === 'PAYMENT' ? (
+              {billType === 'PAYMENT' && (
                 <div>
                   <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
                     Payment Mode
@@ -914,31 +1041,39 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                     <option value="UPI">UPI</option>
                   </select>
                 </div>
-              ) : null}
+              )}
+              {billType === 'PURCHASE' && (
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
+                    Discount (₹, optional)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0.00"
+                    value={billDiscount}
+                    onChange={(e) => setBillDiscount(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-mono dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                  />
+                </div>
+              )}
+              {billType === 'PURCHASE' && (
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
+                    Discount Reason (optional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={500}
+                    placeholder="Optional note"
+                    value={billDiscountReason}
+                    onChange={(e) => setBillDiscountReason(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                  />
+                </div>
+              )}
             </div>
-            )}
-
-            {billType === 'PURCHASE' && Number(billAmount || 0) > 0 && (
-              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
-                Added to Credit Balance: <strong>{fmtINR(addedToCredit)}</strong>
-              </div>
-            )}
-
-            {billType === 'PURCHASE' && Number(billPaidNow || 0) > 0 && (
-              <div>
-                <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
-                  Payment Mode (for Paid Now)
-                </label>
-                <select
-                  value={billMode || 'CASH'}
-                  onChange={(e) => setBillMode(e.target.value as SupplierPaymentMode)}
-                  className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
-                >
-                  <option value="CASH">Cash</option>
-                  <option value="BANK">Bank</option>
-                  <option value="UPI">UPI</option>
-                </select>
-              </div>
             )}
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -956,13 +1091,15 @@ export const SupplierCreditPanel: React.FC<Props> = ({
               </div>
               <div>
                 <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
-                  Date &amp; Time
+                  Date
                 </label>
                 <input
-                  type="datetime-local"
+                  type="date"
+                  max={istDateString()}
                   value={billDate}
-                  onChange={(e) => setBillDate(e.target.value)}
-                  className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                  onClick={(e) => { try { (e.currentTarget as HTMLInputElement & { showPicker?: () => void }).showPicker?.(); } catch {} }}
+                  onChange={(e) => { if (e.target.value) setBillDate(e.target.value); }}
+                  className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs [color-scheme:light] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white dark:[color-scheme:dark]"
                 />
               </div>
             </div>
@@ -1067,7 +1204,102 @@ export const SupplierCreditPanel: React.FC<Props> = ({
               </p>
             )}
 
-            <div className="overflow-x-auto rounded-xl border border-[#f0e7df] dark:border-zinc-800">
+            {reverseTargetId && (
+              <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                <p className="font-bold">Reverse supplier ledger entry</p>
+                <div className="mt-2 flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <input
+                    type="text"
+                    maxLength={500}
+                    value={reverseReason}
+                    onChange={(e) => setReverseReason(e.target.value)}
+                    placeholder="Reason (min 3 characters)"
+                    className="h-9 min-w-[180px] flex-1 rounded-lg border border-amber-300 bg-white px-3 text-xs text-gray-900 dark:border-amber-700 dark:bg-zinc-950 dark:text-white"
+                  />
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={reverseEntry.isPending}
+                      onClick={() => void confirmReverseEntry()}
+                      className="h-9 rounded-lg bg-red-600 px-3 font-bold text-white hover:bg-red-700 disabled:opacity-50 cursor-pointer"
+                    >
+                      {reverseEntry.isPending ? 'Reversing…' : 'Confirm Reverse'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={reverseEntry.isPending}
+                      onClick={() => {
+                        setReverseTargetId(null);
+                        setReverseReason('');
+                        setReverseError(null);
+                      }}
+                      className="h-9 rounded-lg border border-amber-400 px-3 font-bold hover:bg-amber-100 dark:border-amber-700 dark:hover:bg-amber-900/40 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Mobile Statement Cards */}
+            <div className="space-y-2 md:hidden">
+              {entriesQuery.isPending ? (
+                <p className="py-4 text-center text-xs text-gray-500">Loading statement…</p>
+              ) : (entriesQuery.data?.results.length ?? 0) === 0 ? (
+                <p className="py-4 text-center text-xs text-gray-500">No entries recorded yet.</p>
+              ) : (
+                entriesQuery.data!.results.map((entry) => {
+                  const badge = ENTRY_TYPE_BADGE[entry.entry_type];
+                  const isLinked = Boolean(entry.stock_movement_id || entry.vehicle_expense_id || entry.garage_cost_id);
+                  return (
+                    <div
+                      key={entry.id}
+                      className={`rounded-xl border border-[#f0e7df] bg-white p-2.5 text-xs dark:border-zinc-800 dark:bg-zinc-950 ${entry.is_reversed ? 'opacity-50 line-through' : ''}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`inline-block rounded-full px-2 py-0.5 text-[10px] font-bold ${badge.cls}`}>
+                          {badge.label}
+                        </span>
+                        <span className="text-[11px] text-gray-500">
+                          {new Date(entry.effective_at).toLocaleDateString('en-IN')}
+                        </span>
+                      </div>
+                      <p className="mt-1 font-medium text-gray-800 dark:text-gray-200">{entry.description || '—'}</p>
+                      <div className="mt-1.5 flex items-center justify-between gap-2 font-mono">
+                        <span>{fmtINR(entry.amount)}</span>
+                        <span className="font-bold text-gray-950 dark:text-white">Bal: {fmtINR(entry.running_balance ?? '0.00')}</span>
+                      </div>
+                      {canWrite && !entry.is_reversed && (
+                        <div className="mt-1.5 flex justify-end">
+                          {isLinked ? (
+                            <span className="rounded-full border border-[#e2d8ce] bg-gray-50 px-2 py-0.5 text-[10px] font-bold text-gray-500 dark:border-zinc-700 dark:bg-zinc-800">
+                              Linked
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={reverseEntry.isPending}
+                              onClick={() => {
+                                setReverseError(null);
+                                setReverseReason('');
+                                setReverseTargetId(entry.id);
+                              }}
+                              className="inline-flex h-6 items-center gap-1 rounded-full border border-red-200 px-2 text-[10px] font-bold text-red-600 cursor-pointer"
+                            >
+                              <RotateCcw className="h-2.5 w-2.5" />
+                              Reverse
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="hidden overflow-x-auto rounded-xl border border-[#f0e7df] dark:border-zinc-800 md:block">
               <table className="w-full min-w-[560px] border-collapse text-left text-xs">
                 <thead className={LOCKED_TABLE_THEAD_CLASS}>
                   <tr>
@@ -1145,7 +1377,11 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                                   <button
                                     type="button"
                                     disabled={reverseEntry.isPending}
-                                    onClick={() => handleReverse(entry.id)}
+                                    onClick={() => {
+                                      setReverseError(null);
+                                      setReverseReason('');
+                                      setReverseTargetId(entry.id);
+                                    }}
                                     className="inline-flex h-6 items-center gap-1 rounded-full border border-red-200 px-2 text-[10px] font-bold text-red-600 hover:bg-red-50 disabled:opacity-40 dark:border-red-900 dark:hover:bg-red-950/40 cursor-pointer"
                                   >
                                     <RotateCcw className="h-2.5 w-2.5" />

@@ -41,6 +41,12 @@ class StockCostSerializer(serializers.Serializer):
 
 class CustomerChargeSerializer(serializers.Serializer):
     amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.00"))
+    discount_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00")
+    )
+    discount_reason = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True
+    )
     expected_version = serializers.IntegerField(min_value=0)
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True)
     reference = serializers.CharField(max_length=200, required=False, allow_blank=True, default="", trim_whitespace=True)
@@ -58,6 +64,12 @@ class CustomerCostSerializer(serializers.Serializer):
     category_id = serializers.UUIDField(required=False, allow_null=True, default=None)
     amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True, default=None
+    )
+    discount_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00")
+    )
+    discount_reason = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True
     )
     reference = serializers.CharField(max_length=200, required=False, allow_blank=True, default="", trim_whitespace=True)
     inventory_product_id = serializers.UUIDField(required=False, allow_null=True, default=None)
@@ -106,6 +118,12 @@ class CustomerCostBatchSerializer(serializers.Serializer):
 
 class CustomerCostCorrectionSerializer(serializers.Serializer):
     amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False)
+    discount_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, allow_null=True
+    )
+    discount_reason = serializers.CharField(
+        max_length=500, trim_whitespace=True, required=False, allow_blank=True, allow_null=True
+    )
     description = serializers.CharField(max_length=500, trim_whitespace=True, required=False, allow_blank=True)
     category_id = serializers.UUIDField(required=False, allow_null=True)
     supplier_id = serializers.UUIDField(required=False, allow_null=True)
@@ -154,6 +172,10 @@ class LabourPersonSerializer(serializers.Serializer):
 
 class LabourStatusSerializer(serializers.Serializer):
     is_active = serializers.BooleanField()
+    expected_version = serializers.IntegerField(min_value=0)
+
+
+class LabourDeleteSerializer(serializers.Serializer):
     expected_version = serializers.IntegerField(min_value=0)
 
 
@@ -638,6 +660,20 @@ class LabourPersonDetailView(GarageView):
         result = services.update_labour_person(actor=request.user, company_id=company_id, person_id=person_id, key=request.headers.get("Idempotency-Key"), path=request.path, **serializer.validated_data)
         return Response(result.body, status=result.status)
 
+    def delete(self, request, company_id, person_id):
+        raw_data = request.data if isinstance(request.data, dict) and "expected_version" in request.data else request.query_params
+        serializer = LabourDeleteSerializer(data={"expected_version": raw_data.get("expected_version")})
+        serializer.is_valid(raise_exception=True)
+        result = services.delete_labour_person(
+            actor=request.user,
+            company_id=company_id,
+            person_id=person_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
+
 
 class LabourStatusView(GarageView):
     def post(self, request, company_id, person_id):
@@ -706,7 +742,7 @@ class LabourPaymentCorrectionView(GarageView):
 
 class JobListCreateView(GarageView):
     def get(self, request, company_id):
-        if set(request.query_params) - {"page", "branch_id", "context", "status", "search"}:
+        if set(request.query_params) - {"page", "branch_id", "context", "status", "search", "payment_status"}:
             raise serializers.ValidationError({"query": "Unsupported query parameter."})
         branch_id = request.query_params.get("branch_id")
         if branch_id:
@@ -723,6 +759,9 @@ class JobListCreateView(GarageView):
         job_status = request.query_params.get("status") or None
         if job_status is not None and job_status not in GarageJob.Status.values:
             raise serializers.ValidationError({"status": "A valid Job status is required."})
+        payment_status = (request.query_params.get("payment_status") or "").strip().lower() or None
+        if payment_status is not None and payment_status not in ("unpaid", "paid"):
+            raise serializers.ValidationError({"payment_status": "A valid payment_status (unpaid, paid) is required."})
         search = (request.query_params.get("search") or "").strip()[:80]
         rows = services.list_jobs(
             actor=request.user,
@@ -730,6 +769,7 @@ class JobListCreateView(GarageView):
             branch_id=branch_id,
             context=context,
             status=job_status,
+            payment_status=payment_status,
             search=search,
         )
         paginator = PageNumberPagination()

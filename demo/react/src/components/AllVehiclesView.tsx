@@ -129,7 +129,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [page, setPage] = useState(1);
   const [groupsOpen, setGroupsOpen] = useState(false);
-  const [statusFilter, setStatusFilter] = useState<'All' | 'Unsold' | 'Advanced' | 'Sold' | 'In work' | 'Purchased'>('All');
+  const [statusFilter, setStatusFilter] = useState<'All' | 'Unsold' | 'Advanced' | 'Sold' | 'Unpaid' | 'In work' | 'Purchased'>('All');
   const [investorFilterId, setInvestorFilterId] = useState<string>('');
   const [viewMode, setViewMode] = useState<EntityViewMode>('cards');
 
@@ -150,8 +150,9 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   const status = statusFilter === 'Unsold' ? 'unsold'
     : statusFilter === 'Advanced' ? 'advanced'
       : statusFilter === 'Sold' ? 'sold'
-        : statusFilter === 'In work' ? 'in_work'
-          : statusFilter === 'Purchased' ? 'purchased' : 'all';
+        : statusFilter === 'Unpaid' ? 'unpaid'
+          : statusFilter === 'In work' ? 'in_work'
+            : statusFilter === 'Purchased' ? 'purchased' : 'all';
   const canRead = authStatus === 'authenticated' && Boolean(currentCompany) && hasCompanyBranchReadRole(user);
   const vehicleModuleOn = moduleQuery.isSuccess && moduleQuery.data.modules.some(
     (row) => row.code === 'vehicle_management' && row.state === 'enabled',
@@ -493,7 +494,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
               aria-label="Filter by sale status"
               className="flex items-center p-0.5 bg-gray-100/80 dark:bg-zinc-800/80 rounded-full border border-gray-200/60 dark:border-zinc-700 text-xs font-semibold"
             >
-              {(['All', 'Unsold', 'Advanced', 'Sold'] as const).map((nextStatus) => {
+              {(['All', 'Unsold', 'Advanced', 'Sold', 'Unpaid'] as const).map((nextStatus) => {
                 const isActive = statusFilter === nextStatus;
                 return (
                   <button
@@ -623,10 +624,18 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
             viewMode === 'cards' ? (
               <div className={ENTITY_CARD_GRID_CLASS}>
                 {displayedVehicles.map((veh) => {
+                  const isUnpaid =
+                    veh.source.sale_payment_status === 'UNPAID' ||
+                    veh.source.sale_payment_status === 'PARTIAL' ||
+                    (veh.source.customer_outstanding_total !== null && Number(veh.source.customer_outstanding_total) > 0);
                   return (
                     <div
                       key={veh.id}
-                      className="flex h-full min-w-0 flex-col overflow-hidden rounded-lg border border-[#e5ddd4] bg-white p-2 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700 group"
+                      className={`flex h-full min-w-0 flex-col overflow-hidden rounded-lg border p-2 shadow-2xs transition hover:shadow-md group ${
+                        isUnpaid
+                          ? 'border-red-300 bg-red-50/75 hover:border-red-400 dark:border-red-900/70 dark:bg-red-950/25 dark:hover:border-red-800'
+                          : 'border-[#e5ddd4] bg-white hover:border-[#dfd4c8] dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700'
+                      }`}
                     >
                       {/* Top 4:3 Media / Image Slot */}
                       <button
@@ -793,8 +802,13 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                     </tr>
                   </thead>
                   <tbody className={LOCKED_TABLE_TBODY_CLASS}>
-                    {displayedVehicles.map((veh) => (
-                      <tr key={veh.id} className="hover:bg-[var(--theme-primary-subtle)]">
+                    {displayedVehicles.map((veh) => {
+                      const isUnpaid =
+                        veh.source.sale_payment_status === 'UNPAID' ||
+                        veh.source.sale_payment_status === 'PARTIAL' ||
+                        (veh.source.customer_outstanding_total !== null && Number(veh.source.customer_outstanding_total) > 0);
+                      return (
+                      <tr key={veh.id} className={isUnpaid ? 'bg-red-50/60 hover:bg-red-100/60 dark:bg-red-950/20 dark:hover:bg-red-950/35' : 'hover:bg-[var(--theme-primary-subtle)]'}>
                         <td className="px-3.5 py-2">
                           <button
                             type="button"
@@ -871,7 +885,8 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                           </button>
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </LockedTableShell>
