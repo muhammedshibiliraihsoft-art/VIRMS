@@ -958,6 +958,8 @@ export interface VehicleDualPrintInput {
     id: string;
     branch_name: string;
     sale_price: string;
+    discount_amount?: string;
+    discount_reason?: string;
     buyer_name: string;
     buyer_phone: string;
     sold_at: string;
@@ -1249,6 +1251,11 @@ export function buildVehicleCustomerPrintSpec(input: VehicleDualPrintInput): For
     : hasAllTotals && rows.length > 0
       ? itemsTotal.toFixed(2)
       : '0.00';
+  const saleDiscountNum = sale && sale.discount_amount ? Number(sale.discount_amount) : 0;
+  const discountNum = Number.isFinite(saleDiscountNum) && saleDiscountNum > 0 ? saleDiscountNum : 0;
+  const discountStr = discountNum.toFixed(2);
+  const netNum = Number(netAmountStr);
+  const grossStr = Number.isFinite(netNum) ? (netNum + discountNum).toFixed(2) : netAmountStr;
   const receivedStr = sale ? sale.net_received : '0.00';
   const balanceStr = sale ? sale.receivable : netAmountStr;
 
@@ -1276,7 +1283,7 @@ export function buildVehicleCustomerPrintSpec(input: VehicleDualPrintInput): For
         description: `Total (${rows.length} ${rows.length === 1 ? 'item' : 'items'})`,
         qty: totalQty.toFixed(2),
         rate: '',
-        discount: '0.00',
+        discount: formatFormalINR(discountStr),
         total: formatFormalINR(netAmountStr),
       },
     },
@@ -1300,7 +1307,8 @@ export function buildVehicleCustomerPrintSpec(input: VehicleDualPrintInput): For
     amountInWords: amountInWords(netAmountStr),
     leftFooterNote: receiptRefs,
     summaryRows: [
-      { label: 'Discount', value: '0.00' },
+      ...(discountNum > 0 ? [{ label: 'Gross Amount', value: formatFormalINR(grossStr) }] : []),
+      { label: 'Discount', value: formatFormalINR(discountStr) },
       { label: 'Received Amt', value: formatFormalINR(receivedStr) },
       { label: 'Net Amount', value: formatFormalINR(netAmountStr), emphasize: true },
       { label: 'Balance Amt', value: formatFormalINR(balanceStr) },

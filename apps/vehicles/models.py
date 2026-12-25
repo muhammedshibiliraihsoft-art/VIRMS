@@ -169,6 +169,8 @@ class VehiclePurchase(TimestampedUUIDModel):
         "tenants.Branch", on_delete=models.PROTECT, related_name="vehicle_purchases"
     )
     purchase_cost = models.DecimalField(max_digits=38, decimal_places=2)
+    discount_amount = models.DecimalField(max_digits=38, decimal_places=2, default=Decimal("0.00"))
+    discount_reason = models.CharField(max_length=500, blank=True, default="")
     seller_name = models.CharField(max_length=160)
     seller_phone = models.CharField(max_length=40, blank=True)
     investor = models.ForeignKey(
@@ -240,6 +242,9 @@ class VehiclePurchase(TimestampedUUIDModel):
             models.CheckConstraint(
                 condition=Q(seller_name__gt=""), name="vehicle_purchase_seller_ck"
             ),
+            models.CheckConstraint(
+                condition=Q(discount_amount__gte=0), name="vehicle_purchase_discount_ck"
+            ),
         ]
         indexes = [
             models.Index(
@@ -251,6 +256,7 @@ class VehiclePurchase(TimestampedUUIDModel):
     def save(self, *args, **kwargs):
         self.seller_name = (self.seller_name or "").strip()
         self.seller_phone = (self.seller_phone or "").strip()
+        self.discount_reason = (self.discount_reason or "").strip()
         if not self._state.adding:
             raise ValidationError("Vehicle Purchases are immutable; use an audited correction.")
         return super().save(*args, **kwargs)
@@ -329,6 +335,8 @@ class VehicleExpense(TimestampedUUIDModel):
         "tenants.Branch", on_delete=models.PROTECT, related_name="vehicle_expenses"
     )
     amount = models.DecimalField(max_digits=38, decimal_places=2)
+    discount_amount = models.DecimalField(max_digits=38, decimal_places=2, default=Decimal("0.00"))
+    discount_reason = models.CharField(max_length=500, blank=True, default="")
     description = models.CharField(max_length=500, blank=True, default="")
     category = models.ForeignKey(
         "accounting.AccountingCategory",
@@ -410,6 +418,10 @@ class VehicleExpense(TimestampedUUIDModel):
                 name="vehicle_expense_fitting_charge_ck",
             ),
             models.CheckConstraint(
+                condition=Q(discount_amount__gte=0),
+                name="vehicle_expense_discount_ck",
+            ),
+            models.CheckConstraint(
                 condition=(
                     Q(is_post_settlement=False)
                     | Q(
@@ -444,6 +456,7 @@ class VehicleExpense(TimestampedUUIDModel):
 
     def save(self, *args, **kwargs):
         self.description = (self.description or "").strip()
+        self.discount_reason = (self.discount_reason or "").strip()
         if not self._state.adding:
             raise ValidationError("Vehicle Expenses are immutable; use an audited correction.")
         return super().save(*args, **kwargs)
@@ -605,6 +618,8 @@ class VehicleExpenseCorrection(TimestampedUUIDModel):
     version = models.PositiveIntegerField()
     previous_amount = models.DecimalField(max_digits=38, decimal_places=2)
     amount = models.DecimalField(max_digits=38, decimal_places=2)
+    discount_amount = models.DecimalField(max_digits=38, decimal_places=2, null=True, blank=True)
+    discount_reason = models.CharField(max_length=500, null=True, blank=True)
     previous_investor_fund_amount = models.DecimalField(max_digits=38, decimal_places=2)
     investor_fund_amount = models.DecimalField(max_digits=38, decimal_places=2)
     previous_running_capital_amount = models.DecimalField(max_digits=38, decimal_places=2)
@@ -685,6 +700,10 @@ class VehicleExpenseCorrection(TimestampedUUIDModel):
                 name="vehicle_expense_corr_investor_ck",
             ),
             models.CheckConstraint(condition=Q(reason__gt=""), name="vehicle_expense_correction_reason_ck"),
+            models.CheckConstraint(
+                condition=Q(discount_amount__isnull=True) | Q(discount_amount__gte=0),
+                name="vehicle_expense_corr_discount_ck",
+            ),
             models.UniqueConstraint(fields=("expense", "version"), name="vehicle_expense_correction_version_uq"),
         ]
 
@@ -883,6 +902,8 @@ class VehiclePurchaseCorrection(TimestampedUUIDModel):
     version = models.PositiveIntegerField()
     previous_purchase_cost = models.DecimalField(max_digits=38, decimal_places=2)
     purchase_cost = models.DecimalField(max_digits=38, decimal_places=2)
+    discount_amount = models.DecimalField(max_digits=38, decimal_places=2, null=True, blank=True)
+    discount_reason = models.CharField(max_length=500, null=True, blank=True)
     previous_investor_fund_amount = models.DecimalField(max_digits=38, decimal_places=2)
     investor_fund_amount = models.DecimalField(max_digits=38, decimal_places=2)
     previous_running_capital_amount = models.DecimalField(max_digits=38, decimal_places=2)
@@ -992,6 +1013,10 @@ class VehiclePurchaseCorrection(TimestampedUUIDModel):
                 name="vehicle_purchase_corr_deferred_ck",
             ),
             models.CheckConstraint(condition=Q(reason__gt=""), name="vehicle_purchase_correction_reason_ck"),
+            models.CheckConstraint(
+                condition=Q(discount_amount__isnull=True) | Q(discount_amount__gte=0),
+                name="vehicle_purchase_corr_discount_ck",
+            ),
             models.UniqueConstraint(fields=("purchase", "version"), name="vehicle_purchase_correction_version_uq"),
         ]
 
@@ -1010,6 +1035,8 @@ class VehicleSale(TimestampedUUIDModel):
     vehicle = models.ForeignKey(Vehicle, on_delete=models.PROTECT, related_name="sales")
     branch = models.ForeignKey("tenants.Branch", on_delete=models.PROTECT, related_name="vehicle_sales")
     sale_price = models.DecimalField(max_digits=38, decimal_places=2)
+    discount_amount = models.DecimalField(max_digits=38, decimal_places=2, default=Decimal("0.00"))
+    discount_reason = models.CharField(max_length=500, blank=True, default="")
     buyer_name = models.CharField(max_length=160)
     buyer_phone = models.CharField(max_length=40)
     sold_at = models.DateTimeField()
@@ -1025,6 +1052,7 @@ class VehicleSale(TimestampedUUIDModel):
     class Meta:
         constraints = [
             models.CheckConstraint(condition=Q(sale_price__gt=0), name="vehicle_sale_price_ck"),
+            models.CheckConstraint(condition=Q(discount_amount__gte=0), name="vehicle_sale_discount_ck"),
             models.CheckConstraint(condition=Q(buyer_name__gt="") & Q(buyer_phone__gt=""), name="vehicle_sale_buyer_ck"),
             models.CheckConstraint(
                 condition=Q(is_handed_over=False, handover_at__isnull=True) | Q(is_handed_over=True),
@@ -1036,6 +1064,7 @@ class VehicleSale(TimestampedUUIDModel):
     def save(self, *args, **kwargs):
         self.buyer_name = (self.buyer_name or "").strip()
         self.buyer_phone = (self.buyer_phone or "").strip()
+        self.discount_reason = (self.discount_reason or "").strip()
         if not self._state.adding:
             raise ValidationError("Confirmed Vehicle Sales are append-only; use an audited correction.")
         return super().save(*args, **kwargs)
@@ -1162,6 +1191,8 @@ class VehicleSaleCorrection(TimestampedUUIDModel):
     version = models.PositiveIntegerField()
     previous_sale_price = models.DecimalField(max_digits=38, decimal_places=2)
     sale_price = models.DecimalField(max_digits=38, decimal_places=2)
+    discount_amount = models.DecimalField(max_digits=38, decimal_places=2, null=True, blank=True)
+    discount_reason = models.CharField(max_length=500, null=True, blank=True)
     has_buyer_override = models.BooleanField(default=False)
     buyer_name = models.CharField(max_length=160, blank=True, default="")
     buyer_phone = models.CharField(max_length=40, blank=True, default="")
@@ -1209,6 +1240,10 @@ class VehicleSaleCorrection(TimestampedUUIDModel):
                 name="vehicle_sale_corr_handover_ck",
             ),
             models.CheckConstraint(condition=Q(reason__gt=""), name="vehicle_sale_correction_reason_ck"),
+            models.CheckConstraint(
+                condition=Q(discount_amount__isnull=True) | Q(discount_amount__gte=0),
+                name="vehicle_sale_corr_discount_ck",
+            ),
             models.UniqueConstraint(fields=("sale", "version"), name="vehicle_sale_correction_version_uq"),
         ]
 

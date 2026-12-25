@@ -151,6 +151,8 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
   const [inlineAction, setInlineAction] = useState<InlineAction | null>(null);
   const [actionAccountId, setActionAccountId] = useState('');
   const [actionAmount, setActionAmount] = useState('');
+  const [actionDiscount, setActionDiscount] = useState('');
+  const [actionDiscountReason, setActionDiscountReason] = useState('');
   const [actionDescription, setActionDescription] = useState('');
   const [actionCategoryId, setActionCategoryId] = useState('');
   const [actionRef, setActionRef] = useState('');
@@ -370,13 +372,18 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
             reason: actionReason.trim(),
             ...(actionRef.trim() ? { reference: actionRef.trim() } : {}),
           });
-        case 'charge':
+        case 'charge': {
+          const disc = actionDiscount.trim() && Number(actionDiscount) > 0 ? actionDiscount.trim() : '';
+          const discReason = actionDiscountReason.trim();
           return garageApi.charge(companyId, userId, activeJob.id, {
             amount: actionAmount.trim(),
+            ...(disc ? { discount_amount: disc } : {}),
+            ...(discReason ? { discount_reason: discReason } : {}),
             expected_version: activeJob.charge_version ?? 0,
             reason: actionReason.trim() || 'Customer billing updated',
             ...(actionRef.trim() ? { reference: actionRef.trim() } : {}),
           });
+        }
         case 'receipt':
           return garageApi.receipt(companyId, userId, activeJob.id, {
             account_id: actionAccountId,
@@ -390,6 +397,8 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
       await refreshWorkspace();
       setInlineAction(null);
       setActionAmount('');
+      setActionDiscount('');
+      setActionDiscountReason('');
       setActionRef('');
       setActionReason('');
       setExcessCatId('');
@@ -434,6 +443,8 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
       setActionAmount(action.cost.supplier_net_credit ?? action.cost.amount);
     } else if (action.kind === 'charge') {
       setActionAmount(activeJob?.customer_charge ?? '');
+      setActionDiscount(activeJob?.customer_charge_discount ?? '');
+      setActionDiscountReason(activeJob?.customer_charge_discount_reason ?? '');
     } else if (action.kind === 'receipt') {
       const outstandingPaise = parseStrictPaise(activeJob?.outstanding) ?? 0n;
       setActionAmount(outstandingPaise > 0n && activeJob?.outstanding ? activeJob.outstanding : '');
@@ -980,6 +991,33 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                     />
                   </label>
                 )}
+                {inlineAction.kind === 'charge' && (
+                  <>
+                    <label className="flex flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                      <span>Discount (₹, optional)</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        placeholder="0.00"
+                        value={actionDiscount}
+                        onChange={(e) => setActionDiscount(e.target.value)}
+                        className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                      <span>Discount reason (optional)</span>
+                      <input
+                        type="text"
+                        maxLength={500}
+                        placeholder="Optional note"
+                        value={actionDiscountReason}
+                        onChange={(e) => setActionDiscountReason(e.target.value)}
+                        className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+                      />
+                    </label>
+                  </>
+                )}
                 {['pay', 'refund', 'receipt'].includes(inlineAction.kind) && (
                   <label className="flex flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300 sm:col-span-2">
                     <span>Date &amp; Time</span>
@@ -1252,6 +1290,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
           document="charge"
           allowCopySelector
           defaultCopy="customer"
+          canCompleteOnPrint={canWrite}
           onClose={() => setPrintOpen(false)}
         />
       )}

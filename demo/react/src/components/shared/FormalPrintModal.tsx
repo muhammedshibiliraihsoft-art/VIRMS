@@ -16,12 +16,24 @@ interface FormalPrintCopyOption {
   spec: FormalDocumentSpec;
 }
 
+export interface FormalPrintConfirmOptions {
+  hasOpenJob?: boolean;
+  jobLabel?: string;
+  hasHandoverPending?: boolean;
+  handoverLabel?: string;
+  unpaidWarning?: string | null;
+  unsoldActionLabel?: string;
+  onUnsoldAction?: () => void;
+  onConfirm: (choices: { completeJob: boolean; markHandedOver: boolean }) => Promise<void>;
+}
+
 interface FormalPrintModalProps {
   spec: FormalDocumentSpec | null;
   copyOptions?: FormalPrintCopyOption[];
   defaultCopyId?: string;
   csvFilename?: string;
   onDownloadExcel?: () => Promise<void>;
+  printConfirm?: FormalPrintConfirmOptions;
   isLoading?: boolean;
   error?: string | null;
   onClose: () => void;
@@ -33,6 +45,7 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
   defaultCopyId,
   csvFilename,
   onDownloadExcel,
+  printConfirm,
   isLoading = false,
   error = null,
   onClose,
@@ -40,6 +53,11 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
   const [excelDownloading, setExcelDownloading] = useState(false);
   const [excelError, setExcelError] = useState<string | null>(null);
   const [printError, setPrintError] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [completeJobChecked, setCompleteJobChecked] = useState(true);
+  const [markHandedOverChecked, setMarkHandedOverChecked] = useState(true);
   const previewFrameRef = useRef<HTMLIFrameElement | null>(null);
   const [selectedCopyId, setSelectedCopyId] = useState<string>(
     () => defaultCopyId ?? copyOptions?.[0]?.id ?? '',
@@ -202,9 +220,16 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
             )}
             <button
               type="button"
-              disabled={!html || isLoading}
+              disabled={!html || isLoading || confirmBusy}
               onClick={() => {
                 setPrintError(null);
+                if (printConfirm && (printConfirm.hasOpenJob || printConfirm.hasHandoverPending)) {
+                  setCompleteJobChecked(Boolean(printConfirm.hasOpenJob));
+                  setMarkHandedOverChecked(Boolean(printConfirm.hasHandoverPending));
+                  setConfirmError(null);
+                  setConfirmOpen(true);
+                  return;
+                }
                 try {
                   const previewWin = previewFrameRef.current?.contentWindow;
                   if (previewWin && typeof previewWin.print === 'function') {
@@ -244,6 +269,132 @@ export const FormalPrintModal: React.FC<FormalPrintModalProps> = ({
           />
         )}
       </section>
+      {confirmOpen && printConfirm && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-3"
+          role="presentation"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !confirmBusy) setConfirmOpen(false);
+          }}
+        >
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-label="Complete work before printing?"
+            className="w-full max-w-md space-y-3 rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+          >
+            <h3 className="text-sm font-bold text-gray-950 dark:text-white">
+              Is this work complete? (ഈ ജോലി പൂർത്തിയായോ?)
+            </h3>
+            <div className="space-y-2 text-xs">
+              {printConfirm.hasOpenJob && (
+                <label className="flex items-start gap-2 rounded-lg border border-gray-200 px-3 py-2 font-semibold text-gray-800 dark:border-zinc-700 dark:text-gray-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={completeJobChecked}
+                    onChange={(event) => setCompleteJobChecked(event.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[var(--theme-primary)]"
+                  />
+                  <span>{printConfirm.jobLabel ?? 'Mark Stock garage job as Completed'}</span>
+                </label>
+              )}
+              {printConfirm.hasHandoverPending && (
+                <label className="flex items-start gap-2 rounded-lg border border-gray-200 px-3 py-2 font-semibold text-gray-800 dark:border-zinc-700 dark:text-gray-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={markHandedOverChecked}
+                    onChange={(event) => setMarkHandedOverChecked(event.target.checked)}
+                    className="mt-0.5 h-4 w-4 accent-[var(--theme-primary)]"
+                  />
+                  <span>{printConfirm.handoverLabel ?? 'Mark handed over?'}</span>
+                </label>
+              )}
+            </div>
+            {printConfirm.unpaidWarning && (
+              <div role="alert" className="rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-xs font-semibold text-red-800 dark:border-red-900/70 dark:bg-red-950/40 dark:text-red-200">
+                {printConfirm.unpaidWarning}
+              </div>
+            )}
+            {confirmError && (
+              <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                {confirmError}
+              </p>
+            )}
+            <div className="flex flex-wrap gap-2 pt-1 text-xs">
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={async () => {
+                  setConfirmBusy(true);
+                  setConfirmError(null);
+                  try {
+                    if (completeJobChecked || markHandedOverChecked) {
+                      await printConfirm.onConfirm({
+                        completeJob: Boolean(printConfirm.hasOpenJob && completeJobChecked),
+                        markHandedOver: Boolean(printConfirm.hasHandoverPending && markHandedOverChecked),
+                      });
+                    }
+                    setConfirmOpen(false);
+                    const previewWin = previewFrameRef.current?.contentWindow;
+                    if (previewWin && typeof previewWin.print === 'function') {
+                      previewWin.focus();
+                      previewWin.print();
+                    } else {
+                      printHtml(html);
+                    }
+                  } catch (err) {
+                    setConfirmError(err instanceof Error ? err.message : 'Could not update status.');
+                  } finally {
+                    setConfirmBusy(false);
+                  }
+                }}
+                className="flex-1 rounded-lg bg-[#18181b] px-3 py-2 font-bold text-white disabled:opacity-50 cursor-pointer"
+              >
+                {confirmBusy ? 'Updating…' : 'Yes, Update & Print'}
+              </button>
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => {
+                  setConfirmOpen(false);
+                  const previewWin = previewFrameRef.current?.contentWindow;
+                  if (previewWin && typeof previewWin.print === 'function') {
+                    previewWin.focus();
+                    previewWin.print();
+                  } else {
+                    printHtml(html);
+                  }
+                }}
+                className="flex-1 rounded-lg border border-gray-300 px-3 py-2 font-bold text-gray-800 dark:border-zinc-700 dark:text-gray-200 cursor-pointer"
+              >
+                No, Just Print
+              </button>
+            </div>
+            {printConfirm.onUnsoldAction && (
+              <button
+                type="button"
+                disabled={confirmBusy}
+                onClick={() => {
+                  setConfirmOpen(false);
+                  onClose();
+                  printConfirm.onUnsoldAction?.();
+                }}
+                className="w-full rounded-lg border border-[var(--theme-primary)]/40 bg-[var(--theme-primary)]/5 px-3 py-2 text-xs font-bold text-[var(--theme-primary)] cursor-pointer"
+              >
+                {printConfirm.unsoldActionLabel ?? 'Confirm Sale…'}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={confirmBusy}
+              onClick={() => setConfirmOpen(false)}
+              className="w-full rounded-lg px-3 py-1.5 text-xs text-gray-500 hover:text-gray-800 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </section>
+        </div>
+      )}
     </div>
   );
 };

@@ -117,7 +117,7 @@ class VehicleRegisterQuerySerializer(serializers.Serializer):
     search = serializers.CharField(max_length=80, required=False, allow_blank=False)
     context = serializers.ChoiceField(choices=("all", "stock", "customer"), required=False, default="all")
     status = serializers.ChoiceField(
-        choices=("all", "unsold", "in_work", "sold", "advanced", "purchased", "customer_vehicles"),
+        choices=("all", "unsold", "in_work", "sold", "advanced", "unpaid", "purchased", "customer_vehicles"),
         required=False,
         default="all",
     )
@@ -151,6 +151,12 @@ class VehiclePurchaseWriteSerializer(serializers.Serializer):
     vehicle_id = serializers.UUIDField()
     branch_id = serializers.UUIDField()
     purchase_cost = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.00"))
+    discount_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00")
+    )
+    discount_reason = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True
+    )
     seller_name = serializers.CharField(max_length=160, trim_whitespace=True)
     seller_phone = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
     investor_id = serializers.UUIDField(required=False, allow_null=True, default=None)
@@ -193,6 +199,12 @@ class StockVehiclePurchaseWriteSerializer(serializers.Serializer):
     model = serializers.CharField(max_length=160, trim_whitespace=True)
     branch_id = serializers.UUIDField()
     purchase_cost = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.00"))
+    discount_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00")
+    )
+    discount_reason = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True
+    )
     seller_name = serializers.CharField(max_length=160, trim_whitespace=True)
     seller_phone = serializers.CharField(max_length=40, required=False, allow_blank=True, default="")
     investor_id = serializers.UUIDField(required=False, allow_null=True, default=None)
@@ -261,6 +273,12 @@ class VehiclePurchasePaymentSerializer(serializers.Serializer):
 class VehicleExpenseWriteSerializer(serializers.Serializer):
     amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True, default=None
+    )
+    discount_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00")
+    )
+    discount_reason = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True
     )
     description = serializers.CharField(
         max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True
@@ -377,6 +395,12 @@ class VehiclePurchaseRefundSerializer(serializers.Serializer):
 
 class VehiclePurchaseCorrectionSerializer(serializers.Serializer):
     purchase_cost = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
+    discount_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, allow_null=True
+    )
+    discount_reason = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, allow_null=True, trim_whitespace=True
+    )
     investor_id = serializers.UUIDField(required=False, allow_null=True)
     investor_fund_amount = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False
@@ -417,6 +441,12 @@ class VehicleSaleWriteSerializer(serializers.Serializer):
     vehicle_id = serializers.UUIDField()
     branch_id = serializers.UUIDField()
     sale_price = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"))
+    discount_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00")
+    )
+    discount_reason = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True
+    )
     buyer_name = serializers.CharField(max_length=160, trim_whitespace=True)
     buyer_phone = serializers.CharField(max_length=40, trim_whitespace=True)
     sold_at = serializers.DateTimeField(required=False)
@@ -478,6 +508,12 @@ class VehicleSaleCorrectionSerializer(serializers.Serializer):
     sale_price = serializers.DecimalField(
         max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False, allow_null=True, default=None,
     )
+    discount_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, allow_null=True, default=None,
+    )
+    discount_reason = serializers.CharField(
+        max_length=500, required=False, allow_blank=True, allow_null=True, trim_whitespace=True, default=None,
+    )
     buyer_name = serializers.CharField(max_length=160, required=False, allow_blank=False, trim_whitespace=True, default=None)
     buyer_phone = serializers.CharField(max_length=40, required=False, allow_blank=False, trim_whitespace=True, default=None)
     sold_at = serializers.DateTimeField(required=False, allow_null=True, default=None)
@@ -491,7 +527,7 @@ class VehicleSaleCorrectionSerializer(serializers.Serializer):
         return value.strip()
 
     def validate(self, attrs):
-        editable = ("sale_price", "buyer_name", "buyer_phone", "sold_at", "is_handed_over", "handover_at")
+        editable = ("sale_price", "discount_amount", "discount_reason", "buyer_name", "buyer_phone", "sold_at", "is_handed_over", "handover_at")
         if not any(attrs.get(field) is not None for field in editable):
             raise serializers.ValidationError({"reason": "Specify at least one Sale field to update."})
         return attrs
@@ -550,6 +586,12 @@ class VehicleSaleReversalSerializer(serializers.Serializer):
 
 class VehicleExpenseCorrectionSerializer(serializers.Serializer):
     amount = serializers.DecimalField(max_digits=38, decimal_places=2, min_value=Decimal("0.01"), required=False)
+    discount_amount = serializers.DecimalField(
+        max_digits=38, decimal_places=2, min_value=Decimal("0.00"), required=False, allow_null=True
+    )
+    discount_reason = serializers.CharField(
+        max_length=500, trim_whitespace=True, required=False, allow_blank=True, allow_null=True
+    )
     category_id = serializers.UUIDField(required=False, allow_null=True)
     description = serializers.CharField(max_length=500, trim_whitespace=True, required=False, allow_blank=False)
     effective_at = serializers.DateTimeField(required=False, allow_null=True)
@@ -569,7 +611,7 @@ class VehicleExpenseCorrectionSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 {"investor_id": "Company-only expense cannot also select an Investor."}
             )
-        editable_keys = {"amount", "category_id", "description", "effective_at", "investor_id", "company_only"}
+        editable_keys = {"amount", "discount_amount", "discount_reason", "category_id", "description", "effective_at", "investor_id", "company_only"}
         if not any(key in attrs for key in editable_keys):
             raise serializers.ValidationError(
                 {"reason": "Specify at least one Vehicle Expense field to update."}

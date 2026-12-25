@@ -1133,6 +1133,9 @@ def supplier_entry_data(entry: SupplierLedgerEntry, running_balance=None) -> dic
         "branch_id": str(entry.branch_id) if entry.branch_id else None,
         "entry_type": entry.entry_type,
         "amount": format(entry.amount, ".2f"),
+        "discount_amount": format(entry.discount_amount, ".2f"),
+        "discount_reason": entry.discount_reason,
+        "gross_amount": format(Decimal(entry.amount) + Decimal(entry.discount_amount), ".2f"),
         "payment_mode": entry.payment_mode,
         "reference": entry.reference,
         "description": entry.description,
@@ -1228,6 +1231,8 @@ def record_supplier_entry(
     *,
     entry_type,
     amount,
+    discount_amount=Decimal("0.00"),
+    discount_reason="",
     paid_now_amount=Decimal("0.00"),
     payment_mode="",
     reference="",
@@ -1238,6 +1243,10 @@ def record_supplier_entry(
     garage_cost=None,
 ):
     q_amount = _q2(amount)
+    q_discount = _q2(discount_amount or Decimal("0.00"))
+    if q_discount < 0:
+        raise ValidationError({"discount_amount": "Discount cannot be negative."})
+    clean_discount_reason = (discount_reason or "").strip()
     q_paid_now = _q2(paid_now_amount or Decimal("0.00"))
     if q_amount <= 0:
         raise ValidationError({"amount": "Amount must be greater than zero."})
@@ -1289,6 +1298,8 @@ def record_supplier_entry(
             supplier=supplier,
             entry_type=entry_type,
             amount=q_amount,
+            discount_amount=q_discount if entry_type == SupplierLedgerEntry.EntryType.PURCHASE else Decimal("0.00"),
+            discount_reason=clean_discount_reason if entry_type == SupplierLedgerEntry.EntryType.PURCHASE else "",
             payment_mode=entry_mode,
             reference=(reference or "").strip(),
             description=(description or "").strip(),

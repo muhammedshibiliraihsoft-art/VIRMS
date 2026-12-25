@@ -26,6 +26,8 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
   const client = useQueryClient();
   const [action, setAction] = useState<Action | null>(null);
   const [amount, setAmount] = useState('');
+  const [discountAmount, setDiscountAmount] = useState('');
+  const [discountReason, setDiscountReason] = useState('');
   const [description, setDescription] = useState('');
   const [costCategoryId, setCostCategoryId] = useState('');
   const [supplierId, setSupplierId] = useState('');
@@ -85,9 +87,11 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
       const correcting = (job.charge_version ?? 0) > 0;
       if (correcting && !description.trim()) throw new Error('Reason for correction is required.');
       if (!correcting && !voucher.trim()) throw new Error('Voucher / bill number is required.');
+      const disc = discountAmount.trim() && Number(discountAmount) > 0 ? discountAmount.trim() : '';
+      const discReason = discountReason.trim();
       return garageApi.charge(companyId, userId, job.id, correcting
-        ? { amount, expected_version: chargeVersion, reason: description.trim() }
-        : { amount, expected_version: chargeVersion, reason: description.trim(), reference: voucher.trim() });
+        ? { amount, ...(disc ? { discount_amount: disc } : {}), ...(discReason ? { discount_reason: discReason } : {}), expected_version: chargeVersion, reason: description.trim() }
+        : { amount, ...(disc ? { discount_amount: disc } : {}), ...(discReason ? { discount_reason: discReason } : {}), expected_version: chargeVersion, reason: description.trim(), reference: voucher.trim() });
     }
     if (action === 'cost') {
       if (!voucher.trim()) throw new Error('Voucher / bill number is required.');
@@ -102,8 +106,12 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
           fitting_charge: invAttachment.fittingCharge || '0.00',
         });
       }
+      const disc = discountAmount.trim() && Number(discountAmount) > 0 ? discountAmount.trim() : '';
+      const discReason = discountReason.trim();
       return garageApi.customerCost(companyId, userId, job.id, {
         amount,
+        ...(disc ? { discount_amount: disc } : {}),
+        ...(discReason ? { discount_reason: discReason } : {}),
         description: description.trim(),
         ...(costCategoryId ? { category_id: costCategoryId } : {}),
         ...(supplierId ? { supplier_id: supplierId } : {}),
@@ -122,7 +130,15 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
     }
     if (action === 'costCorrection' && correctingCost) {
       if (!description.trim()) throw new Error('Reason for correction is required.');
-      return garageApi.correctCustomerCost(companyId, userId, job.id, correctingCost.id, { amount, expected_version: correctingCost.version, reason: description.trim() });
+      const disc = discountAmount.trim() && Number(discountAmount) > 0 ? discountAmount.trim() : '';
+      const discReason = discountReason.trim();
+      return garageApi.correctCustomerCost(companyId, userId, job.id, correctingCost.id, {
+        amount,
+        ...(disc ? { discount_amount: disc } : {}),
+        ...(discReason ? { discount_reason: discReason } : {}),
+        expected_version: correctingCost.version,
+        reason: description.trim(),
+      });
     }
     if (action === 'receipt') {
       if (!reference.trim()) throw new Error('Receipt reference is required.');
@@ -151,7 +167,7 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
       client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'history', job.id] }),
       client.invalidateQueries({ queryKey: ['garage', userId, companyId, 'print', job.id] }),
     ]);
-    setAction(null); setAmount(''); setDescription(''); setCostCategoryId(''); setSupplierId(''); setReturningCost(null); setReference(''); setVoucher(''); setAccountId(''); setReceiptDate(''); setInvAttachment(EMPTY_INVENTORY_ATTACHMENT);
+    setAction(null); setAmount(''); setDiscountAmount(''); setDiscountReason(''); setDescription(''); setCostCategoryId(''); setSupplierId(''); setReturningCost(null); setReference(''); setVoucher(''); setAccountId(''); setReceiptDate(''); setInvAttachment(EMPTY_INVENTORY_ATTACHMENT);
   }, onError: () => { printAfterReceipt.current = false; }, onSettled: () => onBusyChange?.(false) });
   const cancelCostMutation = useMutation({
     mutationFn: async () => {
@@ -175,7 +191,7 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
     },
     onSettled: () => onBusyChange?.(false),
   });
-  const choose = (next: Action, cost?: GarageCustomerCost) => { mutation.reset(); cancelCostMutation.reset(); printAfterReceipt.current = false; setCancellingCost(null); setCancelReason(''); setAction(next); setChargeVersion(job.charge_version ?? 0); setCorrectingCost(cost ?? null); setReturningCost(next === 'supplierReturn' ? (cost ?? null) : null); setAmount(next === 'supplierReturn' ? (cost?.supplier_net_credit ?? cost?.amount ?? '') : (cost?.amount ?? '')); setDescription(''); setCostCategoryId(''); setSupplierId(next === 'costCorrection' ? (cost?.supplier_id ?? '') : ''); setReference(''); setVoucher(cost?.reference ?? ''); setAccountId(''); setReceiptDate(''); setInvAttachment(EMPTY_INVENTORY_ATTACHMENT); };
+  const choose = (next: Action, cost?: GarageCustomerCost) => { mutation.reset(); cancelCostMutation.reset(); printAfterReceipt.current = false; setCancellingCost(null); setCancelReason(''); setAction(next); setChargeVersion(job.charge_version ?? 0); setCorrectingCost(cost ?? null); setReturningCost(next === 'supplierReturn' ? (cost ?? null) : null); setAmount(next === 'supplierReturn' ? (cost?.supplier_net_credit ?? cost?.amount ?? '') : (cost?.amount ?? '')); setDiscountAmount(next === 'charge' ? (job.customer_charge_discount ?? '') : (cost?.discount_amount ?? '')); setDiscountReason(next === 'charge' ? (job.customer_charge_discount_reason ?? '') : (cost?.discount_reason ?? '')); setDescription(''); setCostCategoryId(''); setSupplierId(next === 'costCorrection' ? (cost?.supplier_id ?? '') : ''); setReference(''); setVoucher(cost?.reference ?? ''); setAccountId(''); setReceiptDate(''); setInvAttachment(EMPTY_INVENTORY_ATTACHMENT); };
   const openPrint = (document: GaragePrintDocument, receiptId?: string | null) => {
     setPrintMenuOpen(false);
     if (document === 'charge' && job.customer_charge != null && Number(job.outstanding ?? '0') > 0) {
@@ -286,6 +302,18 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
             <input id="garage-finance-amount" type="number" min={action === 'charge' ? '0' : '0.01'} step="0.01" required value={amount} onChange={event => setAmount(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" />
           </>
         )}
+        {(action === 'charge' || action === 'cost' || action === 'costCorrection') && (
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div>
+              <label htmlFor="garage-finance-discount" className="block text-xs">Discount (₹, optional)</label>
+              <input id="garage-finance-discount" type="number" min="0" step="0.01" placeholder="0.00" value={discountAmount} onChange={event => setDiscountAmount(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" />
+            </div>
+            <div>
+              <label htmlFor="garage-finance-discount-reason" className="block text-xs">Discount reason (optional)</label>
+              <input id="garage-finance-discount-reason" maxLength={500} placeholder="Optional note" value={discountReason} onChange={event => setDiscountReason(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" />
+            </div>
+          </div>
+        )}
         {action === 'cost' && (
           <SmartCategorySelect
             companyId={companyId}
@@ -330,6 +358,6 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
         <button type="button" onClick={() => setUnpaidPrompt(false)} className="block w-full rounded border border-gray-300 px-3 py-2 text-xs">Cancel</button>
       </section>
     </div>}
-    {printState && <GaragePrintModal companyId={companyId} userId={userId} jobId={job.id} document={printState.document} receiptId={printState.receiptId ?? null} onClose={() => setPrintState(null)} />}
+    {printState && <GaragePrintModal companyId={companyId} userId={userId} jobId={job.id} document={printState.document} receiptId={printState.receiptId ?? null} canCompleteOnPrint={canWrite} onClose={() => setPrintState(null)} />}
   </div>;
 };

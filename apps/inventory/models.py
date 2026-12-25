@@ -436,6 +436,8 @@ class SupplierLedgerEntry(TimestampedUUIDModel):
     )
     entry_type = models.CharField(max_length=16, choices=EntryType.choices)
     amount = models.DecimalField(max_digits=38, decimal_places=2)
+    discount_amount = models.DecimalField(max_digits=38, decimal_places=2, default=Decimal("0.00"))
+    discount_reason = models.CharField(max_length=500, blank=True, default="")
     payment_mode = models.CharField(
         max_length=16, choices=PaymentMode.choices, blank=True, default=""
     )
@@ -476,6 +478,10 @@ class SupplierLedgerEntry(TimestampedUUIDModel):
                 name="supplier_entry_amount_ck",
             ),
             models.CheckConstraint(
+                condition=Q(discount_amount__gte=0),
+                name="supplier_entry_discount_ck",
+            ),
+            models.CheckConstraint(
                 condition=Q(entry_type__in=("PURCHASE", "PAYMENT", "RETURN")),
                 name="supplier_entry_type_ck",
             ),
@@ -504,6 +510,7 @@ class SupplierLedgerEntry(TimestampedUUIDModel):
             raise ValidationError("Supplier ledger entries are append-only.")
         self.reference = (self.reference or "").strip()
         self.description = (self.description or "").strip()
+        self.discount_reason = (self.discount_reason or "").strip()
         return super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):

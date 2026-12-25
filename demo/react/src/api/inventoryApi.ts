@@ -172,6 +172,9 @@ export interface SupplierLedgerEntry {
   branch_id: string | null;
   entry_type: SupplierEntryType;
   amount: string;
+  discount_amount?: string;
+  discount_reason?: string;
+  gross_amount?: string;
   payment_mode: SupplierPaymentMode;
   reference: string;
   description: string;
@@ -213,6 +216,8 @@ export interface CreateSupplierEntryInput {
   branch_id?: string | null;
   entry_type: SupplierEntryType;
   amount: string;
+  discount_amount?: string;
+  discount_reason?: string;
   paid_now_amount?: string;
   payment_mode?: SupplierPaymentMode;
   reference?: string;

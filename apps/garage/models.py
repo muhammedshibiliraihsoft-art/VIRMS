@@ -104,6 +104,8 @@ class GarageCustomerCharge(TimestampedUUIDModel):
     job = models.ForeignKey(GarageJob, on_delete=models.PROTECT, related_name="customer_charges")
     version = models.PositiveIntegerField()
     amount = models.DecimalField(max_digits=38, decimal_places=2)
+    discount_amount = models.DecimalField(max_digits=38, decimal_places=2, default=Decimal("0.00"))
+    discount_reason = models.CharField(max_length=500, blank=True, default="")
     reason = models.CharField(max_length=500, blank=True, default="")
     reference = models.CharField(max_length=200, blank=True, default="")
     normalized_reference = models.CharField(max_length=200, blank=True, default="", editable=False)
@@ -119,6 +121,7 @@ class GarageCustomerCharge(TimestampedUUIDModel):
                 name="garage_charge_v1_norm_ref_uq",
             ),
             models.CheckConstraint(condition=Q(version__gt=0) & Q(amount__gte=0), name="garage_charge_values_ck"),
+            models.CheckConstraint(condition=Q(discount_amount__gte=0), name="garage_charge_discount_ck"),
             models.CheckConstraint(condition=Q(version=1) | Q(reason__regex=r"\S"), name="garage_charge_reason_ck"),
             models.CheckConstraint(
                 condition=Q(reference="", normalized_reference="") | (Q(reference__regex=r"\S") & Q(normalized_reference__regex=r"\S")),
@@ -132,6 +135,7 @@ class GarageCustomerCharge(TimestampedUUIDModel):
         if self.tenant_id is None and self.job_id is not None:
             self.tenant_id = self.job.tenant_id
         self.reason = self.reason.strip()
+        self.discount_reason = (self.discount_reason or "").strip()
         self.reference = self.reference.strip()
         self.normalized_reference = normalize_voucher_reference(self.reference)
         return super().save(*args, **kwargs)
@@ -201,6 +205,8 @@ class GarageCustomerCost(TimestampedUUIDModel):
         related_name="garage_customer_costs",
     )
     amount = models.DecimalField(max_digits=38, decimal_places=2)
+    discount_amount = models.DecimalField(max_digits=38, decimal_places=2, default=Decimal("0.00"))
+    discount_reason = models.CharField(max_length=500, blank=True, default="")
     reference = models.CharField(max_length=200, blank=True, default="")
     normalized_reference = models.CharField(max_length=200, blank=True, default="", editable=False)
     inventory_product = models.ForeignKey(
@@ -231,6 +237,7 @@ class GarageCustomerCost(TimestampedUUIDModel):
     class Meta:
         constraints = [
             models.CheckConstraint(condition=Q(amount__gt=0), name="garage_customer_cost_values_ck"),
+            models.CheckConstraint(condition=Q(discount_amount__gte=0), name="garage_cost_discount_ck"),
             models.CheckConstraint(
                 condition=Q(reference="", normalized_reference="") | (Q(reference__regex=r"\S") & Q(normalized_reference__regex=r"\S")),
                 name="garage_customer_cost_reference_ck",
@@ -267,6 +274,7 @@ class GarageCustomerCost(TimestampedUUIDModel):
         if self.tenant_id is None and self.job_id is not None:
             self.tenant_id = self.job.tenant_id
         self.description = self.description.strip()
+        self.discount_reason = (self.discount_reason or "").strip()
         self.reference = self.reference.strip()
         self.normalized_reference = normalize_voucher_reference(self.reference)
         return super().save(*args, **kwargs)
@@ -279,6 +287,8 @@ class GarageCustomerCostCorrection(TimestampedUUIDModel):
     cost = models.ForeignKey(GarageCustomerCost, on_delete=models.PROTECT, related_name="corrections")
     version = models.PositiveIntegerField()
     amount = models.DecimalField(max_digits=38, decimal_places=2)
+    discount_amount = models.DecimalField(max_digits=38, decimal_places=2, null=True, blank=True)
+    discount_reason = models.CharField(max_length=500, null=True, blank=True)
     description = models.CharField(max_length=500, null=True, blank=True)
     category = models.ForeignKey(
         "accounting.AccountingCategory",
@@ -293,7 +303,11 @@ class GarageCustomerCostCorrection(TimestampedUUIDModel):
     module_revision = models.ForeignKey("tenants.CompanyModuleState", on_delete=models.PROTECT, related_name="garage_customer_cost_corrections")
 
     class Meta:
-        constraints = [models.UniqueConstraint(fields=("cost", "version"), name="garage_customer_cost_version_uq"), models.CheckConstraint(condition=Q(amount__gt=0) & Q(version__gt=0) & Q(reason__regex=r"\S"), name="garage_customer_correction_ck")]
+        constraints = [
+            models.UniqueConstraint(fields=("cost", "version"), name="garage_customer_cost_version_uq"),
+            models.CheckConstraint(condition=Q(amount__gt=0) & Q(version__gt=0) & Q(reason__regex=r"\S"), name="garage_customer_correction_ck"),
+            models.CheckConstraint(condition=Q(discount_amount__isnull=True) | Q(discount_amount__gte=0), name="garage_cost_corr_discount_ck"),
+        ]
 
     def save(self, *args, **kwargs):
         if not self._state.adding:

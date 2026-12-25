@@ -232,6 +232,7 @@ METADATA_KEYS = {
     "correction_id",
     "previous_cost",
     "previous_amount",
+    "discount_amount",
     "previous_price",
     "payment_id",
     "purchase_cost",

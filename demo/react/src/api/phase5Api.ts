@@ -847,6 +847,9 @@ export interface Phase5Purchase {
   company_id: string;
   branch_id: string;
   purchase_cost: string;
+  discount_amount?: string;
+  discount_reason?: string;
+  gross_purchase_cost?: string;
   seller_name: string;
   seller_phone: string;
   investor_id: string | null;
@@ -872,6 +875,9 @@ export interface Phase5Expense {
   company_id: string;
   branch_id: string;
   amount: string;
+  discount_amount?: string;
+  discount_reason?: string;
+  gross_amount?: string;
   original_amount?: string;
   stock_returned?: boolean;
   is_post_settlement?: boolean;
@@ -922,6 +928,9 @@ export interface Phase5Sale {
   branch_id: string;
   branch_name: string;
   sale_price: string;
+  discount_amount?: string;
+  discount_reason?: string;
+  gross_sale_price?: string;
   investor_funded: boolean;
   buyer_name: string;
   buyer_phone: string;
@@ -1096,6 +1105,9 @@ export interface Phase5FundCredit {
   account_id?: string | null;
   account_label?: string | null;
   amount: string;
+  discount_amount?: string;
+  discount_reason?: string;
+  gross_amount?: string;
   original_amount?: string;
   committed_amount?: string;
   has_allocations?: boolean;
@@ -2349,7 +2361,7 @@ export const phase5Api = {
   vehicleRegister(companyId: string, options: {
     page?: number; branchId?: string; investorId?: string; search?: string;
     context?: 'all' | 'stock' | 'customer';
-    status?: 'all' | 'unsold' | 'in_work' | 'advanced' | 'sold' | 'purchased' | 'customer_vehicles';
+    status?: 'all' | 'unsold' | 'in_work' | 'advanced' | 'sold' | 'unpaid' | 'purchased' | 'customer_vehicles';
   } = {}, signal?: AbortSignal): Promise<VehicleRegisterPage> {
     const path = queryPath(apiBase(companyId, 'vehicle-management'), 'register-summary/', {
       page: options.page, branch_id: options.branchId, investor_id: options.investorId, search: options.search,

@@ -138,6 +138,8 @@ export const SupplierCreditPanel: React.FC<Props> = ({
   const [billSupplier, setBillSupplier] = useState<InventorySupplier | null>(null);
   const [billType, setBillType] = useState<SupplierEntryType>('PAYMENT');
   const [billAmount, setBillAmount] = useState('');
+  const [billDiscount, setBillDiscount] = useState('');
+  const [billDiscountReason, setBillDiscountReason] = useState('');
   const [billMode, setBillMode] = useState<SupplierPaymentMode>('CASH');
   const [billRef, setBillRef] = useState('');
   const [billDesc, setBillDesc] = useState('');
@@ -303,6 +305,9 @@ export const SupplierCreditPanel: React.FC<Props> = ({
           branch_id: defaultBranchId || billSupplier.branch_id || null,
           entry_type: billType,
           amount: amt.toFixed(2),
+          ...(billType === 'PURCHASE' && billDiscount.trim()
+            ? { discount_amount: Number(billDiscount).toFixed(2), discount_reason: billDiscountReason.trim() }
+            : {}),
           ...(billType === 'PAYMENT' ? { payment_mode: billMode || 'CASH' } : {}),
           reference: billRef.trim(),
           description: billDesc.trim(),
@@ -1035,6 +1040,37 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                     <option value="BANK">Bank</option>
                     <option value="UPI">UPI</option>
                   </select>
+                </div>
+              )}
+              {billType === 'PURCHASE' && (
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
+                    Discount (₹, optional)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    placeholder="0.00"
+                    value={billDiscount}
+                    onChange={(e) => setBillDiscount(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs font-mono dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                  />
+                </div>
+              )}
+              {billType === 'PURCHASE' && (
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
+                    Discount Reason (optional)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={500}
+                    placeholder="Optional note"
+                    value={billDiscountReason}
+                    onChange={(e) => setBillDiscountReason(e.target.value)}
+                    className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                  />
                 </div>
               )}
             </div>
