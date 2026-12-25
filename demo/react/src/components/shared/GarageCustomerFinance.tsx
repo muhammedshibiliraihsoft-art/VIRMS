@@ -7,6 +7,7 @@ import type { GaragePrintDocument } from '../../utils/garagePrint';
 import { GarageCustomerHistory } from './GarageCustomerHistory';
 import { GarageCostPayments } from './GarageCostPayments';
 import { GaragePrintModal } from './GaragePrintModal';
+import { CustomerVehicleBillModal } from './CustomerVehicleBillModal';
 import {
   computeInventoryTotal,
   EMPTY_INVENTORY_ATTACHMENT,
@@ -47,6 +48,7 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
   const [paymentCostId, setPaymentCostId] = useState<string | null>(null);
   const [printMenuOpen, setPrintMenuOpen] = useState(false);
   const [printState, setPrintState] = useState<{ document: GaragePrintDocument; receiptId?: string | null } | null>(null);
+  const [billModalOpen, setBillModalOpen] = useState(false);
   const [unpaidPrompt, setUnpaidPrompt] = useState(false);
   const printAfterReceipt = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
@@ -208,6 +210,7 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
     <p className="text-xs text-gray-500">Recorded cost ₹{job.customer_cost_total ?? '0.00'}</p>
     <p className="text-xs text-gray-500">Recorded costs do not automatically change the customer charge.</p>
     <div className="flex flex-wrap gap-2 text-xs">
+      <button type="button" disabled={disabled || mutation.isPending} onClick={() => setBillModalOpen(true)} className="rounded bg-[#18181b] px-2.5 py-1 font-bold text-white disabled:opacity-40 dark:bg-white dark:text-black cursor-pointer">Bill</button>
       <button type="button" disabled={disabled || mutation.isPending} onClick={() => setHistory({ kind: 'charges' })} className="rounded border border-gray-300 px-2 py-1">Charge history</button>
       <button type="button" disabled={disabled || mutation.isPending} onClick={() => setHistory({ kind: 'receipts' })} className="rounded border border-gray-300 px-2 py-1">Receipt history</button>
       <div className="relative">
@@ -359,5 +362,6 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
       </section>
     </div>}
     {printState && <GaragePrintModal companyId={companyId} userId={userId} jobId={job.id} document={printState.document} receiptId={printState.receiptId ?? null} canCompleteOnPrint={canWrite} onClose={() => setPrintState(null)} />}
+    {billModalOpen && <CustomerVehicleBillModal companyId={companyId} userId={userId} jobId={job.id} canWrite={canWrite} defaultCopy="customer" onClose={() => setBillModalOpen(false)} />}
   </div>;
 };

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, Printer, RefreshCw, Users, X } from 'lucide-react';
-import { GaragePrintModal } from './GaragePrintModal';
+import { Plus, ReceiptText, RefreshCw, Users, X } from 'lucide-react';
+import { CustomerVehicleBillModal } from './CustomerVehicleBillModal';
 import { GarageReceiptCorrection } from './GarageReceiptCorrection';
 import { VehicleWorkModal } from './VehicleWorkModal';
 import {
@@ -574,10 +574,10 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                 <button
                   type="button"
                   onClick={() => setPrintOpen(true)}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
+                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white hover:bg-black dark:bg-white dark:text-black cursor-pointer"
                 >
-                  <Printer className="h-3.5 w-3.5" />
-                  Print / Save PDF
+                  <ReceiptText className="h-3.5 w-3.5" />
+                  Bill
                 </button>
               )}
               <button
@@ -1283,14 +1283,12 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
         />
       )}
       {printOpen && activeJob && (
-        <GaragePrintModal
+        <CustomerVehicleBillModal
           companyId={companyId}
           userId={userId}
           jobId={activeJob.id}
-          document="charge"
-          allowCopySelector
+          canWrite={canWrite}
           defaultCopy="customer"
-          canCompleteOnPrint={canWrite}
           onClose={() => setPrintOpen(false)}
         />
       )}

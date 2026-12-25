@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, ChevronLeft, ChevronRight, Plus, Printer, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
-import { FormalPrintModal } from './FormalPrintModal';
-import { buildSellerPurchaseReceiptSpec, buildVehicleCustomerPrintSpec, buildVehicleOfficePrintSpec } from '../../utils/formalPrint';
+import { Bell, ChevronLeft, ChevronRight, Plus, ReceiptText, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
+import { StockSaleBillModal } from './StockSaleBillModal';
+import { StockPurchaseBillModal } from './StockPurchaseBillModal';
 import { useAuth } from '../../auth/AuthContext';
 import { useCanPresentBusinessWriteActions } from '../../auth/RolePresentationContext';
 import { VehicleWorkModal } from './VehicleWorkModal';
@@ -2443,7 +2443,7 @@ export const Phase5WorkspaceView: React.FC<{
                           onClick={() => setSellerReceiptOpen(true)}
                           className="inline-flex h-7 items-center gap-1 rounded border border-[#e2d8ce] bg-white px-2 text-[10px] font-bold text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-gray-200 cursor-pointer"
                         >
-                          <Printer className="h-3 w-3" /> Receipt
+                          <ReceiptText className="h-3 w-3" /> Purchase Bill
                         </button>
                       </div>
                     </div>
@@ -2666,15 +2666,16 @@ export const Phase5WorkspaceView: React.FC<{
         </div>
       )}
 
-      {sellerReceiptOpen && selectedVehicle && purchase && (
-        <FormalPrintModal
-          spec={buildSellerPurchaseReceiptSpec({
-            companyName: currentCompany?.name ?? 'VIRMS',
-            vehicle: selectedVehicle,
-            purchase,
-            formatDate: displayDateTime,
-          })}
-          csvFilename={`seller-receipt-${selectedVehicle.registration.toLowerCase().replace(/\s+/g, '-')}`}
+      {sellerReceiptOpen && selectedVehicle && purchase && currentCompany && user && (
+        <StockPurchaseBillModal
+          companyId={currentCompany.id}
+          companyName={currentCompany.name}
+          userId={user.id}
+          vehicle={selectedVehicle}
+          purchase={purchase}
+          canVehicleWrite={canPresentWriteActions && moduleOn('vehicle_management')}
+          canAccountingWrite={canPresentWriteActions && moduleOn('accounting')}
+          formatDate={displayDateTime}
           onClose={() => setSellerReceiptOpen(false)}
         />
       )}
@@ -4602,30 +4603,10 @@ function VehiclePanel(props: {
   detailPage: number; detailHasPrevious: boolean; detailHasNext: boolean; onDetailPage: (page: number) => void; expenseRunningCapitalTotal?: string;
 }) {
   const { currentCompany, user } = useAuth();
-  const detailQueryClient = useQueryClient();
   const runningView = props.routeKey === 'Running Capital';
   const hideRegisterButton = runningView || props.routeKey === 'Sold Vehicles';
   const [viewMode, setViewMode] = useState<EntityViewMode>('cards');
   const [vehiclePrintOpen, setVehiclePrintOpen] = useState(false);
-  const openStockJobQuery = useQuery({
-    queryKey: ['garage', user?.id, currentCompany?.id, 'vehicle-open-stock-job', props.selectedVehicle?.id],
-    queryFn: async ({ signal }) => {
-      const page = await garageApi.jobs(currentCompany!.id, 1, signal, {
-        context: 'STOCK',
-        status: 'OPEN',
-        search: props.selectedVehicle!.registration,
-      });
-      return page.results.find((row) => row.vehicle_id === props.selectedVehicle!.id) ?? null;
-    },
-    enabled: vehiclePrintOpen && Boolean(currentCompany?.id) && Boolean(props.selectedVehicle?.id),
-    retry: false,
-  });
-  const workSummaryQuery = useQuery({
-    queryKey: ['vehicle-work-summary', user?.id, currentCompany?.id, props.selectedVehicle?.id],
-    queryFn: ({ signal }) => garageApi.vehicleWorkSummary(currentCompany!.id, props.selectedVehicle!.id, signal),
-    enabled: vehiclePrintOpen && Boolean(props.onViewWorkers) && Boolean(currentCompany?.id) && Boolean(props.selectedVehicle?.id),
-    retry: false,
-  });
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
   const hasActiveFilter = Boolean(props.branchId || props.investorId);
   return (
@@ -4951,8 +4932,8 @@ function VehiclePanel(props: {
                     onClick={() => setVehiclePrintOpen(true)}
                     className="inline-flex h-7 items-center gap-1 rounded-md bg-[#18181b] px-2.5 text-[10px] font-bold text-white cursor-pointer"
                   >
-                    <Printer className="h-3 w-3" />
-                    Print / Save PDF
+                    <ReceiptText className="h-3 w-3" />
+                    {props.sale ? 'Sale Bill' : 'Estimate Bill'}
                   </button>
                   {props.canVehicleWrite && (
                     <button
@@ -5064,7 +5045,7 @@ function VehiclePanel(props: {
                           )}
                           <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || moneyCents(props.purchase.seller_paid) <= 0n} onClick={() => props.onPurchaseRefund(props.purchase!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Refund</button>
                           {props.onPrintSellerReceipt && (
-                            <button type="button" onClick={props.onPrintSellerReceipt} className="inline-flex h-7 items-center gap-1 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold dark:border-zinc-700 cursor-pointer"><Printer className="h-3 w-3" />Receipt</button>
+                            <button type="button" onClick={props.onPrintSellerReceipt} className="inline-flex h-7 items-center gap-1 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold dark:border-zinc-700 cursor-pointer"><ReceiptText className="h-3 w-3" />Purchase Bill</button>
                           )}
                           <button type="button" disabled={!props.canVehicleWrite || !props.canAccountingWrite || (Boolean(props.purchase.investor_id) && !props.canInvestmentWrite)} onClick={() => props.onPurchaseCorrection(props.purchase!)} className="h-7 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold disabled:opacity-50 dark:border-zinc-700 cursor-pointer">Edit Purchase & Funding</button>
                           {!props.selectedVehicle.is_sold && !props.expenses.some((exp) => !exp.is_reversed && !exp.stock_returned) && (
@@ -5271,83 +5252,27 @@ function VehiclePanel(props: {
         </div>
       )}
       {!props.canVehicleWrite && <Notice>Vehicle Management is OFF. Existing backend records are read-only, except permitted pre-existing payables when Accounting is ON.</Notice>}
-      {vehiclePrintOpen && props.selectedVehicle && (() => {
-        const printInput = {
-          companyName: props.companyName,
-          vehicle: props.selectedVehicle,
-          purchase: props.purchase,
-          financialPosition: props.financialPosition,
-          expenses: props.expenses,
-          sale: props.sale,
-          formatDate: displayDate,
-        };
-        const customerSpec = buildVehicleCustomerPrintSpec(printInput);
-        const ws = workSummaryQuery.data;
-        const officeSpec = buildVehicleOfficePrintSpec({
-          ...printInput,
-          workSummary: ws ? { workerCount: ws.worker_count, workDays: ws.work_days, workerDays: ws.worker_days } : null,
-        });
-        const openStockJob = openStockJobQuery.data ?? null;
-        const handoverPending = Boolean(props.sale && !props.sale.is_handed_over);
-        const receivableNum = props.sale ? Number(props.sale.receivable ?? '0') : 0;
-        const unpaidWarn =
-          props.sale && Number.isFinite(receivableNum) && receivableNum > 0
-            ? `Warning: Unpaid balance — ₹${props.sale.receivable} due. Completing work or handover does not record payment.`
-            : null;
-        return (
-          <FormalPrintModal
-            spec={customerSpec}
-            copyOptions={[
-              { id: 'customer', label: 'Customer / Buyer Copy', spec: customerSpec },
-              { id: 'office', label: 'Office / Internal Copy', spec: officeSpec },
-            ]}
-            defaultCopyId="customer"
-            csvFilename={`vehicle-${props.selectedVehicle.registration.toLowerCase().replace(/\s+/g, '-')}`}
-            printConfirm={
-              currentCompany && user && (openStockJob || handoverPending)
-                ? {
-                    hasOpenJob: Boolean(openStockJob),
-                    jobLabel: openStockJob
-                      ? `Mark Stock garage job (${openStockJob.vehicle_registration}) as Completed`
-                      : undefined,
-                    hasHandoverPending: handoverPending,
-                    handoverLabel: 'Mark handed over?',
-                    unpaidWarning: unpaidWarn,
-                    unsoldActionLabel: 'Confirm Sale…',
-                    onUnsoldAction:
-                      !props.selectedVehicle.is_sold && props.purchase && !runningView
-                        ? () => props.onSale(props.selectedVehicle!)
-                        : undefined,
-                    onConfirm: async ({ completeJob, markHandedOver }) => {
-                      if (completeJob && openStockJob) {
-                        await garageApi.setStatus(
-                          currentCompany.id,
-                          user.id,
-                          openStockJob.id,
-                          'COMPLETED',
-                          openStockJob.status_version,
-                        );
-                      }
-                      if (markHandedOver && props.sale) {
-                        await phase5Api.recordSaleHandover(
-                          currentCompany.id,
-                          user.id,
-                          props.sale.id,
-                          {},
-                        );
-                      }
-                      await Promise.all([
-                        detailQueryClient.invalidateQueries({ queryKey: ['garage', user.id, currentCompany.id] }),
-                        detailQueryClient.invalidateQueries({ queryKey: ['phase5', user.id, currentCompany.id] }),
-                      ]);
-                    },
-                  }
-                : undefined
-            }
-            onClose={() => setVehiclePrintOpen(false)}
-          />
-        );
-      })()}
+      {vehiclePrintOpen && props.selectedVehicle && currentCompany && user && (
+        <StockSaleBillModal
+          companyId={currentCompany.id}
+          companyName={props.companyName}
+          userId={user.id}
+          vehicle={props.selectedVehicle}
+          purchase={props.purchase}
+          financialPosition={props.financialPosition}
+          expenses={props.expenses}
+          sale={props.sale}
+          canVehicleWrite={props.canVehicleWrite}
+          canAccountingWrite={props.canAccountingWrite}
+          formatDate={displayDate}
+          onConfirmSale={
+            !props.selectedVehicle.is_sold && props.purchase && !runningView
+              ? () => props.onSale(props.selectedVehicle!)
+              : undefined
+          }
+          onClose={() => setVehiclePrintOpen(false)}
+        />
+      )}
     </>
   );
 }

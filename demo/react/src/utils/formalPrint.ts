@@ -1368,6 +1368,12 @@ export function buildSellerPurchaseReceiptSpec(input: {
       { label: 'Purchase Date', value: fmtDate(purchase.purchased_at) },
     ],
     kpis: [
+      ...(Number(purchase.discount_amount ?? '0') > 0
+        ? [
+            { label: 'Gross Cost', value: formatFormalINR(purchase.gross_purchase_cost ?? (Number(purchase.purchase_cost) + Number(purchase.discount_amount ?? '0')).toFixed(2)) },
+            { label: 'Discount', value: formatFormalINR(purchase.discount_amount ?? '0.00') },
+          ]
+        : []),
       { label: 'Purchase Cost', value: formatFormalINR(purchase.purchase_cost) },
       { label: 'Paid So Far', value: formatFormalINR(purchase.seller_paid) },
       { label: 'Remaining Due', value: formatFormalINR(purchase.seller_payable) },

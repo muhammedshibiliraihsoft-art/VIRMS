@@ -29,8 +29,7 @@ import {
   useUpdateSupplier,
 } from '../../api/inventoryQueries';
 import { ApiError } from '../../api/apiError';
-import { buildFormalDocumentHtml } from '../../utils/formalPrint';
-import { printHtml } from '../../utils/garagePrint';
+import { SupplierBillModal } from './SupplierBillModal';
 import { istDateString, istLocalToIso } from '../../utils/istDate';
 import { PageKpiRow } from './PageKpiRow';
 import {
@@ -153,6 +152,7 @@ export const SupplierCreditPanel: React.FC<Props> = ({
   const [returnUnitPrice, setReturnUnitPrice] = useState('');
 
   const [statementSupplier, setStatementSupplier] = useState<InventorySupplier | null>(null);
+  const [billModalOpen, setBillModalOpen] = useState(false);
   const [reverseError, setReverseError] = useState<string | null>(null);
   const [reverseTargetId, setReverseTargetId] = useState<string | null>(null);
   const [reverseReason, setReverseReason] = useState('');
@@ -339,58 +339,6 @@ export const SupplierCreditPanel: React.FC<Props> = ({
     } catch (err) {
       setReverseError(errMsg(err));
     }
-  };
-
-  const handlePrintStatement = () => {
-    if (!entriesQuery.data) return;
-    const { supplier, results } = entriesQuery.data;
-    const html = buildFormalDocumentHtml(
-      {
-        companyName: companyName || 'VIRMS',
-        title: `Supplier Statement — ${supplier.name}`,
-        subtitle: supplier.phone ? `Phone: ${supplier.phone}` : 'Shop Credit Account',
-        documentCode: 'SUPPLIER-STATEMENT',
-        orientation: 'portrait',
-        kpis: [
-          { label: 'Total Purchased', value: fmtINR(supplier.total_purchased) },
-          { label: 'Total Paid', value: fmtINR(supplier.total_paid) },
-          { label: 'Returns', value: fmtINR(supplier.total_returned) },
-          { label: 'Balance Due', value: fmtINR(supplier.balance_due) },
-        ],
-        sections: [
-          {
-            title: 'Ledger Entries',
-            columns: [
-              { key: 'date', label: 'Date', align: 'center', format: 'text' },
-              { key: 'type', label: 'Type', align: 'center', format: 'text' },
-              { key: 'details', label: 'Details / Ref', align: 'left', format: 'text' },
-              { key: 'amount', label: 'Amount', align: 'right', format: 'currency' },
-              { key: 'running', label: 'Balance', align: 'right', format: 'currency' },
-            ],
-            rows: results.map((r) => ({
-              date: new Date(r.effective_at).toLocaleDateString('en-IN'),
-              type: r.is_reversed
-                ? `${ENTRY_TYPE_BADGE[r.entry_type].label} (Rev)`
-                : ENTRY_TYPE_BADGE[r.entry_type].label,
-              details: [r.description, r.reference, r.payment_mode].filter(Boolean).join(' · ') || '—',
-              amount: r.amount,
-              running: r.running_balance ?? '0.00',
-            })),
-            totals: {
-              date: 'Due',
-              type: '',
-              details: '',
-              amount: '',
-              running: supplier.balance_due,
-            },
-          },
-        ],
-      },
-      'portrait',
-      'color',
-      'A4',
-    );
-    printHtml(html);
   };
 
   return (
@@ -1190,11 +1138,11 @@ export const SupplierCreditPanel: React.FC<Props> = ({
               <button
                 type="button"
                 disabled={!entriesQuery.data}
-                onClick={handlePrintStatement}
-                className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[#e2d8ce] bg-white px-3 text-xs font-bold text-gray-800 hover:bg-gray-50 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200 cursor-pointer"
+                onClick={() => setBillModalOpen(true)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#18181b] px-3.5 text-xs font-bold text-white hover:bg-black disabled:opacity-40 dark:bg-white dark:text-black cursor-pointer"
               >
                 <Printer className="h-3.5 w-3.5" />
-                Print / Save PDF
+                Bill
               </button>
             </div>
 
@@ -1461,6 +1409,14 @@ export const SupplierCreditPanel: React.FC<Props> = ({
             </div>
           </div>
         </ModalBackdrop>
+      )}
+      {billModalOpen && entriesQuery.data && (
+        <SupplierBillModal
+          companyName={companyName}
+          supplier={entriesQuery.data.supplier}
+          entries={entriesQuery.data.results}
+          onClose={() => setBillModalOpen(false)}
+        />
       )}
     </div>
   );
