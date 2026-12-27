@@ -3169,7 +3169,7 @@ function fieldsForAction(kind: FormAction, context: {
       },
       text('reason', 'Reason for Investor reassignment'),
     ];
-    case 'purchaseCorrection': return [money('purchase_cost', 'Corrected purchase cost'), money('discount_amount', 'Discount (₹, optional)', false), text('discount_reason', 'Discount reason (optional)', false), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), ...(context.companyAccountant ? [money('running_capital_amount', 'Running Capital allocation', false)] : []), date('purchased_at', 'Purchase date'), text('reason', 'Reason')];
+    case 'purchaseCorrection': return [money('purchase_cost', 'Corrected purchase cost'), money('discount_amount', 'Discount (₹, optional)', false), text('discount_reason', 'Discount reason (optional)', false), text('seller_name', 'Seller name'), text('seller_phone', 'Seller phone', false), ...(context.companyAccountant && context.investmentOn ? [...investorFields, money('investor_fund_amount', 'Investor Fund allocation', false)] : []), ...(context.companyAccountant ? [money('running_capital_amount', 'Running Capital allocation', false)] : []), date('purchased_at', 'Purchase date'), text('reason', 'Reason (optional)', false)];
     case 'expense': return [...(context.hideExpenseAmount ? [] : [money('amount', 'Total vehicle expense')]), money('discount_amount', 'Discount (₹, optional)', false), text('discount_reason', 'Discount reason (optional)', false), text('description', 'Expense description (optional)', false), ...(context.companyAccountant && context.investmentOn ? [{ key: 'investor_id', label: 'Investor', type: 'select' as const, options: context.investors.map((investor) => ({ value: investor.id, label: investor.name })), help: 'Available Investor Fund is used first; Company Running Capital covers the balance.' }] : []), date()];
     case 'expensePayment': return [...accountFields, money('amount', 'Installment amount'), text('reference', 'External reference (bank ID / cash voucher)'), date()];
     case 'expenseRefund': {
@@ -3204,7 +3204,7 @@ function fieldsForAction(kind: FormAction, context: {
         ...(context.expense?.garage_job_status === 'COMPLETED'
           ? [{ key: 'allow_completed_garage_override', label: 'Confirm override on Completed Garage Job', type: 'checkbox' as const, required: false }]
           : []),
-        text('reason', 'Reason'),
+        text('reason', 'Reason (optional)', false),
       ];
     }
     case 'expenseReverse': return [
@@ -3255,7 +3255,7 @@ function fieldsForAction(kind: FormAction, context: {
       date('sold_at', 'Sale date and time'),
       { key: 'is_handed_over', label: 'Vehicle handover status', type: 'checkbox', required: false },
       ...(context.isHandedOver !== false ? [date('handover_at', 'Handover date and time')] : []),
-      text('reason', 'Reason'),
+      text('reason', 'Reason (optional)', false),
     ];
     case 'saleReverse': {
       const netCents = context.sale ? moneyCents(context.sale.net_received) : 0n;
@@ -3431,7 +3431,7 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
           seller_phone: (values.seller_phone ?? '').trim(),
           purchased_at: values.purchased_at ? toIso(values.purchased_at) : undefined,
           allow_future_date: isFutureDateTime(values.purchased_at),
-          reason: values.reason,
+          reason: values.reason?.trim() || values.discount_reason?.trim() || (values.discount_amount?.trim() ? 'Bill discount applied' : 'Purchase updated'),
         },
       };
     }
@@ -3496,7 +3496,7 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
           ...(values.allow_completed_garage_override !== 'false' && context.expenses.find((row) => row.id === action.targetId)?.garage_job_status === 'COMPLETED'
             ? { allow_completed_garage_override: true }
             : {}),
-          reason: values.reason,
+          reason: values.reason?.trim() || values.discount_reason?.trim() || (values.discount_amount?.trim() ? 'Bill discount applied' : 'Expense updated'),
         },
       };
     }
@@ -3571,7 +3571,7 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
           ...(values.sold_at ? { sold_at: toIso(values.sold_at) } : {}),
           ...(isHandedOver !== undefined && isHandedOver !== targetSale?.is_handed_over ? { is_handed_over: isHandedOver } : {}),
           ...(isHandedOver === true && values.handover_at ? { handover_at: toIso(values.handover_at) } : {}),
-          reason: values.reason,
+          reason: values.reason?.trim() || values.discount_reason?.trim() || (values.discount_amount?.trim() ? 'Bill discount applied' : 'Sale updated'),
         },
       };
     }

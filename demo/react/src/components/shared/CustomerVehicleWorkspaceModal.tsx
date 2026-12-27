@@ -981,9 +981,15 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                 )}
                 {['correct', 'cancel', 'charge', 'supplierReturn'].includes(inlineAction.kind) && (
                   <label className="flex flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
-                    <span>{inlineAction.kind === 'supplierReturn' ? 'Return reason * (min 3 chars)' : 'Reason *'}</span>
+                    <span>
+                      {inlineAction.kind === 'supplierReturn'
+                        ? 'Return reason * (min 3 chars)'
+                        : inlineAction.kind === 'charge'
+                          ? 'Reason (optional)'
+                          : 'Reason *'}
+                    </span>
                     <input
-                      required
+                      required={inlineAction.kind !== 'charge'}
                       type="text"
                       value={actionReason}
                       onChange={(e) => setActionReason(e.target.value)}
