@@ -23,3 +23,15 @@
 
 /favicon.*
   Cache-Control: public, max-age=86400
+
+/logo.png
+  Cache-Control: public, max-age=86400
+
+/logo-glass.png
+  Cache-Control: public, max-age=86400
+
+/receipt-jeep.png
+  Cache-Control: public, max-age=86400
+
+/vehicles/*
+  Cache-Control: public, max-age=86400

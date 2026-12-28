@@ -1353,7 +1353,7 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                     >
                       <div className="h-12 w-14 shrink-0 overflow-hidden rounded-xl bg-zinc-100 dark:bg-zinc-800/80 ring-1 ring-black/6 dark:ring-white/10 flex items-center justify-center">
                         {vehicle.image_url ? (
-                          <img src={vehicle.image_url} alt={vehicle.registration} className="h-full w-full object-cover" />
+                          <img src={vehicle.image_url} alt={vehicle.registration} loading="lazy" decoding="async" className="h-full w-full object-cover" />
                         ) : (
                           <CarFront className="h-5 w-5 text-[var(--theme-primary)]" />
                         )}
@@ -1872,6 +1872,8 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
             <img
               src={photoVehicle.image_url}
               alt={`${photoVehicle.registration}${photoVehicle.model ? ` · ${photoVehicle.model}` : ''}`}
+              loading="lazy"
+              decoding="async"
               className={`${
                 photoVehicle.expected_selling_price && resolveVehicleDisplayStatus(photoVehicle) !== 'SOLD'
                   ? 'max-h-[82vh]'
@@ -1993,6 +1995,8 @@ export const InvestorPortalView: React.FC<Props> = ({ routeKey, onNavigateRoute 
                         <img
                           src={selectedVehicle.image_url}
                           alt={`${selectedVehicle.registration} · ${selectedVehicle.model}`}
+                          loading="lazy"
+                          decoding="async"
                           className="aspect-[4/3] w-24 sm:w-28 object-cover"
                         />
                       </button>
