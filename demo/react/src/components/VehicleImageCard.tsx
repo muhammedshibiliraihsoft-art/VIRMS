@@ -28,6 +28,7 @@ export const VehicleImageCard: React.FC<VehicleImageCardProps> = ({
             onError={() => setImageError(true)}
             className="w-full h-full object-contain p-1 group-hover:scale-105 transition-transform duration-300"
             loading="lazy"
+            decoding="async"
           />
           {/* Subtle bottom-right model tag */}
           <div className="absolute bottom-1 right-1.5 px-1.5 py-0.5 rounded-md bg-black/60 dark:bg-white/80 text-white dark:text-black text-[8px] font-bold backdrop-blur-none">

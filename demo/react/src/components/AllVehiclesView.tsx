@@ -28,10 +28,23 @@ import { LockedTableShell, LOCKED_TABLE_THEAD_CLASS, LOCKED_TABLE_TBODY_CLASS, E
 import { VehicleImageSlot } from './shared/VehicleImageSlot';
 import { useLanguage } from '../i18n/LanguageContext';
 import { VehicleImageUploadField } from './shared/VehicleImageUploadField';
-import { CustomerVehicleWorkspaceModal } from './shared/CustomerVehicleWorkspaceModal';
 import { istDateString } from '../utils/istDate';
-import { MoveVehicleBranchModal } from './shared/MoveVehicleBranchModal';
-import { VehicleWorkModal } from './shared/VehicleWorkModal';
+
+const CustomerVehicleWorkspaceModal = React.lazy(() =>
+  import('./shared/CustomerVehicleWorkspaceModal').then((module) => ({
+    default: module.CustomerVehicleWorkspaceModal,
+  }))
+);
+const MoveVehicleBranchModal = React.lazy(() =>
+  import('./shared/MoveVehicleBranchModal').then((module) => ({
+    default: module.MoveVehicleBranchModal,
+  }))
+);
+const VehicleWorkModal = React.lazy(() =>
+  import('./shared/VehicleWorkModal').then((module) => ({
+    default: module.VehicleWorkModal,
+  }))
+);
 
 export type VehiclePageMode = 'all' | 'stock-investor' | 'customer';
 
@@ -342,6 +355,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
       return list;
     },
     enabled: canRead && investmentModuleOn && mode !== 'customer',
+    staleTime: 300_000,
     retry: false,
   });
   const activeInvestorFilter = investmentModuleOn && mode !== 'customer' && investorFilterId ? investorFilterId : undefined;
@@ -357,6 +371,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
       }, signal)
       : Promise.reject(new Error('A Company is required.')),
     enabled: canRead && vehicleModuleOn,
+    placeholderData: (previousData) => previousData,
     retry: false,
   });
 
@@ -1439,46 +1454,52 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
       )}
 
       {selectedCustomerVehicle && currentCompany && user && (
-        <CustomerVehicleWorkspaceModal
-          companyId={currentCompany.id}
-          userId={user.id}
-          vehicle={selectedCustomerVehicle}
-          garageModuleOn={garageModuleOn}
-          accountingModuleOn={accountingModuleOn}
-          canWrite={canPresentWriteActions}
-          canManageCategories={canPresentWriteActions && isCompanyWideManager}
-          onClose={() => setSelectedCustomerVehicle(null)}
-          onRefreshRegister={async () => {
-            await registerQuery.refetch();
-          }}
-        />
+        <React.Suspense fallback={null}>
+          <CustomerVehicleWorkspaceModal
+            companyId={currentCompany.id}
+            userId={user.id}
+            vehicle={selectedCustomerVehicle}
+            garageModuleOn={garageModuleOn}
+            accountingModuleOn={accountingModuleOn}
+            canWrite={canPresentWriteActions}
+            canManageCategories={canPresentWriteActions && isCompanyWideManager}
+            onClose={() => setSelectedCustomerVehicle(null)}
+            onRefreshRegister={async () => {
+              await registerQuery.refetch();
+            }}
+          />
+        </React.Suspense>
       )}
 
       {selectedWorkVehicle && currentCompany && user && (
-        <VehicleWorkModal companyId={currentCompany.id} userId={user.id} canWrite={canPresentWriteActions} initialVehicle={selectedWorkVehicle} onClose={() => setSelectedWorkVehicle(null)} />
+        <React.Suspense fallback={null}>
+          <VehicleWorkModal companyId={currentCompany.id} userId={user.id} canWrite={canPresentWriteActions} initialVehicle={selectedWorkVehicle} onClose={() => setSelectedWorkVehicle(null)} />
+        </React.Suspense>
       )}
 
       {moveBranchVehicle && currentCompany && user && (
-        <MoveVehicleBranchModal
-          companyId={currentCompany.id}
-          userId={user.id}
-          vehicle={{
-            id: moveBranchVehicle.id,
-            registration: moveBranchVehicle.registration,
-            model: moveBranchVehicle.model,
-            branch_id: moveBranchVehicle.branch_id,
-            branch_name: moveBranchVehicle.branch_name,
-          }}
-          hasOpenJob={
-            moveBranchVehicle.status === 'IN_WORK' ||
-            moveBranchVehicle.status === 'IN_SERVICE' ||
-            moveBranchVehicle.customer_status === 'IN_SERVICE'
-          }
-          onMoved={() => {
-            void registerQuery.refetch();
-          }}
-          onClose={() => setMoveBranchVehicle(null)}
-        />
+        <React.Suspense fallback={null}>
+          <MoveVehicleBranchModal
+            companyId={currentCompany.id}
+            userId={user.id}
+            vehicle={{
+              id: moveBranchVehicle.id,
+              registration: moveBranchVehicle.registration,
+              model: moveBranchVehicle.model,
+              branch_id: moveBranchVehicle.branch_id,
+              branch_name: moveBranchVehicle.branch_name,
+            }}
+            hasOpenJob={
+              moveBranchVehicle.status === 'IN_WORK' ||
+              moveBranchVehicle.status === 'IN_SERVICE' ||
+              moveBranchVehicle.customer_status === 'IN_SERVICE'
+            }
+            onMoved={() => {
+              void registerQuery.refetch();
+            }}
+            onClose={() => setMoveBranchVehicle(null)}
+          />
+        </React.Suspense>
       )}
 
       {kpiStatus === 'ready' && (registerQuery.data?.previous || registerQuery.data?.next) && (

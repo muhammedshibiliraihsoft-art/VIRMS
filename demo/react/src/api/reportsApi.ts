@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { downloadBinaryApi, requestApi } from './client';
 
 export interface ReportColumn {
@@ -128,6 +128,7 @@ export function useReportQuery(params: ReportQueryParams) {
     ],
     queryFn: ({ signal }) => fetchTenantReport(params, signal),
     enabled: Boolean(params.companyId && params.reportKey) && (params.enabled ?? true),
+    placeholderData: keepPreviousData,
     retry: false,
   });
 }

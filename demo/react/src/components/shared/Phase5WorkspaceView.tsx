@@ -2,11 +2,24 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { istDateString, istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Bell, ChevronLeft, ChevronRight, Plus, ReceiptText, RefreshCw, SlidersHorizontal, Users, X } from 'lucide-react';
-import { StockSaleBillModal } from './StockSaleBillModal';
-import { StockPurchaseBillModal } from './StockPurchaseBillModal';
 import { useAuth } from '../../auth/AuthContext';
 import { useCanPresentBusinessWriteActions } from '../../auth/RolePresentationContext';
-import { VehicleWorkModal } from './VehicleWorkModal';
+
+const StockSaleBillModal = React.lazy(() =>
+  import('./StockSaleBillModal').then((module) => ({
+    default: module.StockSaleBillModal,
+  }))
+);
+const StockPurchaseBillModal = React.lazy(() =>
+  import('./StockPurchaseBillModal').then((module) => ({
+    default: module.StockPurchaseBillModal,
+  }))
+);
+const VehicleWorkModal = React.lazy(() =>
+  import('./VehicleWorkModal').then((module) => ({
+    default: module.VehicleWorkModal,
+  }))
+);
 import { GlassSelect } from './GlassSelect';
 import { accountingAccounts, accountingCategories, AccountingAccount, AccountingCategory } from '../../api/accountingApi';
 import { authApi } from '../../api/authApi';
@@ -748,6 +761,7 @@ export const Phase5WorkspaceView: React.FC<{
       return investors;
     },
     enabled: canRead && (isFundRoute || isLedgerRoute || (investmentOn && (isVehicleRoute || isSalesRoute || Boolean(formAction && ['vehicle', 'vehicleEdit', 'purchase', 'purchaseCorrection', 'purchasePayment', 'expense', 'fundCredit', 'fundCreditCorrection', 'principalReturn'].includes(formAction.kind))))),
+    staleTime: 300_000,
     retry: false,
   });
   const vehicleIsSoldFilter = routeKey === 'Sold Vehicles' ? true : routeKey === 'Stock / Investor' ? false : undefined;
@@ -757,6 +771,7 @@ export const Phase5WorkspaceView: React.FC<{
     queryKey: currentCompany && user ? queryKeys.phase5.vehicles(user.id, currentCompany.id, page, branchId || undefined, debouncedSearch || undefined, vehicleIsSoldFilter, activeInvestorFilter, hasWorkersOnly || undefined, hasWorkersOnly ? (workerDate || undefined) : undefined, vehicleContextFilter) : ['companies', 'unavailable', ...PHASE5_ROOT, 'vehicles'],
     queryFn: ({ signal }) => currentCompany ? phase5Api.vehicles(currentCompany.id, { page, branchId: branchId || undefined, investorId: activeInvestorFilter, search: debouncedSearch || undefined, isSold: vehicleIsSoldFilter, hasWorkers: hasWorkersOnly ? true : undefined, workDate: hasWorkersOnly && workerDate ? workerDate : undefined, context: vehicleContextFilter }, signal) : Promise.reject(new Error('A Company is required.')),
     enabled: canRead && needsVehicleList,
+    placeholderData: (previousData) => previousData,
     retry: false,
   });
   const purchasesQuery = useQuery({
@@ -775,6 +790,7 @@ export const Phase5WorkspaceView: React.FC<{
     queryKey: currentCompany && user ? queryKeys.phase5.sales(user.id, currentCompany.id, page, branchId || undefined, activeInvestorFilter, debouncedSearch || undefined, includeReversedSales) : ['companies', 'unavailable', ...PHASE5_ROOT, 'sales'],
     queryFn: ({ signal }) => currentCompany ? phase5Api.sales(currentCompany.id, { page, branchId: branchId || undefined, investorId: activeInvestorFilter, search: debouncedSearch || undefined, includeReversed: includeReversedSales }, signal) : Promise.reject(new Error('A Company is required.')),
     enabled: canRead && isSalesRoute,
+    placeholderData: (previousData) => previousData,
     retry: false,
   });
   const operationalSummaryQuery = useQuery({
@@ -2670,22 +2686,26 @@ export const Phase5WorkspaceView: React.FC<{
       )}
 
       {sellerReceiptOpen && selectedVehicle && purchase && currentCompany && user && (
-        <StockPurchaseBillModal
-          companyId={currentCompany.id}
-          companyName={currentCompany.name}
-          userId={user.id}
-          vehicle={selectedVehicle}
-          purchase={purchase}
-          canVehicleWrite={canPresentWriteActions && moduleOn('vehicle_management')}
-          canAccountingWrite={canPresentWriteActions && moduleOn('accounting')}
-          formatDate={displayDateTime}
-          onClose={() => setSellerReceiptOpen(false)}
-        />
+        <React.Suspense fallback={null}>
+          <StockPurchaseBillModal
+            companyId={currentCompany.id}
+            companyName={currentCompany.name}
+            userId={user.id}
+            vehicle={selectedVehicle}
+            purchase={purchase}
+            canVehicleWrite={canPresentWriteActions && moduleOn('vehicle_management')}
+            canAccountingWrite={canPresentWriteActions && moduleOn('accounting')}
+            formatDate={displayDateTime}
+            onClose={() => setSellerReceiptOpen(false)}
+          />
+        </React.Suspense>
       )}
 
       {workersVehicle && currentCompany && user && (
-        <VehicleWorkModal companyId={currentCompany.id} userId={user.id} canWrite={canPresentWriteActions}
-          initialVehicle={workersVehicle} onClose={() => setWorkersVehicle(null)} />
+        <React.Suspense fallback={null}>
+          <VehicleWorkModal companyId={currentCompany.id} userId={user.id} canWrite={canPresentWriteActions}
+            initialVehicle={workersVehicle} onClose={() => setWorkersVehicle(null)} />
+        </React.Suspense>
       )}
 
       {isLedgerRoute && currentCompany && user ? (
@@ -5341,25 +5361,27 @@ function VehiclePanel(props: {
       )}
       {!props.canVehicleWrite && <Notice>Vehicle Management is OFF. Existing backend records are read-only, except permitted pre-existing payables when Accounting is ON.</Notice>}
       {vehiclePrintOpen && props.selectedVehicle && currentCompany && user && (
-        <StockSaleBillModal
-          companyId={currentCompany.id}
-          companyName={props.companyName}
-          userId={user.id}
-          vehicle={props.selectedVehicle}
-          purchase={props.purchase}
-          financialPosition={props.financialPosition}
-          expenses={props.expenses}
-          sale={props.sale}
-          canVehicleWrite={props.canVehicleWrite}
-          canAccountingWrite={props.canAccountingWrite}
-          formatDate={displayDate}
-          onConfirmSale={
-            !props.selectedVehicle.is_sold && props.purchase && !runningView
-              ? () => props.onSale(props.selectedVehicle!)
-              : undefined
-          }
-          onClose={() => setVehiclePrintOpen(false)}
-        />
+        <React.Suspense fallback={null}>
+          <StockSaleBillModal
+            companyId={currentCompany.id}
+            companyName={props.companyName}
+            userId={user.id}
+            vehicle={props.selectedVehicle}
+            purchase={props.purchase}
+            financialPosition={props.financialPosition}
+            expenses={props.expenses}
+            sale={props.sale}
+            canVehicleWrite={props.canVehicleWrite}
+            canAccountingWrite={props.canAccountingWrite}
+            formatDate={displayDate}
+            onConfirmSale={
+              !props.selectedVehicle.is_sold && props.purchase && !runningView
+                ? () => props.onSale(props.selectedVehicle!)
+                : undefined
+            }
+            onClose={() => setVehiclePrintOpen(false)}
+          />
+        </React.Suspense>
       )}
     </>
   );
