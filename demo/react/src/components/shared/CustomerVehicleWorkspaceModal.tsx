@@ -377,13 +377,18 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
         case 'charge': {
           const disc = actionDiscount.trim() && Number(actionDiscount) > 0 ? actionDiscount.trim() : '';
           const discReason = actionDiscountReason.trim();
+          const chargeRef =
+            actionRef.trim() ||
+            ((activeJob.charge_version ?? 0) === 0
+              ? `BILL-${activeJob.id.slice(0, 8).toUpperCase()}`
+              : '');
           return garageApi.charge(companyId, userId, activeJob.id, {
             amount: actionAmount.trim(),
             ...(disc ? { discount_amount: disc } : {}),
             ...(discReason ? { discount_reason: discReason } : {}),
             expected_version: activeJob.charge_version ?? 0,
             reason: actionReason.trim() || 'Customer billing updated',
-            ...(actionRef.trim() ? { reference: actionRef.trim() } : {}),
+            ...(chargeRef ? { reference: chargeRef } : {}),
           });
         }
         case 'receipt':
@@ -447,6 +452,11 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
       setActionAmount(activeJob?.customer_charge ?? '');
       setActionDiscount(activeJob?.customer_charge_discount ?? '');
       setActionDiscountReason(activeJob?.customer_charge_discount_reason ?? '');
+      setActionRef(
+        (activeJob?.charge_version ?? 0) === 0 && activeJob
+          ? `BILL-${activeJob.id.slice(0, 8).toUpperCase()}`
+          : '',
+      );
     } else if (action.kind === 'receipt') {
       const outstandingPaise = parseStrictPaise(activeJob?.outstanding) ?? 0n;
       setActionAmount(outstandingPaise > 0n && activeJob?.outstanding ? activeJob.outstanding : '');
@@ -977,6 +987,19 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                       />
                     </label>
                   </>
+                )}
+                {inlineAction.kind === 'charge' && (activeJob?.charge_version ?? 0) === 0 && (
+                  <label className="flex flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
+                    <span>Bill / Voucher reference</span>
+                    <input
+                      type="text"
+                      maxLength={200}
+                      value={actionRef}
+                      onChange={(e) => setActionRef(e.target.value)}
+                      placeholder={activeJob ? `BILL-${activeJob.id.slice(0, 8).toUpperCase()}` : 'BILL-...'}
+                      className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+                    />
+                  </label>
                 )}
                 {inlineAction.kind === 'receipt' && (
                   <label className="flex flex-col gap-1 text-[11px] font-bold text-gray-600 dark:text-gray-300">
