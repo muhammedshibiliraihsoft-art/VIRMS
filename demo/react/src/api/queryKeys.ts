@@ -64,8 +64,8 @@ export const queryKeys = {
       ['companies', userId, companyId, 'phase8', 'investor-profit-periods', investorId] as const,
     investorPortalBinding: (userId: string, companyId: string, investorId: string) =>
       ['companies', userId, companyId, 'phase10', 'investor-portal-binding', investorId] as const,
-    vehicles: (userId: string, companyId: string, page: number, branchId?: string, search?: string, isSold?: boolean, investorId?: string, hasWorkers?: boolean, workDate?: string) =>
-      ['companies', userId, companyId, 'phase5', 'vehicles', page, branchId ?? 'all', search ?? '', isSold === undefined ? 'all' : isSold ? 'sold' : 'unsold', ...(investorId ? [investorId] : []), ...(hasWorkers ? ['with-workers', workDate || 'any-day'] : [])] as const,
+    vehicles: (userId: string, companyId: string, page: number, branchId?: string, search?: string, isSold?: boolean, investorId?: string, hasWorkers?: boolean, workDate?: string, context?: string) =>
+      ['companies', userId, companyId, 'phase5', 'vehicles', page, branchId ?? 'all', search ?? '', isSold === undefined ? 'all' : isSold ? 'sold' : 'unsold', ...(investorId ? [investorId] : []), ...(hasWorkers ? ['with-workers', workDate || 'any-day'] : []), ...(context ? [context] : [])] as const,
     vehicleRegister: (
       userId: string,
       companyId: string,

@@ -68,7 +68,7 @@ class VehicleAPIView(APIView):
 
 class VehicleListCreateView(VehicleAPIView):
     def get(self, request, company_id):
-        if set(request.query_params) - {"page", "branch_id", "investor_id", "search", "is_sold", "has_workers", "work_date"}:
+        if set(request.query_params) - {"page", "branch_id", "investor_id", "search", "is_sold", "has_workers", "work_date", "context"}:
             raise ValidationError({"query": "Unsupported query parameter."})
         filters = _query(request.query_params)
         rows = services.list_vehicles(

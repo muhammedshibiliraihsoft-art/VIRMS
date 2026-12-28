@@ -751,10 +751,11 @@ export const Phase5WorkspaceView: React.FC<{
     retry: false,
   });
   const vehicleIsSoldFilter = routeKey === 'Sold Vehicles' ? true : routeKey === 'Stock / Investor' ? false : undefined;
+  const vehicleContextFilter: 'stock' | undefined = (routeKey === 'Stock / Investor' || routeKey === 'Sold Vehicles' || routeKey === 'Investor Ledger') ? 'stock' : undefined;
   const activeInvestorFilter = investmentOn && investorFilterId ? investorFilterId : undefined;
   const vehiclesQuery = useQuery({
-    queryKey: currentCompany && user ? queryKeys.phase5.vehicles(user.id, currentCompany.id, page, branchId || undefined, debouncedSearch || undefined, vehicleIsSoldFilter, activeInvestorFilter, hasWorkersOnly || undefined, hasWorkersOnly ? (workerDate || undefined) : undefined) : ['companies', 'unavailable', ...PHASE5_ROOT, 'vehicles'],
-    queryFn: ({ signal }) => currentCompany ? phase5Api.vehicles(currentCompany.id, { page, branchId: branchId || undefined, investorId: activeInvestorFilter, search: debouncedSearch || undefined, isSold: vehicleIsSoldFilter, hasWorkers: hasWorkersOnly ? true : undefined, workDate: hasWorkersOnly && workerDate ? workerDate : undefined }, signal) : Promise.reject(new Error('A Company is required.')),
+    queryKey: currentCompany && user ? queryKeys.phase5.vehicles(user.id, currentCompany.id, page, branchId || undefined, debouncedSearch || undefined, vehicleIsSoldFilter, activeInvestorFilter, hasWorkersOnly || undefined, hasWorkersOnly ? (workerDate || undefined) : undefined, vehicleContextFilter) : ['companies', 'unavailable', ...PHASE5_ROOT, 'vehicles'],
+    queryFn: ({ signal }) => currentCompany ? phase5Api.vehicles(currentCompany.id, { page, branchId: branchId || undefined, investorId: activeInvestorFilter, search: debouncedSearch || undefined, isSold: vehicleIsSoldFilter, hasWorkers: hasWorkersOnly ? true : undefined, workDate: hasWorkersOnly && workerDate ? workerDate : undefined, context: vehicleContextFilter }, signal) : Promise.reject(new Error('A Company is required.')),
     enabled: canRead && needsVehicleList,
     retry: false,
   });

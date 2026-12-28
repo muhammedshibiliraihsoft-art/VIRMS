@@ -110,6 +110,7 @@ class VehicleListQuerySerializer(serializers.Serializer):
     is_sold = serializers.BooleanField(required=False, allow_null=True, default=None)
     has_workers = serializers.BooleanField(required=False, allow_null=True, default=None)
     work_date = serializers.DateField(required=False, allow_null=True, default=None)
+    context = serializers.ChoiceField(choices=("all", "stock", "customer"), required=False)
 
 
 class VehicleRegisterQuerySerializer(serializers.Serializer):
