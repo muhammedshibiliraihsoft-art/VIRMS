@@ -601,27 +601,32 @@ def create_vehicle_capital_recovery(*, actor, company_id, sale_id, expected_sour
             deferred_purchase_changed = purchase.corrections.filter(
                 created_at__gt=first.created_at, is_deferred_funding=True,
             ).exists()
-            expenses_or_sale_changed = (
-                expenses.filter(
-                    Q(created_at__gt=first.created_at, is_post_recovery_reconciled=False)
-                    | Q(corrections__created_at__gt=first.created_at, corrections__is_post_recovery_reconciled=False)
-                ).exists()
-                or sale.corrections.filter(created_at__gt=first.created_at).exists()
+            expenses_changed = expenses.filter(
+                Q(created_at__gt=first.created_at, is_post_recovery_reconciled=False)
+                | Q(corrections__created_at__gt=first.created_at, corrections__is_post_recovery_reconciled=False)
+            ).exists()
+            has_post_recovery_sale_correction = sale.corrections.filter(
+                created_at__gt=first.created_at,
+            ).exists()
+            buyer_refund_payable = Decimal(position["buyer_refund_payable"] or "0")
+            refund_creating_sale_change = has_post_recovery_sale_correction and buyer_refund_payable > 0
+            no_refund_sale_change = has_post_recovery_sale_correction and buyer_refund_payable == 0
+            has_unrecovered_capital = (
+                (totals["investor"] or Decimal("0")) < investor_amount
+                or (totals["running"] or Decimal("0")) < company_amount
             )
             prior_investor_conflict = prior.filter(investor__isnull=False).exclude(
                 investor_id=effective_purchase_investor_id,
             ).exists()
-            pure_deferred_progression = (
-                deferred_purchase_changed
+            safe_incremental_progression = (
+                (deferred_purchase_changed or (no_refund_sale_change and has_unrecovered_capital))
                 and not non_deferred_purchase_changed
-                and not expenses_or_sale_changed
+                and not expenses_changed
+                and not refund_creating_sale_change
                 and not prior_investor_conflict
             )
-            if not pure_deferred_progression:
-                funding_changed = non_deferred_purchase_changed or expenses.filter(
-                    Q(created_at__gt=first.created_at, is_post_recovery_reconciled=False)
-                    | Q(corrections__created_at__gt=first.created_at, corrections__is_post_recovery_reconciled=False),
-                ).exists()
+            if not safe_incremental_progression:
+                funding_changed = non_deferred_purchase_changed or expenses_changed
                 if (
                     funding_changed or not confirmed.get("is_current")
                     or confirmed.get("result_kind") not in ("PROFIT", "BREAK_EVEN", "LOSS")
@@ -894,23 +899,27 @@ def auto_post_capital_recovery_for_receipt(*, company, sale, receipt, revisions,
         deferred_purchase_changed = purchase.corrections.filter(
             created_at__gt=first.created_at, is_deferred_funding=True,
         ).exists()
-        expenses_or_sale_changed = (
-            expenses.filter(
-                Q(created_at__gt=first.created_at, is_post_recovery_reconciled=False)
-                | Q(corrections__created_at__gt=first.created_at, corrections__is_post_recovery_reconciled=False)
-            ).exists()
-            or sale.corrections.filter(created_at__gt=first.created_at).exists()
-        )
+        expenses_changed = expenses.filter(
+            Q(created_at__gt=first.created_at, is_post_recovery_reconciled=False)
+            | Q(corrections__created_at__gt=first.created_at, corrections__is_post_recovery_reconciled=False)
+        ).exists()
+        has_post_recovery_sale_correction = sale.corrections.filter(
+            created_at__gt=first.created_at,
+        ).exists()
+        buyer_refund_payable = Decimal(position["buyer_refund_payable"] or "0")
+        refund_creating_sale_change = has_post_recovery_sale_correction and buyer_refund_payable > 0
+        no_refund_sale_change = has_post_recovery_sale_correction and buyer_refund_payable == 0
         prior_investor_conflict = prior.filter(investor__isnull=False).exclude(
             investor_id=effective_purchase_investor_id,
         ).exists()
-        pure_deferred_progression = (
-            deferred_purchase_changed
+        safe_incremental_progression = (
+            (deferred_purchase_changed or no_refund_sale_change)
             and not non_deferred_purchase_changed
-            and not expenses_or_sale_changed
+            and not expenses_changed
+            and not refund_creating_sale_change
             and not prior_investor_conflict
         )
-        if not pure_deferred_progression:
+        if not safe_incremental_progression:
             return None
 
     totals = prior.aggregate(investor=Sum("investor_principal"), running=Sum("running_capital"))
