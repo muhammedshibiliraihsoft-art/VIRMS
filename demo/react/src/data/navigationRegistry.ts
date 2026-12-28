@@ -263,7 +263,7 @@ export const navigationRegistry: NavGroup[] = [
     iconName: 'BarChart3',
     primaryRouteKey: 'All Reports',
     status: 'implemented',
-    dataSourceStatus: 'demo',
+    dataSourceStatus: 'backend',
     children: [
       {
         id: 'all-reports',

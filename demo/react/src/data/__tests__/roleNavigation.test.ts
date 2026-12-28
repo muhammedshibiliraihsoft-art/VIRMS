@@ -43,11 +43,19 @@ describe('role-based navigation presentation', () => {
       'Audit & Corrections',
       'Garages / Branches',
       'Inventory',
+      'All Reports',
+      'Company Consolidated',
+      'Garage-wise',
+      'Vehicle Cost',
+      'Investor Fund Report',
+      'Investor Income & Expense',
+      'Product Margin',
+      'Buyer Receivables',
     ]);
 
     for (const group of navigationRegistry) {
       expect(group.dataSourceStatus).toBe(
-        group.id === 'vehicles' || group.id === 'inventory' || group.id === 'garage-operations' ? 'backend' : 'demo'
+        group.id === 'vehicles' || group.id === 'inventory' || group.id === 'garage-operations' || group.id === 'reports' ? 'backend' : 'demo'
       );
       for (const child of group.children) {
         expect(getRouteDataSourceStatus(child.routeKey)).toBe(

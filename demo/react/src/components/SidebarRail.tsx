@@ -40,6 +40,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
   const { trNav } = useLanguage();
   const [pinnedGroupId, setPinnedGroupId] = useState<string | null>(null);
   const [flyoutTop, setFlyoutTop] = useState<number>(60);
+  const [flyoutMaxHeight, setFlyoutMaxHeight] = useState<number | undefined>(undefined);
   const railRef = useRef<HTMLDivElement>(null);
   const hoverTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -70,12 +71,22 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const positionFlyout = (group: NavGroup | undefined, buttonEl: HTMLButtonElement) => {
+    const rect = buttonEl.getBoundingClientRect();
+    const railTop = railRef.current?.getBoundingClientRect().top ?? 16;
+    const buttonTop = rect.top - railTop;
+    const childCount = group?.children.length ?? 4;
+    const estimatedHeight = Math.min(window.innerHeight - 32, 84 + childCount * 54);
+    const maxTop = Math.max(8, window.innerHeight - railTop - estimatedHeight - 16);
+    const top = Math.max(8, Math.min(buttonTop - 4, maxTop));
+    const maxHeight = Math.max(180, window.innerHeight - railTop - top - 16);
+    setFlyoutTop(top);
+    setFlyoutMaxHeight(maxHeight);
+  };
+
   const handleMouseEnter = (groupId: string, event: React.MouseEvent<HTMLButtonElement>) => {
     if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);
-    const rect = event.currentTarget.getBoundingClientRect();
-    const railTop = railRef.current?.getBoundingClientRect().top || 16;
-    const buttonTop = rect.top - railTop;
-    setFlyoutTop(Math.max(8, Math.min(buttonTop - 4, window.innerHeight - railTop - 340)));
+    positionFlyout(navigationGroups.find((g) => g.id === groupId), event.currentTarget);
     setHoveredGroupId(groupId);
   };
 
@@ -112,10 +123,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
       return;
     }
 
-    const rect = event.currentTarget.getBoundingClientRect();
-    const railTop = railRef.current?.getBoundingClientRect().top || 16;
-    const buttonTop = rect.top - railTop;
-    setFlyoutTop(Math.max(8, Math.min(buttonTop - 4, window.innerHeight - railTop - 340)));
+    positionFlyout(group, event.currentTarget);
 
     if (pinnedGroupId === group.id) {
       setPinnedGroupId(null);
@@ -299,6 +307,7 @@ export const SidebarRail: React.FC<SidebarRailProps> = ({
             allGroups={navigationGroups}
             activeRoute={activeRoute}
             isPinned={Boolean(pinnedGroupId)}
+            maxHeight={flyoutMaxHeight}
             onSelectRoute={(routeKey) => {
               onSelectRoute(routeKey);
               setPinnedGroupId(null);
