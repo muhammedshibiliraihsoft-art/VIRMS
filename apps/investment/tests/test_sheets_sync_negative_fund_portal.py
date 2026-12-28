@@ -20,6 +20,8 @@ from apps.investment.portal import bind_account
 from apps.investment.services import (
     confirm_vehicle_result,
     create_fund_credit,
+    create_interim_configuration,
+    create_interim_payment,
     create_investor,
     create_profit_share_agreement,
     create_vehicle_capital_recovery,
@@ -304,6 +306,101 @@ class NegativeFundAndPortalVisibilityTests(TestCase):
             key="ppay-2", path="/ppay2/",
         ).body
         self.assertEqual(Decimal(ppay["amount"]), Decimal("1000.00"))
+
+    def test_monthly_interim_allowed_during_overdraft_while_profit_blocked(self):
+        company, branch, account, admin, accountant, _, _ = _setup_company_fixture()
+        inv_res = create_investor(
+            actor=accountant, company_id=company.pk, key="inv-od-opt-a", path="/inv-od-a/", name="MUHSIN OPT A",
+        )
+        inv = Investor.objects.get(pk=inv_res.body["id"])
+        create_profit_share_agreement(
+            actor=admin, company_id=company.pk, investor_id=inv.pk,
+            share_percentage=Decimal("40.0000"),
+            effective_at=timezone.now() - timezone.timedelta(days=30),
+            key="agr-od-opt-a", path="/agr-od-a/",
+        )
+        create_fund_credit(
+            actor=accountant, company_id=company.pk, key="cred-od-a", path="/cred-od-a/",
+            investor_id=inv.pk, branch_id=branch.pk, account_id=account.pk,
+            amount=Decimal("100000.00"), reference="FUND-OD-A",
+            effective_at=timezone.now() - timezone.timedelta(days=10),
+        )
+        # Vehicle 1 pushes Investor Available Fund to -15,000.00
+        create_stock_vehicle_with_purchase(
+            actor=accountant, company_id=company.pk, key="veh-od-1", path="/veh-od-1/",
+            branch_id=branch.pk, registration="KL09ODA001", model="Overdraft Car 1",
+            purchase_cost="115000.00", seller_name="Seller1", seller_phone="9999999901",
+            investor_id=inv.pk, investor_fund_amount="115000.00", running_capital_amount="0.00",
+            purchased_at=timezone.now() - timezone.timedelta(days=5),
+            initial_payment_amount="115000.00", initial_payment_account_id=account.pk,
+            initial_payment_effective_at=timezone.now() - timezone.timedelta(days=5),
+        )
+        # Vehicle 2 bought for 40,000 and sold fully paid for 60,000 (auto-recovers & confirms profit)
+        v2 = create_stock_vehicle_with_purchase(
+            actor=accountant, company_id=company.pk, key="veh-od-2", path="/veh-od-2/",
+            branch_id=branch.pk, registration="KL09ODA002", model="Overdraft Car 2",
+            purchase_cost="40000.00", seller_name="Seller2", seller_phone="9999999902",
+            investor_id=inv.pk, investor_fund_amount="40000.00", running_capital_amount="0.00",
+            purchased_at=timezone.now() - timezone.timedelta(days=4),
+            initial_payment_amount="40000.00", initial_payment_account_id=account.pk,
+            initial_payment_effective_at=timezone.now() - timezone.timedelta(days=4),
+        )
+        v2_id = v2.body["vehicle"]["id"]
+        sale2 = create_sale(
+            actor=accountant, company_id=company.pk, key="sale-od-2", path="/sale-od-2/",
+            vehicle_id=v2_id, branch_id=branch.pk, sale_price="60000.00",
+            buyer_name="Buyer2", buyer_phone="8888888802",
+            sold_at=timezone.now() - timezone.timedelta(days=2),
+            initial_receipt_amount="60000.00", initial_receipt_account_id=account.pk,
+            initial_receipt_reference="REC-OD-2",
+        )
+        pos2 = get_vehicle_financial_position(actor=accountant, company_id=company.pk, vehicle_id=v2_id)
+        if not (pos2.get("capital_recovery") or {}).get("is_complete"):
+            create_vehicle_capital_recovery(
+                actor=accountant, company_id=company.pk, sale_id=sale2.body["id"],
+                expected_source_version=pos2["source_version"], reason="Full recovery",
+                key="rec-od-2", path="/rec-od-2/",
+            )
+            pos2 = get_vehicle_financial_position(actor=accountant, company_id=company.pk, vehicle_id=v2_id)
+        confirmed = pos2.get("confirmed_result") or {}
+        if confirmed.get("is_current") and confirmed.get("id"):
+            conf_id = confirmed["id"]
+        else:
+            conf_id = confirm_vehicle_result(
+                actor=accountant, company_id=company.pk, vehicle_id=v2_id,
+                expected_source_version=pos2["source_version"], reason="Confirm profit",
+                key="conf-od-2", path="/conf-od-2/",
+            ).body["id"]
+
+        summary = fund_summary(actor=accountant, company_id=company.pk, investor_id=inv.pk)
+        self.assertEqual(Decimal(summary["available_amount"]), Decimal("-15000.00"))
+
+        # Vehicle Profit payout MUST remain blocked while Available Fund < 0
+        with self.assertRaises(DomainConflict) as p_ctx:
+            create_vehicle_profit_payment(
+                actor=accountant, company_id=company.pk,
+                result_confirmation_id=conf_id,
+                account_id=account.pk, amount="1000.00",
+                key="ppay-od-a-1", path="/ppay-od-a-1/",
+            )
+        self.assertEqual(p_ctx.exception.get_codes()["code"], "COMPANY_CAPITAL_OVERDRAFT_UNSETTLED")
+
+        # Option A: Monthly Interim payout MUST succeed even while Available Fund is negative (-15,000)
+        cur_month = timezone.localdate(timezone.now()).replace(day=1)
+        icfg = create_interim_configuration(
+            actor=accountant, company_id=company.pk, investor_id=inv.pk,
+            amount=Decimal("5000.00"), effective_date=cur_month, cycle_day=1,
+            key="icfg-od-a-1", path="/icfg-od-a-1/",
+        )
+        self.assertEqual(icfg.status, 201, icfg.body)
+        ipay = create_interim_payment(
+            actor=accountant, company_id=company.pk, investor_id=inv.pk,
+            branch_id=branch.pk, account_id=account.pk,
+            amount=Decimal("1000.00"), effective_at=timezone.now(),
+            key="ipay-od-a-1", path="/ipay-od-a-1/",
+        )
+        self.assertEqual(ipay.status, 201, ipay.body)
+        self.assertEqual(Decimal(ipay.body["amount"]), Decimal("1000.00"))
 
 
 class SyncMullasSheetsTests(TestCase):

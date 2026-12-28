@@ -3272,7 +3272,8 @@ def create_interim_payment(
             message_open="Interim payouts are blocked while Investor Exit is open.",
             message_settled="Interim payouts are unavailable after Investor Exit settlement.",
         )
-        _assert_no_company_capital_overdraft(company=company, investor=investor)
+        # Monthly Interim payouts are permitted during a Company Capital overdraft;
+        # deal-level Vehicle Profit payouts still enforce _assert_no_company_capital_overdraft.
         if _investor_has_stale_vehicle_result(actor=locked_actor, company=company, investor=investor):
             raise DomainConflict(
                 "Interim payouts are blocked while confirmed Vehicle results require review.",
