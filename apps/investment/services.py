@@ -1568,7 +1568,7 @@ def _assert_vehicle_profit_payment_lots_and_refunds_clear(*, company, investor, 
         due = principal_review.principal_amount - since_review
         if due < 0 or due > refund_due:
             raise DomainConflict("Principal refund review no longer reconciles.", code="RECOVERY_REFUND_REVIEW_REQUIRED")
-    elif running > 0 and (refund_due or (any(row.created_at > first_recovery for row in sale_corrections) and not reviewed)):
+    elif running > 0 and refund_due > 0:
         raise DomainConflict("Mixed-funded Sale correction requires review.", code="RECOVERY_REFUND_REVIEW_REQUIRED")
     elif running == 0 and refund_due > 0:
         credit_rows = with_current_fund_credit_owner(

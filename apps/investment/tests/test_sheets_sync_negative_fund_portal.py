@@ -32,6 +32,7 @@ from apps.investment.services import (
 from apps.tenants.models import Branch, CompanyModuleCode, CompanyModuleState, Tenant, TenantMembership
 from apps.vehicles.models import Vehicle
 from apps.vehicles.services import (
+    correct_sale,
     correct_vehicle_expense,
     create_sale,
     create_stock_vehicle_with_purchase,
@@ -401,6 +402,81 @@ class NegativeFundAndPortalVisibilityTests(TestCase):
         )
         self.assertEqual(ipay.status, 201, ipay.body)
         self.assertEqual(Decimal(ipay.body["amount"]), Decimal("1000.00"))
+
+    def test_mixed_funded_partial_sale_correction_without_refund_keeps_fund_available(self):
+        from apps.investment.fund_position import FundPositionReviewRequired, investor_fund_position
+
+        company, branch, account, admin, accountant, _, _ = _setup_company_fixture()
+        inv_res = create_investor(
+            actor=accountant, company_id=company.pk, key="inv-mix-corr", path="/inv-mix-corr/", name="MUHSIN MIX",
+        )
+        inv = Investor.objects.get(pk=inv_res.body["id"])
+        create_profit_share_agreement(
+            actor=admin, company_id=company.pk, investor_id=inv.pk,
+            share_percentage=Decimal("33.0000"),
+            effective_at=timezone.now() - timezone.timedelta(days=30),
+            key="agr-mix-corr", path="/agr-mix-corr/",
+        )
+        create_fund_credit(
+            actor=accountant, company_id=company.pk, key="cred-mix-corr", path="/cred-mix-corr/",
+            investor_id=inv.pk, branch_id=branch.pk, account_id=account.pk,
+            amount=Decimal("200000.00"), reference="FUND-MIX-CORR",
+            effective_at=timezone.now() - timezone.timedelta(days=10),
+        )
+        # Mixed-funded vehicle mirroring KL11F3708 (50k investor + 160k running capital)
+        v = create_stock_vehicle_with_purchase(
+            actor=accountant, company_id=company.pk, key="veh-mix-corr", path="/veh-mix-corr/",
+            branch_id=branch.pk, registration="KL11F3708T", model="Mixed Partial Corr",
+            purchase_cost="210000.00", seller_name="Seller", seller_phone="9999999911",
+            investor_id=inv.pk, investor_fund_amount="50000.00", running_capital_amount="160000.00",
+            purchased_at=timezone.now() - timezone.timedelta(days=5),
+            initial_payment_amount="210000.00", initial_payment_account_id=account.pk,
+            initial_payment_effective_at=timezone.now() - timezone.timedelta(days=5),
+        )
+        vid = v.body["vehicle"]["id"]
+        sale = create_sale(
+            actor=accountant, company_id=company.pk, key="sale-mix-corr", path="/sale-mix-corr/",
+            vehicle_id=vid, branch_id=branch.pk, sale_price="375000.00",
+            buyer_name="Buyer", buyer_phone="8888888811",
+            sold_at=timezone.now() - timezone.timedelta(days=2),
+            initial_receipt_amount="25000.00", initial_receipt_account_id=account.pk,
+            initial_receipt_reference="REC-MIX-CORR",
+        )
+        pos = get_vehicle_financial_position(actor=accountant, company_id=company.pk, vehicle_id=vid)
+        if Decimal(pos["capital_recovery"]["investor_principal"] or "0") == 0:
+            create_vehicle_capital_recovery(
+                actor=accountant, company_id=company.pk, sale_id=sale.body["id"],
+                expected_source_version=pos["source_version"], reason="Partial advance recovery",
+                key="rec-mix-corr", path="/rec-mix-corr/",
+            )
+
+        # Sale correction with NO refund due (sale_price 370,000 >= received 25,000) MUST NOT lock fund
+        corr_ok = correct_sale(
+            actor=accountant, company_id=company.pk, sale_id=sale.body["id"],
+            key="corr-mix-ok", path="/corr-mix-ok/",
+            reason="Updated price without refund due",
+            sale_price="370000.00",
+        )
+        self.assertEqual(corr_ok.status, 201, corr_ok.body)
+        summary = fund_summary(actor=accountant, company_id=company.pk, investor_id=inv.pk)
+        self.assertEqual(Decimal(summary["available_amount"]), Decimal("175000.00"))
+        pos_data = investor_fund_position(company=company, investor=inv)
+        self.assertEqual(pos_data.available, Decimal("175000.00"))
+
+        # Sale correction LOWER than received (sale_price 20,000 < received 25,000 -> refund_due 5,000)
+        # MUST STILL fail closed with FUND_RECOVERY_REVIEW_REQUIRED / FundPositionReviewRequired
+        corr_refund = correct_sale(
+            actor=accountant, company_id=company.pk, sale_id=sale.body["id"],
+            key="corr-mix-refund", path="/corr-mix-refund/",
+            reason="Price lowered below collected advance",
+            sale_price="20000.00",
+        )
+        self.assertEqual(corr_refund.status, 201, corr_refund.body)
+        with self.assertRaises(DomainConflict) as f_ctx:
+            fund_summary(actor=accountant, company_id=company.pk, investor_id=inv.pk)
+        self.assertEqual(f_ctx.exception.get_codes()["code"], "FUND_RECOVERY_REVIEW_REQUIRED")
+        with self.assertRaises(FundPositionReviewRequired):
+            investor_fund_position(company=company, investor=inv)
 
 
 class SyncMullasSheetsTests(TestCase):
