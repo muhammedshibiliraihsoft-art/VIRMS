@@ -641,6 +641,50 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                 className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs outline-none focus:border-[var(--theme-primary)] dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
               />
             </label>
+            {/* Workers Added Filter */}
+            <div className="inline-flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={hasWorkersOnly}
+                onClick={() => {
+                  setHasWorkersOnly((prev) => {
+                    const next = !prev;
+                    if (next && !workerDate) setWorkerDate(istDateString());
+                    return next;
+                  });
+                  setPage(1);
+                }}
+                className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                  hasWorkersOnly
+                    ? 'border-[#18181b] bg-[#18181b] text-white dark:border-white dark:bg-white dark:text-black'
+                    : 'border-[#e2d8ce] bg-white text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" />
+                <span>Workers Added</span>
+              </button>
+              {hasWorkersOnly && (
+                <>
+                  <input
+                    type="date"
+                    aria-label="Worker date"
+                    value={workerDate}
+                    max={istDateString()}
+                    onChange={(e) => { setWorkerDate(e.target.value); setPage(1); }}
+                    className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs font-semibold text-gray-800 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                  />
+                  {workerDate && (
+                    <button
+                      type="button"
+                      onClick={() => { setWorkerDate(''); setPage(1); }}
+                      className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2 text-[11px] font-bold text-gray-600 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-gray-300 cursor-pointer whitespace-nowrap"
+                    >
+                      All days
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <EntityViewToggle value={viewMode} onChange={setViewMode} />
