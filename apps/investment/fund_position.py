@@ -345,9 +345,7 @@ def investor_fund_position(*, company, investor, exclude_sale_ids=()):
                     raise FundPositionReviewRequired("Principal refund review no longer reconciles.")
                 principal_due += due
                 sale_principal_due[sale_id] = due
-            elif running > 0 and (refund_due or (
-                any(row.created_at > first_recovery for row in sale_corrections) and not sale_reviewed
-            )):
+            elif running > 0 and refund_due > 0:
                 raise FundPositionReviewRequired("Mixed-funded Sale correction requires review.")
             if running == 0:
                 result = calculate_investor_only_refund_reserve(
