@@ -1181,7 +1181,29 @@ def _vehicle_matches_investor_q(investor_id):
     )
 
 
-def list_vehicles(*, actor, company_id, branch_id=None, investor_id=None, search="", is_sold=None):
+def _apply_has_workers_filter(queryset, *, actor, company, scope, has_workers, work_date=None):
+    if has_workers is None and work_date is None:
+        return queryset
+    from apps.garage.models import VehicleWorkMember
+    require_action(actor, "labour.person.read", company=company)
+    work_qs = VehicleWorkMember.objects.filter(
+        work_day__tenant=company,
+        work_day__vehicle_id=OuterRef("pk"),
+        is_active=True,
+    )
+    if work_date is not None:
+        work_qs = work_qs.filter(work_day__work_date=work_date)
+    if not scope.is_company_reader:
+        work_qs = work_qs.filter(
+            work_day__branch_id__in=scope.allowed_branch_ids,
+            person__branch_id__in=scope.allowed_branch_ids,
+        )
+    queryset = queryset.annotate(_has_active_workers=Exists(work_qs))
+    target = True if has_workers is None else bool(has_workers)
+    return queryset.filter(_has_active_workers=target)
+
+
+def list_vehicles(*, actor, company_id, branch_id=None, investor_id=None, search="", is_sold=None, has_workers=None, work_date=None):
     company, scope, _ = read_scope(
         actor=actor,
         company_id=company_id,
@@ -1200,6 +1222,9 @@ def list_vehicles(*, actor, company_id, branch_id=None, investor_id=None, search
         queryset = queryset.filter(confirmed_sale__isnull=False)
     elif is_sold is False:
         queryset = queryset.filter(confirmed_sale__isnull=True)
+    queryset = _apply_has_workers_filter(
+        queryset, actor=actor, company=company, scope=scope, has_workers=has_workers, work_date=work_date
+    )
     if search:
         queryset = queryset.filter(
             Q(normalized_registration__icontains=normalize_registration(search))
@@ -1209,7 +1234,7 @@ def list_vehicles(*, actor, company_id, branch_id=None, investor_id=None, search
 
 
 def vehicle_register_projection(
-    *, actor, company_id, branch_id=None, investor_id=None, search="", context="all", status="all", page=1,
+    *, actor, company_id, branch_id=None, investor_id=None, search="", context="all", status="all", has_workers=None, work_date=None, page=1,
 ):
     """Project Vehicle, Purchase and Garage context for the Main Vehicle register.
 
@@ -1348,6 +1373,9 @@ def vehicle_register_projection(
 
     if investor_id is not None:
         vehicles = vehicles.filter(_vehicle_matches_investor_q(investor_id)).distinct()
+    vehicles = _apply_has_workers_filter(
+        vehicles, actor=actor, company=company, scope=scope, has_workers=has_workers, work_date=work_date
+    )
     if search:
         search_term = search.strip()
         latest_seller_corr = VehiclePurchaseCorrection.objects.filter(

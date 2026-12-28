@@ -500,7 +500,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
       >
         {/* Header */}
         <div className="shrink-0 border-b border-[#efe7df] bg-white px-4 py-3 dark:border-zinc-800 dark:bg-zinc-900 sm:px-5">
-          <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
               <VehicleImageSlot
                 imageUrl={vehicle.image_url}
@@ -531,86 +531,87 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-              {activeJob && canManageJob && (
-                <>
-                  <button
-                    type="button"
-                    disabled={!jobOpen}
-                    onClick={() => {
-                      addExpensesMutation.reset();
-                      setDraftRows([makeCostDraftRow('manual')]);
-                      setAddExpenseOpen((prev) => !prev);
-                    }}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
-                  >
-                    <Plus className="h-3.5 w-3.5" /> Add expense
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!jobOpen}
-                    onClick={() => openInlineAction({ kind: 'charge' })}
-                    className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-200 cursor-pointer"
-                  >
-                    Set Charge
-                  </button>
-                  <button
-                    type="button"
-                    disabled={statusMutation.isPending}
-                    onClick={() => statusMutation.mutate(jobOpen ? 'COMPLETED' : 'OPEN')}
-                    className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-700 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-300 cursor-pointer"
-                  >
-                    {jobOpen ? 'Mark Completed' : 'Reopen'}
-                  </button>
-                </>
-              )}
-              {activeJob && canSettle && (
+            <button
+              type="button"
+              aria-label="Close customer vehicle workspace"
+              onClick={onClose}
+              className="shrink-0 rounded-full border border-[#e2d8ce] p-1.5 text-gray-600 hover:bg-gray-100 dark:border-zinc-700 dark:text-gray-300 dark:hover:bg-zinc-800 cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            {activeJob && canManageJob && (
+              <>
                 <button
                   type="button"
-                  disabled={(parseStrictPaise(activeJob.outstanding) ?? 0n) <= 0n}
-                  onClick={() => openInlineAction({ kind: 'receipt' })}
+                  disabled={!jobOpen}
+                  onClick={() => {
+                    addExpensesMutation.reset();
+                    setDraftRows([makeCostDraftRow('manual')]);
+                    setAddExpenseOpen((prev) => !prev);
+                  }}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Add expense
+                </button>
+                <button
+                  type="button"
+                  disabled={!jobOpen}
+                  onClick={() => openInlineAction({ kind: 'charge' })}
                   className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-200 cursor-pointer"
                 >
-                  Add Receipt
+                  Set Charge
                 </button>
-              )}
+                <button
+                  type="button"
+                  disabled={statusMutation.isPending}
+                  onClick={() => statusMutation.mutate(jobOpen ? 'COMPLETED' : 'OPEN')}
+                  className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-700 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-300 cursor-pointer"
+                >
+                  {jobOpen ? 'Mark Completed' : 'Reopen'}
+                </button>
+              </>
+            )}
+            {activeJob && canSettle && (
               <button
                 type="button"
-                onClick={() => setWorkersOpen(true)}
+                disabled={(parseStrictPaise(activeJob.outstanding) ?? 0n) <= 0n}
+                onClick={() => openInlineAction({ kind: 'receipt' })}
+                className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-200 cursor-pointer"
+              >
+                Add Receipt
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setWorkersOpen(true)}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
+            >
+              <Users className="h-3.5 w-3.5" />
+              Workers
+            </button>
+            {canManageJob && (
+              <button
+                type="button"
+                onClick={() => setMoveOpen(true)}
                 className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
               >
-                <Users className="h-3.5 w-3.5" />
-                Workers
+                <ArrowRightLeft className="h-3.5 w-3.5" />
+                Move Branch
               </button>
-              {canManageJob && (
-                <button
-                  type="button"
-                  onClick={() => setMoveOpen(true)}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <ArrowRightLeft className="h-3.5 w-3.5" />
-                  Move Branch
-                </button>
-              )}
-              {activeJob && (
-                <button
-                  type="button"
-                  onClick={() => setPrintOpen(true)}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white hover:bg-black dark:bg-white dark:text-black cursor-pointer"
-                >
-                  <ReceiptText className="h-3.5 w-3.5" />
-                  Bill
-                </button>
-              )}
+            )}
+            {activeJob && (
               <button
                 type="button"
-                aria-label="Close customer vehicle workspace"
-                onClick={onClose}
-                className="rounded-full border border-[#e2d8ce] p-1.5 text-gray-600 hover:bg-gray-100 dark:border-zinc-700 dark:text-gray-300 dark:hover:bg-zinc-800 cursor-pointer"
+                onClick={() => setPrintOpen(true)}
+                className="inline-flex h-8 items-center gap-1 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white hover:bg-black dark:bg-white dark:text-black cursor-pointer"
               >
-                <X className="h-4 w-4" />
+                <ReceiptText className="h-3.5 w-3.5" />
+                Bill
               </button>
-            </div>
+            )}
           </div>
 
           {/* 4-Card KPI Summary */}
