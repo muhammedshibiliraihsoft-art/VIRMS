@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  ArrowRightLeft,
   Car,
   Search,
   Plus,
@@ -27,6 +28,7 @@ import { VehicleImageSlot } from './shared/VehicleImageSlot';
 import { useLanguage } from '../i18n/LanguageContext';
 import { VehicleImageUploadField } from './shared/VehicleImageUploadField';
 import { CustomerVehicleWorkspaceModal } from './shared/CustomerVehicleWorkspaceModal';
+import { MoveVehicleBranchModal } from './shared/MoveVehicleBranchModal';
 import { VehicleWorkModal } from './shared/VehicleWorkModal';
 
 export type VehiclePageMode = 'all' | 'stock-investor' | 'customer';
@@ -177,6 +179,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   const [partialCreatedVehicle, setPartialCreatedVehicle] = useState<{ id: string; branch_id: string; registration: string; image_url?: string | null } | null>(null);
   const [selectedCustomerVehicle, setSelectedCustomerVehicle] = useState<VehicleRegisterRow | null>(null);
   const [selectedWorkVehicle, setSelectedWorkVehicle] = useState<VehicleRegisterRow | null>(null);
+  const [moveBranchVehicle, setMoveBranchVehicle] = useState<VehicleRegisterRow | null>(null);
 
   const isCompanyWideManager = Boolean(
     currentCompany?.company_wide_roles.includes('owner') ||
@@ -772,6 +775,18 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                               </button>
                             );
                           })()}
+                          {canPresentWriteActions && isCompanyWideManager && vehicleModuleOn && (
+                            <button
+                              type="button"
+                              aria-label={`Move branch for ${veh.number}`}
+                              title="Move Branch"
+                              onClick={() => setMoveBranchVehicle(veh.source)}
+                              className="inline-flex h-7 shrink-0 items-center gap-0.5 whitespace-nowrap rounded-lg border border-[#e2d8ce] px-2 text-[10px] font-bold text-gray-700 transition hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
+                            >
+                              <ArrowRightLeft className="h-2.5 w-2.5" />
+                              <span>Branch</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleOpenDetail(veh.source)}
@@ -873,6 +888,17 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                         <td className="whitespace-nowrap px-3.5 py-2 text-right">
                           {moduleQuery.data?.modules.some(row => row.code === 'labour' && row.state === 'enabled') && (
                             <button type="button" aria-label={`Workers for ${veh.number}`} onClick={() => setSelectedWorkVehicle(veh.source)} className="mr-2 min-h-10 rounded-md border border-[#e2d8ce] px-2.5 text-[10px] font-bold dark:border-zinc-700">Workers</button>
+                          )}
+                          {canPresentWriteActions && isCompanyWideManager && vehicleModuleOn && (
+                            <button
+                              type="button"
+                              aria-label={`Move branch for ${veh.number}`}
+                              onClick={() => setMoveBranchVehicle(veh.source)}
+                              className="mr-2 inline-flex items-center gap-1 rounded-md border border-[#e2d8ce] px-2.5 py-1 text-[10px] font-bold text-gray-700 transition hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
+                            >
+                              <ArrowRightLeft className="h-2.5 w-2.5" />
+                              Move Branch
+                            </button>
                           )}
                           <button
                             type="button"
@@ -1335,6 +1361,29 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
 
       {selectedWorkVehicle && currentCompany && user && (
         <VehicleWorkModal companyId={currentCompany.id} userId={user.id} canWrite={canPresentWriteActions} initialVehicle={selectedWorkVehicle} onClose={() => setSelectedWorkVehicle(null)} />
+      )}
+
+      {moveBranchVehicle && currentCompany && user && (
+        <MoveVehicleBranchModal
+          companyId={currentCompany.id}
+          userId={user.id}
+          vehicle={{
+            id: moveBranchVehicle.id,
+            registration: moveBranchVehicle.registration,
+            model: moveBranchVehicle.model,
+            branch_id: moveBranchVehicle.branch_id,
+            branch_name: moveBranchVehicle.branch_name,
+          }}
+          hasOpenJob={
+            moveBranchVehicle.status === 'IN_WORK' ||
+            moveBranchVehicle.status === 'IN_SERVICE' ||
+            moveBranchVehicle.customer_status === 'IN_SERVICE'
+          }
+          onMoved={() => {
+            void registerQuery.refetch();
+          }}
+          onClose={() => setMoveBranchVehicle(null)}
+        />
       )}
 
       {kpiStatus === 'ready' && (registerQuery.data?.previous || registerQuery.data?.next) && (

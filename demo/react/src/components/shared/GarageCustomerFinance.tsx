@@ -131,15 +131,15 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
       });
     }
     if (action === 'costCorrection' && correctingCost) {
-      if (!description.trim()) throw new Error('Reason for correction is required.');
       const disc = discountAmount.trim() && Number(discountAmount) > 0 ? discountAmount.trim() : '';
       const discReason = discountReason.trim();
+      const effectiveReason = description.trim() || discReason || (disc ? 'Bill discount applied' : 'Cost updated');
       return garageApi.correctCustomerCost(companyId, userId, job.id, correctingCost.id, {
         amount,
         ...(disc ? { discount_amount: disc } : {}),
         ...(discReason ? { discount_reason: discReason } : {}),
         expected_version: correctingCost.version,
-        reason: description.trim(),
+        reason: effectiveReason,
       });
     }
     if (action === 'receipt') {
@@ -344,7 +344,7 @@ export const GarageCustomerFinance: React.FC<Props> = ({ companyId, userId, job,
             disabled={mutation.isPending}
           />
         )}
-        {action !== 'receipt' && <><label htmlFor="garage-finance-description" className="block text-xs">{action === 'cost' ? 'Description (optional)' : action === 'charge' && (job.charge_version ?? 0) === 0 ? 'Note (optional)' : action === 'supplierReturn' ? 'Reason for return (min 3 chars)' : 'Reason for correction'}</label><input id="garage-finance-description" value={description} onChange={event => setDescription(event.target.value)} required={action === 'costCorrection' || action === 'supplierReturn'} maxLength={500} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" />{action === 'cost' && <p className="text-xs text-gray-500">Records the cost; it does not record a payment.</p>}</>}
+        {action !== 'receipt' && <><label htmlFor="garage-finance-description" className="block text-xs">{action === 'cost' ? 'Description (optional)' : action === 'charge' && (job.charge_version ?? 0) === 0 ? 'Note (optional)' : action === 'supplierReturn' ? 'Reason for return (min 3 chars)' : 'Reason for correction'}</label><input id="garage-finance-description" value={description} onChange={event => setDescription(event.target.value)} required={action === 'supplierReturn'} maxLength={500} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" />{action === 'cost' && <p className="text-xs text-gray-500">Records the cost; it does not record a payment.</p>}</>}
         {needsVoucher && <><label htmlFor="garage-finance-voucher" className="block text-xs">Voucher / bill number</label><input id="garage-finance-voucher" required maxLength={200} value={voucher} onChange={event => setVoucher(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" /><p className="text-xs text-gray-500">Enter a unique bill / voucher number for this Company.</p></>}
         {action === 'receipt' && <><label htmlFor="garage-receipt-account" className="block text-xs">Cash / Bank account</label><select id="garage-receipt-account" value={accountId} onChange={event => setAccountId(event.target.value)} required className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900"><option value="">Select account</option>{activeAccounts.map(account => <option key={account.id} value={account.id}>{account.label} · {account.account_type}</option>)}</select>{accounts.isPending && <p role="status" className="text-xs">Loading accounts…</p>}{accounts.isError && <p role="alert" className="text-xs text-red-600">Accounts could not be loaded.</p>}<label htmlFor="garage-receipt-reference" className="block text-xs">Receipt reference</label><input id="garage-receipt-reference" required maxLength={200} value={reference} onChange={event => setReference(event.target.value)} className="w-full rounded border border-gray-300 px-3 py-2 text-xs dark:bg-zinc-900" /><label htmlFor="garage-receipt-date" className="block text-xs">Received date and time (optional)</label><DateTimeStepField id="garage-receipt-date" value={receiptDate} disabled={mutation.isPending} onChange={setReceiptDate} /><p className="text-xs text-gray-500">Leave blank to use the current time. Only record money actually received. Outstanding ₹{job.outstanding ?? '—'}.</p></>}
         {chargeChanged && <p role="alert" className="text-xs text-red-600">The charge changed. Cancel and reopen the form to review the latest amount.</p>}
