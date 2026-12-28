@@ -490,3 +490,58 @@ export async function accountingBalanceBreakdown(
     { signal },
   );
 }
+
+export type PendingConfirmationCategoryCode =
+  | 'FUND_RECONCILIATION'
+  | 'REFUND_REVIEW'
+  | 'CAPITAL_RECOVERY'
+  | 'RESULT_CONFIRMATION'
+  | 'INVESTOR_EXIT'
+  | 'INTERIM_DUE'
+  | 'PROFIT_PAYOUT'
+  | 'GARAGE_BILLING';
+
+export type PendingConfirmationPriority = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+
+export interface PendingConfirmationCategorySummary {
+  code: PendingConfirmationCategoryCode;
+  label: string;
+  count: number;
+}
+
+export interface PendingConfirmationItem {
+  id: string;
+  category: PendingConfirmationCategoryCode;
+  category_label: string;
+  priority: PendingConfirmationPriority;
+  title: string;
+  subtitle: string;
+  amount: string | null;
+  branch_id: string | null;
+  branch_name: string | null;
+  target_route: string;
+  target_vehicle_id: string | null;
+  target_investor_id: string | null;
+  created_at: string | null;
+}
+
+export interface PendingConfirmationsResponse {
+  total_count: number;
+  critical_count: number;
+  categories: PendingConfirmationCategorySummary[];
+  items: PendingConfirmationItem[];
+}
+
+export async function accountingPendingConfirmations(
+  companyId: string,
+  branchId?: string,
+  signal?: AbortSignal,
+): Promise<PendingConfirmationsResponse> {
+  const params = new URLSearchParams();
+  if (branchId) params.set('branch_id', branchId);
+  const query = params.toString();
+  return requestApi<PendingConfirmationsResponse>(
+    `${companyPath(companyId, 'pending-confirmations/')}${query ? `?${query}` : ''}`,
+    { signal },
+  );
+}

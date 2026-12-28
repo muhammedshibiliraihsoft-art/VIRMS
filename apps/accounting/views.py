@@ -965,6 +965,30 @@ class BalanceBreakdownView(AccountingAPIView):
         return Response(payload)
 
 
+class PendingConfirmationsView(AccountingAPIView):
+    """Read-only unified list of pending confirmations and action-required items."""
+
+    def get(self, request, company_id):
+        from .pending_confirmations import get_pending_confirmations
+
+        branch_id_raw = (request.query_params.get("branch_id") or "").strip() or None
+        branch_id = None
+        if branch_id_raw:
+            try:
+                branch_id = UUID(branch_id_raw)
+            except ValueError as error:
+                raise ValidationError({"branch_id": "Invalid branch id."}) from error
+
+        # Verify caller has Company accounting read permission (denies investor-only users).
+        self.scope(request, company_id, AccountingAction.REPORT, branch_id=branch_id)
+        payload = get_pending_confirmations(
+            actor=request.user,
+            company_id=company_id,
+            branch_id=branch_id,
+        )
+        return Response(payload)
+
+
 def _period_bounds(period, year, month=None):
     if period == "monthly":
         local_start = datetime(year, month, 1, tzinfo=COMPANY_TIMEZONE)

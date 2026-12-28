@@ -25,7 +25,9 @@ import {
   accountingResult,
   companyPeriodConfirmations,
   CompanyPeriodConfirmation,
+  PendingConfirmationItem,
 } from '../../api/accountingApi';
+import { PendingConfirmationsCard } from '../dashboard/PendingConfirmationsCard';
 import { useAccountingAccounts } from '../../api/accountingQueries';
 import { garageApi, GarageJob } from '../../api/garageApi';
 import { inventoryApi } from '../../api/inventoryApi';
@@ -97,12 +99,14 @@ type Props = {
   routeKey: string;
   selectedGarage?: string;
   onNavigateRoute?: (routeKey: string) => void;
+  onSelectPendingItem?: (item: PendingConfirmationItem) => void;
 };
 
 export const OwnerPortalView: React.FC<Props> = ({
   routeKey,
   selectedGarage = 'all',
   onNavigateRoute,
+  onSelectPendingItem,
 }) => {
   const { status, user, currentCompany } = useAuth();
   const queryClient = useQueryClient();
@@ -494,6 +498,16 @@ export const OwnerPortalView: React.FC<Props> = ({
         {/* 1. OVERVIEW TAB (Pool Switcher: Company Dashboard vs Investor Pool Dashboard) */}
         {activeTab === 'Dashboard' && (
           <div key="owner-overview" className={`${pageAnimClass} flex flex-col gap-2.5 sm:gap-3`}>
+            <PendingConfirmationsCard
+              branchId={branchId}
+              onSelectItem={(item) => {
+                if (onSelectPendingItem) {
+                  onSelectPendingItem(item);
+                } else if (onNavigateRoute) {
+                  onNavigateRoute(item.target_route);
+                }
+              }}
+            />
             <div
               role="tablist"
               aria-label="Owner dashboard pool switcher"

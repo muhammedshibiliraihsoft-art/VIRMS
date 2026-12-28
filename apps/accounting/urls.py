@@ -13,6 +13,7 @@ from .views import (
     CompanyPeriodConfirmationView,
     OwnerDistributionConfigurationView,
     OwnerDistributionPaymentView,
+    PendingConfirmationsView,
     EventCorrectionView,
     EventDetailView,
     EventListView,
@@ -98,4 +99,5 @@ urlpatterns = [
     path("company-period-confirmations/", CompanyPeriodConfirmationView.as_view(), name="company-period-confirmations"),
     path("owner-distribution-configurations/", OwnerDistributionConfigurationView.as_view(), name="owner-distribution-configurations"),
     path("company-period-confirmations/<uuid:confirmation_id>/owner-payments/", OwnerDistributionPaymentView.as_view(), name="company-period-owner-payment"),
+    path("pending-confirmations/", PendingConfirmationsView.as_view(), name="pending-confirmations"),
 ]

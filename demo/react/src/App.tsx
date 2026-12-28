@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { authApi } from './api/authApi';
+import type { PendingConfirmationItem } from './api/accountingApi';
 import { useAuth } from './auth/AuthContext';
 import { AppShell } from './components/AppShell';
 import { RolePresentationProvider } from './auth/RolePresentationContext';
@@ -464,6 +465,16 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
     showStatusMessage('success', 'Prototype data refreshed', 'Local records synchronized with baseline', 3000);
   };
 
+  const handleSelectPendingItem = (item: PendingConfirmationItem) => {
+    if (
+      item.target_vehicle_id &&
+      (item.target_route === 'Sold Vehicles' || item.target_route === 'Stock / Investor')
+    ) {
+      setRegisterVehicleId(item.target_vehicle_id);
+    }
+    handleSelectRoute(item.target_route);
+  };
+
   // Route Classification
   const isDashboardView = activeRoute === 'Dashboard' || activeRoute === 'Overview';
   const isGarageJobsView = activeRoute === 'Garage Jobs' || activeTab === 'Garage Jobs';
@@ -549,6 +560,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
             routeKey={activeRoute}
             selectedGarage={selectedGarage}
             onNavigateRoute={handleSelectRoute}
+            onSelectPendingItem={handleSelectPendingItem}
           />
         </React.Suspense>
       ) : isDashboardView && investorOnly ? (
@@ -580,6 +592,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
               onNewSale={() => handleSelectRoute('Vehicle Sales')}
               onOpenAccounts={() => handleSelectRoute('Accounting')}
               onSelectRoute={handleSelectRoute}
+              onSelectPendingItem={handleSelectPendingItem}
               onSelectActivity={(item) =>
                 showStatusMessage('info', `Selected ${item.code}: ${item.title}`, undefined, 2500)
               }
