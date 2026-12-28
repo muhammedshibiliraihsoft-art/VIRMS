@@ -1203,7 +1203,7 @@ def _apply_has_workers_filter(queryset, *, actor, company, scope, has_workers, w
     return queryset.filter(_has_active_workers=target)
 
 
-def list_vehicles(*, actor, company_id, branch_id=None, investor_id=None, search="", is_sold=None, has_workers=None, work_date=None):
+def list_vehicles(*, actor, company_id, branch_id=None, investor_id=None, search="", is_sold=None, has_workers=None, work_date=None, context=None):
     company, scope, _ = read_scope(
         actor=actor,
         company_id=company_id,
@@ -1216,6 +1216,30 @@ def list_vehicles(*, actor, company_id, branch_id=None, investor_id=None, search
         "confirmed_sale__receipts", "confirmed_sale__refunds", "confirmed_sale__corrections"
     )
     queryset = _queryset_for_scope(queryset, scope=scope, branch_id=branch_id)
+    if context == "stock":
+        from apps.garage.models import GarageJob
+        customer_jobs = GarageJob.objects.filter(
+            tenant=company,
+            vehicle_id=OuterRef("pk"),
+            context=GarageJob.Context.EXTERNAL_CUSTOMER,
+        )
+        stock_purchases = VehiclePurchase.objects.filter(
+            tenant=company,
+            vehicle_id=OuterRef("pk"),
+            reversal__isnull=True,
+        )
+        queryset = queryset.annotate(
+            _has_customer_job=Exists(customer_jobs),
+            _has_stock_purchase=Exists(stock_purchases),
+        ).filter(Q(_has_stock_purchase=True) | Q(_has_customer_job=False))
+    elif context == "customer":
+        from apps.garage.models import GarageJob
+        customer_jobs = GarageJob.objects.filter(
+            tenant=company,
+            vehicle_id=OuterRef("pk"),
+            context=GarageJob.Context.EXTERNAL_CUSTOMER,
+        )
+        queryset = queryset.filter(Exists(customer_jobs))
     if investor_id is not None:
         queryset = queryset.filter(_vehicle_matches_investor_q(investor_id)).distinct()
     if is_sold is True:

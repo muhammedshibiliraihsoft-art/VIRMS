@@ -2810,7 +2810,7 @@ export const phase5Api = {
       parseInvestorProfitPeriodReconciliation,
     );
   },
-  vehicles(companyId: string, options: { page?: number; branchId?: string; investorId?: string; search?: string; isSold?: boolean; hasWorkers?: boolean; workDate?: string }, signal?: AbortSignal) {
+  vehicles(companyId: string, options: { page?: number; branchId?: string; investorId?: string; search?: string; isSold?: boolean; hasWorkers?: boolean; workDate?: string; context?: 'all' | 'stock' | 'customer' }, signal?: AbortSignal) {
     const path = queryPath(apiBase(companyId, 'vehicle-management'), 'vehicles/', {
       page: options.page,
       branch_id: options.branchId,
@@ -2819,6 +2819,7 @@ export const phase5Api = {
       is_sold: options.isSold === undefined ? undefined : String(options.isSold),
       has_workers: options.hasWorkers ? 'true' : undefined,
       work_date: options.hasWorkers && options.workDate ? options.workDate : undefined,
+      context: options.context,
     });
     return requestApi<unknown>(path, { signal }).then((value) => parsePage(value, 'Vehicle list', parseVehicle));
   },
