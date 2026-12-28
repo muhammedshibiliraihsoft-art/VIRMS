@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Plus, ReceiptText, RefreshCw, Users, X } from 'lucide-react';
+import { ArrowRightLeft, Plus, ReceiptText, RefreshCw, Users, X } from 'lucide-react';
 import { CustomerVehicleBillModal } from './CustomerVehicleBillModal';
+import { MoveVehicleBranchModal } from './MoveVehicleBranchModal';
 import { GarageReceiptCorrection } from './GarageReceiptCorrection';
 import { VehicleWorkModal } from './VehicleWorkModal';
 import {
@@ -162,6 +163,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
   const [excessDesc, setExcessDesc] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [printOpen, setPrintOpen] = useState(false);
+  const [moveOpen, setMoveOpen] = useState(false);
   const [workersOpen, setWorkersOpen] = useState(false);
   const [receiptBusy, setReceiptBusy] = useState(false);
 
@@ -360,7 +362,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
             description: actionDescription.trim(),
             category_id: actionCategoryId.trim() ? actionCategoryId.trim() : null,
             expected_version: inlineAction.cost.version,
-            reason: actionReason.trim(),
+            reason: actionReason.trim() || 'Cost updated',
           });
         case 'cancel':
           return garageApi.cancelCustomerCost(companyId, userId, activeJob.id, inlineAction.cost.id, {
@@ -570,6 +572,16 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                 <Users className="h-3.5 w-3.5" />
                 Workers
               </button>
+              {canManageJob && (
+                <button
+                  type="button"
+                  onClick={() => setMoveOpen(true)}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <ArrowRightLeft className="h-3.5 w-3.5" />
+                  Move Branch
+                </button>
+              )}
               {activeJob && (
                 <button
                   type="button"
@@ -984,12 +996,12 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                     <span>
                       {inlineAction.kind === 'supplierReturn'
                         ? 'Return reason * (min 3 chars)'
-                        : inlineAction.kind === 'charge'
+                        : inlineAction.kind === 'charge' || inlineAction.kind === 'correct'
                           ? 'Reason (optional)'
                           : 'Reason *'}
                     </span>
                     <input
-                      required={inlineAction.kind !== 'charge'}
+                      required={inlineAction.kind !== 'charge' && inlineAction.kind !== 'correct'}
                       type="text"
                       value={actionReason}
                       onChange={(e) => setActionReason(e.target.value)}
@@ -1296,6 +1308,25 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
           canWrite={canWrite}
           defaultCopy="customer"
           onClose={() => setPrintOpen(false)}
+        />
+      )}
+      {moveOpen && (
+        <MoveVehicleBranchModal
+          companyId={companyId}
+          userId={userId}
+          vehicle={{
+            id: vehicle.id,
+            registration: vehicle.registration,
+            model: vehicle.model,
+            branch_id: activeJob?.branch_id ?? vehicle.branch_id,
+            branch_name: activeJob?.branch_name ?? vehicle.branch_name,
+          }}
+          hasOpenJob={jobOpen}
+          onMoved={() => {
+            setStatusMessage('Vehicle moved to new branch.');
+            void refreshWorkspace();
+          }}
+          onClose={() => setMoveOpen(false)}
         />
       )}
     </>

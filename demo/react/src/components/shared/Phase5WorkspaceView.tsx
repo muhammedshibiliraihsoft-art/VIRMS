@@ -3306,7 +3306,7 @@ function fieldsForAction(kind: FormAction, context: {
     case 'capitalRecovery': return [text('reason', 'Recovery confirmation reason')];
     case 'profitPayment': return [...accountFields, money('amount', `Investor Profit payment (up to ${formatMoney(context.investorProfitRemaining)})`), text('description', 'Note', false), date()];
     case 'overdraftRefill': return [money('amount', `Overdraft refill amount (up to ${formatMoney(context.investorProfitRemaining)}; blank = auto max)`, false), text('reason', 'Reason'), date()];
-    case 'vehicleMove': return [{ key: 'to_branch_id', label: 'Destination Branch', type: 'select', required: true, options: context.branches }, text('reason', 'Reason')];
+    case 'vehicleMove': return [{ key: 'to_branch_id', label: 'Destination Branch', type: 'select', required: true, options: context.branches }, text('reason', 'Reason (optional)', false)];
     default: return [];
   }
 }
@@ -3619,7 +3619,7 @@ function buildCommand(action: FormAction, values: Record<string, string>, contex
     }
     case 'fundCreditCorrection': return { module: 'investment', suffix: `fund/credits/${action.targetId}/corrections/`, body: { to_investor_id: values.to_investor_id, reason: values.reason } };
     case 'principalReturn': return { module: 'investment', suffix: 'fund/principal-returns/', body: { investor_id: values.investor_id, branch_id: values.branch_id, account_id: values.account_id, amount, reference: values.reference, effective_at: toIso(values.effective_at) } };
-    case 'vehicleMove': return { module: 'vehicle-management', suffix: `vehicles/${action.targetId}/branch-movements/`, body: { to_branch_id: values.to_branch_id, reason: values.reason } };
+    case 'vehicleMove': return { module: 'vehicle-management', suffix: `vehicles/${action.targetId}/branch-movements/`, body: { to_branch_id: values.to_branch_id, reason: values.reason?.trim() || 'Branch transfer' } };
     case 'principalRefundReview': return { module: 'investment', suffix: `sales/${action.targetId}/principal-refund-reviews/`, body: { expected_source_version: values.expected_source_version, principal_amount: values.principal_amount, reason: values.reason } };
     case 'capitalRecovery': return { module: 'investment', suffix: `sales/${action.targetId}/capital-recoveries/`, body: { expected_source_version: values.expected_source_version, reason: values.reason } };
     case 'profitPayment': return { module: 'investment', suffix: `vehicle-results/${action.targetId}/profit-payments/`, body: { account_id: values.account_id, amount, effective_at: toIso(values.effective_at), description: values.description ?? '' } };
