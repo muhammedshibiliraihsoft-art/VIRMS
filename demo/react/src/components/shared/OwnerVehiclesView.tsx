@@ -8,6 +8,7 @@ import {
   ShieldCheck,
   TrendingUp,
   UserCheck,
+  Users,
   Wallet,
   Wrench,
   X,
@@ -19,6 +20,7 @@ import {
 } from '../../api/phase5Api';
 import { KpiTile, money, moneyPaise } from './ownerPortalPrimitives';
 import { VehicleImageSlot } from './VehicleImageSlot';
+import { istDateString } from '../../utils/istDate';
 
 export type OwnerVehiclePageKey = 'stock' | 'customer';
 type InvestorVehicleStatusFilter = 'all' | 'unsold' | 'sold' | 'advanced';
@@ -146,6 +148,8 @@ export const OwnerVehiclesView: React.FC<{
     InvestorVehicleStatusFilter | CustomerVehicleStatusFilter
   >('all');
   const [search, setSearch] = useState('');
+  const [hasWorkersOnly, setHasWorkersOnly] = useState(false);
+  const [workerDate, setWorkerDate] = useState(() => istDateString());
   const [selectedCustomerVehicle, setSelectedCustomerVehicle] =
     useState<VehicleRegisterRow | null>(null);
 
@@ -158,6 +162,8 @@ export const OwnerVehiclesView: React.FC<{
       vehiclePage,
       statusFilter,
       search,
+      hasWorkersOnly,
+      hasWorkersOnly ? (workerDate || 'any-day') : '',
     ],
     queryFn: ({ signal }) =>
       phase5Api.vehicleRegister(
@@ -168,6 +174,8 @@ export const OwnerVehiclesView: React.FC<{
           context: vehiclePage,
           status: statusFilter,
           search: search.trim() || undefined,
+          hasWorkers: hasWorkersOnly ? true : undefined,
+          workDate: hasWorkersOnly && workerDate ? workerDate : undefined,
         },
         signal,
       ),
@@ -178,6 +186,7 @@ export const OwnerVehiclesView: React.FC<{
     setVehiclePage(nextCategory);
     setStatusFilter('all');
     setSearch('');
+    setHasWorkersOnly(false);
     setSelectedCustomerVehicle(null);
   };
 
@@ -277,6 +286,48 @@ export const OwnerVehiclesView: React.FC<{
                   {option.label}
                 </button>
               ))}
+              <div className="inline-flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={hasWorkersOnly}
+                  onClick={() =>
+                    setHasWorkersOnly((prev) => {
+                      const next = !prev;
+                      if (next && !workerDate) setWorkerDate(istDateString());
+                      return next;
+                    })
+                  }
+                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap cursor-pointer transition ${
+                    hasWorkersOnly
+                      ? 'bg-blue-600 text-white'
+                      : 'bg-black/5 text-gray-700 dark:bg-white/10 dark:text-gray-200'
+                  }`}
+                >
+                  <Users className="h-3 w-3" />
+                  <span>Workers Added</span>
+                </button>
+                {hasWorkersOnly && (
+                  <>
+                    <input
+                      type="date"
+                      aria-label="Worker date"
+                      value={workerDate}
+                      max={istDateString()}
+                      onChange={(e) => setWorkerDate(e.target.value)}
+                      className="rounded-full border border-black/10 bg-white/80 px-2.5 py-0.5 text-[11px] font-semibold text-gray-900 dark:border-white/10 dark:bg-zinc-900/70 dark:text-white"
+                    />
+                    {workerDate && (
+                      <button
+                        type="button"
+                        onClick={() => setWorkerDate('')}
+                        className="rounded-full bg-black/5 px-2.5 py-1 text-[10px] font-bold text-gray-700 hover:bg-black/10 dark:bg-white/10 dark:text-gray-200 cursor-pointer whitespace-nowrap"
+                      >
+                        All days
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
             <input
               type="search"
@@ -450,6 +501,48 @@ export const OwnerVehiclesView: React.FC<{
                   {option.label}
                 </button>
               ))}
+              <div className="inline-flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  aria-pressed={hasWorkersOnly}
+                  onClick={() =>
+                    setHasWorkersOnly((prev) => {
+                      const next = !prev;
+                      if (next && !workerDate) setWorkerDate(istDateString());
+                      return next;
+                    })
+                  }
+                  className={`inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-bold whitespace-nowrap cursor-pointer transition ${
+                    hasWorkersOnly
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-black/5 text-gray-700 dark:bg-white/10 dark:text-gray-200'
+                  }`}
+                >
+                  <Users className="h-3 w-3" />
+                  <span>Workers Added</span>
+                </button>
+                {hasWorkersOnly && (
+                  <>
+                    <input
+                      type="date"
+                      aria-label="Worker date"
+                      value={workerDate}
+                      max={istDateString()}
+                      onChange={(e) => setWorkerDate(e.target.value)}
+                      className="rounded-full border border-black/10 bg-white/80 px-2.5 py-0.5 text-[11px] font-semibold text-gray-900 dark:border-white/10 dark:bg-zinc-900/70 dark:text-white"
+                    />
+                    {workerDate && (
+                      <button
+                        type="button"
+                        onClick={() => setWorkerDate('')}
+                        className="rounded-full bg-black/5 px-2.5 py-1 text-[10px] font-bold text-gray-700 hover:bg-black/10 dark:bg-white/10 dark:text-gray-200 cursor-pointer whitespace-nowrap"
+                      >
+                        All days
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
             <input
               type="search"
