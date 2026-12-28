@@ -4720,7 +4720,7 @@ function VehiclePanel(props: {
         {props.loading ? <div role="status" className="rounded-xl border border-[#eee6de] bg-white p-5 text-center text-xs text-gray-500 dark:border-zinc-800 dark:bg-zinc-900">Loading vehicle records…</div> : props.vehicles.length ? (
           viewMode === 'cards' ? (
             <div className={ENTITY_CARD_GRID_CLASS}>
-              {props.vehicles.map((vehicle) => <div key={vehicle.id} className="flex flex-col rounded-lg border border-[#e5ddd4] bg-white p-2.5 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700">
+              {props.vehicles.map((vehicle) => <div key={vehicle.id} className="flex h-full flex-col justify-between rounded-lg border border-[#e5ddd4] bg-white p-2.5 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700">
                 <button type="button" onClick={() => props.onSelectVehicle(vehicle)} className="group flex flex-1 flex-col text-left cursor-pointer">
                   <div className="flex w-full flex-wrap items-center justify-between gap-1 pb-1.5">
                     <span className="rounded-full border border-[#e5ddd4] bg-[#faf7f4] px-2 py-0.5 text-[9px] font-bold text-gray-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100">
@@ -5393,7 +5393,7 @@ function SalesPanel(props: {
               {props.sales.map((sale) => {
                 const isRev = Boolean(sale.is_reversed);
                 return (
-                <div key={sale.id} className={`group flex flex-col justify-between rounded-lg border border-[#e5ddd4] bg-white p-2.5 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700 ${isRev ? 'opacity-65' : ''}`}>
+                <div key={sale.id} className={`group flex h-full flex-col justify-between rounded-lg border border-[#e5ddd4] bg-white p-2.5 shadow-2xs transition hover:border-[#dfd4c8] hover:shadow-md dark:border-zinc-800 dark:bg-zinc-950/60 dark:hover:border-zinc-700 ${isRev ? 'opacity-65' : ''}`}>
                   <div>
                     <div className="flex flex-wrap items-center justify-between gap-1 pb-1.5">
                       <span className="rounded-full border border-[#e5ddd4] bg-[#faf7f4] px-2 py-0.5 text-[9px] font-bold text-gray-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-100">
