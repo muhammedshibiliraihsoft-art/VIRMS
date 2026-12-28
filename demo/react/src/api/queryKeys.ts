@@ -64,8 +64,8 @@ export const queryKeys = {
       ['companies', userId, companyId, 'phase8', 'investor-profit-periods', investorId] as const,
     investorPortalBinding: (userId: string, companyId: string, investorId: string) =>
       ['companies', userId, companyId, 'phase10', 'investor-portal-binding', investorId] as const,
-    vehicles: (userId: string, companyId: string, page: number, branchId?: string, search?: string, isSold?: boolean, investorId?: string) =>
-      ['companies', userId, companyId, 'phase5', 'vehicles', page, branchId ?? 'all', search ?? '', isSold === undefined ? 'all' : isSold ? 'sold' : 'unsold', ...(investorId ? [investorId] : [])] as const,
+    vehicles: (userId: string, companyId: string, page: number, branchId?: string, search?: string, isSold?: boolean, investorId?: string, hasWorkers?: boolean, workDate?: string) =>
+      ['companies', userId, companyId, 'phase5', 'vehicles', page, branchId ?? 'all', search ?? '', isSold === undefined ? 'all' : isSold ? 'sold' : 'unsold', ...(investorId ? [investorId] : []), ...(hasWorkers ? ['with-workers', workDate || 'any-day'] : [])] as const,
     vehicleRegister: (
       userId: string,
       companyId: string,
@@ -74,7 +74,9 @@ export const queryKeys = {
       context: string,
       status: string,
       investorId?: string,
-    ) => ['companies', userId, companyId, 'vehicle-management', 'register-summary', page, search, context, status, ...(investorId ? [investorId] : [])] as const,
+      hasWorkers?: boolean,
+      workDate?: string,
+    ) => ['companies', userId, companyId, 'vehicle-management', 'register-summary', page, search, context, status, ...(investorId ? [investorId] : []), ...(hasWorkers ? ['with-workers', workDate || 'any-day'] : [])] as const,
     vehicle: (userId: string, companyId: string, vehicleId: string) =>
       ['companies', userId, companyId, 'phase5', 'vehicle', vehicleId] as const,
     vehicleFinancialPosition: (userId: string, companyId: string, vehicleId: string) =>

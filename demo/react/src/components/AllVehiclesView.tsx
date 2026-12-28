@@ -9,6 +9,7 @@ import {
   Layers,
   MapPin,
   User,
+  Users,
   Wrench,
   DollarSign,
   X,
@@ -28,6 +29,7 @@ import { VehicleImageSlot } from './shared/VehicleImageSlot';
 import { useLanguage } from '../i18n/LanguageContext';
 import { VehicleImageUploadField } from './shared/VehicleImageUploadField';
 import { CustomerVehicleWorkspaceModal } from './shared/CustomerVehicleWorkspaceModal';
+import { istDateString } from '../utils/istDate';
 import { MoveVehicleBranchModal } from './shared/MoveVehicleBranchModal';
 import { VehicleWorkModal } from './shared/VehicleWorkModal';
 
@@ -133,6 +135,8 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   const [groupsOpen, setGroupsOpen] = useState(false);
   const [statusFilter, setStatusFilter] = useState<'All' | 'Unsold' | 'Advanced' | 'Sold' | 'Unpaid' | 'In work' | 'Purchased'>('All');
   const [investorFilterId, setInvestorFilterId] = useState<string>('');
+  const [hasWorkersOnly, setHasWorkersOnly] = useState(false);
+  const [workerDate, setWorkerDate] = useState(() => istDateString());
   const [viewMode, setViewMode] = useState<EntityViewMode>('cards');
 
   useEffect(() => {
@@ -343,11 +347,13 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   const activeInvestorFilter = investmentModuleOn && mode !== 'customer' && investorFilterId ? investorFilterId : undefined;
   const registerQuery = useQuery({
     queryKey: currentCompany && user
-      ? queryKeys.phase5.vehicleRegister(user.id, currentCompany.id, page, debouncedSearch, context, status, activeInvestorFilter)
+      ? queryKeys.phase5.vehicleRegister(user.id, currentCompany.id, page, debouncedSearch, context, status, activeInvestorFilter, hasWorkersOnly || undefined, hasWorkersOnly ? (workerDate || undefined) : undefined)
       : ['companies', 'unavailable', 'vehicle-management', 'register-summary'],
     queryFn: ({ signal }) => currentCompany
       ? phase5Api.vehicleRegister(currentCompany.id, {
         page, search: debouncedSearch || undefined, context, status, investorId: activeInvestorFilter,
+        hasWorkers: hasWorkersOnly ? true : undefined,
+        workDate: hasWorkersOnly && workerDate ? workerDate : undefined,
       }, signal)
       : Promise.reject(new Error('A Company is required.')),
     enabled: canRead && vehicleModuleOn,
@@ -547,6 +553,51 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                 ))}
               </select>
             )}
+
+            {/* Workers Added Filter */}
+            <div className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                aria-pressed={hasWorkersOnly}
+                onClick={() => {
+                  setHasWorkersOnly((prev) => {
+                    const next = !prev;
+                    if (next && !workerDate) setWorkerDate(istDateString());
+                    return next;
+                  });
+                  setPage(1);
+                }}
+                className={`inline-flex items-center gap-1 py-1 px-2.5 rounded-full border text-[11px] font-semibold transition cursor-pointer ${
+                  hasWorkersOnly
+                    ? 'border-[#18181b] bg-[#18181b] text-white dark:border-white dark:bg-white dark:text-black'
+                    : 'border-gray-200/80 bg-white text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-800/80 dark:text-white'
+                }`}
+              >
+                <Users className="w-3 h-3" />
+                <span>Workers Added</span>
+              </button>
+              {hasWorkersOnly && (
+                <>
+                  <input
+                    type="date"
+                    aria-label="Worker date"
+                    value={workerDate}
+                    max={istDateString()}
+                    onChange={(e) => { setWorkerDate(e.target.value); setPage(1); }}
+                    className="py-0.5 px-2 rounded-full bg-white dark:bg-zinc-800/80 border border-gray-200/80 dark:border-zinc-700 text-[11px] font-semibold text-gray-800 dark:text-white"
+                  />
+                  {workerDate && (
+                    <button
+                      type="button"
+                      onClick={() => { setWorkerDate(''); setPage(1); }}
+                      className="py-0.5 px-2 rounded-full border border-gray-200/80 bg-white text-[10px] font-bold text-gray-600 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-300 cursor-pointer"
+                    >
+                      All days
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
 
             {/* View Mode Toggle */}
             <EntityViewToggle value={viewMode} onChange={setViewMode} />

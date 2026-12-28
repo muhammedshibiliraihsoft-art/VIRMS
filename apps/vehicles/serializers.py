@@ -108,6 +108,8 @@ class VehicleListQuerySerializer(serializers.Serializer):
     investor_id = serializers.UUIDField(required=False)
     search = serializers.CharField(max_length=80, required=False, allow_blank=False)
     is_sold = serializers.BooleanField(required=False, allow_null=True, default=None)
+    has_workers = serializers.BooleanField(required=False, allow_null=True, default=None)
+    work_date = serializers.DateField(required=False, allow_null=True, default=None)
 
 
 class VehicleRegisterQuerySerializer(serializers.Serializer):
@@ -121,6 +123,8 @@ class VehicleRegisterQuerySerializer(serializers.Serializer):
         required=False,
         default="all",
     )
+    has_workers = serializers.BooleanField(required=False, allow_null=True, default=None)
+    work_date = serializers.DateField(required=False, allow_null=True, default=None)
 
 
 class VehicleBranchMoveSerializer(serializers.Serializer):

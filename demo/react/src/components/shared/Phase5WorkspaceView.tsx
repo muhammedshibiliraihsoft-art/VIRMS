@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
+import { istDateString, istDateTimeLocal, istLocalToIso } from '../../utils/istDate';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Bell, ChevronLeft, ChevronRight, Plus, ReceiptText, RefreshCw, SlidersHorizontal, X } from 'lucide-react';
+import { Bell, ChevronLeft, ChevronRight, Plus, ReceiptText, RefreshCw, SlidersHorizontal, Users, X } from 'lucide-react';
 import { StockSaleBillModal } from './StockSaleBillModal';
 import { StockPurchaseBillModal } from './StockPurchaseBillModal';
 import { useAuth } from '../../auth/AuthContext';
@@ -632,6 +632,8 @@ export const Phase5WorkspaceView: React.FC<{
   const [selectedVehicleId, setSelectedVehicleId] = useState<string | null>(initialVehicleId);
   const [workersVehicle, setWorkersVehicle] = useState<Phase5Vehicle | null>(null);
   const [investorFilterId, setInvestorFilterId] = useState('');
+  const [hasWorkersOnly, setHasWorkersOnly] = useState(false);
+  const [workerDate, setWorkerDate] = useState(() => istDateString());
   const [formAction, setFormAction] = useState<FormAction | null>(null);
   const [formValues, setFormValues] = useState<Record<string, string>>({});
   const [expenseInventory, setExpenseInventory] = useState<InventoryAttachmentState>(
@@ -751,8 +753,8 @@ export const Phase5WorkspaceView: React.FC<{
   const vehicleIsSoldFilter = routeKey === 'Sold Vehicles' ? true : routeKey === 'Stock / Investor' ? false : undefined;
   const activeInvestorFilter = investmentOn && investorFilterId ? investorFilterId : undefined;
   const vehiclesQuery = useQuery({
-    queryKey: currentCompany && user ? queryKeys.phase5.vehicles(user.id, currentCompany.id, page, branchId || undefined, debouncedSearch || undefined, vehicleIsSoldFilter, activeInvestorFilter) : ['companies', 'unavailable', ...PHASE5_ROOT, 'vehicles'],
-    queryFn: ({ signal }) => currentCompany ? phase5Api.vehicles(currentCompany.id, { page, branchId: branchId || undefined, investorId: activeInvestorFilter, search: debouncedSearch || undefined, isSold: vehicleIsSoldFilter }, signal) : Promise.reject(new Error('A Company is required.')),
+    queryKey: currentCompany && user ? queryKeys.phase5.vehicles(user.id, currentCompany.id, page, branchId || undefined, debouncedSearch || undefined, vehicleIsSoldFilter, activeInvestorFilter, hasWorkersOnly || undefined, hasWorkersOnly ? (workerDate || undefined) : undefined) : ['companies', 'unavailable', ...PHASE5_ROOT, 'vehicles'],
+    queryFn: ({ signal }) => currentCompany ? phase5Api.vehicles(currentCompany.id, { page, branchId: branchId || undefined, investorId: activeInvestorFilter, search: debouncedSearch || undefined, isSold: vehicleIsSoldFilter, hasWorkers: hasWorkersOnly ? true : undefined, workDate: hasWorkersOnly && workerDate ? workerDate : undefined }, signal) : Promise.reject(new Error('A Company is required.')),
     enabled: canRead && needsVehicleList,
     retry: false,
   });
@@ -3002,6 +3004,18 @@ export const Phase5WorkspaceView: React.FC<{
           branchId={branchId}
           investors={investors}
           investorId={investorFilterId}
+          hasWorkersOnly={hasWorkersOnly}
+          workerDate={workerDate}
+          onWorkerDate={(val) => { setWorkerDate(val); setPage(1); setSelectedVehicleId(null); }}
+          onToggleHasWorkers={() => {
+            setHasWorkersOnly((prev) => {
+              const next = !prev;
+              if (next && !workerDate) setWorkerDate(istDateString());
+              return next;
+            });
+            setPage(1);
+            setSelectedVehicleId(null);
+          }}
           onInvestor={(value) => { setInvestorFilterId(value); setPage(1); setSelectedVehicleId(null); }}
           search={search}
           onSearch={(value) => { setSearch(value); setPage(1); setSelectedVehicleId(null); }}
@@ -4596,7 +4610,7 @@ function VehiclePanel(props: {
   canPayInvestorProfit: boolean; onPayInvestorProfit: (resultConfirmationId: string) => void;
   canCreateInvestorLossOffset: boolean; lossOffsetOptions: InvestorProfitLossOffsetOptions | null; lossOffsetOptionsLoading: boolean; lossOffsetOptionsError: string | null; creatingInvestorLossOffset: boolean; investorLossOffsetError: string | null;
   onCreateInvestorLossOffset: (lossResultId: string, profitResultId: string, amount: string, reason: string) => Promise<unknown>;
-  branches: Array<BranchSummary | BranchListItem>; branchId: string; investors: Phase5Investor[]; investorId: string; onInvestor: (value: string) => void; search: string; onSearch: (value: string) => void; onBranch: (value: string) => void; onSelectVehicle: (vehicle: Phase5Vehicle) => void;
+  branches: Array<BranchSummary | BranchListItem>; branchId: string; investors: Phase5Investor[]; investorId: string; hasWorkersOnly?: boolean; workerDate?: string; onWorkerDate?: (value: string) => void; onToggleHasWorkers?: () => void; onInvestor: (value: string) => void; search: string; onSearch: (value: string) => void; onBranch: (value: string) => void; onSelectVehicle: (vehicle: Phase5Vehicle) => void;
   onAddVehicle: () => void; onEditVehicle: (vehicle: Phase5Vehicle) => void; onDeactivateVehicle: (vehicle: Phase5Vehicle) => void; onReassignInvestor: (vehicle: Phase5Vehicle) => void; onPurchase: (vehicle: Phase5Vehicle) => void; onPurchaseReverse: (purchase: Phase5Purchase) => void; onAddExpense: (vehicle: Phase5Vehicle) => void; onPurchasePayment: (purchase: Phase5Purchase) => void; onPrintSellerReceipt?: () => void; onPurchaseRefund: (purchase: Phase5Purchase) => void; onPurchaseCorrection: (purchase: Phase5Purchase) => void;
   onExpensePayment: (expense: Phase5Expense) => void; onExpenseRefund: (expense: Phase5Expense) => void; onExpenseCorrection: (expense: Phase5Expense) => void; onExpenseReverse: (expense: Phase5Expense) => void; onExpenseSupplierReturn: (expense: Phase5Expense) => void; onSale: (vehicle: Phase5Vehicle) => void; onSaleReceipt: (sale: Phase5Sale) => void; onSaleRefund: (sale: Phase5Sale) => void; onSaleCorrection: (sale: Phase5Sale) => void; onSaleHandover: (sale: Phase5Sale) => void; onSaleReverse: (sale: Phase5Sale) => void; onMove: (vehicle: Phase5Vehicle) => void;
   page: number; hasPrevious: boolean; hasNext: boolean; onPage: (page: number) => void; loading: boolean; canVehicleWrite: boolean; canAccountingWrite: boolean; canInvestmentWrite: boolean; companyAccountant: boolean; detailLoading: boolean;
@@ -4608,7 +4622,7 @@ function VehiclePanel(props: {
   const [viewMode, setViewMode] = useState<EntityViewMode>('cards');
   const [vehiclePrintOpen, setVehiclePrintOpen] = useState(false);
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false);
-  const hasActiveFilter = Boolean(props.branchId || props.investorId);
+  const hasActiveFilter = Boolean(props.branchId || props.investorId || props.hasWorkersOnly);
   return (
     <>
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -4617,6 +4631,44 @@ function VehiclePanel(props: {
           <div className="hidden items-center gap-2 sm:flex sm:w-auto">
             <BranchFilter branches={props.branches} value={props.branchId} onChange={props.onBranch} />
             <InvestorFilter investors={props.investors} value={props.investorId} onChange={props.onInvestor} />
+            {props.onToggleHasWorkers && (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-pressed={Boolean(props.hasWorkersOnly)}
+                  onClick={props.onToggleHasWorkers}
+                  className={`inline-flex h-9 items-center gap-1 rounded-lg border px-2.5 text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                    props.hasWorkersOnly
+                      ? 'border-[#18181b] bg-[#18181b] text-white dark:border-white dark:bg-white dark:text-black'
+                      : 'border-[#e2d8ce] bg-white text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white'
+                  }`}
+                >
+                  <Users className="h-3.5 w-3.5" />
+                  <span>Workers Added</span>
+                </button>
+                {props.hasWorkersOnly && props.onWorkerDate && (
+                  <>
+                    <input
+                      type="date"
+                      aria-label="Worker date"
+                      value={props.workerDate ?? ''}
+                      max={istDateString()}
+                      onChange={(e) => props.onWorkerDate?.(e.target.value)}
+                      className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs font-semibold text-gray-800 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                    />
+                    {props.workerDate && (
+                      <button
+                        type="button"
+                        onClick={() => props.onWorkerDate?.('')}
+                        className="h-9 rounded-lg border border-[#e2d8ce] bg-white px-2 text-[11px] font-bold text-gray-600 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-gray-300 cursor-pointer whitespace-nowrap"
+                      >
+                        All days
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
           </div>
         </div>
         <div className="hidden items-center gap-2 sm:flex sm:flex-wrap">
@@ -4627,7 +4679,7 @@ function VehiclePanel(props: {
 
       {/* Mobile bottom-right floating glass Filter (above) + Register (below) buttons */}
       <div className="fixed bottom-[calc(4.75rem+env(safe-area-inset-bottom))] right-3 z-40 flex flex-col items-end gap-2.5 sm:hidden">
-        {(props.branches.length > 1 || props.investors.length > 0) && (
+        {(props.branches.length > 1 || props.investors.length > 0 || Boolean(props.onToggleHasWorkers)) && (
           <div className="relative">
             {mobileFilterOpen && (
               <>
@@ -4687,6 +4739,41 @@ function VehiclePanel(props: {
                           <span className="break-words">{investor.name}</span>
                         </button>
                       ))}
+                    </div>
+                  )}
+                  {props.onToggleHasWorkers && (
+                    <div className="mt-2 space-y-1.5 border-t border-[#e5ddd4]/60 pt-2 dark:border-white/10">
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={Boolean(props.hasWorkersOnly)}
+                        onClick={() => { props.onToggleHasWorkers?.(); if (props.hasWorkersOnly) setMobileFilterOpen(false); }}
+                        className={`flex min-h-9 w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition cursor-pointer ${props.hasWorkersOnly ? 'bg-[var(--theme-primary-soft)] font-bold text-[var(--theme-primary)]' : 'text-gray-800 hover:bg-gray-100/80 dark:text-gray-100 dark:hover:bg-zinc-800'}`}
+                      >
+                        <Users className="h-3.5 w-3.5 shrink-0" />
+                        <span className="whitespace-nowrap">Workers Added</span>
+                      </button>
+                      {props.hasWorkersOnly && props.onWorkerDate && (
+                        <div className="flex items-center gap-1.5 px-1">
+                          <input
+                            type="date"
+                            aria-label="Worker date"
+                            value={props.workerDate ?? ''}
+                            max={istDateString()}
+                            onChange={(e) => props.onWorkerDate?.(e.target.value)}
+                            className="h-8 flex-1 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs font-semibold text-gray-800 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+                          />
+                          {props.workerDate && (
+                            <button
+                              type="button"
+                              onClick={() => props.onWorkerDate?.('')}
+                              className="h-8 rounded-lg border border-[#e2d8ce] bg-white px-2 text-[10px] font-bold text-gray-600 dark:border-zinc-700 dark:bg-zinc-950 dark:text-gray-300 cursor-pointer"
+                            >
+                              All
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
