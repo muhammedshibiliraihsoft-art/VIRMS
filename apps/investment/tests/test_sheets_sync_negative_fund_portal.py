@@ -35,6 +35,7 @@ from apps.vehicles.services import (
     correct_sale,
     correct_vehicle_expense,
     create_sale,
+    create_sale_receipt,
     create_stock_vehicle_with_purchase,
     create_vehicle,
     create_vehicle_expense,
@@ -477,6 +478,82 @@ class NegativeFundAndPortalVisibilityTests(TestCase):
         self.assertEqual(f_ctx.exception.get_codes()["code"], "FUND_RECOVERY_REVIEW_REQUIRED")
         with self.assertRaises(FundPositionReviewRequired):
             investor_fund_position(company=company, investor=inv)
+
+    def test_kl11f3708_full_collection_auto_recovers_and_confirms_after_handover_sale_correction(self):
+        company, branch, account, admin, accountant, _, _ = _setup_company_fixture()
+        inv_res = create_investor(
+            actor=accountant, company_id=company.pk, key="inv-kl11-sim", path="/inv-kl11-sim/", name="MUHSIN SIM",
+        )
+        inv = Investor.objects.get(pk=inv_res.body["id"])
+        create_profit_share_agreement(
+            actor=admin, company_id=company.pk, investor_id=inv.pk,
+            share_percentage=Decimal("33.0000"),
+            effective_at=timezone.now() - timezone.timedelta(days=30),
+            key="agr-kl11-sim", path="/agr-kl11-sim/",
+        )
+        create_fund_credit(
+            actor=accountant, company_id=company.pk, key="cred-kl11-sim", path="/cred-kl11-sim/",
+            investor_id=inv.pk, branch_id=branch.pk, account_id=account.pk,
+            amount=Decimal("100000.00"), reference="FUND-KL11-SIM",
+            effective_at=timezone.now() - timezone.timedelta(days=15),
+        )
+        v = create_stock_vehicle_with_purchase(
+            actor=accountant, company_id=company.pk, key="veh-kl11-sim", path="/veh-kl11-sim/",
+            branch_id=branch.pk, registration="KL11F3708S", model="KL11 Simulation",
+            purchase_cost="210000.00", seller_name="Seller", seller_phone="9999999922",
+            investor_id=inv.pk, investor_fund_amount="50000.00", running_capital_amount="160000.00",
+            purchased_at=timezone.now() - timezone.timedelta(days=10),
+            initial_payment_amount="210000.00", initial_payment_account_id=account.pk,
+            initial_payment_effective_at=timezone.now() - timezone.timedelta(days=10),
+        )
+        vid = v.body["vehicle"]["id"]
+        cat = create_category(
+            actor=accountant, company_id=company.pk, key="cat-kl11-sim", path="/cat-kl11-sim/",
+            kind=AccountingCategory.Kind.VEHICLE_EXPENSE, label="Workshop Sim",
+        )
+        create_vehicle_expense(
+            actor=accountant, company_id=company.pk, vehicle_id=vid,
+            key="exp-kl11-sim", path="/exp-kl11-sim/",
+            amount="113287.00", description="Full workshop expenses",
+            category_id=cat.body["id"], investor_id=inv.pk,
+            effective_at=timezone.now() - timezone.timedelta(days=8),
+        )
+        # Available is now 100,000 - 50,000 - 113,287 = -63,287.00
+        sale = create_sale(
+            actor=accountant, company_id=company.pk, key="sale-kl11-sim", path="/sale-kl11-sim/",
+            vehicle_id=vid, branch_id=branch.pk, sale_price="375000.00",
+            buyer_name="Sheet Buyer", buyer_phone="8888888822",
+            sold_at=timezone.now() - timezone.timedelta(days=5),
+            initial_receipt_amount="25000.00", initial_receipt_account_id=account.pk,
+            initial_receipt_reference="REC-KL11-ADV",
+        )
+        # Handover-only SaleCorrection (price unchanged at 375,000, refund_due = 0)
+        corr = correct_sale(
+            actor=accountant, company_id=company.pk, sale_id=sale.body["id"],
+            key="corr-kl11-ho", path="/corr-kl11-ho/",
+            reason="Unticked handed over",
+            is_handed_over=False,
+        )
+        self.assertEqual(corr.status, 201, corr.body)
+
+        # Record remaining 350,000 receipt -> MUST auto-recover all capital and auto-confirm profit
+        rec2 = create_sale_receipt(
+            actor=accountant, company_id=company.pk, sale_id=sale.body["id"],
+            key="rec-kl11-bal", path="/rec-kl11-bal/",
+            account_id=account.pk, amount="350000.00",
+            reference="REC-KL11-BAL", effective_at=timezone.now(),
+        )
+        self.assertEqual(rec2.status, 201, rec2.body)
+
+        pos = get_vehicle_financial_position(actor=accountant, company_id=company.pk, vehicle_id=vid)
+        self.assertTrue(pos["capital_recovery"]["is_complete"])
+        self.assertEqual(Decimal(pos["capital_recovery"]["investor_principal"]), Decimal("163287.00"))
+        self.assertEqual(Decimal(pos["capital_recovery"]["running_capital"]), Decimal("160000.00"))
+        self.assertTrue(pos["confirmed_result"]["is_current"])
+        self.assertEqual(pos["confirmed_result"]["result_kind"], "PROFIT")
+        self.assertEqual(Decimal(pos["confirmed_result"]["result_amount"]), Decimal("51713.00"))
+        summary = fund_summary(actor=accountant, company_id=company.pk, investor_id=inv.pk)
+        self.assertEqual(Decimal(summary["available_amount"]), Decimal("100000.00"))
 
 
 class SyncMullasSheetsTests(TestCase):
