@@ -14,13 +14,15 @@ import { phase5Api } from '../../api/phase5Api';
 import { garageApi } from '../../api/garageApi';
 import { queryKeys } from '../../api/queryKeys';
 import { useAccountingEvents, useAccountingMonthlyTrend } from '../../api/accountingQueries';
-import { accountingAccounts } from '../../api/accountingApi';
+import { accountingAccounts, PendingConfirmationItem } from '../../api/accountingApi';
+import { PendingConfirmationsCard } from './PendingConfirmationsCard';
 
 interface DashboardOverviewViewProps {
   onRecordReceipt: () => void;
   onNewSale: () => void;
   onOpenAccounts?: () => void;
   onSelectRoute?: (routeKey: string) => void;
+  onSelectPendingItem?: (item: PendingConfirmationItem) => void;
   onSelectActivity: (item: ActivityItem) => void;
 }
 
@@ -29,6 +31,7 @@ export const DashboardOverviewView: React.FC<DashboardOverviewViewProps> = ({
   onNewSale,
   onOpenAccounts,
   onSelectRoute,
+  onSelectPendingItem,
   onSelectActivity,
 }) => {
   const { status, user, currentCompany } = useAuth();
@@ -158,6 +161,20 @@ export const DashboardOverviewView: React.FC<DashboardOverviewViewProps> = ({
 
       {/* Two-Pool Split: Strictly separated Investor Pool vs Company & Garage Pool */}
       {hasCompanyWideAccountingRole && <TwoPoolSplitSection onSelectRoute={onSelectRoute} />}
+
+      {/* Unified Pending Confirmations & 1-Click Action Center */}
+      {canReadAnnualAccountingResult && (
+        <PendingConfirmationsCard
+          branchId={hasCompanyWideAccountingRole ? undefined : soleAuthorizedBranchId}
+          onSelectItem={(item) => {
+            if (onSelectPendingItem) {
+              onSelectPendingItem(item);
+            } else if (onSelectRoute) {
+              onSelectRoute(item.target_route);
+            }
+          }}
+        />
+      )}
 
       {/* Preserve the reference Dashboard lower row: fund position beside activity. */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">

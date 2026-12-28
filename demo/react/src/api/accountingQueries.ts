@@ -6,6 +6,7 @@ import {
   accountingEvent,
   accountingEvents,
   accountingMonthlyTrend,
+  accountingPendingConfirmations,
   accountingResult,
   AccountingEventType,
 } from './accountingApi';
@@ -142,6 +143,21 @@ export function useAccountingMonthlyTrend(options: { branchId?: string; enabled?
       return accountingMonthlyTrend(currentCompany.id, options.branchId, signal);
     },
     enabled: enabled && options.enabled !== false,
+    retry: false,
+  });
+}
+
+export function usePendingConfirmations(options?: { branchId?: string; enabled?: boolean }) {
+  const { user, currentCompany, enabled } = useAccountingContext();
+  return useQuery({
+    queryKey: user && currentCompany
+      ? ['companies', user.id, currentCompany.id, 'accounting', 'pending-confirmations', options?.branchId ?? 'all']
+      : ['companies', 'unavailable', 'accounting', 'pending-confirmations'] as const,
+    queryFn: ({ signal }) => {
+      if (!currentCompany) throw new Error('A single authorized Company context is required.');
+      return accountingPendingConfirmations(currentCompany.id, options?.branchId, signal);
+    },
+    enabled: enabled && options?.enabled !== false,
     retry: false,
   });
 }
