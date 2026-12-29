@@ -8,7 +8,7 @@ from rest_framework.test import APIClient
 
 from apps.accounts.models import CompanyRoleGrant, RoleAssignment, User
 from apps.accounting.models import AccountingAccount
-from apps.garage.services import write_customer_cost, create_job as create_garage_job
+from apps.garage.services import record_charge, write_customer_cost, create_job as create_garage_job
 from apps.investment.models import Investor
 from apps.investment.portal import bind_account
 from apps.investment.services import (
@@ -144,6 +144,22 @@ class PendingConfirmationsAPITests(TestCase):
             actor=self.accountant, company_id=self.company.pk, job_id=job.body["id"],
             key="pc-cost-1", path="/cost/", amount=Decimal("3500.00"),
             description="Oil service", reference="PC-COST-REF-1",
+        )
+        # Second external customer job with a charge and 0 receipts -> exercises unpaid charge branch
+        cv2 = create_vehicle(
+            actor=self.accountant, company_id=self.company.pk, key="pc-cveh-2", path="/cveh2/",
+            branch_id=self.branch.pk, registration="KL10PC0003", model="Baleno Cust",
+        )
+        job2 = create_garage_job(
+            actor=self.accountant, company_id=self.company.pk, key="pc-job-2", path="/job2/",
+            vehicle_id=cv2.body["id"], branch_id=self.branch.pk,
+            contact_name="Cust2", contact_phone="7777770002",
+            context="EXTERNAL_CUSTOMER",
+        )
+        record_charge(
+            actor=self.accountant, company_id=self.company.pk, job_id=job2.body["id"],
+            key="pc-chg-2", path="/chg2/", amount=Decimal("17000.00"),
+            expected_version=0, reason="Initial bill", reference="BILL-PC-2",
         )
 
         client = APIClient()

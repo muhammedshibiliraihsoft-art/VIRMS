@@ -116,9 +116,9 @@ export const DashboardOverviewView: React.FC<DashboardOverviewViewProps> = ({
   ].slice(0, 40);
 
   return (
-    <div className="space-y-3 sm:space-y-3.5 animate-in fade-in duration-150">
+    <div className="space-y-2.5 animate-in fade-in duration-150">
       {/* Top Row: Primary Balance + Top Metrics + Income Chart (Image 1 Exact Composition) */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-stretch">
         {/* Top Left: Primary Balance & Quick Actions (col-span-3) */}
         <div className="lg:col-span-3 min-w-0 flex flex-col">
           <PrimaryBalanceCard
@@ -349,9 +349,9 @@ export const TwoPoolSplitSection: React.FC<{ onSelectRoute?: (routeKey: string) 
   const netResultNum = comp ? Number(comp.net_accounting_result) : 0;
 
   return (
-    <section aria-label="Two-Pool Split" className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <section aria-label="Two-Pool Split" className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 items-start">
       {/* Card 1: Investor Pool (Stock & Capital) — ZERO Company Running Capital */}
-      <div className="virms-glass-card rounded-[22px] p-4 sm:p-5 flex flex-col justify-between gap-3">
+      <div className="virms-glass-card rounded-[18px] p-3.5 flex flex-col justify-start gap-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-full bg-blue-500/12 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
@@ -436,7 +436,7 @@ export const TwoPoolSplitSection: React.FC<{ onSelectRoute?: (routeKey: string) 
       </div>
 
       {/* Card 2: Company & Garage Pool (Workshop, Running Capital & P&L) */}
-      <div className="virms-glass-card rounded-[22px] p-4 sm:p-5 flex flex-col justify-between gap-3">
+      <div className="virms-glass-card rounded-[18px] p-3.5 flex flex-col justify-start gap-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-full bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
