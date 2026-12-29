@@ -10,6 +10,8 @@ import { usePendingConfirmations } from '../../api/accountingQueries';
 interface PendingConfirmationsCardProps {
   branchId?: string;
   onSelectItem: (item: PendingConfirmationItem) => void;
+  compact?: boolean;
+  className?: string;
 }
 
 const PRIORITY_DOT: Record<PendingConfirmationPriority, string> = {
@@ -40,6 +42,8 @@ function formatInr(amount: string | null): string | null {
 export const PendingConfirmationsCard: React.FC<PendingConfirmationsCardProps> = ({
   branchId,
   onSelectItem,
+  compact = false,
+  className = '',
 }) => {
   const query = usePendingConfirmations({ branchId });
   const [selectedCategory, setSelectedCategory] = useState<'ALL' | PendingConfirmationCategoryCode>('ALL');
@@ -115,9 +119,11 @@ export const PendingConfirmationsCard: React.FC<PendingConfirmationsCardProps> =
       <section
         aria-label="Pending Confirmations"
         className={
-          hasPending
-            ? 'rounded-[18px] border-2 border-red-400/90 bg-red-50/85 px-3.5 py-2.5 shadow-sm transition-colors dark:border-red-700/80 dark:bg-red-950/35'
-            : 'virms-glass-card rounded-[18px] px-3.5 py-2.5 transition-colors'
+          `${
+            hasPending
+              ? 'rounded-[18px] border-2 border-red-400/90 bg-red-50/85 shadow-sm transition-colors dark:border-red-700/80 dark:bg-red-950/35'
+              : 'virms-glass-card rounded-[18px] transition-colors'
+          } ${compact ? 'px-3.5 py-2.5 flex flex-col' : 'px-3.5 py-2.5'} ${className}`
         }
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -228,7 +234,11 @@ export const PendingConfirmationsCard: React.FC<PendingConfirmationsCardProps> =
               ))}
             </div>
 
-            <div className="mt-1.5 divide-y divide-red-200/70 dark:divide-red-900/50">
+            <div
+              className={`mt-1.5 divide-y divide-red-200/70 dark:divide-red-900/50 ${
+                compact ? 'max-h-[150px] overflow-y-auto pr-0.5' : ''
+              }`}
+            >
               {filteredItems.slice(0, 4).map(renderRow)}
             </div>
           </>
