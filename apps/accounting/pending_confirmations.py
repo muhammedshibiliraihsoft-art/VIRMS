@@ -396,7 +396,8 @@ def get_pending_confirmations(*, actor, company_id, branch_id=None) -> dict:
 
     # 8. Garage Customer Jobs Unbilled / Unpaid (LOW)
     if CompanyModuleCode.GARAGE in enabled:
-        from apps.garage.models import GarageCustomerCharge, GarageCustomerCost, GarageCustomerReceipt, GarageJob
+        from apps.garage.models import GarageCustomerCharge, GarageCustomerCost, GarageJob
+        from apps.garage.services import _garage_received
         from apps.inventory.models import StockMovement
 
         jobs_qs = (
@@ -443,11 +444,7 @@ def get_pending_confirmations(*, actor, company_id, branch_id=None) -> dict:
                     created_at=job.created_at.isoformat(),
                 )
             elif latest_charge is not None:
-                received = (
-                    GarageCustomerReceipt.objects.filter(job=job, reversal__isnull=True)
-                    .aggregate(total=Sum("amount"))["total"]
-                    or Decimal("0.00")
-                )
+                received = _garage_received(job)
                 due = Decimal(latest_charge.amount) - Decimal(received)
                 if due > 0:
                     _add_item(

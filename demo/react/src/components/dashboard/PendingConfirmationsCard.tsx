@@ -116,28 +116,34 @@ export const PendingConfirmationsCard: React.FC<PendingConfirmationsCardProps> =
         aria-label="Pending Confirmations"
         className={
           hasPending
-            ? 'rounded-[22px] border-2 border-red-400/90 bg-red-50/85 p-4 shadow-sm transition-colors dark:border-red-700/80 dark:bg-red-950/35'
-            : 'virms-glass-card rounded-[22px] p-4 transition-colors'
+            ? 'rounded-[18px] border-2 border-red-400/90 bg-red-50/85 px-3.5 py-2.5 shadow-sm transition-colors dark:border-red-700/80 dark:bg-red-950/35'
+            : 'virms-glass-card rounded-[18px] px-3.5 py-2.5 transition-colors'
         }
       >
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
             <div
               className={
                 hasPending
-                  ? 'flex h-8 w-8 items-center justify-center rounded-full bg-red-600 text-white shadow-xs'
-                  : 'flex h-8 w-8 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                  ? 'flex h-7 w-7 items-center justify-center rounded-full bg-red-600 text-white shadow-xs shrink-0'
+                  : query.isError
+                    ? 'flex h-7 w-7 items-center justify-center rounded-full bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 shrink-0'
+                    : 'flex h-7 w-7 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 shrink-0'
               }
             >
-              {hasPending ? <AlertTriangle className="h-4 w-4" /> : <CheckCircle2 className="h-4 w-4" />}
+              {hasPending || query.isError ? (
+                <AlertTriangle className="h-3.5 w-3.5" />
+              ) : (
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              )}
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <h3
                   className={
                     hasPending
-                      ? 'text-sm font-extrabold text-red-950 dark:text-red-100'
-                      : 'text-sm font-bold text-gray-950 dark:text-white'
+                      ? 'text-xs sm:text-sm font-extrabold text-red-950 dark:text-red-100 leading-tight'
+                      : 'text-xs sm:text-sm font-bold text-gray-950 dark:text-white leading-tight'
                   }
                 >
                   Pending Confirmations
@@ -157,13 +163,15 @@ export const PendingConfirmationsCard: React.FC<PendingConfirmationsCardProps> =
               <p
                 className={
                   hasPending
-                    ? 'text-[11px] font-medium text-red-800/80 dark:text-red-200/80'
-                    : 'text-[11px] text-gray-500 dark:text-gray-400'
+                    ? 'text-[10px] font-medium text-red-800/80 dark:text-red-200/80'
+                    : 'text-[10px] text-gray-500 dark:text-gray-400'
                 }
               >
                 {hasPending
                   ? 'Click any item to open the exact screen and confirm.'
-                  : 'No confirmations, recoveries, or reviews waiting right now.'}
+                  : query.isError
+                    ? 'Pending confirmations unavailable right now.'
+                    : 'No confirmations, recoveries, or reviews waiting right now.'}
               </p>
             </div>
           </div>
@@ -172,29 +180,23 @@ export const PendingConfirmationsCard: React.FC<PendingConfirmationsCardProps> =
             <button
               type="button"
               onClick={() => setModalOpen(true)}
-              className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-3.5 py-1.5 text-[11px] font-bold text-white shadow-xs transition hover:bg-red-700 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-full bg-red-600 px-3 py-1 text-[11px] font-bold text-white shadow-xs transition hover:bg-red-700 cursor-pointer"
             >
               <span>View all ({totalCount})</span>
-              <ArrowRight className="h-3.5 w-3.5" />
+              <ArrowRight className="h-3 w-3" />
             </button>
           )}
         </div>
 
         {query.isLoading && (
-          <p className="mt-2.5 text-xs text-gray-500" role="status">
+          <p className="mt-1.5 text-[11px] text-gray-500" role="status">
             Checking pending confirmations…
-          </p>
-        )}
-
-        {query.isError && (
-          <p className="mt-2.5 text-xs text-amber-700 dark:text-amber-300" role="alert">
-            Pending confirmations unavailable.
           </p>
         )}
 
         {hasPending && (
           <>
-            <div className="mt-3 flex flex-wrap gap-1.5" role="tablist" aria-label="Filter pending confirmations">
+            <div className="mt-2 flex flex-wrap gap-1" role="tablist" aria-label="Filter pending confirmations">
               <button
                 type="button"
                 role="tab"
@@ -226,8 +228,8 @@ export const PendingConfirmationsCard: React.FC<PendingConfirmationsCardProps> =
               ))}
             </div>
 
-            <div className="mt-2.5 divide-y divide-red-200/70 dark:divide-red-900/50">
-              {filteredItems.slice(0, 6).map(renderRow)}
+            <div className="mt-1.5 divide-y divide-red-200/70 dark:divide-red-900/50">
+              {filteredItems.slice(0, 4).map(renderRow)}
             </div>
           </>
         )}
