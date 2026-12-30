@@ -75,10 +75,7 @@ export const SidebarFlyout: React.FC<SidebarFlyoutProps> = ({
       {/* Flyout Header */}
       <div
         onClick={() => {
-          if (group.id === 'vehicles') {
-            onSelectRoute('All Vehicles');
-            onClose();
-          } else if (group.primaryRouteKey) {
+          if (group.primaryRouteKey) {
             onSelectRoute(group.primaryRouteKey);
             onClose();
           }
@@ -93,11 +90,6 @@ export const SidebarFlyout: React.FC<SidebarFlyoutProps> = ({
             <span className="text-xs font-bold text-gray-900 dark:text-white tracking-tight group-hover/hdr:text-[var(--theme-primary)] transition-colors">
               {group.label}
             </span>
-            {group.id === 'vehicles' && (
-              <span className="text-[10px] text-gray-400 dark:text-gray-500 font-medium leading-none mt-0.5">
-                Open All Vehicles
-              </span>
-            )}
           </div>
         </div>
         <button

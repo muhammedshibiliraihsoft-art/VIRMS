@@ -362,6 +362,7 @@ class Part1FixesProveItTests(TestCase):
         self.assertEqual(bad_move.status_code, 409)
         self.assertEqual(bad_move.json()["code"], "BRANCH_INACTIVE")
 
+        # External customer job stays open while vehicle moves between branches.
         self.client.force_authenticate(user=self.accountant)
         job = self.client.post(
             self.g_path("jobs/"),
@@ -376,13 +377,147 @@ class Part1FixesProveItTests(TestCase):
             HTTP_IDEMPOTENCY_KEY="p103-job",
         )
         self.assertEqual(job.status_code, 201, job.content)
-        blocked_open_job = self.post_v(
+        moved_open_job = self.post_v(
             f"vehicles/{veh.pk}/branch-movements/",
-            {"to_branch_id": str(self.branch_b.pk), "reason": "Move with open job"},
+            {"to_branch_id": str(self.branch_b.pk), "reason": "Move with open customer job"},
             "p103-move-job",
         )
-        self.assertEqual(blocked_open_job.status_code, 409)
-        self.assertEqual(blocked_open_job.json()["code"], "VEHICLE_OPEN_GARAGE_JOBS")
+        self.assertEqual(moved_open_job.status_code, 201, moved_open_job.content)
+        veh.refresh_from_db()
+        self.assertEqual(veh.current_branch_id, self.branch_b.pk)
+
+        # Open customer job is visible under Branch B filter with current branch metadata.
+        listed_b = self.client.get(self.g_path(f"jobs/?branch_id={self.branch_b.pk}"))
+        self.assertEqual(listed_b.status_code, 200, listed_b.content)
+        rows_b = listed_b.json()["results"] if "results" in listed_b.json() else listed_b.json()
+        matching = [row for row in rows_b if row["id"] == job.data["id"]]
+        self.assertEqual(len(matching), 1, rows_b)
+        self.assertEqual(matching[0]["branch_id"], str(self.branch_a.pk))
+        self.assertEqual(matching[0]["vehicle_current_branch_id"], str(self.branch_b.pk))
+
+        # Branch B-scoped accountant can access the moved open job, add Branch B stock cost,
+        # and cannot see an unmoved Branch A job.
+        other_veh = self.create_vehicle("KL01P4002", key="p103-v2")
+        other_job = self.client.post(
+            self.g_path("jobs/"),
+            {
+                "branch_id": str(self.branch_a.pk),
+                "vehicle_id": str(other_veh.pk),
+                "context": "EXTERNAL_CUSTOMER",
+                "contact_name": "Other",
+                "contact_phone": "6666666666",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="p103-job-other",
+        )
+        self.assertEqual(other_job.status_code, 201, other_job.content)
+
+        from apps.inventory.models import StockBatch
+
+        prod_b = InventoryProduct.objects.create(
+            company=self.company,
+            branch=self.branch_b,
+            name="Cross-Branch Oil Filter",
+            sku="XBR-FLT-1",
+            purchase_price=Decimal("200.00"),
+            retail_price=Decimal("350.00"),
+            stock_qty=Decimal("5.00"),
+        )
+        StockBatch.objects.create(
+            company=self.company,
+            branch=self.branch_b,
+            product=prod_b,
+            initial_qty=Decimal("5.00"),
+            remaining_qty=Decimal("5.00"),
+            unit_purchase_price=Decimal("200.00"),
+            unit_retail_price=Decimal("350.00"),
+        )
+        self.client.force_authenticate(user=self.branch_b_acct)
+        # Can read moved job, cannot read Branch A-only job
+        self.assertEqual(self.client.get(self.g_path(f"jobs/{job.data['id']}/")).status_code, 200)
+        self.assertEqual(self.client.get(self.g_path(f"jobs/{other_job.data['id']}/")).status_code, 404)
+        inv_cost = self.client.post(
+            self.g_path(f"jobs/{job.data['id']}/customer-costs/"),
+            {
+                "inventory_product_id": str(prod_b.pk),
+                "inventory_quantity": "1.00",
+                "inventory_price_type": "PURCHASE",
+                "reference": "XBR-COST-1",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="p103-xbr-cost",
+        )
+        self.assertEqual(inv_cost.status_code, 201, inv_cost.content)
+        prod_b.refresh_from_db()
+        self.assertEqual(prod_b.stock_qty, Decimal("4.00"))
+
+        # Company-wide accountant can bill, collect receipt, and complete the single job cleanly.
+        self.client.force_authenticate(user=self.accountant)
+        charge_res = self.client.post(
+            self.g_path(f"jobs/{job.data['id']}/charges/"),
+            {
+                "amount": "500.00",
+                "expected_version": 0,
+                "reason": "Combined cross-branch bill",
+                "reference": "XBR-BILL-1",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="p103-xbr-charge",
+        )
+        self.assertIn(charge_res.status_code, (200, 201), charge_res.content)
+        receipt_res = self.client.post(
+            self.g_path(f"jobs/{job.data['id']}/receipts/"),
+            {
+                "account_id": str(self.cash.pk),
+                "amount": "500.00",
+                "reference": "XBR-RCPT-1",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="p103-xbr-rcpt",
+        )
+        self.assertEqual(receipt_res.status_code, 201, receipt_res.content)
+        complete_res = self.client.post(
+            self.g_path(f"jobs/{job.data['id']}/status/"),
+            {"status": "COMPLETED", "expected_version": job.data["status_version"]},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="p103-xbr-complete",
+        )
+        self.assertEqual(complete_res.status_code, 200, complete_res.content)
+
+        # Open STOCK garage job MUST still block moving a vehicle between branches.
+        stock_veh = self.create_vehicle("KL01P4003", key="p103-v3")
+        self.post_v(
+            "purchases/",
+            {
+                "vehicle_id": str(stock_veh.pk),
+                "branch_id": str(self.branch_a.pk),
+                "purchase_cost": "10000.00",
+                "seller_name": "Seller",
+                "investor_fund_amount": "0.00",
+                "running_capital_amount": "10000.00",
+            },
+            "p103-stock-purch",
+        )
+        stock_job = self.client.post(
+            self.g_path("jobs/"),
+            {
+                "branch_id": str(self.branch_a.pk),
+                "vehicle_id": str(stock_veh.pk),
+                "context": "STOCK",
+                "contact_name": "",
+                "contact_phone": "",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="p103-stock-job",
+        )
+        self.assertEqual(stock_job.status_code, 201, stock_job.content)
+        blocked_stock_move = self.post_v(
+            f"vehicles/{stock_veh.pk}/branch-movements/",
+            {"to_branch_id": str(self.branch_b.pk), "reason": "Move stock with open job"},
+            "p103-move-stock-job",
+        )
+        self.assertEqual(blocked_stock_move.status_code, 409)
+        self.assertEqual(blocked_stock_move.json()["code"], "VEHICLE_OPEN_GARAGE_JOBS")
 
     def test_p1_05_fund_first_expense_and_correction_with_investor_in_exit(self):
         inv_user = make_user("p105-inv-user", role="investor", tenant=self.company)

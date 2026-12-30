@@ -1354,7 +1354,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                     maxLength={40}
                     readOnly={Boolean(partialCreatedVehicle)}
                     value={regNumber}
-                    onChange={(event) => setRegNumber(event.target.value.toUpperCase())}
+                    onChange={(event) => { setRegNumber(event.target.value.toUpperCase()); setRegisterError(null); }}
                     placeholder="KL10AB1234"
                     className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs uppercase read-only:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white dark:read-only:bg-zinc-800"
                   />
@@ -1369,7 +1369,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                     maxLength={120}
                     readOnly={Boolean(partialCreatedVehicle)}
                     value={regModel}
-                    onChange={(event) => setRegModel(event.target.value)}
+                    onChange={(event) => { setRegModel(event.target.value); setRegisterError(null); }}
                     placeholder="e.g. Swift 2022"
                     className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs read-only:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white dark:read-only:bg-zinc-800"
                   />
@@ -1383,7 +1383,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
                     required
                     disabled={Boolean(partialCreatedVehicle)}
                     value={regBranchId}
-                    onChange={(event) => setRegBranchId(event.target.value)}
+                    onChange={(event) => { setRegBranchId(event.target.value); setRegisterError(null); }}
                     className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs disabled:opacity-60 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
                   >
                     <option value="">Select…</option>

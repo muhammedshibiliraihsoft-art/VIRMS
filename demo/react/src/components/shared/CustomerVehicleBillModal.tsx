@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useAuth } from '../../auth/AuthContext';
+import { authApi } from '../../api/authApi';
 import { garageApi, type GaragePrintData } from '../../api/garageApi';
 import { buildGarageDocument, printHtml } from '../../utils/garagePrint';
 import {
@@ -33,8 +35,41 @@ export const CustomerVehicleBillModal: React.FC<Props> = ({
   onClose,
 }) => {
   const queryClient = useQueryClient();
+  const { currentCompany } = useAuth();
+  const isCompanyWide = Boolean(
+    currentCompany?.company_wide_roles.includes('owner') ||
+      currentCompany?.company_wide_roles.includes('accountant'),
+  );
   const [copyMode, setCopyMode] = useState<BillCopyMode>(defaultCopy);
   const [paperSize, setPaperSize] = useState<BillPaperSize>('A5');
+  const [billBranchId, setBillBranchId] = useState<string>('');
+
+  const branchesQuery = useQuery({
+    queryKey: ['companies', userId, companyId, 'branches', 'bill-header'],
+    queryFn: async ({ signal }) => {
+      const all: Array<{ id: string; name: string; is_active?: boolean }> = [];
+      let page = 1;
+      while (true) {
+        const res =
+          typeof authApi.phase5Branches === 'function'
+            ? await authApi.phase5Branches(companyId, page, signal)
+            : await authApi.branches(companyId, page, signal);
+        all.push(...res.results);
+        if (!res.next) break;
+        page += 1;
+      }
+      return all.filter((b) => b.is_active !== false);
+    },
+    enabled: Boolean(companyId) && isCompanyWide,
+    retry: false,
+  });
+  const branchOptions = branchesQuery.data ?? currentCompany?.branches ?? [];
+  const selectedBillBranchName = useMemo(() => {
+    if (!billBranchId) return '';
+    return branchOptions.find((b) => b.id === billBranchId)?.name ?? '';
+  }, [billBranchId, branchOptions]);
+
+  const lockedBranchName = currentCompany?.branches?.[0]?.name || '';
 
   const printQuery = useQuery({
     queryKey: ['garage', userId, companyId, 'print', jobId],
@@ -115,9 +150,13 @@ export const CustomerVehicleBillModal: React.FC<Props> = ({
   const executePrint = (override?: GaragePrintData) => {
     const target = override ?? payload;
     if (!target) return;
+    const lockedPrintBranch = lockedBranchName || target.branch_name;
     const html = buildGarageDocument(target, 'charge', {
       layout: paperSize,
       copy: copyMode,
+      branchHeader: isCompanyWide
+        ? (selectedBillBranchName || null)
+        : lockedPrintBranch,
     });
     printHtml(html);
   };
@@ -134,7 +173,12 @@ export const CustomerVehicleBillModal: React.FC<Props> = ({
           ? [
               { label: 'Vehicle', value: `${payload.vehicle_registration} · ${payload.vehicle_model}` },
               { label: 'Customer', value: `${payload.contact_name}${payload.contact_phone ? ` (${payload.contact_phone})` : ''}` },
-              { label: 'Branch', value: payload.branch_name },
+              {
+                label: 'Bill Header',
+                value: isCompanyWide
+                  ? (selectedBillBranchName || 'Overall (Company)')
+                  : (lockedBranchName || payload.branch_name),
+              },
               { label: 'Job', value: payload.status },
             ]
           : []
@@ -189,6 +233,26 @@ export const CustomerVehicleBillModal: React.FC<Props> = ({
         { label: 'Due', value: payload?.outstanding !== null && payload?.outstanding !== undefined ? fmtMoney(payload.outstanding) : '—', danger: isUnpaid },
       ]}
       onQuickPrint={() => executePrint()}
+      extraFooterAction={
+        isCompanyWide && branchOptions.length > 0 ? (
+          <label className="flex items-center gap-1.5 text-[11px] font-semibold text-gray-600 dark:text-gray-300">
+            <span>Bill Header</span>
+            <select
+              aria-label="Bill header branch"
+              value={billBranchId}
+              onChange={(e) => setBillBranchId(e.target.value)}
+              className="h-8 rounded-lg border border-[#e2d8ce] bg-white px-2 text-xs font-semibold text-gray-800 dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+            >
+              <option value="">Overall (Company Bill)</option>
+              {branchOptions.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : undefined
+      }
       printConfirm={
         canWrite && payload?.status === 'OPEN'
           ? {

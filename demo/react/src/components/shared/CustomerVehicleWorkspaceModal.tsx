@@ -1,7 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowRightLeft, Plus, ReceiptText, RefreshCw, Users, X } from 'lucide-react';
+import { ArrowRightLeft, Pencil, Plus, ReceiptText, RefreshCw, Users, X } from 'lucide-react';
 import { CustomerVehicleBillModal } from './CustomerVehicleBillModal';
+import { EditCustomerVehicleModal } from './EditCustomerVehicleModal';
 import { MoveVehicleBranchModal } from './MoveVehicleBranchModal';
 import { GarageReceiptCorrection } from './GarageReceiptCorrection';
 import { VehicleWorkModal } from './VehicleWorkModal';
@@ -163,9 +164,23 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
   const [excessDesc, setExcessDesc] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [printOpen, setPrintOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const [moveOpen, setMoveOpen] = useState(false);
   const [workersOpen, setWorkersOpen] = useState(false);
   const [receiptBusy, setReceiptBusy] = useState(false);
+  const [displayVehicle, setDisplayVehicle] = useState({
+    registration: vehicle.registration,
+    model: vehicle.model,
+    image_url: vehicle.image_url ?? null,
+  });
+
+  useEffect(() => {
+    setDisplayVehicle({
+      registration: vehicle.registration,
+      model: vehicle.model,
+      image_url: vehicle.image_url ?? null,
+    });
+  }, [vehicle.id, vehicle.registration, vehicle.model, vehicle.image_url]);
 
   const jobsQuery = useQuery({
     queryKey: ['garage', userId, companyId, 'customer-vehicle-jobs', vehicle.id],
@@ -221,7 +236,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
     userId,
     {
       companyId,
-      branchId: activeJob?.branch_id ?? vehicle.branch_id,
+      branchId: vehicle.branch_id,
       isActive: true,
       page: 1,
     },
@@ -503,8 +518,8 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
           <div className="flex items-start justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
               <VehicleImageSlot
-                imageUrl={vehicle.image_url}
-                alt={`${vehicle.registration} ${vehicle.model}`}
+                imageUrl={displayVehicle.image_url}
+                alt={`${displayVehicle.registration} ${displayVehicle.model}`}
                 size="thumbnail"
                 interactive={false}
                 enableLightbox
@@ -517,9 +532,14 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                   <span className="rounded-full border border-[#e2d8ce] bg-[#fcfaf8] px-2 py-0.5 text-[9px] font-extrabold uppercase text-gray-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200">
                     {activeJob?.status === 'COMPLETED' ? 'Completed' : 'In Service'}
                   </span>
+                  {activeJob && activeJob.branch_id !== vehicle.branch_id && (
+                    <span className="rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[9px] font-extrabold text-sky-800 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-200">
+                      Location: {vehicle.branch_name} · Opened: {activeJob.branch_name}
+                    </span>
+                  )}
                 </div>
                 <h2 className="mt-0.5 truncate text-sm font-extrabold text-gray-950 dark:text-white">
-                  {vehicle.registration} · {vehicle.model}{' '}
+                  {displayVehicle.registration} · {displayVehicle.model}{' '}
                   <span className="text-xs font-medium text-gray-500">· {vehicle.branch_name}</span>
                 </h2>
                 <p className="mt-0.5 text-[11px] text-gray-500 dark:text-gray-400">
@@ -593,14 +613,24 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
               Workers
             </button>
             {canManageJob && (
-              <button
-                type="button"
-                onClick={() => setMoveOpen(true)}
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
-              >
-                <ArrowRightLeft className="h-3.5 w-3.5" />
-                Move Branch
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setEditOpen(true)}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                  Edit Vehicle
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMoveOpen(true)}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:text-gray-200 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <ArrowRightLeft className="h-3.5 w-3.5" />
+                  Move Branch
+                </button>
+              </>
             )}
             {activeJob && (
               <button
@@ -775,7 +805,7 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                           <InventoryAttachmentSection
                             companyId={companyId}
                             userId={userId}
-                            branchId={activeJob.branch_id}
+                            branchId={vehicle.branch_id}
                             value={row.inventory}
                             onChange={(nextInv) =>
                               updateRow((r) => ({
@@ -1334,16 +1364,34 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
           onClose={() => setPrintOpen(false)}
         />
       )}
+      {editOpen && (
+        <EditCustomerVehicleModal
+          companyId={companyId}
+          userId={userId}
+          vehicle={{
+            id: vehicle.id,
+            registration: displayVehicle.registration,
+            model: displayVehicle.model,
+            image_url: displayVehicle.image_url,
+          }}
+          onSaved={(updated) => {
+            setDisplayVehicle(updated);
+            setStatusMessage('Vehicle details updated.');
+            void onRefreshRegister();
+          }}
+          onClose={() => setEditOpen(false)}
+        />
+      )}
       {moveOpen && (
         <MoveVehicleBranchModal
           companyId={companyId}
           userId={userId}
           vehicle={{
             id: vehicle.id,
-            registration: vehicle.registration,
-            model: vehicle.model,
-            branch_id: activeJob?.branch_id ?? vehicle.branch_id,
-            branch_name: activeJob?.branch_name ?? vehicle.branch_name,
+            registration: displayVehicle.registration,
+            model: displayVehicle.model,
+            branch_id: vehicle.branch_id,
+            branch_name: vehicle.branch_name,
           }}
           hasOpenJob={jobOpen}
           onMoved={() => {

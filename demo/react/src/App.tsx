@@ -500,9 +500,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
   const vehicleMode =
     activeRoute === 'Stock / Investor'
       ? 'stock-investor'
-      : activeRoute === 'Customer Vehicles'
-      ? 'customer'
-      : 'all';
+      : 'customer';
 
   return (
     <RolePresentationProvider companyWideRoles={companyWideRoles} branchScopedRoles={branchScopedRoles}>
@@ -521,6 +519,8 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
           handleSelectRoute('Inventory');
         } else if (tab === 'Reports') {
           handleSelectRoute('All Reports');
+        } else if (tab === 'Vehicles') {
+          handleSelectRoute('Stock / Investor');
         } else {
           handleSelectRoute(tab);
         }

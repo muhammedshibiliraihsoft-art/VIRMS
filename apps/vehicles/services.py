@@ -2578,6 +2578,22 @@ def _cleanup_uploaded_state(uploaded_state):
             pass
 
 
+def _duplicate_vehicle_message(existing):
+    from apps.garage.models import GarageJob
+
+    if existing.confirmed_sale_id:
+        kind = "Sold Stock Vehicle"
+    elif VehiclePurchase.objects.filter(vehicle=existing, reversal__isnull=True).exists():
+        kind = "Stock Vehicle"
+    elif GarageJob.objects.filter(vehicle=existing).exists():
+        kind = "Customer Vehicle"
+    else:
+        kind = "Registered Vehicle"
+    branch_name = existing.current_branch.name if existing.current_branch_id else ""
+    loc = f"{kind} · {branch_name}" if branch_name else kind
+    return f"An active Vehicle with this registration already exists in this Company ({loc})."
+
+
 def create_vehicle(*, actor, company_id, key, path, branch_id, registration, model, image=None):
     body = {
         "branch_id": str(branch_id),
@@ -2594,11 +2610,14 @@ def create_vehicle(*, actor, company_id, key, path, branch_id, registration, mod
         if not body["model"]:
             raise ValidationError({"model": "A vehicle model/description is required."})
         normalized = normalize_registration(body["registration"])
-        if Vehicle.objects.filter(
-            tenant=company, normalized_registration=normalized, is_active=True
-        ).exists():
+        existing = (
+            Vehicle.objects.select_related("current_branch")
+            .filter(tenant=company, normalized_registration=normalized, is_active=True)
+            .first()
+        )
+        if existing is not None:
             raise DomainConflict(
-                "An active Vehicle with this registration already exists in this Company.",
+                _duplicate_vehicle_message(existing),
                 code="VEHICLE_REGISTRATION_DUPLICATE",
             )
         vehicle = Vehicle.objects.create(
@@ -2725,13 +2744,19 @@ def update_vehicle(*, actor, company_id, vehicle_id, key, path, values):
             raise ValidationError({"registration": "A registration number is required."})
         if not new_model:
             raise ValidationError({"model": "A vehicle model/description is required."})
-        if Vehicle.objects.filter(
-            tenant=company,
-            normalized_registration=normalize_registration(new_registration),
-            is_active=True,
-        ).exclude(pk=vehicle.pk).exists():
+        existing = (
+            Vehicle.objects.select_related("current_branch")
+            .filter(
+                tenant=company,
+                normalized_registration=normalize_registration(new_registration),
+                is_active=True,
+            )
+            .exclude(pk=vehicle.pk)
+            .first()
+        )
+        if existing is not None:
             raise DomainConflict(
-                "An active Vehicle with this registration already exists in this Company.",
+                _duplicate_vehicle_message(existing),
                 code="VEHICLE_REGISTRATION_DUPLICATE",
             )
         vehicle.registration = new_registration
@@ -2877,10 +2902,13 @@ def move_vehicle(*, actor, company_id, vehicle_id, key, path, to_branch_id, reas
                 )
             require_action(locked_actor, "vehicle.branch.move", company=company)
         if GarageJob.objects.filter(
-            tenant=company, vehicle=vehicle, status=GarageJob.Status.OPEN,
+            tenant=company,
+            vehicle=vehicle,
+            context=GarageJob.Context.STOCK,
+            status=GarageJob.Status.OPEN,
         ).exists():
             raise DomainConflict(
-                "Complete or cancel open Garage Jobs before moving this Vehicle to another Branch.",
+                "Complete or cancel open Stock Garage Jobs before moving this Vehicle to another Branch.",
                 code="VEHICLE_OPEN_GARAGE_JOBS",
             )
         if not body["reason"]:
@@ -3429,11 +3457,14 @@ def create_stock_vehicle_with_purchase(
         if not body["seller_name"]:
             raise ValidationError({"seller_name": "Seller name is required."})
         normalized = normalize_registration(registration)
-        if Vehicle.objects.filter(
-            tenant=company, normalized_registration=normalized, is_active=True
-        ).exists():
+        existing = (
+            Vehicle.objects.select_related("current_branch")
+            .filter(tenant=company, normalized_registration=normalized, is_active=True)
+            .first()
+        )
+        if existing is not None:
             raise DomainConflict(
-                "An active Vehicle with this registration already exists in this Company.",
+                _duplicate_vehicle_message(existing),
                 code="VEHICLE_REGISTRATION_DUPLICATE",
             )
         vehicle = Vehicle.objects.create(
