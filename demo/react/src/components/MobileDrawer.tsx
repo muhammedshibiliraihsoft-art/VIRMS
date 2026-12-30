@@ -190,10 +190,7 @@ export const MobileDrawer: React.FC<MobileDrawerProps> = ({
                   <div className="w-full flex items-center justify-between rounded-xl hover:bg-gray-50 dark:hover:bg-zinc-800/60 transition">
                     <button
                       onClick={() => {
-                        if (group.id === 'vehicles') {
-                          onSelectRoute('All Vehicles');
-                          onClose();
-                        } else if (group.primaryRouteKey) {
+                        if (group.primaryRouteKey) {
                           onSelectRoute(group.primaryRouteKey);
                           onClose();
                         }

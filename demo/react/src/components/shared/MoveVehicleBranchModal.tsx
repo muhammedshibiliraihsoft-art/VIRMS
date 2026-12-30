@@ -135,8 +135,8 @@ export const MoveVehicleBranchModal: React.FC<Props> = ({
         </div>
 
         {hasOpenJob && (
-          <div role="alert" className="rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-            This vehicle has an open Garage Job. Complete the open job first before moving to another branch.
+          <div role="status" className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200">
+            This vehicle has an open Customer Garage Job. Moving updates the vehicle&apos;s current branch while keeping the single customer bill active.
           </div>
         )}
 
@@ -204,7 +204,7 @@ export const MoveVehicleBranchModal: React.FC<Props> = ({
             </button>
             <button
               type="submit"
-              disabled={!toBranchId || hasOpenJob || moveMutation.isPending}
+              disabled={!toBranchId || moveMutation.isPending}
               className="h-8 rounded-lg bg-[#18181b] px-3.5 font-bold text-white disabled:opacity-40 dark:bg-white dark:text-black cursor-pointer"
             >
               {moveMutation.isPending ? 'Moving…' : 'Move Branch'}

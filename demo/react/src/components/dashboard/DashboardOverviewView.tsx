@@ -159,21 +159,40 @@ export const DashboardOverviewView: React.FC<DashboardOverviewViewProps> = ({
         </div>
       </div>
 
-      {/* Two-Pool Split: Strictly separated Investor Pool vs Company & Garage Pool */}
-      {hasCompanyWideAccountingRole && <TwoPoolSplitSection onSelectRoute={onSelectRoute} />}
-
-      {/* Unified Pending Confirmations & 1-Click Action Center */}
-      {canReadAnnualAccountingResult && (
-        <PendingConfirmationsCard
-          branchId={hasCompanyWideAccountingRole ? undefined : soleAuthorizedBranchId}
-          onSelectItem={(item) => {
-            if (onSelectPendingItem) {
-              onSelectPendingItem(item);
-            } else if (onSelectRoute) {
-              onSelectRoute(item.target_route);
-            }
-          }}
+      {/* Two-Pool Split + Pending Confirmations: Compact Single Row on Desktop */}
+      {hasCompanyWideAccountingRole ? (
+        <TwoPoolSplitSection
+          onSelectRoute={onSelectRoute}
+          sideCard={
+            canReadAnnualAccountingResult ? (
+              <PendingConfirmationsCard
+                compact
+                className="h-full"
+                branchId={undefined}
+                onSelectItem={(item) => {
+                  if (onSelectPendingItem) {
+                    onSelectPendingItem(item);
+                  } else if (onSelectRoute) {
+                    onSelectRoute(item.target_route);
+                  }
+                }}
+              />
+            ) : undefined
+          }
         />
+      ) : (
+        canReadAnnualAccountingResult && (
+          <PendingConfirmationsCard
+            branchId={soleAuthorizedBranchId}
+            onSelectItem={(item) => {
+              if (onSelectPendingItem) {
+                onSelectPendingItem(item);
+              } else if (onSelectRoute) {
+                onSelectRoute(item.target_route);
+              }
+            }}
+          />
+        )
       )}
 
       {/* Preserve the reference Dashboard lower row: fund position beside activity. */}
@@ -314,7 +333,10 @@ function sumPoolAmounts(a: string | null | undefined, b: string | null | undefin
   return (numA + numB).toFixed(2);
 }
 
-export const TwoPoolSplitSection: React.FC<{ onSelectRoute?: (routeKey: string) => void }> = ({ onSelectRoute }) => {
+export const TwoPoolSplitSection: React.FC<{
+  onSelectRoute?: (routeKey: string) => void;
+  sideCard?: React.ReactNode;
+}> = ({ onSelectRoute, sideCard }) => {
   const { status, user, currentCompany } = useAuth();
   const moduleStates = useCompanyModuleStates();
   const investmentEnabled = moduleStates.isSuccess && moduleStates.data.modules.some((row) => row.code === 'investment' && row.state === 'enabled');
@@ -348,27 +370,40 @@ export const TwoPoolSplitSection: React.FC<{ onSelectRoute?: (routeKey: string) 
   const garageCostsAndLabour = comp ? sumPoolAmounts(comp.garage_direct_costs_total, comp.labour_paid_total) : null;
   const netResultNum = comp ? Number(comp.net_accounting_result) : 0;
 
+  const hasSideCard = Boolean(sideCard);
+
   return (
-    <section aria-label="Two-Pool Split" className="grid grid-cols-1 lg:grid-cols-2 gap-2.5 items-start">
+    <section
+      aria-label="Two-Pool Split"
+      className={
+        hasSideCard
+          ? 'grid grid-cols-1 xl:grid-cols-12 gap-2.5 items-stretch'
+          : 'grid grid-cols-1 lg:grid-cols-2 gap-2.5 items-stretch'
+      }
+    >
       {/* Card 1: Investor Pool (Stock & Capital) — ZERO Company Running Capital */}
-      <div className="virms-glass-card rounded-[18px] p-3.5 flex flex-col justify-start gap-2.5">
-        <div className="flex items-center justify-between gap-2">
+      <div
+        className={`${
+          hasSideCard ? 'xl:col-span-4' : ''
+        } virms-glass-card rounded-[18px] p-3.5 flex flex-col justify-start gap-2.5 min-w-0`}
+      >
+        <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-full bg-blue-500/12 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
               <Wallet className="w-3.5 h-3.5" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-bold text-gray-950 dark:text-white truncate">
+              <h3 className="text-xs sm:text-sm font-bold text-gray-950 dark:text-white truncate">
                 Investor Pool (Stock &amp; Capital)
               </h3>
-              <p className="text-[11px] text-gray-500 dark:text-gray-400">
+              <p className="text-[10px] sm:text-[11px] text-gray-500 dark:text-gray-400 truncate">
                 Investor funds, stock vehicles &amp; buyer receivables
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             {inv && (
-              <span className="rounded-full bg-blue-500/10 px-2.5 py-0.5 text-[10px] font-bold text-blue-700 dark:text-blue-300">
+              <span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[10px] font-bold text-blue-700 dark:text-blue-300 whitespace-nowrap">
                 {inv.active_investor_count} Investors
               </span>
             )}
@@ -376,7 +411,7 @@ export const TwoPoolSplitSection: React.FC<{ onSelectRoute?: (routeKey: string) 
               <button
                 type="button"
                 onClick={() => onSelectRoute('Investor Fund')}
-                className="inline-flex items-center gap-0.5 rounded-full border border-[#e2d8ce] bg-white px-2 py-0.5 text-[10px] font-bold text-gray-700 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-200 cursor-pointer"
+                className="inline-flex items-center gap-0.5 rounded-full border border-[#e2d8ce] bg-white px-2 py-0.5 text-[10px] font-bold text-gray-700 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-200 cursor-pointer whitespace-nowrap"
               >
                 Open <ArrowUpRight className="h-3 w-3" />
               </button>
@@ -389,27 +424,27 @@ export const TwoPoolSplitSection: React.FC<{ onSelectRoute?: (routeKey: string) 
         ) : !investmentEnabled || investorPoolQuery.isError || !inv ? (
           <p className="text-xs text-amber-700 dark:text-amber-300 py-2">Investor Pool summary unavailable.</p>
         ) : (
-          <div className="space-y-3">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-              <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-2.5">
+          <div className="space-y-2.5">
+            <div className={`grid grid-cols-2 ${hasSideCard ? '' : 'sm:grid-cols-4'} gap-2`}>
+              <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-2">
                 <div className="text-[10px] font-semibold text-gray-500 dark:text-gray-400">Credited</div>
                 <div className="text-xs sm:text-sm font-extrabold tabular-nums text-gray-950 dark:text-white mt-0.5">
                   {formatPoolInr(inv.credit_total)}
                 </div>
               </div>
-              <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-2.5">
+              <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-2">
                 <div className="text-[10px] font-semibold text-gray-500 dark:text-gray-400">Deployed in Stock</div>
                 <div className="text-xs sm:text-sm font-extrabold tabular-nums text-gray-950 dark:text-white mt-0.5">
                   {formatPoolInr(inv.used_total)}
                 </div>
               </div>
-              <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-2.5">
+              <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-2">
                 <div className="text-[10px] font-semibold text-gray-500 dark:text-gray-400">Available</div>
                 <div className="text-xs sm:text-sm font-extrabold tabular-nums text-emerald-700 dark:text-emerald-400 mt-0.5">
                   {formatPoolInr(inv.available_amount)}
                 </div>
               </div>
-              <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-2.5">
+              <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-2">
                 <div className="text-[10px] font-semibold text-gray-500 dark:text-gray-400">Profit Payable</div>
                 <div className="text-xs sm:text-sm font-extrabold tabular-nums text-gray-950 dark:text-white mt-0.5">
                   {formatPoolInr(inv.investor_profit_payable)}
@@ -417,7 +452,7 @@ export const TwoPoolSplitSection: React.FC<{ onSelectRoute?: (routeKey: string) 
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-gray-100 dark:border-zinc-800/80 text-xs">
+            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-gray-100 dark:border-zinc-800/80 text-xs">
               <div>
                 <div className="text-[10px] font-semibold text-gray-500 dark:text-gray-400">Stock Unsold / Sold</div>
                 <div className="font-bold tabular-nums text-gray-900 dark:text-white mt-0.5">
@@ -436,24 +471,28 @@ export const TwoPoolSplitSection: React.FC<{ onSelectRoute?: (routeKey: string) 
       </div>
 
       {/* Card 2: Company & Garage Pool (Workshop, Running Capital & P&L) */}
-      <div className="virms-glass-card rounded-[18px] p-3.5 flex flex-col justify-start gap-2.5">
-        <div className="flex items-center justify-between gap-2">
+      <div
+        className={`${
+          hasSideCard ? 'xl:col-span-5' : ''
+        } virms-glass-card rounded-[18px] p-3.5 flex flex-col justify-start gap-2.5 min-w-0`}
+      >
+        <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <div className="w-7 h-7 rounded-full bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
               <Wrench className="w-3.5 h-3.5" />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-bold text-gray-950 dark:text-white truncate">
+              <h3 className="text-xs sm:text-sm font-bold text-gray-950 dark:text-white truncate">
                 Company &amp; Garage Pool (Workshop, Running Capital &amp; P&amp;L)
               </h3>
-              <p className="text-[11px] text-gray-500 dark:text-gray-400">
+              <p className="text-[10px] sm:text-[11px] text-gray-500 dark:text-gray-400 truncate">
                 Running capital, customer jobs, expenses &amp; FIFO stock
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             {comp && (
-              <span className="rounded-full bg-amber-500/10 px-2.5 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300 tabular-nums">
+              <span className="rounded-full bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-800 dark:text-amber-300 tabular-nums whitespace-nowrap">
                 Cash: {formatPoolInr(comp.cash_bank_balance)}
               </span>
             )}
@@ -461,7 +500,7 @@ export const TwoPoolSplitSection: React.FC<{ onSelectRoute?: (routeKey: string) 
               <button
                 type="button"
                 onClick={() => onSelectRoute('Garage Jobs')}
-                className="inline-flex items-center gap-0.5 rounded-full border border-[#e2d8ce] bg-white px-2 py-0.5 text-[10px] font-bold text-gray-700 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-200 cursor-pointer"
+                className="inline-flex items-center gap-0.5 rounded-full border border-[#e2d8ce] bg-white px-2 py-0.5 text-[10px] font-bold text-gray-700 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-gray-200 cursor-pointer whitespace-nowrap"
               >
                 Jobs <ArrowUpRight className="h-3 w-3" />
               </button>
@@ -474,10 +513,10 @@ export const TwoPoolSplitSection: React.FC<{ onSelectRoute?: (routeKey: string) 
         ) : !garageEnabled || companyPoolQuery.isError || !comp ? (
           <p className="text-xs text-amber-700 dark:text-amber-300 py-2">Company &amp; Garage Pool summary unavailable.</p>
         ) : (
-          <div className="space-y-3">
+          <div className="space-y-2">
             {/* Company Running Capital */}
-            <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-2.5">
-              <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1.5">
+            <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.04] p-2">
+              <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-gray-500 dark:text-gray-400 mb-1">
                 <Layers className="w-3 h-3" />
                 <span>Company Running Capital</span>
               </div>
@@ -496,7 +535,7 @@ export const TwoPoolSplitSection: React.FC<{ onSelectRoute?: (routeKey: string) 
                 </div>
               </div>
               {comp.investor_overdraft_outstanding && Number(comp.investor_overdraft_outstanding) > 0 && (
-                <div className="mt-2.5 grid grid-cols-2 gap-2 border-t border-black/5 pt-2 text-xs dark:border-white/10">
+                <div className="mt-1.5 grid grid-cols-2 gap-2 border-t border-black/5 pt-1.5 text-xs dark:border-white/10">
                   <div>
                     <div className="text-[10px] text-rose-700 dark:text-rose-300">Investor Overdraft (Refill 1st)</div>
                     <div className="font-extrabold tabular-nums text-rose-700 dark:text-rose-300">{formatPoolInr(comp.investor_overdraft_outstanding)}</div>
@@ -557,6 +596,9 @@ export const TwoPoolSplitSection: React.FC<{ onSelectRoute?: (routeKey: string) 
           </div>
         )}
       </div>
+
+      {/* Card 3: Optional Side Card (Pending Confirmations) */}
+      {sideCard && <div className="xl:col-span-3 min-w-0 h-full">{sideCard}</div>}
     </section>
   );
 };

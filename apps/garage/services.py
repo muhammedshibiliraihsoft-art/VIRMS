@@ -81,13 +81,36 @@ def _preview_scoped_job(*, actor, company_id, job_id, action, extra_actions=()):
     for extra in extra_actions:
         require_action(current, extra, company=company)
     scope = business_scope(actor=current, company=company)
-    rows = GarageJob.objects.filter(tenant=company, pk=job_id)
+    rows = GarageJob.objects.select_related("vehicle", "vehicle__current_branch").filter(tenant=company, pk=job_id)
     if not scope.is_company_accountant:
-        rows = rows.filter(branch_id__in=scope.allowed_branch_ids)
+        rows = rows.filter(
+            Q(branch_id__in=scope.allowed_branch_ids)
+            | Q(
+                status=GarageJob.Status.OPEN,
+                context=GarageJob.Context.EXTERNAL_CUSTOMER,
+                vehicle__current_branch_id__in=scope.allowed_branch_ids,
+            )
+        )
     job = rows.first()
     if job is None:
         raise NotFound("Job not found.")
     return job
+
+
+def _job_actor_branch_id(*, actor, company_id, job):
+    company = Tenant.objects.filter(pk=company_id, is_active=True).first()
+    if company is None:
+        return job.branch_id
+    scope = business_scope(actor=actor, company=company)
+    if (
+        not scope.is_company_accountant
+        and job.status == GarageJob.Status.OPEN
+        and job.context == GarageJob.Context.EXTERNAL_CUSTOMER
+        and job.branch_id not in scope.allowed_branch_ids
+        and job.vehicle.current_branch_id in scope.allowed_branch_ids
+    ):
+        return job.vehicle.current_branch_id
+    return job.branch_id
 
 
 def _preview_scoped_vehicle_expense(*, actor, company_id, expense_id):
@@ -150,12 +173,37 @@ def _constraint_name(exc):
 
 
 def _require_job_action(actor, action, company, branch, resource=None):
-    current = require_action(actor, action, company=company, branch=branch, resource=resource)
-    scope = business_scope(actor=current, company=company)
+    scope = business_scope(actor=actor, company=company)
+    effective_branch = branch
+    if (
+        not scope.is_company_accountant
+        and isinstance(resource, GarageJob)
+        and resource.tenant_id == company.pk
+        and resource.status == GarageJob.Status.OPEN
+        and resource.context == GarageJob.Context.EXTERNAL_CUSTOMER
+        and branch.pk not in scope.allowed_branch_ids
+        and resource.vehicle.current_branch_id in scope.allowed_branch_ids
+    ):
+        effective_branch = resource.vehicle.current_branch
+    effective_resource = (
+        None
+        if (
+            isinstance(resource, GarageJob)
+            and resource.tenant_id == company.pk
+            and resource.status == GarageJob.Status.OPEN
+            and resource.context == GarageJob.Context.EXTERNAL_CUSTOMER
+            and resource.branch_id != effective_branch.pk
+            and resource.vehicle.current_branch_id == effective_branch.pk
+        )
+        else resource
+    )
+    current = require_action(
+        actor, action, company=company, branch=effective_branch, resource=effective_resource
+    )
     if scope.is_company_accountant:
         return
     if not BranchAssignment.objects.filter(
-        membership__user=current, membership__tenant=company, branch=branch
+        membership__user=current, membership__tenant=company, branch=effective_branch
     ).filter(
         current_interval(),
         membership__in=current.tenant_memberships.filter(current_interval()),
@@ -191,6 +239,12 @@ def job_data(job):
         "vehicle_registration": job.vehicle.registration,
         "vehicle_model": job.vehicle.model,
         "branch_name": job.branch.name,
+        "vehicle_current_branch_id": str(job.vehicle.current_branch_id),
+        "vehicle_current_branch_name": (
+            job.vehicle.current_branch.name
+            if getattr(job.vehicle, "current_branch", None) is not None
+            else job.branch.name
+        ),
         "context": job.context,
         "contact_name": job.contact_name,
         "contact_phone": job.contact_phone,
@@ -2273,7 +2327,7 @@ def list_jobs(*, actor, company_id, branch_id=None, context=None, status=None, p
             - F("previous_event__amount")
         )
     ).values("total")[:1]
-    rows = GarageJob.objects.filter(tenant=company).select_related("branch", "vehicle").annotate(
+    rows = GarageJob.objects.filter(tenant=company).select_related("branch", "vehicle", "vehicle__current_branch").annotate(
         annotated_charge_amount=Subquery(latest_charge_amount, output_field=money),
         annotated_charge_discount=Coalesce(Subquery(latest_charge_discount, output_field=money), zero, output_field=money),
         annotated_charge_discount_reason=Subquery(latest_charge_discount_reason),
@@ -2285,7 +2339,14 @@ def list_jobs(*, actor, company_id, branch_id=None, context=None, status=None, p
         ),
     )
     if not scope.is_company_reader:
-        rows = rows.filter(branch_id__in=scope.allowed_branch_ids)
+        rows = rows.filter(
+            Q(branch_id__in=scope.allowed_branch_ids)
+            | Q(
+                status=GarageJob.Status.OPEN,
+                context=GarageJob.Context.EXTERNAL_CUSTOMER,
+                vehicle__current_branch_id__in=scope.allowed_branch_ids,
+            )
+        )
     if branch_id is not None:
         from uuid import UUID
         branch_uuid = UUID(str(branch_id))
@@ -2293,7 +2354,14 @@ def list_jobs(*, actor, company_id, branch_id=None, context=None, status=None, p
         allowed_strs = {str(item) for item in scope.allowed_branch_ids}
         if not branch_exists or (not scope.is_company_reader and str(branch_uuid) not in allowed_strs):
             raise NotFound("Branch not found.")
-        rows = rows.filter(branch_id=branch_uuid)
+        rows = rows.filter(
+            Q(branch_id=branch_uuid)
+            | Q(
+                status=GarageJob.Status.OPEN,
+                context=GarageJob.Context.EXTERNAL_CUSTOMER,
+                vehicle__current_branch_id=branch_uuid,
+            )
+        )
     if context is not None:
         rows = rows.filter(context=context)
     if status is not None:
@@ -2773,6 +2841,7 @@ def _create_single_customer_cost_in_tx(
     inv_price_type = None
     inv_unit_price = None
     inv_fitting = Decimal("0.00")
+    inventory_branch = job.vehicle.current_branch if has_inventory else branch
     if has_inventory:
         (
             inv_product,
@@ -2784,7 +2853,7 @@ def _create_single_customer_cost_in_tx(
         ) = lock_and_quote_stock(
             inventory_product_id,
             company,
-            branch,
+            inventory_branch,
             quantity=inv_qty_input,
             price_type=inv_price_type_input,
             fitting_charge=inv_fitting_input,
@@ -2839,7 +2908,7 @@ def _create_single_customer_cost_in_tx(
             current,
             inv_product.pk,
             company,
-            branch,
+            inventory_branch,
             quantity=inv_qty,
             price_type=inv_price_type,
             fitting_charge=inv_fitting,
@@ -2895,10 +2964,10 @@ def write_customer_cost(*, actor, company_id, job_id, amount=None, discount_amou
             **({"supplier_id": str(supplier_id) if supplier_id else None} if supplier_id is not _GARAGE_UNSET else {})}
 
     def operation(company, branch, revisions, current):
-        job = GarageJob.objects.select_for_update().filter(tenant=company, pk=job_id, branch=branch).first()
+        job = GarageJob.objects.select_for_update().filter(tenant=company, pk=job_id).first()
         if job is None:
             raise NotFound("Job not found.")
-        _require_job_action(current, action, company, branch, job)
+        _require_job_action(current, action, company, job.branch, job)
         if job.status != GarageJob.Status.OPEN or job.context != GarageJob.Context.EXTERNAL_CUSTOMER:
             raise DomainConflict("An open external customer Job is required.", code="GARAGE_CUSTOMER_JOB_REQUIRED")
         if cost_id:
@@ -3012,7 +3081,7 @@ def write_customer_cost(*, actor, company_id, job_id, amount=None, discount_amou
                 sync_linked_supplier_for_source(
                     current,
                     company,
-                    branch,
+                    job.branch,
                     garage_cost=cost,
                     target_supplier_id=next_sup_id,
                     target_amount=next_amount,
@@ -3026,13 +3095,13 @@ def write_customer_cost(*, actor, company_id, job_id, amount=None, discount_amou
                 )
             cost = GarageCustomerCost.objects.select_related("inventory_product", "category", "cancellation").prefetch_related("corrections", "corrections__category", "stock_movements").get(pk=cost.pk)
             metadata = {"job_id": str(job.pk), "expense_id": str(cost.pk), "amount": format(next_amount, ".2f"), "previous_amount": format(old_amount, ".2f")}
-            record_event(action=action, actor=current, subject=current, company=company, branch=branch, resource=job, reason=reason, metadata=metadata)
+            record_event(action=action, actor=current, subject=current, company=company, branch=job.branch, resource=job, reason=reason, metadata=metadata)
             return DomainMutationResult(201, customer_cost_data(cost))
 
         _lock_voucher_scope(company)
         created = _create_single_customer_cost_in_tx(
             company=company,
-            branch=branch,
+            branch=job.branch,
             job=job,
             revisions=revisions,
             current=current,
@@ -3053,7 +3122,7 @@ def write_customer_cost(*, actor, company_id, job_id, amount=None, discount_amou
     try:
         return execute_domain_mutation(actor=actor, company_id=company_id, method="POST", path=path, key=key, body=body,
             action=action, module_codes=(CompanyModuleCode.GARAGE,), idempotency_model=VehicleIdempotencyRecord,
-            operation=operation, branch_id=preview.branch_id, authorize_replay=lambda current, company, branch: _require_job_action(current, action, company, branch))
+            operation=operation, branch_id=_job_actor_branch_id(actor=actor, company_id=company_id, job=preview), authorize_replay=lambda current, company, branch: _require_job_action(current, action, company, branch, GarageJob.objects.select_related("vehicle__current_branch").filter(tenant=company, pk=job_id).first()))
     except IntegrityError as exc:
         if _constraint_name(exc) == "garage_cost_norm_ref_uq":
             raise DomainConflict("This cost voucher reference already exists in this Company.", code="GARAGE_VOUCHER_REFERENCE_DUPLICATE") from exc
@@ -3082,10 +3151,10 @@ def write_customer_costs_batch(*, actor, company_id, job_id, items, key, path):
     body = {"job_id": str(job_id), "items": serialized_items}
 
     def operation(company, branch, revisions, current):
-        job = GarageJob.objects.select_for_update().filter(tenant=company, pk=job_id, branch=branch).first()
+        job = GarageJob.objects.select_for_update().filter(tenant=company, pk=job_id).first()
         if job is None:
             raise NotFound("Job not found.")
-        _require_job_action(current, action, company, branch, job)
+        _require_job_action(current, action, company, job.branch, job)
         if job.status != GarageJob.Status.OPEN or job.context != GarageJob.Context.EXTERNAL_CUSTOMER:
             raise DomainConflict("An open external customer Job is required.", code="GARAGE_CUSTOMER_JOB_REQUIRED")
         _lock_voucher_scope(company)
@@ -3095,7 +3164,7 @@ def write_customer_costs_batch(*, actor, company_id, job_id, items, key, path):
             created.append(
                 _create_single_customer_cost_in_tx(
                     company=company,
-                    branch=branch,
+                    branch=job.branch,
                     job=job,
                     revisions=revisions,
                     current=current,
@@ -3127,8 +3196,8 @@ def write_customer_costs_batch(*, actor, company_id, job_id, items, key, path):
             module_codes=(CompanyModuleCode.GARAGE,),
             idempotency_model=VehicleIdempotencyRecord,
             operation=operation,
-            branch_id=preview.branch_id,
-            authorize_replay=lambda current, company, branch: _require_job_action(current, action, company, branch),
+            branch_id=_job_actor_branch_id(actor=actor, company_id=company_id, job=preview),
+            authorize_replay=lambda current, company, branch: _require_job_action(current, action, company, branch, GarageJob.objects.select_related("vehicle__current_branch").filter(tenant=company, pk=job_id).first()),
         )
     except IntegrityError as exc:
         if _constraint_name(exc) == "garage_cost_norm_ref_uq":

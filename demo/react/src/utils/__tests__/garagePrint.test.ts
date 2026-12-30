@@ -242,4 +242,20 @@ describe('Garage print documents', () => {
     created.mockRestore();
     appended.mockRestore();
   });
+
+  it('omits branch header for overall company bills and renders it when specified', () => {
+    const overallSheet = buildGarageDocument(projection, 'charge', { layout: 'A5', copy: 'customer', branchHeader: null });
+    expect(overallSheet).not.toContain('<p class="gs-company-branch">');
+    expect(overallSheet).not.toContain('Central Branch');
+
+    const branchSheet = buildGarageDocument(projection, 'charge', { layout: 'A5', copy: 'customer', branchHeader: 'Pandikkad Branch' });
+    expect(branchSheet).toContain('<p class="gs-company-branch">Pandikkad Branch</p>');
+
+    const overallThermal = buildGarageDocument(projection, 'charge', { layout: '80mm', copy: 'customer', branchHeader: '' });
+    expect(overallThermal).not.toContain('<p class="gp-branch">');
+    expect(overallThermal).not.toContain('Central Branch');
+
+    const branchThermal = buildGarageDocument(projection, 'charge', { layout: '80mm', copy: 'customer', branchHeader: 'Panthalloor' });
+    expect(branchThermal).toContain('<p class="gp-branch">Panthalloor</p>');
+  });
 });

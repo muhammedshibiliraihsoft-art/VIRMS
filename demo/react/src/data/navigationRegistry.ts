@@ -51,7 +51,7 @@ export const navigationRegistry: NavGroup[] = [
     id: 'vehicles',
     label: 'Investor Vehicles',
     iconName: 'Car',
-    primaryRouteKey: 'All Vehicles',
+    primaryRouteKey: 'Stock / Investor',
     status: 'implemented',
     dataSourceStatus: 'backend',
     children: [

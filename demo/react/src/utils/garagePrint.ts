@@ -77,16 +77,22 @@ function metaRow(label: string, value: string): string {
   return `<div class="gp-meta-row"><span class="gp-meta-label">${escapeHtml(label)}</span><span class="gp-meta-value">${escapeHtml(value)}</span></div>`;
 }
 
-function header(data: GaragePrintData, document: GaragePrintDocument, copy?: GaragePrintCopy): string {
+function header(
+  data: GaragePrintData,
+  document: GaragePrintDocument,
+  copy?: GaragePrintCopy,
+  branchHeader?: string | null,
+): string {
   const title = copy === 'office'
     ? 'INTERNAL OFFICE COPY'
     : copy === 'customer'
       ? 'CUSTOMER BILL'
       : DOCUMENT_TITLES[document];
+  const effectiveBranch = branchHeader === undefined ? data.branch_name : (branchHeader || '');
   return [
     '<header class="gp-header">',
     `<p class="gp-company">${escapeHtml(data.company_name)}</p>`,
-    `<p class="gp-branch">${escapeHtml(data.branch_name)}</p>`,
+    ...(effectiveBranch ? [`<p class="gp-branch">${escapeHtml(effectiveBranch)}</p>`] : []),
     `<p class="gp-doctype">${escapeHtml(title)}</p>`,
     '</header>',
   ].join('');
@@ -320,6 +326,7 @@ function layoutStyles(layout: GaragePrintLayout): string {
     '.gp-layout-A4 .gs-logo { max-height: 36mm; max-width: 60mm; }',
     '.gs-company-info { text-align: center; width: 100%; padding: 0 46mm; }',
     '.gs-company-name { margin: 0; font-size: 2.15em; font-weight: 700; letter-spacing: 0.04em; text-transform: uppercase; line-height: 1.08; color: #09090b; }',
+    '.gs-company-branch { margin: 0.8mm 0 0; font-size: 0.96em; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #18181b; }',
     '.gs-company-addr { margin: 1.2mm 0 0.6mm; font-size: 0.92em; font-weight: 500; letter-spacing: 0.05em; text-transform: uppercase; color: #3f3f46; }',
     '.gs-company-phone { margin: 0; font-size: 0.96em; font-weight: 600; letter-spacing: 0.04em; color: #09090b; }',
     '.gs-meta-bar { display: grid; grid-template-columns: 1fr 1.1fr 1fr; border-bottom: 0.75pt solid #27272a; font-size: 0.92em; }',
@@ -482,11 +489,17 @@ function officeCopyBody(data: GaragePrintData): string {
   ].join('');
 }
 
-function sheetHeader(data: GaragePrintData, docTitle: string, isOffice: boolean): string {
+function sheetHeader(
+  data: GaragePrintData,
+  docTitle: string,
+  isOffice: boolean,
+  branchHeader?: string | null,
+): string {
   const charge = activeCharge(data);
   const invNo = charge?.reference || `#${data.id.slice(0, 8).toUpperCase()}`;
   const address = data.branch_address || DEFAULT_BRANCH_ADDRESS;
   const phone = data.branch_phone || DEFAULT_BRANCH_PHONE;
+  const effectiveBranch = branchHeader === undefined ? '' : (branchHeader || '');
   const buyerLabel = isOffice ? 'Vehicle / Customer' : 'Buyer';
   const buyerValue = data.contact_phone
     ? `${data.vehicle_registration} · ${data.contact_name} · ${data.contact_phone}`
@@ -497,6 +510,7 @@ function sheetHeader(data: GaragePrintData, docTitle: string, isOffice: boolean)
     `<div class="gs-logo-wrap"><img class="gs-logo" src="${escapeHtml(receiptLogoUrl())}" alt="${escapeHtml(data.company_name)}" /></div>`,
     '<div class="gs-company-info">',
     `<h1 class="gs-company-name">${escapeHtml(data.company_name)}</h1>`,
+    ...(effectiveBranch ? [`<p class="gs-company-branch">${escapeHtml(effectiveBranch)}</p>`] : []),
     `<p class="gs-company-addr">${escapeHtml(address)}</p>`,
     `<p class="gs-company-phone">${escapeHtml(phone)}</p>`,
     '</div>',
@@ -678,7 +692,16 @@ function officeSheetBody(data: GaragePrintData): string {
   ].join('');
 }
 
-export function buildGarageDocument(data: GaragePrintData, document: GaragePrintDocument, options: { layout: GaragePrintLayout; receiptId?: string | null; copy?: GaragePrintCopy }): string {
+export function buildGarageDocument(
+  data: GaragePrintData,
+  document: GaragePrintDocument,
+  options: {
+    layout: GaragePrintLayout;
+    receiptId?: string | null;
+    copy?: GaragePrintCopy;
+    branchHeader?: string | null;
+  },
+): string {
   const isSheet = options.layout === 'A5' || options.layout === 'A4';
   const docTitle = options.copy === 'office'
     ? 'OFFICE COPY'
@@ -689,14 +712,14 @@ export function buildGarageDocument(data: GaragePrintData, document: GaragePrint
   const useCustomerSheet = isSheet && (options.copy === 'customer' || (options.copy === undefined && document === 'charge'));
   const useOfficeSheet = isSheet && options.copy === 'office';
   const contentHtml = useOfficeSheet || useCustomerSheet
-    ? `<main class="gs-sheet" style="${PAGE_RULES[options.layout].sheet}">${sheetHeader(data, useOfficeSheet ? 'OFFICE COPY' : 'ESTIMATE BILL', useOfficeSheet)}${useOfficeSheet ? officeSheetBody(data) : customerSheetBody(data)}</main>`
+    ? `<main class="gs-sheet" style="${PAGE_RULES[options.layout].sheet}">${sheetHeader(data, useOfficeSheet ? 'OFFICE COPY' : 'ESTIMATE BILL', useOfficeSheet, options.branchHeader)}${useOfficeSheet ? officeSheetBody(data) : customerSheetBody(data)}</main>`
     : (() => {
         const body = options.copy === 'office'
           ? officeCopyBody(data)
           : options.copy === 'customer'
             ? customerCopyBody(data)
             : document === 'charge' ? chargeBody(data) : document === 'receipt' ? receiptBody(data, options.receiptId ?? null) : costBody(data);
-        return `<main class="gp-sheet">${header(data, document, options.copy)}${body}</main>`;
+        return `<main class="gp-sheet">${header(data, document, options.copy, options.branchHeader)}${body}</main>`;
       })();
   return [
     '<!doctype html>',
