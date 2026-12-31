@@ -26,6 +26,16 @@ class JobSerializer(serializers.Serializer):
         return attrs
 
 
+class JobUpdateSerializer(serializers.Serializer):
+    contact_name = serializers.CharField(max_length=160, required=False, allow_blank=True, trim_whitespace=True)
+    contact_phone = serializers.CharField(max_length=40, required=False, allow_blank=True, trim_whitespace=True)
+
+    def validate(self, attrs):
+        if "contact_name" not in attrs and "contact_phone" not in attrs:
+            raise serializers.ValidationError("Provide at least one field to update.")
+        return attrs
+
+
 class StatusSerializer(serializers.Serializer):
     status = serializers.ChoiceField(choices=GarageJob.Status.choices)
     expected_version = serializers.IntegerField(min_value=0)
@@ -846,6 +856,19 @@ class JobDetailView(GarageView):
             raise serializers.ValidationError({"query": "No filters are supported."})
         job = services.get_job(actor=request.user, company_id=company_id, job_id=job_id)
         return Response(services.job_detail(job))
+
+    def patch(self, request, company_id, job_id):
+        serializer = JobUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = services.update_job_contact(
+            actor=request.user,
+            company_id=company_id,
+            job_id=job_id,
+            key=request.headers.get("Idempotency-Key"),
+            path=request.path,
+            **serializer.validated_data,
+        )
+        return Response(result.body, status=result.status)
 
 
 class JobPrintView(GarageView):

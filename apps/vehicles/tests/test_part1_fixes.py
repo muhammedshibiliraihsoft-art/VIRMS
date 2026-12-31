@@ -7,7 +7,7 @@ from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
 
-from apps.accounts.models import CompanyRoleGrant
+from apps.accounts.models import AccountSecurityEvent, CompanyRoleGrant
 from apps.accounts.tests.test_users import make_user
 from apps.accounting.models import AccountingAccount, AccountingCategory
 from apps.garage.models import GarageJob, LabourPerson
@@ -1189,3 +1189,79 @@ class Part1FixesProveItTests(TestCase):
         ):
             res = self.post_v(path, body, f"p114-{key}", user=self.branch_b_acct)
             self.assertEqual(res.status_code, 404, f"{path}: {res.status_code} {res.content}")
+
+    def test_p1_15_update_job_contact_and_cross_branch_move(self):
+        veh = self.create_vehicle("KL01P1501", branch=self.branch_a, key="p115-v")
+        self.client.force_authenticate(user=self.accountant)
+        job_res = self.client.post(
+            self.g_path("jobs/"),
+            {
+                "branch_id": str(self.branch_a.pk),
+                "vehicle_id": str(veh.pk),
+                "context": "EXTERNAL_CUSTOMER",
+                "contact_name": "Initial Name",
+                "contact_phone": "9000000001",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="p115-job",
+        )
+        self.assertEqual(job_res.status_code, 201, job_res.content)
+        job_id = job_res.data["id"]
+
+        # Company accountant can update contact_name & contact_phone.
+        patch_res = self.client.patch(
+            self.g_path(f"jobs/{job_id}/"),
+            {"contact_name": "Updated Customer", "contact_phone": "9888877777"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="p115-patch-1",
+        )
+        self.assertEqual(patch_res.status_code, 200, patch_res.content)
+        self.assertEqual(patch_res.data["contact_name"], "Updated Customer")
+        self.assertEqual(patch_res.data["contact_phone"], "9888877777")
+        job = GarageJob.objects.get(pk=job_id)
+        self.assertEqual(job.contact_name, "Updated Customer")
+        self.assertEqual(job.contact_phone, "9888877777")
+        self.assertTrue(
+            AccountSecurityEvent.objects.filter(
+                company_id=self.company.pk, action="garage.job.edit"
+            ).exists()
+        )
+
+        # Blank contact_name on EXTERNAL_CUSTOMER job is rejected.
+        blank_res = self.client.patch(
+            self.g_path(f"jobs/{job_id}/"),
+            {"contact_name": "   "},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="p115-patch-blank",
+        )
+        self.assertEqual(blank_res.status_code, 400, blank_res.content)
+
+        # Branch B accountant gets 404 before vehicle moves to Branch B.
+        self.client.force_authenticate(user=self.branch_b_acct)
+        unmoved_res = self.client.patch(
+            self.g_path(f"jobs/{job_id}/"),
+            {"contact_name": "Blocked Name"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="p115-patch-unmoved",
+        )
+        self.assertEqual(unmoved_res.status_code, 404, unmoved_res.content)
+
+        # Move vehicle to Branch B while customer job is OPEN; Branch B accountant can now edit contact.
+        move_res = self.post_v(
+            f"vehicles/{veh.pk}/branch-movements/",
+            {"to_branch_id": str(self.branch_b.pk), "reason": "Customer moved"},
+            "p115-move",
+            user=self.accountant,
+        )
+        self.assertEqual(move_res.status_code, 201, move_res.content)
+
+        self.client.force_authenticate(user=self.branch_b_acct)
+        moved_res = self.client.patch(
+            self.g_path(f"jobs/{job_id}/"),
+            {"contact_name": "Branch B Updated", "contact_phone": "9777766666"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="p115-patch-moved",
+        )
+        self.assertEqual(moved_res.status_code, 200, moved_res.content)
+        self.assertEqual(moved_res.data["contact_name"], "Branch B Updated")
+        self.assertEqual(moved_res.data["contact_phone"], "9777766666")

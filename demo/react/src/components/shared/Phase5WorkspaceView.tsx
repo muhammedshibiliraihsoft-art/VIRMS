@@ -237,7 +237,7 @@ function HandoverStatusBadge({ isHandedOver, handoverAt }: { isHandedOver?: bool
   );
 }
 
-function VehicleFinancialPositionCard({ position, canConfirm, isConfirming, confirmError, onConfirm, canPayInvestorProfit, onPayInvestorProfit, investorOverdraftAmount, onApplyProfitToOverdraft, canCreateInvestorLossOffset, lossOffsetOptions, lossOffsetOptionsLoading, lossOffsetOptionsError, creatingInvestorLossOffset, investorLossOffsetError, onCreateInvestorLossOffset, canEndResponsibility, endingResponsibility, endResponsibilityError, onEndResponsibility, onPaySellerDue }: {
+function VehicleFinancialPositionCard({ position, canConfirm, isConfirming, confirmError, onConfirm, canPayInvestorProfit, onPayInvestorProfit, investorOverdraftAmount, onApplyProfitToOverdraft, canCreateInvestorLossOffset, lossOffsetOptions, lossOffsetOptionsLoading, lossOffsetOptionsError, creatingInvestorLossOffset, investorLossOffsetError, onCreateInvestorLossOffset, canEndResponsibility, endingResponsibility, endResponsibilityError, onEndResponsibility, onPaySellerDue, highlightResultConfirm, onClearHighlight }: {
   position: VehicleFinancialPosition;
   canConfirm: boolean;
   isConfirming: boolean;
@@ -259,7 +259,16 @@ function VehicleFinancialPositionCard({ position, canConfirm, isConfirming, conf
   endResponsibilityError?: string | null;
   onEndResponsibility?: (reason: string) => Promise<unknown>;
   onPaySellerDue?: () => void;
+  highlightResultConfirm?: boolean;
+  onClearHighlight?: () => void;
 }) {
+  const confirmBtnRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (highlightResultConfirm && confirmBtnRef.current) {
+      confirmBtnRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      confirmBtnRef.current.focus?.({ preventScroll: true });
+    }
+  }, [highlightResultConfirm]);
   const profitPaymentReady = Boolean(
     position.capital_recovery?.is_complete
       && position.confirmed_result?.is_current
@@ -517,21 +526,33 @@ function VehicleFinancialPositionCard({ position, canConfirm, isConfirming, conf
             </button>
           )}
           <button
+            ref={confirmBtnRef}
             type="button"
+            data-highlighted-action={highlightResultConfirm ? 'true' : undefined}
             disabled={isConfirming || reason.trim().length < 3 || !lossAllocationValid}
-            onClick={() => onConfirm(
-              reason.trim(),
-              position.status === 'LOSS_REVIEW_REQUIRED'
-                ? {
-                    investor_loss_amount: moneyFromCents(moneyCents(investorLoss)),
-                    company_loss_amount: moneyFromCents(moneyCents(companyLoss)),
-                    ...(allowOpenSellerPayable ? { allow_open_seller_payable: true } : {}),
-                  }
-                : (allowOpenSellerPayable ? { allow_open_seller_payable: true } : undefined),
-            )}
-            className="h-9 shrink-0 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer"
+            onClick={() => {
+              if (highlightResultConfirm) onClearHighlight?.();
+              onConfirm(
+                reason.trim(),
+                position.status === 'LOSS_REVIEW_REQUIRED'
+                  ? {
+                      investor_loss_amount: moneyFromCents(moneyCents(investorLoss)),
+                      company_loss_amount: moneyFromCents(moneyCents(companyLoss)),
+                      ...(allowOpenSellerPayable ? { allow_open_seller_payable: true } : {}),
+                    }
+                  : (allowOpenSellerPayable ? { allow_open_seller_payable: true } : undefined),
+              );
+            }}
+            className={
+              highlightResultConfirm
+                ? 'inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border-2 border-red-600 bg-red-600 px-3 text-xs font-extrabold text-white shadow-lg shadow-red-500/30 ring-4 ring-red-400/75 hover:bg-red-700 disabled:opacity-50 cursor-pointer'
+                : 'h-9 shrink-0 rounded-lg bg-[#18181b] px-3 text-xs font-bold text-white disabled:opacity-50 dark:bg-white dark:text-black cursor-pointer'
+            }
           >
-            {isConfirming ? 'Confirming…' : position.status === 'LOSS_REVIEW_REQUIRED' ? 'Confirm reviewed Loss' : 'Confirm result'}
+            {highlightResultConfirm && (
+              <span className="h-2 w-2 rounded-full bg-white animate-ping motion-reduce:animate-none" aria-hidden="true" />
+            )}
+            <span>{isConfirming ? 'Confirming…' : position.status === 'LOSS_REVIEW_REQUIRED' ? 'Confirm reviewed Loss' : 'Confirm result'}</span>
           </button>
         </div>
       )}
@@ -625,11 +646,13 @@ function VehicleFinancialPositionCard({ position, canConfirm, isConfirming, conf
 export const Phase5WorkspaceView: React.FC<{
   routeKey: RouteKey;
   initialVehicleId?: string | null;
+  highlightAction?: 'capital_recovery' | 'result_confirmation' | 'refund_review' | null;
+  onClearHighlightAction?: () => void;
   openRegistration?: boolean;
   onRegistrationClose?: () => void;
   onSelectRoute?: (routeKey: string) => void;
   onOpenVehicleWorkspace?: (vehicleId: string) => void;
-}> = ({ routeKey, initialVehicleId = null, openRegistration = false, onRegistrationClose, onSelectRoute, onOpenVehicleWorkspace }) => {
+}> = ({ routeKey, initialVehicleId = null, highlightAction = null, onClearHighlightAction, openRegistration = false, onRegistrationClose, onSelectRoute, onOpenVehicleWorkspace }) => {
   const { status, user, currentCompany } = useAuth();
   const canPresentWriteActions = useCanPresentBusinessWriteActions();
   const queryClient = useQueryClient();
@@ -2969,6 +2992,8 @@ export const Phase5WorkspaceView: React.FC<{
         <VehiclePanel
           companyName={currentCompany?.name}
           routeKey={routeKey === 'Investor Ledger' ? 'Stock / Investor' : routeKey}
+          highlightAction={highlightAction}
+          onClearHighlightAction={onClearHighlightAction}
           vehicles={vehicles}
           selectedVehicle={selectedVehicle}
           onViewWorkers={moduleOn('labour') ? setWorkersVehicle : undefined}
@@ -4636,8 +4661,22 @@ function VehiclePanel(props: {
   onExpensePayment: (expense: Phase5Expense) => void; onExpenseRefund: (expense: Phase5Expense) => void; onExpenseCorrection: (expense: Phase5Expense) => void; onExpenseReverse: (expense: Phase5Expense) => void; onExpenseSupplierReturn: (expense: Phase5Expense) => void; onSale: (vehicle: Phase5Vehicle) => void; onSaleReceipt: (sale: Phase5Sale) => void; onSaleRefund: (sale: Phase5Sale) => void; onSaleCorrection: (sale: Phase5Sale) => void; onSaleHandover: (sale: Phase5Sale) => void; onSaleReverse: (sale: Phase5Sale) => void; onMove: (vehicle: Phase5Vehicle) => void;
   page: number; hasPrevious: boolean; hasNext: boolean; onPage: (page: number) => void; loading: boolean; canVehicleWrite: boolean; canAccountingWrite: boolean; canInvestmentWrite: boolean; companyAccountant: boolean; detailLoading: boolean;
   detailPage: number; detailHasPrevious: boolean; detailHasNext: boolean; onDetailPage: (page: number) => void; expenseRunningCapitalTotal?: string;
+  highlightAction?: 'capital_recovery' | 'result_confirmation' | 'refund_review' | null;
+  onClearHighlightAction?: () => void;
 }) {
   const { currentCompany, user } = useAuth();
+  const capRecoveryBtnRef = useRef<HTMLButtonElement | null>(null);
+  const refundReviewBtnRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!props.selectedVehicle || !props.financialPosition) return;
+    if (props.highlightAction === 'capital_recovery' && capRecoveryBtnRef.current) {
+      capRecoveryBtnRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      capRecoveryBtnRef.current.focus?.({ preventScroll: true });
+    } else if (props.highlightAction === 'refund_review' && refundReviewBtnRef.current) {
+      refundReviewBtnRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      refundReviewBtnRef.current.focus?.({ preventScroll: true });
+    }
+  }, [props.selectedVehicle, props.financialPosition, props.highlightAction]);
   const runningView = props.routeKey === 'Running Capital';
   const hideRegisterButton = runningView || props.routeKey === 'Sold Vehicles';
   const [viewMode, setViewMode] = useState<EntityViewMode>('cards');
@@ -5085,17 +5124,68 @@ function VehiclePanel(props: {
               {(props.canConfirmResult && props.financialPosition?.sale_id) && (
                 <div className="mt-2.5 flex flex-wrap gap-1.5">
                   <button
+                    ref={capRecoveryBtnRef}
                     type="button"
+                    data-highlighted-action={props.highlightAction === 'capital_recovery' ? 'true' : undefined}
                     disabled={Boolean(props.financialPosition.capital_recovery?.is_complete) || moneyCents(props.financialPosition.actual_net_collection) <= 0n}
                     title={props.financialPosition.capital_recovery?.is_complete ? 'Capital recovery is already complete' : moneyCents(props.financialPosition.actual_net_collection) <= 0n ? 'Record Buyer receipts before confirming capital recovery' : undefined}
-                    onClick={props.onCapitalRecovery}
-                    className="h-7 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold hover:bg-gray-50 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer"
-                  >Confirm capital recovery</button>
+                    onClick={() => {
+                      if (props.highlightAction === 'capital_recovery') props.onClearHighlightAction?.();
+                      props.onCapitalRecovery();
+                    }}
+                    className={
+                      props.highlightAction === 'capital_recovery'
+                        ? 'inline-flex h-7 items-center gap-1.5 rounded-lg border-2 border-red-600 bg-red-600 px-3 text-[10px] font-extrabold text-white shadow-lg shadow-red-500/30 ring-4 ring-red-400/75 hover:bg-red-700 disabled:opacity-50 cursor-pointer'
+                        : 'h-7 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold hover:bg-gray-50 disabled:opacity-50 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer'
+                    }
+                  >
+                    {props.highlightAction === 'capital_recovery' && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-white animate-ping motion-reduce:animate-none" aria-hidden="true" />
+                    )}
+                    <span>Confirm capital recovery</span>
+                  </button>
                   {props.companyAccountant && props.canVehicleWrite && props.canAccountingWrite &&
                     moneyCents(props.financialPosition.investor_fund_cost) > 0n &&
                     moneyCents(props.financialPosition.capital_recovery?.investor_principal ?? '0.00') > 0n &&
                     moneyCents(props.financialPosition.running_capital_cost) > 0n && moneyCents(props.financialPosition.buyer_refund_payable ?? '0.00') > 0n &&
-                    <button type="button" onClick={props.onPrincipalRefundReview} className="h-7 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer">Confirm principal refund obligation</button>}
+                    <button
+                      ref={refundReviewBtnRef}
+                      type="button"
+                      data-highlighted-action={props.highlightAction === 'refund_review' ? 'true' : undefined}
+                      onClick={() => {
+                        if (props.highlightAction === 'refund_review') props.onClearHighlightAction?.();
+                        props.onPrincipalRefundReview();
+                      }}
+                      className={
+                        props.highlightAction === 'refund_review'
+                          ? 'inline-flex h-7 items-center gap-1.5 rounded-lg border-2 border-red-600 bg-red-600 px-3 text-[10px] font-extrabold text-white shadow-lg shadow-red-500/30 ring-4 ring-red-400/75 hover:bg-red-700 cursor-pointer'
+                          : 'h-7 rounded-lg border border-[#e2d8ce] px-2.5 text-[10px] font-bold hover:bg-gray-50 dark:border-zinc-700 dark:hover:bg-zinc-800 cursor-pointer'
+                      }
+                    >
+                      {props.highlightAction === 'refund_review' && (
+                        <span className="h-1.5 w-1.5 rounded-full bg-white animate-ping motion-reduce:animate-none" aria-hidden="true" />
+                      )}
+                      <span>Confirm principal refund obligation</span>
+                    </button>}
+                </div>
+              )}
+              {props.highlightAction && (
+                <div role="alert" className="mt-2 flex items-center justify-between gap-2 rounded-lg border-2 border-red-400 bg-red-50 px-3 py-1.5 text-[11px] font-bold text-red-900 dark:border-red-700 dark:bg-red-950/45 dark:text-red-100">
+                  <span>
+                    {props.highlightAction === 'capital_recovery'
+                      ? 'Action needed: Click "Confirm capital recovery" highlighted in red above.'
+                      : props.highlightAction === 'refund_review'
+                        ? 'Action needed: Click "Confirm principal refund obligation" highlighted in red above.'
+                        : 'Action needed: Review and click "Confirm result" highlighted in red below.'}
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Dismiss action highlight"
+                    onClick={() => props.onClearHighlightAction?.()}
+                    className="shrink-0 rounded p-0.5 text-red-700 hover:bg-red-100 dark:text-red-200 dark:hover:bg-red-900/50 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               )}
             </div>
@@ -5105,7 +5195,7 @@ function VehiclePanel(props: {
             {props.onViewWorkers && <button type="button" onClick={() => props.onViewWorkers?.(props.selectedVehicle!)} className="min-h-10 rounded-lg border border-[#e2d8ce] px-3 text-xs font-bold dark:border-zinc-700">Vehicle workers</button>}
             {props.detailLoading ? <div role="status" className="py-5 text-center text-xs text-gray-500">Loading purchase and expense records…</div> : (
               <>
-                {props.financialPosition && <VehicleFinancialPositionCard position={props.financialPosition} canConfirm={props.canConfirmResult} isConfirming={props.confirmingResult} confirmError={props.resultConfirmationError} onConfirm={props.onConfirmResult} canPayInvestorProfit={props.canPayInvestorProfit} onPayInvestorProfit={props.onPayInvestorProfit} investorOverdraftAmount={props.investorOverdraftAmount} onApplyProfitToOverdraft={props.onApplyProfitToOverdraft} canCreateInvestorLossOffset={props.canCreateInvestorLossOffset} lossOffsetOptions={props.lossOffsetOptions} lossOffsetOptionsLoading={props.lossOffsetOptionsLoading} lossOffsetOptionsError={props.lossOffsetOptionsError} creatingInvestorLossOffset={props.creatingInvestorLossOffset} investorLossOffsetError={props.investorLossOffsetError} onCreateInvestorLossOffset={props.onCreateInvestorLossOffset} canEndResponsibility={props.canEndResponsibility} endingResponsibility={props.endingResponsibility} endResponsibilityError={props.endResponsibilityError} onEndResponsibility={props.onEndResponsibility} onPaySellerDue={props.purchase ? () => { if (moneyCents(props.purchase!.seller_payable) > 0n) props.onPurchasePayment(props.purchase!); else props.onPurchaseCorrection(props.purchase!); } : undefined} />}
+                {props.financialPosition && <VehicleFinancialPositionCard position={props.financialPosition} canConfirm={props.canConfirmResult} isConfirming={props.confirmingResult} confirmError={props.resultConfirmationError} onConfirm={props.onConfirmResult} canPayInvestorProfit={props.canPayInvestorProfit} onPayInvestorProfit={props.onPayInvestorProfit} investorOverdraftAmount={props.investorOverdraftAmount} onApplyProfitToOverdraft={props.onApplyProfitToOverdraft} canCreateInvestorLossOffset={props.canCreateInvestorLossOffset} lossOffsetOptions={props.lossOffsetOptions} lossOffsetOptionsLoading={props.lossOffsetOptionsLoading} lossOffsetOptionsError={props.lossOffsetOptionsError} creatingInvestorLossOffset={props.creatingInvestorLossOffset} investorLossOffsetError={props.investorLossOffsetError} onCreateInvestorLossOffset={props.onCreateInvestorLossOffset} canEndResponsibility={props.canEndResponsibility} endingResponsibility={props.endingResponsibility} endResponsibilityError={props.endResponsibilityError} onEndResponsibility={props.onEndResponsibility} highlightResultConfirm={props.highlightAction === 'result_confirmation'} onClearHighlight={props.onClearHighlightAction} onPaySellerDue={props.purchase ? () => { if (moneyCents(props.purchase!.seller_payable) > 0n) props.onPurchasePayment(props.purchase!); else props.onPurchaseCorrection(props.purchase!); } : undefined} />}
                 {props.purchase ? (() => {
                   const purchasePaid = moneyCents(props.purchase.seller_payable) <= 0n;
                   return (

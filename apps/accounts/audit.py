@@ -83,6 +83,7 @@ ACTIONS = {
     "investment.fund.principal_return",
     "vehicle.create",
     "garage.job.create",
+    "garage.job.edit",
     "garage.job.status",
     "garage.work.create",
     "garage.cost.link",
@@ -364,6 +365,10 @@ METADATA_KEYS = {
     "batch_id",
     "linked_supplier_entry_reversed",
     "supplier_credit_added",
+    "previous_contact_name",
+    "contact_name",
+    "previous_contact_phone",
+    "contact_phone",
 }
 
 

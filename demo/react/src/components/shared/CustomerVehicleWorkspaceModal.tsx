@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowRightLeft, Pencil, Plus, ReceiptText, RefreshCw, Users, X } from 'lucide-react';
 import { CustomerVehicleBillModal } from './CustomerVehicleBillModal';
@@ -132,6 +132,8 @@ export interface CustomerVehicleWorkspaceModalProps {
   accountingModuleOn: boolean;
   canWrite: boolean;
   canManageCategories: boolean;
+  initialJobId?: string | null;
+  highlightAction?: 'set_charge' | 'add_receipt' | null;
   onClose: () => void;
   onRefreshRegister: () => Promise<void>;
 }
@@ -144,6 +146,8 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
   accountingModuleOn,
   canWrite,
   canManageCategories,
+  initialJobId = null,
+  highlightAction = null,
   onClose,
   onRefreshRegister,
 }) => {
@@ -168,6 +172,10 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
   const [moveOpen, setMoveOpen] = useState(false);
   const [workersOpen, setWorkersOpen] = useState(false);
   const [receiptBusy, setReceiptBusy] = useState(false);
+  const [activeHighlight, setActiveHighlight] = useState<'set_charge' | 'add_receipt' | null>(highlightAction);
+  const setChargeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const addReceiptBtnRef = useRef<HTMLButtonElement | null>(null);
+  const reopenBtnRef = useRef<HTMLButtonElement | null>(null);
   const [displayVehicle, setDisplayVehicle] = useState({
     registration: vehicle.registration,
     model: vehicle.model,
@@ -187,18 +195,26 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
     queryFn: ({ signal }) =>
       garageApi.jobs(companyId, 1, signal, {
         context: 'EXTERNAL_CUSTOMER',
-        search: vehicle.registration,
+        search: displayVehicle.registration,
       }),
     enabled: Boolean(companyId && userId),
     retry: false,
   });
 
+  useEffect(() => {
+    setActiveHighlight(highlightAction);
+  }, [highlightAction, initialJobId, vehicle.id]);
+
   const activeJob: GarageJob | null = useMemo(() => {
     const matching = (jobsQuery.data?.results ?? []).filter(
       (job) => job.vehicle_id === vehicle.id && job.context === 'EXTERNAL_CUSTOMER',
     );
+    if (initialJobId) {
+      const exact = matching.find((job) => job.id === initialJobId);
+      if (exact) return exact;
+    }
     return matching.find((job) => job.status === 'OPEN') ?? matching[0] ?? null;
-  }, [jobsQuery.data, vehicle.id]);
+  }, [jobsQuery.data, vehicle.id, initialJobId]);
 
   const jobOpen = activeJob?.status === 'OPEN';
   const canSettle = canWrite && accountingModuleOn;
@@ -483,8 +499,45 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
   const costs = costsQuery.data?.results ?? [];
   const receipts = receiptsQuery.data?.results ?? [];
   const activeCostsTotalPaise = costs
-    .filter((c) => !c.is_cancelled)
+    .filter((c) => !c.is_cancelled && !c.stock_returned)
     .reduce((sum, c) => sum + (parseStrictPaise(c.amount) ?? 0n), 0n);
+  const hasCustomerCharge = activeJob?.customer_charge !== null && activeJob?.customer_charge !== undefined;
+  const outstandingPaise = parseStrictPaise(activeJob?.outstanding) ?? 0n;
+  const fallbackCostsTotalPaise = parseStrictPaise(activeJob?.customer_cost_total ?? vehicle.customer_cost_total) ?? 0n;
+  const effectiveCostsTotalPaise = costsQuery.isSuccess ? activeCostsTotalPaise : fallbackCostsTotalPaise;
+  const unbilledWithCosts = Boolean(activeJob && !hasCustomerCharge && effectiveCostsTotalPaise > 0n);
+  const unpaidBill = Boolean(activeJob && hasCustomerCharge && outstandingPaise > 0n);
+  const completeBlockedReason = jobOpen
+    ? unbilledWithCosts
+      ? 'Set Bill Charge and collect full payment before marking this job Completed.'
+      : unpaidBill
+        ? `Collect the remaining balance (${formatMoney(activeJob?.outstanding)}) before marking this job Completed.`
+        : null
+    : null;
+  const highlightSetCharge = Boolean(
+    activeHighlight === 'set_charge' && activeJob && !hasCustomerCharge && jobOpen,
+  );
+  const highlightReopenForCharge = Boolean(
+    activeHighlight === 'set_charge' && activeJob && !hasCustomerCharge && !jobOpen,
+  );
+  const highlightAddReceipt = Boolean(
+    activeHighlight === 'add_receipt' && activeJob && outstandingPaise > 0n,
+  );
+
+  useEffect(() => {
+    if (!activeJob) return;
+    const target = highlightSetCharge
+      ? setChargeBtnRef.current
+      : highlightReopenForCharge
+        ? reopenBtnRef.current
+        : highlightAddReceipt
+          ? addReceiptBtnRef.current
+          : null;
+    if (target) {
+      target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      target.focus?.({ preventScroll: true });
+    }
+  }, [activeJob, highlightSetCharge, highlightReopenForCharge, highlightAddReceipt]);
   const refundNetPaid = (() => {
     if (inlineAction?.kind !== 'refund') return '0.00';
     const paidPaise = parseStrictPaise(inlineAction.cost.paid) ?? 0n;
@@ -577,31 +630,68 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                   <Plus className="h-3.5 w-3.5" /> Add expense
                 </button>
                 <button
+                  ref={setChargeBtnRef}
                   type="button"
                   disabled={!jobOpen}
-                  onClick={() => openInlineAction({ kind: 'charge' })}
-                  className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-200 cursor-pointer"
+                  data-highlighted-action={highlightSetCharge ? 'true' : undefined}
+                  onClick={() => {
+                    if (activeHighlight === 'set_charge') setActiveHighlight(null);
+                    openInlineAction({ kind: 'charge' });
+                  }}
+                  className={
+                    highlightSetCharge
+                      ? 'relative inline-flex h-8 items-center gap-1.5 rounded-lg border-2 border-red-600 bg-red-600 px-3 text-xs font-extrabold text-white shadow-lg shadow-red-500/30 ring-4 ring-red-400/75 hover:bg-red-700 disabled:opacity-50 cursor-pointer'
+                      : 'h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-200 cursor-pointer'
+                  }
                 >
-                  Set Charge
+                  {highlightSetCharge && (
+                    <span className="h-2 w-2 rounded-full bg-white animate-ping motion-reduce:animate-none" aria-hidden="true" />
+                  )}
+                  <span>Set Charge</span>
                 </button>
                 <button
+                  ref={reopenBtnRef}
                   type="button"
-                  disabled={statusMutation.isPending}
-                  onClick={() => statusMutation.mutate(jobOpen ? 'COMPLETED' : 'OPEN')}
-                  className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-700 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-300 cursor-pointer"
+                  disabled={statusMutation.isPending || Boolean(completeBlockedReason)}
+                  title={completeBlockedReason ?? undefined}
+                  data-highlighted-action={highlightReopenForCharge ? 'true' : undefined}
+                  onClick={() => {
+                    if (highlightReopenForCharge) setActiveHighlight(null);
+                    statusMutation.mutate(jobOpen ? 'COMPLETED' : 'OPEN');
+                  }}
+                  className={
+                    highlightReopenForCharge
+                      ? 'relative inline-flex h-8 items-center gap-1.5 rounded-lg border-2 border-red-600 bg-red-600 px-3 text-xs font-extrabold text-white shadow-lg shadow-red-500/30 ring-4 ring-red-400/75 hover:bg-red-700 disabled:opacity-50 cursor-pointer'
+                      : 'h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-700 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-300 cursor-pointer'
+                  }
                 >
-                  {jobOpen ? 'Mark Completed' : 'Reopen'}
+                  {highlightReopenForCharge && (
+                    <span className="h-2 w-2 rounded-full bg-white animate-ping motion-reduce:animate-none" aria-hidden="true" />
+                  )}
+                  <span>{jobOpen ? 'Mark Completed' : 'Reopen'}</span>
                 </button>
               </>
             )}
             {activeJob && canSettle && (
               <button
+                ref={addReceiptBtnRef}
                 type="button"
-                disabled={(parseStrictPaise(activeJob.outstanding) ?? 0n) <= 0n}
-                onClick={() => openInlineAction({ kind: 'receipt' })}
-                className="h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-200 cursor-pointer"
+                disabled={outstandingPaise <= 0n}
+                data-highlighted-action={highlightAddReceipt ? 'true' : undefined}
+                onClick={() => {
+                  if (activeHighlight === 'add_receipt') setActiveHighlight(null);
+                  openInlineAction({ kind: 'receipt' });
+                }}
+                className={
+                  highlightAddReceipt
+                    ? 'relative inline-flex h-8 items-center gap-1.5 rounded-lg border-2 border-red-600 bg-red-600 px-3 text-xs font-extrabold text-white shadow-lg shadow-red-500/30 ring-4 ring-red-400/75 hover:bg-red-700 disabled:opacity-50 cursor-pointer'
+                    : 'h-8 rounded-lg border border-[#e2d8ce] px-2.5 text-xs font-bold text-gray-800 disabled:opacity-50 dark:border-zinc-700 dark:text-gray-200 cursor-pointer'
+                }
               >
-                Add Receipt
+                {highlightAddReceipt && (
+                  <span className="h-2 w-2 rounded-full bg-white animate-ping motion-reduce:animate-none" aria-hidden="true" />
+                )}
+                <span>Add Receipt</span>
               </button>
             )}
             <button
@@ -644,6 +734,35 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
             )}
           </div>
 
+          {(highlightSetCharge || highlightReopenForCharge || highlightAddReceipt) && (
+            <div
+              role="alert"
+              className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border-2 border-red-400 bg-red-50 px-3 py-2 text-xs font-bold text-red-900 dark:border-red-700 dark:bg-red-950/45 dark:text-red-100"
+            >
+              <span>
+                {highlightSetCharge
+                  ? canManageJob
+                    ? 'Action needed: Bill charge is not set yet. Click "Set Charge" highlighted in red above.'
+                    : 'Action needed: Bill charge is not set yet. Ask an authorized user to set the Bill Charge.'
+                  : highlightReopenForCharge
+                    ? canManageJob
+                      ? 'Action needed: This job is Completed without a Bill Charge. Click "Reopen" highlighted in red above, then click "Set Charge".'
+                      : 'Action needed: This job is Completed without a Bill Charge. Ask an authorized user to reopen and set the Bill Charge.'
+                    : canSettle
+                      ? 'Action needed: Customer bill has an unpaid balance. Click "Add Receipt" highlighted in red above.'
+                      : 'Action needed: Customer bill has an unpaid balance. Ask an authorized user to record the receipt.'}
+              </span>
+              <button
+                type="button"
+                aria-label="Dismiss action highlight"
+                onClick={() => setActiveHighlight(null)}
+                className="shrink-0 rounded-md p-1 text-red-700 hover:bg-red-100 dark:text-red-200 dark:hover:bg-red-900/50 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           {/* 4-Card KPI Summary */}
           <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
             <div className="rounded-xl border border-[#efe7df] bg-[#faf7f4]/60 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950/40">
@@ -652,8 +771,14 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                 {formatMoney(costs.length ? formatPaiseDecimal(activeCostsTotalPaise) : vehicle.customer_cost_total ?? '0.00')}
               </div>
             </div>
-            <div className="rounded-xl border border-[#efe7df] bg-[#faf7f4]/60 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950/40">
-              <div className="text-[10px] font-bold uppercase text-gray-400">Customer Charge</div>
+            <div
+              className={
+                highlightSetCharge || highlightReopenForCharge
+                  ? 'rounded-xl border-2 border-red-400 bg-red-50/75 px-3 py-2 dark:border-red-700 dark:bg-red-950/35'
+                  : 'rounded-xl border border-[#efe7df] bg-[#faf7f4]/60 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950/40'
+              }
+            >
+              <div className={highlightSetCharge || highlightReopenForCharge ? 'text-[10px] font-bold uppercase text-red-700 dark:text-red-300' : 'text-[10px] font-bold uppercase text-gray-400'}>Customer Charge</div>
               <div className="mt-0.5 text-sm font-extrabold tabular-nums text-gray-950 dark:text-white">
                 {activeJob?.customer_charge ? formatMoney(activeJob.customer_charge) : vehicle.customer_charge_total ? formatMoney(vehicle.customer_charge_total) : '—'}
               </div>
@@ -664,9 +789,15 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
                 {formatMoney(activeJob?.received ?? vehicle.customer_received_total ?? '0.00')}
               </div>
             </div>
-            <div className="rounded-xl border border-[#efe7df] bg-[#faf7f4]/60 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950/40">
-              <div className="text-[10px] font-bold uppercase text-gray-400">Balance Due</div>
-              <div className="mt-0.5 text-sm font-extrabold tabular-nums text-[var(--theme-primary)]">
+            <div
+              className={
+                highlightAddReceipt
+                  ? 'rounded-xl border-2 border-red-400 bg-red-50/75 px-3 py-2 dark:border-red-700 dark:bg-red-950/35'
+                  : 'rounded-xl border border-[#efe7df] bg-[#faf7f4]/60 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-950/40'
+              }
+            >
+              <div className={highlightAddReceipt ? 'text-[10px] font-bold uppercase text-red-700 dark:text-red-300' : 'text-[10px] font-bold uppercase text-gray-400'}>Balance Due</div>
+              <div className={highlightAddReceipt ? 'mt-0.5 text-sm font-extrabold tabular-nums text-red-700 dark:text-red-300' : 'mt-0.5 text-sm font-extrabold tabular-nums text-[var(--theme-primary)]'}>
                 {formatMoney(activeJob?.outstanding ?? vehicle.customer_outstanding_total ?? '0.00')}
               </div>
             </div>
@@ -1374,10 +1505,23 @@ export const CustomerVehicleWorkspaceModal: React.FC<CustomerVehicleWorkspaceMod
             model: displayVehicle.model,
             image_url: displayVehicle.image_url,
           }}
+          activeJob={
+            activeJob
+              ? {
+                  id: activeJob.id,
+                  contact_name: activeJob.contact_name,
+                  contact_phone: activeJob.contact_phone,
+                }
+              : null
+          }
           onSaved={(updated) => {
-            setDisplayVehicle(updated);
+            setDisplayVehicle({
+              registration: updated.registration,
+              model: updated.model,
+              image_url: updated.image_url,
+            });
             setStatusMessage('Vehicle details updated.');
-            void onRefreshRegister();
+            void refreshWorkspace();
           }}
           onClose={() => setEditOpen(false)}
         />

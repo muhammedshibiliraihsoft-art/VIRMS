@@ -12,7 +12,18 @@ const api = vi.hoisted(() => ({
   dailyAttendance: vi.fn(),
   saveVehicleWorkDay: vi.fn(),
 }));
+const vehicleRegisterMock = vi.hoisted(() => vi.fn());
 vi.mock('../../../api/garageApi', () => ({ garageApi: api }));
+vi.mock('../../../api/phase5Api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../api/phase5Api')>();
+  return {
+    ...actual,
+    phase5Api: {
+      ...actual.phase5Api,
+      vehicleRegister: vehicleRegisterMock,
+    },
+  };
+});
 
 const vehicle = {
   id: '11111111-1111-4111-8111-111111111111',
@@ -129,5 +140,44 @@ describe('VehicleWorkModal', () => {
     expect(await screen.findByText('Ali')).toBeInTheDocument();
     expect(screen.getByRole('checkbox', { name: /Ali/ })).toBeDisabled();
     expect(screen.queryByRole('button', { name: 'Save workers' })).not.toBeInTheDocument();
+  });
+
+  it('switches between Customer Vehicle and Stock Vehicle before choosing a vehicle', async () => {
+    vehicleRegisterMock.mockImplementation(async (_companyId: string, params: { context: string }) => ({
+      count: 1,
+      previous: null,
+      next: null,
+      results: [
+        params.context === 'stock'
+          ? { id: 'stock-1', registration: 'KL11ST0001', model: 'Innova', branch_name: 'Main', type: 'Stock / Investor' }
+          : { id: 'cust-1', registration: 'KL11CU0001', model: 'Swift', branch_name: 'Main', type: 'Customer' },
+      ],
+    }));
+    const user = userEvent.setup();
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <VehicleWorkModal companyId="company" userId="user" canWrite onClose={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() =>
+      expect(vehicleRegisterMock).toHaveBeenCalledWith(
+        'company',
+        { page: 1, search: '', context: 'customer' },
+        expect.anything(),
+      ),
+    );
+    expect(screen.getByRole('tab', { name: 'Customer Vehicle' })).toHaveAttribute('aria-selected', 'true');
+
+    await user.click(screen.getByRole('tab', { name: 'Stock Vehicle' }));
+    await waitFor(() =>
+      expect(vehicleRegisterMock).toHaveBeenCalledWith(
+        'company',
+        { page: 1, search: '', context: 'stock' },
+        expect.anything(),
+      ),
+    );
+    expect(screen.getByRole('tab', { name: 'Stock Vehicle' })).toHaveAttribute('aria-selected', 'true');
   });
 });

@@ -513,9 +513,95 @@ class GarageApiTests(GarageIntegrityTests):
         self.assertEqual(corrected.status_code, 201, corrected.content)
         self.assertEqual(self.client.get(url).data["count"], 2)
         status_url = f"{self.url}{job.pk}/status/"
+        # Unpaid billed job cannot be marked Completed.
+        unpaid_close = self.client.post(status_url, {"status": "COMPLETED", "expected_version": 0}, format="json", HTTP_IDEMPOTENCY_KEY="charge-complete-unpaid")
+        self.assertEqual(unpaid_close.status_code, 409, unpaid_close.content)
+        self.assertEqual(unpaid_close.json()["code"], "GARAGE_JOB_PAYMENT_REQUIRED")
+        # Record full payment, then Completed succeeds and edits are blocked.
+        CompanyModuleState.objects.create(tenant=self.company, module_code="accounting", state="enabled", version=1, effective_from=timezone.now(), changed_by=self.actor)
+        account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Charge Cash", created_by=self.actor)
+        pay = self.client.post(
+            f"{self.url}{job.pk}/receipts/",
+            {"account_id": str(account.pk), "amount": "4500.00", "reference": "CHG-PAY-4500"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="charge-full-pay",
+        )
+        self.assertEqual(pay.status_code, 201, pay.content)
         self.assertEqual(self.client.post(status_url, {"status": "COMPLETED", "expected_version": 0}, format="json", HTTP_IDEMPOTENCY_KEY="charge-complete").status_code, 200)
         blocked = self.client.post(url, {"amount": "4000.00", "expected_version": 2, "reason": "Edit"}, format="json", HTTP_IDEMPOTENCY_KEY="charge-blocked")
         self.assertEqual(blocked.status_code, 409)
+
+    def test_customer_job_completion_requires_full_payment_except_zero_cost_jobs(self):
+        CompanyModuleState.objects.create(tenant=self.company, module_code="accounting", state="enabled", version=1, effective_from=timezone.now(), changed_by=self.actor)
+        account = AccountingAccount.objects.create(tenant=self.company, account_type="CASH", label="Rule Cash", created_by=self.actor)
+
+        # 1) 0-cost no-bill inspection job can be Completed directly.
+        zero_job = self.job()
+        ok_zero = self.client.post(
+            f"{self.url}{zero_job.pk}/status/",
+            {"status": "COMPLETED", "expected_version": 0},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="rule-zero-complete",
+        )
+        self.assertEqual(ok_zero.status_code, 200, ok_zero.content)
+
+        # 2) Job with active cost and no charge is blocked with GARAGE_JOB_CHARGE_REQUIRED.
+        cost_job = self.job()
+        cost_res = self.client.post(
+            f"{self.url}{cost_job.pk}/customer-costs/",
+            {"description": "Oil filter", "amount": "1200.00", "reference": "COST-RULE-1"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="rule-cost-1",
+        )
+        self.assertEqual(cost_res.status_code, 201, cost_res.content)
+        blocked_unbilled = self.client.post(
+            f"{self.url}{cost_job.pk}/status/",
+            {"status": "COMPLETED", "expected_version": 0},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="rule-block-unbilled",
+        )
+        self.assertEqual(blocked_unbilled.status_code, 409, blocked_unbilled.content)
+        self.assertEqual(blocked_unbilled.json()["code"], "GARAGE_JOB_CHARGE_REQUIRED")
+
+        # 3) Set charge -> partial payment still blocked with GARAGE_JOB_PAYMENT_REQUIRED.
+        charge_res = self.client.post(
+            f"{self.url}{cost_job.pk}/charges/",
+            {"amount": "1500.00", "expected_version": 0, "reference": "CHG-RULE-1"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="rule-charge-1",
+        )
+        self.assertEqual(charge_res.status_code, 201, charge_res.content)
+        part_res = self.client.post(
+            f"{self.url}{cost_job.pk}/receipts/",
+            {"account_id": str(account.pk), "amount": "500.00", "reference": "REC-RULE-1"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="rule-rec-1",
+        )
+        self.assertEqual(part_res.status_code, 201, part_res.content)
+        blocked_partial = self.client.post(
+            f"{self.url}{cost_job.pk}/status/",
+            {"status": "COMPLETED", "expected_version": 0},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="rule-block-partial",
+        )
+        self.assertEqual(blocked_partial.status_code, 409, blocked_partial.content)
+        self.assertEqual(blocked_partial.json()["code"], "GARAGE_JOB_PAYMENT_REQUIRED")
+
+        # 4) Remaining payment -> Completed succeeds.
+        full_res = self.client.post(
+            f"{self.url}{cost_job.pk}/receipts/",
+            {"account_id": str(account.pk), "amount": "1000.00", "reference": "REC-RULE-2"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="rule-rec-2",
+        )
+        self.assertEqual(full_res.status_code, 201, full_res.content)
+        ok_paid = self.client.post(
+            f"{self.url}{cost_job.pk}/status/",
+            {"status": "COMPLETED", "expected_version": 0},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="rule-ok-paid",
+        )
+        self.assertEqual(ok_paid.status_code, 200, ok_paid.content)
 
     def test_customer_partial_receipts_cash_effect_cap_and_charge_floor(self):
         CompanyModuleState.objects.create(tenant=self.company, module_code="accounting", state="enabled", version=1, effective_from=timezone.now(), changed_by=self.actor)
