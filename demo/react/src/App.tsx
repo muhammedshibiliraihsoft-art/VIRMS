@@ -173,6 +173,17 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
   const [statusMessages, setStatusMessages] = useState<StatusMessage[]>([]);
   const [openVehicleRegistration, setOpenVehicleRegistration] = useState(false);
   const [registerVehicleId, setRegisterVehicleId] = useState<string | null>(null);
+  const [pendingTarget, setPendingTarget] = useState<{
+    vehicleId: string;
+    vehicleSearch?: string;
+    jobId?: string;
+    highlightAction:
+      | 'set_charge'
+      | 'add_receipt'
+      | 'capital_recovery'
+      | 'result_confirmation'
+      | 'refund_review';
+  } | null>(null);
 
   // Switchable Dashboard Views & Performance-Safe Cache State (Overview is official locked default)
   const [dashboardViewId, setDashboardViewId] = useState<DashboardViewId>(() =>
@@ -400,6 +411,7 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
     if (!isRoleRouteVisible(roleNavigation, routeKey, companyWideRoles)) return;
     setActiveRoute(routeKey);
     setRegisterVehicleId(null);
+    setPendingTarget(null);
     setOpenVehicleRegistration(false);
     try {
       window.sessionStorage.setItem('virms:activeRoute', routeKey);
@@ -466,13 +478,63 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
   };
 
   const handleSelectPendingItem = (item: PendingConfirmationItem) => {
+    const vehicleSearch = item.title.split(' · ')[0]?.trim() || undefined;
+    let nextTarget: {
+      vehicleId: string;
+      vehicleSearch?: string;
+      jobId?: string;
+      highlightAction:
+        | 'set_charge'
+        | 'add_receipt'
+        | 'capital_recovery'
+        | 'result_confirmation'
+        | 'refund_review';
+    } | null = null;
+    if (item.target_vehicle_id) {
+      if (item.target_route === 'Customer Vehicles' && item.id.startsWith('garage-unbilled:')) {
+        nextTarget = {
+          vehicleId: item.target_vehicle_id,
+          vehicleSearch,
+          jobId: item.id.slice('garage-unbilled:'.length),
+          highlightAction: 'set_charge',
+        };
+      } else if (item.target_route === 'Customer Vehicles' && item.id.startsWith('garage-unpaid:')) {
+        nextTarget = {
+          vehicleId: item.target_vehicle_id,
+          vehicleSearch,
+          jobId: item.id.slice('garage-unpaid:'.length),
+          highlightAction: 'add_receipt',
+        };
+      } else if (item.category === 'CAPITAL_RECOVERY') {
+        nextTarget = {
+          vehicleId: item.target_vehicle_id,
+          vehicleSearch,
+          highlightAction: 'capital_recovery',
+        };
+      } else if (item.category === 'RESULT_CONFIRMATION') {
+        nextTarget = {
+          vehicleId: item.target_vehicle_id,
+          vehicleSearch,
+          highlightAction: 'result_confirmation',
+        };
+      } else if (item.category === 'REFUND_REVIEW') {
+        nextTarget = {
+          vehicleId: item.target_vehicle_id,
+          vehicleSearch,
+          highlightAction: 'refund_review',
+        };
+      }
+    }
+    handleSelectRoute(item.target_route);
     if (
       item.target_vehicle_id &&
       (item.target_route === 'Sold Vehicles' || item.target_route === 'Stock / Investor')
     ) {
       setRegisterVehicleId(item.target_vehicle_id);
     }
-    handleSelectRoute(item.target_route);
+    if (nextTarget) {
+      setPendingTarget(nextTarget);
+    }
   };
 
   // Route Classification
@@ -624,6 +686,16 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         <React.Suspense key="customer-vehicles-redirect" fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Customer Vehicles…</div>}>
           <AllVehiclesView
             mode="customer"
+            initialVehicleId={pendingTarget?.vehicleId ?? null}
+            initialVehicleSearch={pendingTarget?.vehicleSearch ?? null}
+            initialJobId={pendingTarget?.jobId ?? null}
+            highlightAction={
+              pendingTarget?.highlightAction === 'set_charge' ||
+              pendingTarget?.highlightAction === 'add_receipt'
+                ? pendingTarget.highlightAction
+                : null
+            }
+            onClearInitialTarget={() => setPendingTarget(null)}
             onSelectRoute={handleSelectRoute}
             onRegisterVehicle={() => {
               handleSelectRoute('Stock / Investor');
@@ -640,6 +712,14 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
           <Phase5WorkspaceView
             routeKey={activeRoute === 'Sold Vehicles' ? 'Sold Vehicles' : 'Stock / Investor'}
             initialVehicleId={registerVehicleId}
+            highlightAction={
+              pendingTarget?.highlightAction === 'capital_recovery' ||
+              pendingTarget?.highlightAction === 'result_confirmation' ||
+              pendingTarget?.highlightAction === 'refund_review'
+                ? pendingTarget.highlightAction
+                : null
+            }
+            onClearHighlightAction={() => setPendingTarget(null)}
             openRegistration={openVehicleRegistration}
             onRegistrationClose={() => setOpenVehicleRegistration(false)}
             onSelectRoute={handleSelectRoute}
@@ -663,6 +743,17 @@ export function App({ onLogout, loginId, companyName, companyWideRoles, branchCo
         <React.Suspense key="all-vehicles" fallback={<div role="status" className="rounded-xl border border-gray-200 p-4 text-xs text-gray-500 dark:border-zinc-800">Loading Vehicles…</div>}>
           <AllVehiclesView
             mode={vehicleMode}
+            initialVehicleId={vehicleMode === 'customer' ? (pendingTarget?.vehicleId ?? null) : null}
+            initialVehicleSearch={vehicleMode === 'customer' ? (pendingTarget?.vehicleSearch ?? null) : null}
+            initialJobId={vehicleMode === 'customer' ? (pendingTarget?.jobId ?? null) : null}
+            highlightAction={
+              vehicleMode === 'customer' &&
+              (pendingTarget?.highlightAction === 'set_charge' ||
+                pendingTarget?.highlightAction === 'add_receipt')
+                ? pendingTarget.highlightAction
+                : null
+            }
+            onClearInitialTarget={() => setPendingTarget(null)}
             onSelectRoute={handleSelectRoute}
             onRegisterVehicle={() => {
               handleSelectRoute('Stock / Investor');

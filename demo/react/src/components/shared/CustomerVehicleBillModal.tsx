@@ -255,19 +255,28 @@ export const CustomerVehicleBillModal: React.FC<Props> = ({
       }
       printConfirm={
         canWrite && payload?.status === 'OPEN'
-          ? {
-              hasOpenJob: true,
-              jobLabel: `Mark customer job (${payload.vehicle_registration}) as Completed`,
-              unpaidWarning: isUnpaid
-                ? `Warning: Unpaid bill — ${fmtMoney(payload.outstanding)} due. Marking work complete does not record payment.`
-                : null,
-              onConfirm: async ({ completeJob }) => {
-                if (completeJob) {
-                  await garageApi.setStatus(companyId, userId, jobId, 'COMPLETED', payload.status_version);
-                  await refreshAll();
-                }
-              },
-            }
+          ? (() => {
+              const activeCostTotal = payload.costs
+                .filter((c) => !c.is_cancelled && !c.stock_returned)
+                .reduce((sum, c) => sum + (Number(c.amount) || 0), 0);
+              const unbilledWithCosts = currentCharge === null && activeCostTotal > 0;
+              const completionBlocked = isUnpaid || unbilledWithCosts;
+              return {
+                hasOpenJob: !completionBlocked,
+                jobLabel: `Mark customer job (${payload.vehicle_registration}) as Completed`,
+                unpaidWarning: isUnpaid
+                  ? `Unpaid bill — ${fmtMoney(payload.outstanding)} due. Job stays Open until full payment is received (you can still print the bill).`
+                  : unbilledWithCosts
+                    ? `Bill charge not set (${fmtMoney(activeCostTotal)} in costs). Set the Bill Charge and collect full payment before marking Completed (you can still print).`
+                    : null,
+                onConfirm: async ({ completeJob }) => {
+                  if (completeJob && !completionBlocked) {
+                    await garageApi.setStatus(companyId, userId, jobId, 'COMPLETED', payload.status_version);
+                    await refreshAll();
+                  }
+                },
+              };
+            })()
           : undefined
       }
       onClose={onClose}

@@ -128,6 +128,7 @@ BUSINESS_WRITE_ACTIONS = {
     "investment.investor.cycle.start",
     "vehicle.create",
     "garage.job.create",
+    "garage.job.edit",
     "garage.job.status",
     "garage.work.create",
     "garage.cost.link",

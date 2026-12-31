@@ -4285,6 +4285,33 @@ def change_status(*, actor, company_id, job_id, status, expected_version, key, p
         if job is None:
             raise NotFound("Job not found.")
         _require_job_action(current, "garage.job.status", company, branch, job)
+        if status == GarageJob.Status.COMPLETED and job.context == GarageJob.Context.EXTERNAL_CUSTOMER:
+            latest_charge = job.customer_charges.order_by("-version", "-id").first()
+            if latest_charge is None:
+                from apps.inventory.models import StockMovement
+
+                returned_cost_qs = StockMovement.objects.filter(
+                    garage_cost_id=OuterRef("pk"),
+                    movement_type=StockMovement.MovementType.RETURN_IN,
+                )
+                active_costs_total = (
+                    GarageCustomerCost.objects.filter(job=job, cancellation__isnull=True)
+                    .filter(~Exists(returned_cost_qs))
+                    .aggregate(total=Sum("amount"))["total"]
+                    or Decimal("0.00")
+                )
+                if active_costs_total > 0:
+                    raise DomainConflict(
+                        "Set the customer Bill Charge and collect full payment before marking this job Completed.",
+                        code="GARAGE_JOB_CHARGE_REQUIRED",
+                    )
+            else:
+                due = Decimal(latest_charge.amount) - Decimal(_garage_received(job))
+                if due > 0:
+                    raise DomainConflict(
+                        f"Collect the remaining balance (₹{due:.2f}) before marking this job Completed.",
+                        code="GARAGE_JOB_PAYMENT_REQUIRED",
+                    )
         if status == GarageJob.Status.OPEN:
             vehicle = Vehicle.objects.select_for_update().filter(
                 tenant=company, pk=job.vehicle_id, is_active=True
@@ -4332,3 +4359,65 @@ def change_status(*, actor, company_id, job_id, status, expected_version, key, p
         record_event(action="garage.job.status", actor=current, subject=current, company=company, branch=branch, resource=job, metadata={"job_id": str(job.pk), "previous_state": previous, "new_state": status})
         return DomainMutationResult(200, job_data(job))
     return execute_domain_mutation(actor=actor, company_id=company_id, method="POST", path=path, key=key, body=body, action="garage.job.status", module_codes=(CompanyModuleCode.GARAGE,), idempotency_model=VehicleIdempotencyRecord, operation=operation, branch_id=preview.branch_id, require_active_branch=False, authorize_replay=lambda current, company, branch: _require_job_action(current, "garage.job.status", company, branch))
+
+
+def update_job_contact(*, actor, company_id, job_id, key, path, contact_name=None, contact_phone=None):
+    preview = _preview_scoped_job(actor=actor, company_id=company_id, job_id=job_id, action="garage.job.edit")
+    actor_branch_id = _job_actor_branch_id(actor=actor, company_id=company_id, job=preview)
+    body = {}
+    if contact_name is not None:
+        body["contact_name"] = contact_name.strip()
+    if contact_phone is not None:
+        body["contact_phone"] = contact_phone.strip()
+
+    def operation(company, branch, revisions, current):
+        job = (
+            GarageJob.objects.select_for_update()
+            .select_related("vehicle", "vehicle__current_branch", "branch")
+            .filter(tenant=company, pk=job_id)
+            .first()
+        )
+        if job is None:
+            raise NotFound("Job not found.")
+        _require_job_action(current, "garage.job.edit", company, job.branch, job)
+        next_name = job.contact_name if contact_name is None else contact_name.strip()
+        next_phone = job.contact_phone if contact_phone is None else contact_phone.strip()
+        if job.context == GarageJob.Context.EXTERNAL_CUSTOMER and not next_name:
+            raise ValidationError({"contact_name": "Customer name is required."})
+        prev_name = job.contact_name
+        prev_phone = job.contact_phone
+        job.contact_name = next_name
+        job.contact_phone = next_phone
+        job.save(update_fields=("contact_name", "contact_phone", "updated_at"))
+        record_event(
+            action="garage.job.edit",
+            actor=current,
+            subject=current,
+            company=company,
+            branch=branch,
+            resource=job,
+            metadata={
+                "job_id": str(job.pk),
+                "previous_contact_name": prev_name,
+                "contact_name": next_name,
+                "previous_contact_phone": prev_phone,
+                "contact_phone": next_phone,
+            },
+        )
+        return DomainMutationResult(200, job_data(job))
+
+    return execute_domain_mutation(
+        actor=actor,
+        company_id=company_id,
+        method="PATCH",
+        path=path,
+        key=key,
+        body=body,
+        action="garage.job.edit",
+        module_codes=(CompanyModuleCode.GARAGE,),
+        idempotency_model=VehicleIdempotencyRecord,
+        operation=operation,
+        branch_id=actor_branch_id,
+        require_active_branch=False,
+        authorize_replay=lambda current, company, branch: _require_job_action(current, "garage.job.edit", company, branch),
+    )

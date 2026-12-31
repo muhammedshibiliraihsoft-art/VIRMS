@@ -50,6 +50,11 @@ export type VehiclePageMode = 'all' | 'stock-investor' | 'customer';
 
 export interface AllVehiclesViewProps {
   mode?: VehiclePageMode;
+  initialVehicleId?: string | null;
+  initialVehicleSearch?: string | null;
+  initialJobId?: string | null;
+  highlightAction?: 'set_charge' | 'add_receipt' | null;
+  onClearInitialTarget?: () => void;
   onRegisterVehicle: () => void;
   onViewVehicleDetail?: (vehicle: VehicleRegisterRow) => void;
   onSelectRoute?: (routeKey: string) => void;
@@ -134,6 +139,11 @@ function formatApiMoney(value: string | null): string {
 
 export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   mode = 'all',
+  initialVehicleId = null,
+  initialVehicleSearch = null,
+  initialJobId = null,
+  highlightAction = null,
+  onClearInitialTarget,
   onRegisterVehicle,
   onViewVehicleDetail,
   onSelectRoute: _onSelectRoute,
@@ -195,6 +205,10 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
   const [registerSuccess, setRegisterSuccess] = useState<string | null>(null);
   const [partialCreatedVehicle, setPartialCreatedVehicle] = useState<{ id: string; branch_id: string; registration: string; image_url?: string | null } | null>(null);
   const [selectedCustomerVehicle, setSelectedCustomerVehicle] = useState<VehicleRegisterRow | null>(null);
+  const [activeDeepLink, setActiveDeepLink] = useState<{
+    jobId: string | null;
+    highlightAction: 'set_charge' | 'add_receipt' | null;
+  } | null>(null);
   const [selectedWorkVehicle, setSelectedWorkVehicle] = useState<VehicleRegisterRow | null>(null);
   const [moveBranchVehicle, setMoveBranchVehicle] = useState<VehicleRegisterRow | null>(null);
 
@@ -333,6 +347,7 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
 
   const handleOpenDetail = (row: VehicleRegisterRow) => {
     if (mode === 'customer') {
+      setActiveDeepLink(null);
       setSelectedCustomerVehicle(row);
       return;
     }
@@ -374,6 +389,61 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
     placeholderData: (previousData) => previousData,
     retry: false,
   });
+
+  useEffect(() => {
+    if (mode !== 'customer' || !initialVehicleId || !currentCompany || !canRead || !vehicleModuleOn) return;
+    if (selectedCustomerVehicle?.id === initialVehicleId) return;
+
+    const onPage = registerQuery.data?.results?.find((row) => row.id === initialVehicleId);
+    if (onPage) {
+      setSelectedCustomerVehicle(onPage);
+      setActiveDeepLink({ jobId: initialJobId, highlightAction });
+      return;
+    }
+
+    if (registerQuery.isPending) return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const res = await phase5Api.vehicleRegister(
+          currentCompany.id,
+          {
+            context: 'customer',
+            search: initialVehicleSearch || '',
+            page: 1,
+          },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        const found = res.results.find((row) => row.id === initialVehicleId);
+        if (found) {
+          setSelectedCustomerVehicle(found);
+          setActiveDeepLink({ jobId: initialJobId, highlightAction });
+        } else {
+          setRegisterError('Could not open the selected customer vehicle. Search for it in the list below.');
+          onClearInitialTarget?.();
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          onClearInitialTarget?.();
+        }
+      }
+    })();
+    return () => controller.abort();
+  }, [
+    mode,
+    initialVehicleId,
+    initialVehicleSearch,
+    initialJobId,
+    highlightAction,
+    currentCompany,
+    canRead,
+    vehicleModuleOn,
+    registerQuery.data,
+    registerQuery.isPending,
+    selectedCustomerVehicle?.id,
+    onClearInitialTarget,
+  ]);
 
   const kpiStatus = authStatus === 'loading' || moduleQuery.isLoading || (canRead && vehicleModuleOn && registerQuery.isPending)
     ? 'loading'
@@ -1463,7 +1533,13 @@ export const AllVehiclesView: React.FC<AllVehiclesViewProps> = ({
             accountingModuleOn={accountingModuleOn}
             canWrite={canPresentWriteActions}
             canManageCategories={canPresentWriteActions && isCompanyWideManager}
-            onClose={() => setSelectedCustomerVehicle(null)}
+            initialJobId={activeDeepLink?.jobId ?? null}
+            highlightAction={activeDeepLink?.highlightAction ?? null}
+            onClose={() => {
+              setSelectedCustomerVehicle(null);
+              setActiveDeepLink(null);
+              onClearInitialTarget?.();
+            }}
             onRefreshRegister={async () => {
               await registerQuery.refetch();
             }}

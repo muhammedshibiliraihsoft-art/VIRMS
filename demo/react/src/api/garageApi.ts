@@ -992,6 +992,15 @@ export const garageApi = {
   async createJob(companyId: string, userId: string, body: unknown): Promise<GarageJob> {
     return phase5Mutation(companyId, userId, 'garage', 'jobs/', body, 'POST', parseJob);
   },
+  async updateJob(
+    companyId: string,
+    userId: string,
+    jobId: string,
+    body: { contact_name?: string; contact_phone?: string },
+  ): Promise<GarageJob> {
+    requireId(jobId);
+    return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/`, body, 'PATCH', parseJob);
+  },
   async setStatus(companyId: string, userId: string, jobId: string, status: GarageJob['status'], expectedVersion: number): Promise<GarageJob> {
     requireId(jobId);
     return phase5Mutation(companyId, userId, 'garage', `jobs/${encodeURIComponent(jobId)}/status/`, { status, expected_version: expectedVersion }, 'POST', parseJob);

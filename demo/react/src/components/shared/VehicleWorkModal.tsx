@@ -149,6 +149,7 @@ export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle =
   const [vehicle, setVehicle] = useState<WorkVehicle | null>(initialVehicle);
   const [date, setDate] = useState(() => initialDate || istDateString());
   const [mode, setMode] = useState<'view' | 'edit'>(() => initialMode ?? (initialVehicle ? 'view' : 'edit'));
+  const [vehicleContext, setVehicleContext] = useState<'customer' | 'stock'>('customer');
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
@@ -157,8 +158,8 @@ export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle =
   const [busy, setBusy] = useState(false);
   const [attendanceModalOpen, setAttendanceModalOpen] = useState(false);
   const vehicles = useQuery({
-    queryKey: ['vehicle-work', userId, companyId, 'search', search, page],
-    queryFn: ({ signal }) => phase5Api.vehicleRegister(companyId, { page, search, context: 'all' }, signal),
+    queryKey: ['vehicle-work', userId, companyId, 'search', vehicleContext, search, page],
+    queryFn: ({ signal }) => phase5Api.vehicleRegister(companyId, { page, search, context: vehicleContext }, signal),
     enabled: !initialVehicle,
     retry: false,
   });
@@ -209,25 +210,61 @@ export function VehicleWorkModal({ companyId, userId, canWrite, initialVehicle =
         <div className="space-y-4 overflow-y-auto p-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-gray-950 dark:text-white">
           {!initialVehicle && (
             <fieldset disabled={busy} className="space-y-2">
+              <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-white/80 bg-white/60 p-1 shadow-[inset_0_1px_1px_rgba(255,255,255,0.9)] dark:border-white/10 dark:bg-zinc-950/60" role="tablist" aria-label="Vehicle type">
+                {(
+                  [
+                    { value: 'customer', label: 'Customer Vehicle' },
+                    { value: 'stock', label: 'Stock Vehicle' },
+                  ] as const
+                ).map(option => {
+                  const active = vehicleContext === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      disabled={busy}
+                      onClick={() => {
+                        if (active) return;
+                        setVehicleContext(option.value);
+                        setVehicle(null);
+                        setPage(1);
+                        setHistoryPage(1);
+                        setShowHistory(false);
+                      }}
+                      className={`h-9 rounded-xl px-3 text-xs font-extrabold transition cursor-pointer ${
+                        active
+                          ? 'bg-[#18181b] text-white shadow-xs dark:bg-white dark:text-black'
+                          : 'text-gray-700 hover:bg-white/80 dark:text-gray-300 dark:hover:bg-zinc-800/70'
+                      }`}
+                    >
+                      {option.label}
+                    </button>
+                  );
+                })}
+              </div>
               <form className="flex gap-2" onSubmit={event => { event.preventDefault(); if (!busy) { setPage(1); setSearch(searchInput.trim()); } }}>
                 <label className="sr-only" htmlFor="vehicle-work-search">Search vehicles</label>
-                <input id="vehicle-work-search" value={searchInput} disabled={busy} onChange={event => setSearchInput(event.target.value)} placeholder="Vehicle number or model" className="h-10 min-w-0 flex-1 rounded-2xl border border-white/80 bg-white/75 px-3 text-xs shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),0_2px_8px_rgba(15,23,42,0.05)] backdrop-blur-xl focus:border-[var(--theme-primary)] focus:outline-none dark:border-white/10 dark:bg-zinc-950/70" />
+                <input id="vehicle-work-search" value={searchInput} disabled={busy} onChange={event => setSearchInput(event.target.value)} placeholder={vehicleContext === 'stock' ? 'Search stock vehicle number or model' : 'Search customer vehicle number or model'} className="h-10 min-w-0 flex-1 rounded-2xl border border-white/80 bg-white/75 px-3 text-xs shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),0_2px_8px_rgba(15,23,42,0.05)] backdrop-blur-xl focus:border-[var(--theme-primary)] focus:outline-none dark:border-white/10 dark:bg-zinc-950/70" />
                 <button type="submit" disabled={busy} className="min-h-10 rounded-2xl border border-white/80 bg-white/75 px-3.5 text-xs font-bold shadow-[inset_0_1px_1px_rgba(255,255,255,0.9),0_2px_8px_rgba(15,23,42,0.05)] backdrop-blur-xl dark:border-white/10 dark:bg-zinc-800/80 cursor-pointer">Search</button>
               </form>
               {vehicles.isPending && <p role="status" className="text-xs">Loading vehicles…</p>}
               {vehicles.isError && <p role="alert" className="text-xs text-red-600">Vehicles could not be loaded. <button type="button" className="underline" onClick={() => void vehicles.refetch()}>Try again</button></p>}
               {vehicles.isSuccess && <>
-                <label htmlFor="vehicle-work-vehicle" className="block text-xs font-bold">Vehicle</label>
+                <label htmlFor="vehicle-work-vehicle" className="block text-xs font-bold">
+                  {vehicleContext === 'stock' ? 'Stock Vehicle' : 'Customer Vehicle'}
+                </label>
                 <GlassSelect
                   id="vehicle-work-vehicle"
                   ariaLabel="Vehicle"
-                  placeholder="Choose vehicle"
+                  placeholder={vehicleContext === 'stock' ? 'Choose stock vehicle' : 'Choose customer vehicle'}
                   value={vehicle && vehicles.data.results.some(row => row.id === vehicle.id) ? vehicle.id : ''}
                   disabled={busy}
                   options={vehicles.data.results.map(row => ({
                     value: row.id,
                     label: `${row.registration} · ${row.model}`,
-                    sublabel: row.branch_name,
+                    sublabel: row.type ? `${row.type} · ${row.branch_name}` : row.branch_name,
                   }))}
                   onChange={nextId => {
                     setVehicle(vehicles.data.results.find(row => row.id === nextId) ?? null);
