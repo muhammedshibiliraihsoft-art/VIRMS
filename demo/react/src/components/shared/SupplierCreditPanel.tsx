@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   FileText,
   IndianRupee,
+  Pencil,
   Plus,
   Printer,
   RotateCcw,
@@ -59,6 +60,23 @@ function errMsg(err: unknown): string {
   if (err instanceof ApiError) return err.message;
   if (err instanceof Error) return err.message;
   return 'Request failed. Please try again.';
+}
+
+type OpeningBalanceType = 'payable' | 'receivable';
+
+function signedOpeningBalance(type: OpeningBalanceType, amountStr: string): string {
+  const trimmed = amountStr.trim();
+  if (!trimmed) return '0.00';
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num <= 0) return '0.00';
+  return type === 'receivable' ? (-num).toFixed(2) : num.toFixed(2);
+}
+
+function splitOpeningBalance(value?: string): { type: OpeningBalanceType; amount: string } {
+  const num = Number(value ?? '0');
+  if (!Number.isFinite(num) || num === 0) return { type: 'payable', amount: '' };
+  if (num < 0) return { type: 'receivable', amount: Math.abs(num).toFixed(2) };
+  return { type: 'payable', amount: num.toFixed(2) };
 }
 
 const ENTRY_TYPE_BADGE: Record<SupplierEntryType, { label: string; cls: string }> = {
@@ -132,7 +150,19 @@ export const SupplierCreditPanel: React.FC<Props> = ({
   const [newName, setNewName] = useState('');
   const [newPhone, setNewPhone] = useState('');
   const [newNotes, setNewNotes] = useState('');
+  const [newObType, setNewObType] = useState<OpeningBalanceType>('payable');
+  const [newObAmount, setNewObAmount] = useState('');
+  const [newObNote, setNewObNote] = useState('');
   const [addError, setAddError] = useState<string | null>(null);
+
+  const [editSupplier, setEditSupplier] = useState<InventorySupplier | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editNotes, setEditNotes] = useState('');
+  const [editObType, setEditObType] = useState<OpeningBalanceType>('payable');
+  const [editObAmount, setEditObAmount] = useState('');
+  const [editObNote, setEditObNote] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
 
   const [billSupplier, setBillSupplier] = useState<InventorySupplier | null>(null);
   const [billType, setBillType] = useState<SupplierEntryType>('PAYMENT');
@@ -235,6 +265,11 @@ export const SupplierCreditPanel: React.FC<Props> = ({
       setAddError('Shop / Supplier name is required.');
       return;
     }
+    const obNum = newObAmount.trim() ? Number(newObAmount) : 0;
+    if (!Number.isFinite(obNum) || obNum < 0) {
+      setAddError('Opening balance must be a valid non-negative number.');
+      return;
+    }
     try {
       await createSupplier.mutateAsync({
         company_id: companyId,
@@ -242,13 +277,63 @@ export const SupplierCreditPanel: React.FC<Props> = ({
         name: newName.trim(),
         phone: newPhone.trim(),
         notes: newNotes.trim(),
+        opening_balance: signedOpeningBalance(newObType, newObAmount),
+        opening_balance_note: newObNote.trim(),
       });
       setAddOpen(false);
       setNewName('');
       setNewPhone('');
       setNewNotes('');
+      setNewObType('payable');
+      setNewObAmount('');
+      setNewObNote('');
     } catch (err) {
       setAddError(errMsg(err));
+    }
+  };
+
+  const openEditSupplier = (supplier: InventorySupplier) => {
+    const parsedOb = splitOpeningBalance(supplier.opening_balance);
+    setEditSupplier(supplier);
+    setEditName(supplier.name);
+    setEditPhone(supplier.phone || '');
+    setEditNotes(supplier.notes || '');
+    setEditObType(parsedOb.type);
+    setEditObAmount(parsedOb.amount);
+    setEditObNote(supplier.opening_balance_note || '');
+    setEditError(null);
+  };
+
+  const handleEditSupplier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editSupplier) return;
+    setEditError(null);
+    if (!editName.trim()) {
+      setEditError('Shop / Supplier name is required.');
+      return;
+    }
+    const obNum = editObAmount.trim() ? Number(editObAmount) : 0;
+    if (!Number.isFinite(obNum) || obNum < 0) {
+      setEditError('Opening balance must be a valid non-negative number.');
+      return;
+    }
+    try {
+      const updated = await updateSupplier.mutateAsync({
+        supplierId: editSupplier.id,
+        input: {
+          name: editName.trim(),
+          phone: editPhone.trim(),
+          notes: editNotes.trim(),
+          opening_balance: signedOpeningBalance(editObType, editObAmount),
+          opening_balance_note: editObNote.trim(),
+        },
+      });
+      if (statementSupplier?.id === updated.id) {
+        setStatementSupplier(updated);
+      }
+      setEditSupplier(null);
+    } catch (err) {
+      setEditError(errMsg(err));
     }
   };
 
@@ -371,6 +456,15 @@ export const SupplierCreditPanel: React.FC<Props> = ({
         ]}
       />
 
+      {Number(summary?.total_receivable_balance ?? '0') > 0 && (
+        <div className="flex items-center justify-between rounded-xl border border-teal-200 bg-teal-50 px-3.5 py-2 text-xs font-bold text-teal-800 dark:border-teal-900/50 dark:bg-teal-950/30 dark:text-teal-300">
+          <span>Total Receivable</span>
+          <span className="font-mono text-sm font-extrabold">
+            {fmtINR(summary?.total_receivable_balance ?? '0.00')}
+          </span>
+        </div>
+      )}
+
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div className="flex flex-1 flex-wrap items-center gap-2">
           <div className="relative w-full sm:max-w-xs">
@@ -452,6 +546,7 @@ export const SupplierCreditPanel: React.FC<Props> = ({
         ) : (
           suppliers.map((sup) => {
             const due = Number(sup.balance_due);
+            const recv = Number(sup.receivable_balance ?? '0');
             return (
               <article
                 key={sup.id}
@@ -468,10 +563,19 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                       )}
                     </div>
                     {sup.phone && <div className="text-[11px] text-gray-500">{sup.phone}</div>}
+                    {Number(sup.opening_balance ?? '0') !== 0 && (
+                      <div className="text-[10px] font-semibold text-gray-500">
+                        Old Bal: {Number(sup.opening_balance) < 0 ? `${fmtINR(Math.abs(Number(sup.opening_balance)))} (Recv)` : `${fmtINR(sup.opening_balance ?? '0')} (Due)`}
+                      </div>
+                    )}
                   </div>
                   <div className="text-right font-mono font-extrabold">
                     {due > 0 ? (
                       <span className="text-red-600 dark:text-red-400">{fmtINR(sup.balance_due)}</span>
+                    ) : recv > 0 ? (
+                      <span className="text-teal-700 dark:text-teal-400" title="Receivable from supplier">
+                        {fmtINR(sup.receivable_balance ?? '0.00')} <span className="text-[10px] font-sans font-bold">Recv</span>
+                      </span>
                     ) : (
                       <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
                         Settled
@@ -567,6 +671,7 @@ export const SupplierCreditPanel: React.FC<Props> = ({
             ) : (
               suppliers.map((sup) => {
                 const due = Number(sup.balance_due);
+                const recv = Number(sup.receivable_balance ?? '0');
                 return (
                   <tr
                     key={sup.id}
@@ -586,6 +691,11 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                           {sup.notes}
                         </div>
                       )}
+                      {Number(sup.opening_balance ?? '0') !== 0 && (
+                        <div className="text-[10px] font-semibold text-gray-500 dark:text-gray-400">
+                          Old Bal: {Number(sup.opening_balance) < 0 ? `${fmtINR(Math.abs(Number(sup.opening_balance)))} (Receivable)` : `${fmtINR(sup.opening_balance ?? '0')} (Payable)`}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-gray-600 dark:text-gray-300">
                       {sup.phone || '—'}
@@ -600,6 +710,10 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                       {due > 0 ? (
                         <span className="text-red-600 dark:text-red-400">
                           {fmtINR(sup.balance_due)}
+                        </span>
+                      ) : recv > 0 ? (
+                        <span className="text-teal-700 dark:text-teal-400" title="Receivable from supplier">
+                          {fmtINR(sup.receivable_balance ?? '0.00')} <span className="text-[10px] font-sans font-bold">Recv</span>
                         </span>
                       ) : (
                         <span className="inline-flex items-center rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[10px] font-bold text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
@@ -643,6 +757,17 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                           <FileText className="h-3 w-3" />
                           Statement
                         </button>
+                        {canWrite && (
+                          <button
+                            type="button"
+                            aria-label={`Edit ${sup.name}`}
+                            onClick={() => openEditSupplier(sup)}
+                            className="inline-flex h-7 items-center gap-1 rounded-full border border-[#e2d8ce] bg-white px-2.5 text-[11px] font-bold text-gray-800 hover:bg-gray-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-gray-200 cursor-pointer"
+                          >
+                            <Pencil className="h-3 w-3" />
+                            Edit
+                          </button>
+                        )}
                         {canWrite && sup.is_active && (
                           <button
                             type="button"
@@ -736,6 +861,55 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                 className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
               />
             </div>
+            <div className="space-y-2 rounded-xl border border-[#ede7e1] bg-[#faf7f4] p-3 dark:border-zinc-800 dark:bg-zinc-950/50">
+              <div className="text-xs font-bold text-gray-800 dark:text-gray-200">
+                Old Balance / Opening Balance <span className="font-normal text-gray-500">(optional)</span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-white p-1 dark:bg-zinc-900">
+                <button
+                  type="button"
+                  onClick={() => setNewObType('payable')}
+                  className={`h-8 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                    newObType === 'payable'
+                      ? 'bg-red-600 text-white'
+                      : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  Payable (To Give)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewObType('receivable')}
+                  className={`h-8 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                    newObType === 'receivable'
+                      ? 'bg-teal-600 text-white'
+                      : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  Receivable (To Receive)
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={newObAmount}
+                  onChange={(e) => setNewObAmount(e.target.value)}
+                  placeholder="0.00"
+                  aria-label="Opening balance amount"
+                  className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs font-mono dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                />
+                <input
+                  maxLength={250}
+                  value={newObNote}
+                  onChange={(e) => setNewObNote(e.target.value)}
+                  placeholder="Note (optional)"
+                  aria-label="Opening balance note"
+                  className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                />
+              </div>
+            </div>
             {addError && (
               <p role="alert" className="text-xs font-semibold text-red-600 dark:text-red-400">
                 {addError}
@@ -755,6 +929,125 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                 className="h-9 rounded-full bg-[var(--theme-primary)] px-4 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
               >
                 {createSupplier.isPending ? 'Saving…' : 'Save Shop'}
+              </button>
+            </div>
+          </form>
+        </ModalBackdrop>
+      )}
+
+      {/* Edit Shop Modal */}
+      {editSupplier && (
+        <ModalBackdrop
+          title={`Edit Shop — ${editSupplier.name}`}
+          subtitle="Update shop details or optional old / opening balance."
+          onClose={() => setEditSupplier(null)}
+          busy={updateSupplier.isPending}
+        >
+          <form onSubmit={handleEditSupplier} className="space-y-3">
+            <div>
+              <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
+                Shop / Supplier Name *
+              </label>
+              <input
+                required
+                maxLength={160}
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
+                Phone (optional)
+              </label>
+              <input
+                maxLength={40}
+                value={editPhone}
+                onChange={(e) => setEditPhone(e.target.value)}
+                placeholder="Optional"
+                className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-bold text-gray-700 dark:text-gray-300">
+                Notes (optional)
+              </label>
+              <input
+                maxLength={500}
+                value={editNotes}
+                onChange={(e) => setEditNotes(e.target.value)}
+                placeholder="e.g. Spares / Paint / Electrical"
+                className="h-10 w-full rounded-xl border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950 dark:text-white"
+              />
+            </div>
+            <div className="space-y-2 rounded-xl border border-[#ede7e1] bg-[#faf7f4] p-3 dark:border-zinc-800 dark:bg-zinc-950/50">
+              <div className="text-xs font-bold text-gray-800 dark:text-gray-200">
+                Old Balance / Opening Balance <span className="font-normal text-gray-500">(optional)</span>
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-white p-1 dark:bg-zinc-900">
+                <button
+                  type="button"
+                  onClick={() => setEditObType('payable')}
+                  className={`h-8 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                    editObType === 'payable'
+                      ? 'bg-red-600 text-white'
+                      : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  Payable (To Give)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEditObType('receivable')}
+                  className={`h-8 rounded-md text-[11px] font-bold transition cursor-pointer ${
+                    editObType === 'receivable'
+                      ? 'bg-teal-600 text-white'
+                      : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  Receivable (To Receive)
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={editObAmount}
+                  onChange={(e) => setEditObAmount(e.target.value)}
+                  placeholder="0.00"
+                  aria-label="Edit opening balance amount"
+                  className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs font-mono dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                />
+                <input
+                  maxLength={250}
+                  value={editObNote}
+                  onChange={(e) => setEditObNote(e.target.value)}
+                  placeholder="Note (optional)"
+                  aria-label="Edit opening balance note"
+                  className="h-9 w-full rounded-lg border border-[#e2d8ce] bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-900 dark:text-white"
+                />
+              </div>
+            </div>
+            {editError && (
+              <p role="alert" className="text-xs font-semibold text-red-600 dark:text-red-400">
+                {editError}
+              </p>
+            )}
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditSupplier(null)}
+                className="h-9 rounded-full border border-[#e2d8ce] px-4 text-xs font-bold dark:border-zinc-700 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={updateSupplier.isPending}
+                className="h-9 rounded-full bg-[var(--theme-primary)] px-4 text-xs font-bold text-white disabled:opacity-50 cursor-pointer"
+              >
+                {updateSupplier.isPending ? 'Saving…' : 'Save Changes'}
               </button>
             </div>
           </form>
@@ -1123,14 +1416,36 @@ export const SupplierCreditPanel: React.FC<Props> = ({
                     {fmtINR(entriesQuery.data.supplier.total_returned)}
                   </div>
                 </div>
-                <div className="rounded-xl border border-red-200 bg-red-50 p-2.5 dark:border-red-900/50 dark:bg-red-950/30">
-                  <div className="text-[10px] font-bold uppercase text-red-600 dark:text-red-400">
-                    Balance Due
+                {Number(entriesQuery.data.supplier.receivable_balance ?? '0') > 0 ? (
+                  <div className="rounded-xl border border-teal-200 bg-teal-50 p-2.5 dark:border-teal-900/50 dark:bg-teal-950/30">
+                    <div className="text-[10px] font-bold uppercase text-teal-700 dark:text-teal-400">
+                      Receivable
+                    </div>
+                    <div className="font-mono text-xs font-extrabold text-teal-800 dark:text-teal-300">
+                      {fmtINR(entriesQuery.data.supplier.receivable_balance ?? '0.00')}
+                    </div>
                   </div>
-                  <div className="font-mono text-xs font-extrabold text-red-700 dark:text-red-300">
-                    {fmtINR(entriesQuery.data.supplier.balance_due)}
+                ) : (
+                  <div className="rounded-xl border border-red-200 bg-red-50 p-2.5 dark:border-red-900/50 dark:bg-red-950/30">
+                    <div className="text-[10px] font-bold uppercase text-red-600 dark:text-red-400">
+                      Balance Due
+                    </div>
+                    <div className="font-mono text-xs font-extrabold text-red-700 dark:text-red-300">
+                      {fmtINR(entriesQuery.data.supplier.balance_due)}
+                    </div>
                   </div>
-                </div>
+                )}
+              </div>
+            )}
+            {entriesQuery.data && Number(entriesQuery.data.supplier.opening_balance ?? '0') !== 0 && (
+              <div className="rounded-lg border border-[#ede7e1] bg-[#faf7f4] px-3 py-1.5 text-[11px] font-semibold text-gray-700 dark:border-zinc-800 dark:bg-zinc-950/50 dark:text-gray-300">
+                Opening / Old Balance:{' '}
+                <strong className={Number(entriesQuery.data.supplier.opening_balance) < 0 ? 'text-teal-700 dark:text-teal-400' : 'text-red-700 dark:text-red-400'}>
+                  {Number(entriesQuery.data.supplier.opening_balance) < 0
+                    ? `${fmtINR(Math.abs(Number(entriesQuery.data.supplier.opening_balance)))} (Receivable)`
+                    : `${fmtINR(entriesQuery.data.supplier.opening_balance ?? '0')} (Payable)`}
+                </strong>
+                {entriesQuery.data.supplier.opening_balance_note ? ` · ${entriesQuery.data.supplier.opening_balance_note}` : ''}
               </div>
             )}
 
@@ -1378,6 +1693,11 @@ export const SupplierCreditPanel: React.FC<Props> = ({
             {Number(deleteTarget.balance_due) > 0 && (
               <p className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/50 dark:text-amber-200">
                 Current balance due: {fmtINR(deleteTarget.balance_due)}
+              </p>
+            )}
+            {Number(deleteTarget.receivable_balance ?? '0') > 0 && (
+              <p className="rounded-xl border border-teal-300 bg-teal-50 px-3 py-2 font-semibold text-teal-900 dark:border-teal-800 dark:bg-teal-950/50 dark:text-teal-200">
+                Current receivable balance: {fmtINR(deleteTarget.receivable_balance ?? '0.00')}
               </p>
             )}
             <div className="flex items-center justify-end gap-2 pt-2">

@@ -176,6 +176,8 @@ class LabourPersonSerializer(serializers.Serializer):
     role_label = serializers.CharField(max_length=80, required=False, allow_blank=True, default="", trim_whitespace=True)
     wage_type = serializers.ChoiceField(choices=LabourPerson.WageType.choices, required=False, default=LabourPerson.WageType.NONE)
     wage_rate = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.00"), required=False, default=Decimal("0.00"))
+    opening_balance = serializers.DecimalField(max_digits=14, decimal_places=2, required=False, default=Decimal("0.00"))
+    opening_balance_note = serializers.CharField(max_length=250, required=False, allow_blank=True, default="", trim_whitespace=True)
     face_enrolled = serializers.BooleanField(required=False, default=False)
     face_subject_ref = serializers.CharField(max_length=120, required=False, allow_blank=True, default="", trim_whitespace=True)
 
@@ -196,6 +198,8 @@ class LabourPersonUpdateSerializer(serializers.Serializer):
     wage_type = serializers.ChoiceField(choices=LabourPerson.WageType.choices, required=False, allow_null=True, default=None)
     wage_rate = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0.00"), required=False, allow_null=True, default=None)
     wage_note = serializers.CharField(max_length=300, required=False, allow_blank=True, default="", trim_whitespace=True)
+    opening_balance = serializers.DecimalField(max_digits=14, decimal_places=2, required=False, allow_null=True, default=None)
+    opening_balance_note = serializers.CharField(max_length=250, required=False, allow_blank=True, allow_null=True, default=None, trim_whitespace=True)
     face_enrolled = serializers.BooleanField(required=False, allow_null=True, default=None)
     face_subject_ref = serializers.CharField(max_length=120, required=False, allow_blank=True, allow_null=True, default=None, trim_whitespace=True)
     expected_updated_at = serializers.DateTimeField()

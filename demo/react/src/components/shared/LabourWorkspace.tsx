@@ -39,6 +39,23 @@ function fmtInr(raw: string | undefined): string {
   return `${sign}₹${Math.abs(val).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
+type OpeningBalanceType = 'payable' | 'receivable';
+
+function signedOpeningBalance(type: OpeningBalanceType, amountStr: string): string {
+  const trimmed = amountStr.trim();
+  if (!trimmed) return '0.00';
+  const num = Number(trimmed);
+  if (!Number.isFinite(num) || num <= 0) return '0.00';
+  return type === 'receivable' ? (-num).toFixed(2) : num.toFixed(2);
+}
+
+function splitOpeningBalance(value?: string): { type: OpeningBalanceType; amount: string } {
+  const num = Number(value ?? '0');
+  if (!Number.isFinite(num) || num === 0) return { type: 'payable', amount: '' };
+  if (num < 0) return { type: 'receivable', amount: Math.abs(num).toFixed(2) };
+  return { type: 'payable', amount: num.toFixed(2) };
+}
+
 function wageLabel(person: LabourPerson): string {
   if (person.wage_type === 'DAILY') return `${fmtInr(person.wage_rate)} / day`;
   if (person.wage_type === 'HOURLY') return `${fmtInr(person.wage_rate)} / hr`;
@@ -96,6 +113,9 @@ export const LabourWorkspace: React.FC = () => {
   const [editWageType, setEditWageType] = useState<LabourWageType>('NONE');
   const [editWageRate, setEditWageRate] = useState('');
   const [editWageNote, setEditWageNote] = useState('');
+  const [editObType, setEditObType] = useState<OpeningBalanceType>('payable');
+  const [editObAmount, setEditObAmount] = useState('');
+  const [editObNote, setEditObNote] = useState('');
   const [editFaceEnrolled, setEditFaceEnrolled] = useState(false);
   const [editFaceRef, setEditFaceRef] = useState('');
   const [editVersion, setEditVersion] = useState('');
@@ -107,6 +127,9 @@ export const LabourWorkspace: React.FC = () => {
   const [roleLabel, setRoleLabel] = useState('');
   const [wageType, setWageType] = useState<LabourWageType>('NONE');
   const [wageRate, setWageRate] = useState('');
+  const [obType, setObType] = useState<OpeningBalanceType>('payable');
+  const [obAmount, setObAmount] = useState('');
+  const [obNote, setObNote] = useState('');
   const [faceEnrolled, setFaceEnrolled] = useState(false);
   const [faceSubjectRef, setFaceSubjectRef] = useState('');
 
@@ -234,6 +257,9 @@ export const LabourWorkspace: React.FC = () => {
       }
       if (faceEnrolled) payload.face_enrolled = true;
       if (faceSubjectRef.trim()) payload.face_subject_ref = faceSubjectRef.trim();
+      const signedOb = signedOpeningBalance(obType, obAmount);
+      if (signedOb !== '0.00') payload.opening_balance = signedOb;
+      if (obNote.trim()) payload.opening_balance_note = obNote.trim();
       return garageApi.createPerson(companyId, userId, payload);
     },
     onSuccess: async person => {
@@ -247,6 +273,9 @@ export const LabourWorkspace: React.FC = () => {
       setRoleLabel('');
       setWageType('NONE');
       setWageRate('');
+      setObType('payable');
+      setObAmount('');
+      setObNote('');
       setFaceEnrolled(false);
       setFaceSubjectRef('');
       setNameError(null);
@@ -266,6 +295,11 @@ export const LabourWorkspace: React.FC = () => {
       const wageModified = editWageType !== origWt || nextRateStr !== origWr;
       const roleModified = cleanRole !== origRole;
       const faceModified = editFaceEnrolled !== origFace || editFaceRef.trim() !== origFaceRef;
+      const nextObStr = signedOpeningBalance(editObType, editObAmount);
+      const origObStr = Number(person.opening_balance ?? '0').toFixed(2);
+      const obModified = nextObStr !== origObStr;
+      const origObNote = person.opening_balance_note ?? '';
+      const obNoteModified = editObNote.trim() !== origObNote;
 
       const body: Parameters<typeof garageApi.updatePerson>[3] = {
         name: editName.trim(),
@@ -278,6 +312,8 @@ export const LabourWorkspace: React.FC = () => {
         body.wage_rate = nextRateStr;
         if (editWageNote.trim()) body.wage_note = editWageNote.trim();
       }
+      if (obModified) body.opening_balance = nextObStr;
+      if (obNoteModified) body.opening_balance_note = editObNote.trim();
       if (faceModified) {
         body.face_enrolled = editFaceEnrolled;
         body.face_subject_ref = editFaceRef.trim();
@@ -450,6 +486,10 @@ export const LabourWorkspace: React.FC = () => {
     setEditWageType(person.wage_type ?? 'NONE');
     setEditWageRate(person.wage_rate && Number(person.wage_rate) > 0 ? person.wage_rate : '');
     setEditWageNote('');
+    const parsedOb = splitOpeningBalance(person.opening_balance);
+    setEditObType(parsedOb.type);
+    setEditObAmount(parsedOb.amount);
+    setEditObNote(person.opening_balance_note ?? '');
     setEditFaceEnrolled(Boolean(person.face_enrolled));
     setEditFaceRef(person.face_subject_ref ?? '');
     setEditVersion(person.updated_at);
@@ -793,6 +833,52 @@ export const LabourWorkspace: React.FC = () => {
                       />
                     </div>
                   )}
+                </div>
+
+                <div className="space-y-2 rounded-lg border border-gray-200 bg-white/80 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/60">
+                  <div className="text-[11px] font-bold text-gray-700 dark:text-gray-300">
+                    Old Balance / Opening Balance <span className="font-normal text-gray-500">(optional)</span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5 rounded-md bg-gray-100 p-0.5 dark:bg-zinc-800">
+                    <button
+                      type="button"
+                      onClick={() => setObType('payable')}
+                      className={`h-7 rounded text-[11px] font-bold transition cursor-pointer ${
+                        obType === 'payable' ? 'bg-emerald-600 text-white' : 'text-gray-600 dark:text-gray-300'
+                      }`}
+                    >
+                      Payable (To Give)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setObType('receivable')}
+                      className={`h-7 rounded text-[11px] font-bold transition cursor-pointer ${
+                        obType === 'receivable' ? 'bg-amber-600 text-white' : 'text-gray-600 dark:text-gray-300'
+                      }`}
+                    >
+                      Receivable (Advance)
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      aria-label="Opening balance amount"
+                      placeholder="0.00"
+                      value={obAmount}
+                      onChange={event => setObAmount(event.target.value)}
+                      className={inputClass}
+                    />
+                    <input
+                      maxLength={250}
+                      aria-label="Opening balance note"
+                      placeholder="Note (optional)"
+                      value={obNote}
+                      onChange={event => setObNote(event.target.value)}
+                      className={inputClass}
+                    />
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -1214,6 +1300,14 @@ export const LabourWorkspace: React.FC = () => {
                       ? fmtInr(Math.abs(Number(selected.balance_due)).toFixed(2))
                       : fmtInr(selected.balance_due)}
                   </strong>
+                  {Number(selected.opening_balance ?? '0') !== 0 && (
+                    <span className="mt-0.5 block text-[10px] font-semibold text-gray-500">
+                      Old Bal: {Number(selected.opening_balance) < 0
+                        ? `${fmtInr(Math.abs(Number(selected.opening_balance)).toFixed(2))} (Adv)`
+                        : `${fmtInr(selected.opening_balance)} (Due)`}
+                      {selected.opening_balance_note ? ` · ${selected.opening_balance_note}` : ''}
+                    </span>
+                  )}
                 </div>
               </div>
             )}
@@ -1339,6 +1433,51 @@ export const LabourWorkspace: React.FC = () => {
                       className={inputClass}
                     />
                   )}
+                  <div className="space-y-2 rounded-lg border border-gray-200 bg-white/80 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/60">
+                    <div className="text-[11px] font-bold text-gray-700 dark:text-gray-300">
+                      Old Balance / Opening Balance <span className="font-normal text-gray-500">(optional)</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5 rounded-md bg-gray-100 p-0.5 dark:bg-zinc-800">
+                      <button
+                        type="button"
+                        onClick={() => setEditObType('payable')}
+                        className={`h-7 rounded text-[11px] font-bold transition cursor-pointer ${
+                          editObType === 'payable' ? 'bg-emerald-600 text-white' : 'text-gray-600 dark:text-gray-300'
+                        }`}
+                      >
+                        Payable (To Give)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditObType('receivable')}
+                        className={`h-7 rounded text-[11px] font-bold transition cursor-pointer ${
+                          editObType === 'receivable' ? 'bg-amber-600 text-white' : 'text-gray-600 dark:text-gray-300'
+                        }`}
+                      >
+                        Receivable (Advance)
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        aria-label="Edit opening balance amount"
+                        placeholder="0.00"
+                        value={editObAmount}
+                        onChange={e => setEditObAmount(e.target.value)}
+                        className={inputClass}
+                      />
+                      <input
+                        maxLength={250}
+                        aria-label="Edit opening balance note"
+                        placeholder="Note (optional)"
+                        value={editObNote}
+                        onChange={e => setEditObNote(e.target.value)}
+                        className={inputClass}
+                      />
+                    </div>
+                  </div>
                   <div className="flex flex-wrap items-center gap-3 pt-1">
                     <label className="inline-flex items-center gap-1.5 text-xs">
                       <input type="checkbox" checked={editFaceEnrolled} onChange={e => setEditFaceEnrolled(e.target.checked)} />
