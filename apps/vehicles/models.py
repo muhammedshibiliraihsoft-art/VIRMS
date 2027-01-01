@@ -1382,7 +1382,7 @@ class VehicleIdempotencyRecord(TimestampedUUIDModel):
                 fields=("tenant", "actor", "key"), name="vehicle_idem_scope_key_uq"
             ),
             models.CheckConstraint(
-                condition=Q(method__in=("POST", "PATCH")),
+                condition=Q(method__in=("POST", "PATCH", "DELETE")),
                 name="vehicle_idem_method_ck",
             ),
         ]

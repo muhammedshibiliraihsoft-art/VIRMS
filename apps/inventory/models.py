@@ -363,6 +363,10 @@ class Supplier(TimestampedUUIDModel):
     normalized_name = models.CharField(max_length=160, editable=False)
     phone = models.CharField(max_length=40, blank=True, default="")
     notes = models.CharField(max_length=500, blank=True, default="")
+    opening_balance = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal("0.00")
+    )
+    opening_balance_note = models.CharField(max_length=250, blank=True, default="")
     is_active = models.BooleanField(default=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -394,6 +398,7 @@ class Supplier(TimestampedUUIDModel):
         self.normalized_name = normalize_supplier_name(self.name)
         self.phone = (self.phone or "").strip()
         self.notes = (self.notes or "").strip()
+        self.opening_balance_note = (self.opening_balance_note or "").strip()
         return super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):

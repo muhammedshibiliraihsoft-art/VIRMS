@@ -105,6 +105,12 @@ class SupplierCreateSerializer(serializers.Serializer):
     notes = serializers.CharField(
         max_length=500, required=False, allow_blank=True, default="", trim_whitespace=True
     )
+    opening_balance = serializers.DecimalField(
+        max_digits=14, decimal_places=2, required=False, default=Decimal("0.00")
+    )
+    opening_balance_note = serializers.CharField(
+        max_length=250, required=False, allow_blank=True, default="", trim_whitespace=True
+    )
 
 
 class SupplierUpdateSerializer(serializers.Serializer):
@@ -115,6 +121,12 @@ class SupplierUpdateSerializer(serializers.Serializer):
     )
     notes = serializers.CharField(
         max_length=500, required=False, allow_blank=True, trim_whitespace=True
+    )
+    opening_balance = serializers.DecimalField(
+        max_digits=14, decimal_places=2, required=False
+    )
+    opening_balance_note = serializers.CharField(
+        max_length=250, required=False, allow_blank=True, trim_whitespace=True
     )
     is_active = serializers.BooleanField(required=False)
 

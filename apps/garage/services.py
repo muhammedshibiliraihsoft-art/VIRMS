@@ -330,6 +330,7 @@ def _labour_salary_totals_map(*, person_ids, start_date=None, end_date=None, sta
     person_ids = list(person_ids)
     result = {
         pid: {
+            "opening_balance": Decimal("0.00"),
             "earned_total": Decimal("0.00"),
             "paid_total": Decimal("0.00"),
             "balance_due": Decimal("0.00"),
@@ -347,6 +348,11 @@ def _labour_salary_totals_map(*, person_ids, start_date=None, end_date=None, sta
     }
     if not person_ids:
         return result
+
+    for pid, opening in LabourPerson.objects.filter(pk__in=person_ids).values_list("pk", "opening_balance"):
+        with localcontext() as ctx:
+            ctx.prec = 80
+            result[pid]["opening_balance"] = Decimal(opening or "0.00")
 
     all_att = (
         LabourAttendance.objects.filter(person_id__in=person_ids)
@@ -431,7 +437,12 @@ def _labour_salary_totals_map(*, person_ids, start_date=None, end_date=None, sta
     for entry in result.values():
         with localcontext() as ctx:
             ctx.prec = 80
-            entry["balance_due"] = entry["earned_total"] - entry["paid_total"] + entry["open_salary_credit"]
+            entry["balance_due"] = (
+                entry["opening_balance"]
+                + entry["earned_total"]
+                - entry["paid_total"]
+                + entry["open_salary_credit"]
+            )
     return result
 
 
@@ -447,6 +458,8 @@ def labour_person_data(person, *, totals=None, include_period=False):
         "role_label": person.role_label,
         "wage_type": person.wage_type,
         "wage_rate": format(person.wage_rate, ".2f"),
+        "opening_balance": format(Decimal(person.opening_balance or "0.00"), ".2f"),
+        "opening_balance_note": person.opening_balance_note,
         "face_enrolled": person.face_enrolled,
         "face_subject_ref": person.face_subject_ref,
         "earned_total": format(totals["earned_total"], ".2f"),
@@ -517,12 +530,16 @@ def create_labour_person(
     role_label="",
     wage_type=LabourPerson.WageType.NONE,
     wage_rate=Decimal("0.00"),
+    opening_balance=Decimal("0.00"),
+    opening_balance_note="",
     face_enrolled=False,
     face_subject_ref="",
     key,
     path,
 ):
     clean_wage_type, clean_wage_rate = _validate_wage_fields(wage_type=wage_type, wage_rate=wage_rate)
+    clean_opening = Decimal(opening_balance or "0.00").quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    clean_opening_note = (opening_balance_note or "").strip()
     clean_role = (role_label or "").strip()
     clean_face_ref = (face_subject_ref or "").strip()
     body = {
@@ -532,6 +549,8 @@ def create_labour_person(
         "role_label": clean_role,
         "wage_type": clean_wage_type,
         "wage_rate": format(clean_wage_rate, ".2f"),
+        "opening_balance": format(clean_opening, ".2f"),
+        "opening_balance_note": clean_opening_note,
         "face_enrolled": bool(face_enrolled),
         "face_subject_ref": clean_face_ref,
     }
@@ -548,6 +567,8 @@ def create_labour_person(
             role_label=clean_role,
             wage_type=clean_wage_type,
             wage_rate=clean_wage_rate,
+            opening_balance=clean_opening,
+            opening_balance_note=clean_opening_note,
             face_enrolled=bool(face_enrolled),
             face_subject_ref=clean_face_ref,
             created_by=current,
@@ -563,6 +584,15 @@ def create_labour_person(
                 actor=current,
                 module_revision=revisions[CompanyModuleCode.LABOUR],
             )
+        metadata = {
+            "labour_person_id": str(person.pk),
+            "role_label": clean_role,
+            "wage_type": clean_wage_type,
+            "wage_rate": format(clean_wage_rate, ".2f"),
+            "opening_balance": format(clean_opening, ".2f"),
+        }
+        if clean_opening_note:
+            metadata["opening_balance_note"] = clean_opening_note
         record_event(
             action="labour.person.create",
             actor=current,
@@ -570,12 +600,7 @@ def create_labour_person(
             company=company,
             branch=branch,
             resource=person,
-            metadata={
-                "labour_person_id": str(person.pk),
-                "role_label": clean_role,
-                "wage_type": clean_wage_type,
-                "wage_rate": format(clean_wage_rate, ".2f"),
-            },
+            metadata=metadata,
         )
         return DomainMutationResult(201, labour_person_data(person))
 
@@ -610,6 +635,8 @@ def update_labour_person(
     wage_type=None,
     wage_rate=None,
     wage_note="",
+    opening_balance=None,
+    opening_balance_note=None,
     face_enrolled=None,
     face_subject_ref=None,
 ):
@@ -618,6 +645,8 @@ def update_labour_person(
     clean_role = None if role_label is None else role_label.strip()
     clean_face_ref = None if face_subject_ref is None else face_subject_ref.strip()
     clean_wage_note = (wage_note or "").strip()
+    clean_opening = None if opening_balance is None else Decimal(opening_balance).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    clean_opening_note = None if opening_balance_note is None else opening_balance_note.strip()
     validated_wage = None
     if wage_type is not None or wage_rate is not None:
         eff_type = wage_type if wage_type is not None else preview.wage_type
@@ -630,6 +659,8 @@ def update_labour_person(
         "wage_type": validated_wage[0] if validated_wage else None,
         "wage_rate": format(validated_wage[1], ".2f") if validated_wage else None,
         "wage_note": clean_wage_note,
+        "opening_balance": format(clean_opening, ".2f") if clean_opening is not None else None,
+        "opening_balance_note": clean_opening_note,
         "face_enrolled": face_enrolled,
         "face_subject_ref": clean_face_ref,
         "expected_updated_at": expected_updated_at.isoformat(),
@@ -643,6 +674,7 @@ def update_labour_person(
         if person.updated_at != expected_updated_at:
             raise DomainConflict("Labour details changed; reload and retry.", code="LABOUR_DETAILS_CONFLICT")
         old_name = person.name
+        previous_opening = Decimal(person.opening_balance or "0.00").quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
         new_phone = person.phone if clean_phone is None else clean_phone
         phone_changed = person.phone != new_phone
         person.name = body["name"]
@@ -651,6 +683,12 @@ def update_labour_person(
         if clean_role is not None:
             person.role_label = clean_role
             update_fields.append("role_label")
+        if clean_opening is not None:
+            person.opening_balance = clean_opening
+            update_fields.append("opening_balance")
+        if clean_opening_note is not None:
+            person.opening_balance_note = clean_opening_note
+            update_fields.append("opening_balance_note")
         if face_enrolled is not None:
             person.face_enrolled = bool(face_enrolled)
             update_fields.append("face_enrolled")
@@ -676,6 +714,20 @@ def update_labour_person(
                     module_revision=revisions[CompanyModuleCode.LABOUR],
                 )
         person.save(update_fields=tuple(update_fields))
+        metadata = {
+            "labour_person_id": str(person.pk),
+            "old_name": old_name,
+            "new_name": person.name,
+            "phone_changed": phone_changed,
+            "role_label": person.role_label,
+            "wage_type": person.wage_type,
+            "wage_rate": format(person.wage_rate, ".2f"),
+            "previous_opening_balance": format(previous_opening, ".2f"),
+            "opening_balance": format(Decimal(person.opening_balance or "0.00"), ".2f"),
+            "face_enrolled": person.face_enrolled,
+        }
+        if person.opening_balance_note:
+            metadata["opening_balance_note"] = person.opening_balance_note
         record_event(
             action="labour.person.update",
             actor=current,
@@ -683,16 +735,7 @@ def update_labour_person(
             company=company,
             branch=branch,
             resource=person,
-            metadata={
-                "labour_person_id": str(person.pk),
-                "old_name": old_name,
-                "new_name": person.name,
-                "phone_changed": phone_changed,
-                "role_label": person.role_label,
-                "wage_type": person.wage_type,
-                "wage_rate": format(person.wage_rate, ".2f"),
-                "face_enrolled": person.face_enrolled,
-            },
+            metadata=metadata,
         )
         if wage_changed:
             record_event(
@@ -1991,7 +2034,7 @@ def delete_labour_person(*, actor, company_id, person_id, expected_version, key,
         )
         has_wage_refs = bool(wage_rows) and not only_initial_wage
 
-        if has_non_wage_refs or has_wage_refs:
+        if has_non_wage_refs or has_wage_refs or person.opening_balance != Decimal("0.00"):
             totals_map = _labour_salary_totals_map(person_ids=[person.pk])
             totals = totals_map.get(person.pk)
             was_active = person.is_active
@@ -2023,6 +2066,8 @@ def delete_labour_person(*, actor, company_id, person_id, expected_version, key,
             due = totals.get("balance_due", Decimal("0.00")) if totals else Decimal("0.00")
             if due > 0:
                 message = f"Worker deactivated because history exists — balance due is still ₹{format(due, '.2f')}."
+            elif due < 0:
+                message = f"Worker deactivated because history exists — advance balance is still ₹{format(-due, '.2f')}."
             elif was_active:
                 message = "Worker deactivated because attendance, work, wage, or payment history exists."
             else:

@@ -749,7 +749,7 @@ def delete_supplier(actor, supplier: Supplier, company) -> dict:
             raise NotFound("Shop / Supplier not found.")
         has_entries = SupplierLedgerEntry.objects.filter(supplier=locked).exists()
         has_products = InventoryProduct.objects.filter(default_supplier=locked).exists()
-        if has_entries or has_products:
+        if has_entries or has_products or locked.opening_balance != Decimal("0.00"):
             totals = _supplier_totals(locked.pk, company)
             locked.is_active = False
             locked.save(update_fields=["is_active", "updated_at"])
@@ -767,11 +767,13 @@ def delete_supplier(actor, supplier: Supplier, company) -> dict:
                 },
             )
             due = totals["balance_due"]
-            msg = (
-                f"Deactivated — balance due is still ₹{format(due, '.2f')}."
-                if due > 0
-                else "Shop / Supplier deactivated because it has ledger or product history."
-            )
+            recv = totals["receivable_balance"]
+            if due > 0:
+                msg = f"Deactivated — balance due is still ₹{format(due, '.2f')}."
+            elif recv > 0:
+                msg = f"Deactivated — receivable balance is still ₹{format(recv, '.2f')}."
+            else:
+                msg = "Shop / Supplier deactivated because it has ledger, opening balance, or product history."
             return {
                 "deleted": True,
                 "mode": "deactivated",
@@ -1037,6 +1039,12 @@ def record_stock_in(
 
 
 def _supplier_totals(supplier_id, company) -> dict:
+    opening = _q2(
+        Supplier.objects.filter(company=company, pk=supplier_id)
+        .values_list("opening_balance", flat=True)
+        .first()
+        or Decimal("0.00")
+    )
     active_entries = SupplierLedgerEntry.objects.filter(
         company=company, supplier_id=supplier_id, reversal__isnull=True
     )
@@ -1051,18 +1059,29 @@ def _supplier_totals(supplier_id, company) -> dict:
     purchased = totals[SupplierLedgerEntry.EntryType.PURCHASE]
     paid = totals[SupplierLedgerEntry.EntryType.PAYMENT]
     returned = totals[SupplierLedgerEntry.EntryType.RETURN]
-    balance_due = max(Decimal("0.00"), _q2(purchased - paid - returned))
+    net_balance = _q2(opening + purchased - paid - returned)
+    balance_due = max(Decimal("0.00"), net_balance)
+    receivable_balance = max(Decimal("0.00"), -net_balance)
     return {
+        "opening_balance": opening,
         "total_purchased": purchased,
         "total_paid": paid,
         "total_returned": returned,
+        "net_balance": net_balance,
         "balance_due": balance_due,
+        "receivable_balance": receivable_balance,
     }
 
 
 def supplier_totals_bulk(supplier_ids, company) -> dict:
     if not supplier_ids:
         return {}
+    openings = {
+        sid: _q2(val or Decimal("0.00"))
+        for sid, val in Supplier.objects.filter(
+            company=company, pk__in=supplier_ids
+        ).values_list("pk", "opening_balance")
+    }
     rows = (
         SupplierLedgerEntry.objects.filter(
             company=company, supplier_id__in=supplier_ids, reversal__isnull=True
@@ -1088,14 +1107,19 @@ def supplier_totals_bulk(supplier_ids, company) -> dict:
             "PAYMENT": Decimal("0.00"),
             "RETURN": Decimal("0.00"),
         }
+        opening = openings.get(sid, Decimal("0.00"))
         purchased = b["PURCHASE"]
         paid = b["PAYMENT"]
         returned = b["RETURN"]
+        net_balance = _q2(opening + purchased - paid - returned)
         out[sid] = {
+            "opening_balance": opening,
             "total_purchased": purchased,
             "total_paid": paid,
             "total_returned": returned,
-            "balance_due": max(Decimal("0.00"), _q2(purchased - paid - returned)),
+            "net_balance": net_balance,
+            "balance_due": max(Decimal("0.00"), net_balance),
+            "receivable_balance": max(Decimal("0.00"), -net_balance),
         }
     return out
 
@@ -1110,11 +1134,15 @@ def supplier_data(supplier: Supplier, totals=None) -> dict:
         "name": supplier.name,
         "phone": supplier.phone,
         "notes": supplier.notes,
+        "opening_balance": format(_q2(supplier.opening_balance or Decimal("0.00")), ".2f"),
+        "opening_balance_note": supplier.opening_balance_note,
         "is_active": supplier.is_active,
         "total_purchased": format(t["total_purchased"], ".2f"),
         "total_paid": format(t["total_paid"], ".2f"),
         "total_returned": format(t["total_returned"], ".2f"),
+        "net_balance": format(t["net_balance"], ".2f"),
         "balance_due": format(t["balance_due"], ".2f"),
+        "receivable_balance": format(t["receivable_balance"], ".2f"),
         "created_at": supplier.created_at.isoformat(),
         "updated_at": supplier.updated_at.isoformat(),
     }
@@ -1152,10 +1180,22 @@ def supplier_entry_data(entry: SupplierLedgerEntry, running_balance=None) -> dic
     }
 
 
-def create_supplier(actor, company, branch, *, name, phone="", notes=""):
+def create_supplier(
+    actor,
+    company,
+    branch,
+    *,
+    name,
+    phone="",
+    notes="",
+    opening_balance=Decimal("0.00"),
+    opening_balance_note="",
+):
     clean_name = (name or "").strip()
     if not clean_name:
         raise ValidationError({"name": "Shop / Supplier name is required."})
+    q_opening = _q2(opening_balance or Decimal("0.00"))
+    clean_opening_note = (opening_balance_note or "").strip()
     norm = normalize_supplier_name(clean_name)
     with transaction.atomic():
         if Supplier.objects.filter(
@@ -1171,8 +1211,17 @@ def create_supplier(actor, company, branch, *, name, phone="", notes=""):
             name=clean_name,
             phone=(phone or "").strip(),
             notes=(notes or "").strip(),
+            opening_balance=q_opening,
+            opening_balance_note=clean_opening_note,
             created_by=actor,
         )
+        metadata = {
+            "supplier_id": str(supplier.pk),
+            "name": supplier.name,
+            "opening_balance": format(q_opening, ".2f"),
+        }
+        if clean_opening_note:
+            metadata["opening_balance_note"] = clean_opening_note
         record_event(
             action="inventory.supplier.create",
             actor=actor,
@@ -1180,7 +1229,7 @@ def create_supplier(actor, company, branch, *, name, phone="", notes=""):
             company=company,
             branch=branch,
             resource=supplier,
-            metadata={"supplier_id": str(supplier.pk), "name": supplier.name},
+            metadata=metadata,
         )
         return supplier
 
@@ -1200,13 +1249,27 @@ def update_supplier(actor, supplier, data: dict):
                 "An active shop / supplier with this name already exists.",
                 code="SUPPLIER_DUPLICATE_NAME",
             )
+        previous_opening = _q2(locked.opening_balance or Decimal("0.00"))
         locked.name = next_name
         if "phone" in data:
             locked.phone = (data["phone"] or "").strip()
         if "notes" in data:
             locked.notes = (data["notes"] or "").strip()
+        if "opening_balance" in data:
+            locked.opening_balance = _q2(data["opening_balance"] or Decimal("0.00"))
+        if "opening_balance_note" in data:
+            locked.opening_balance_note = (data["opening_balance_note"] or "").strip()
         locked.is_active = next_active
         locked.save()
+        metadata = {
+            "supplier_id": str(locked.pk),
+            "name": locked.name,
+            "is_active": locked.is_active,
+            "previous_opening_balance": format(previous_opening, ".2f"),
+            "opening_balance": format(_q2(locked.opening_balance), ".2f"),
+        }
+        if locked.opening_balance_note:
+            metadata["opening_balance_note"] = locked.opening_balance_note
         record_event(
             action="inventory.supplier.update",
             actor=actor,
@@ -1214,11 +1277,7 @@ def update_supplier(actor, supplier, data: dict):
             company=locked.company,
             branch=locked.branch,
             resource=locked,
-            metadata={
-                "supplier_id": str(locked.pk),
-                "name": locked.name,
-                "is_active": locked.is_active,
-            },
+            metadata=metadata,
         )
         return locked
 

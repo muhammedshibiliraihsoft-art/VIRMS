@@ -391,3 +391,89 @@ class LabourAttendanceAndSalaryTests(TestCase):
         self.assertEqual(att_res.status_code, 200, att_res.content)
         with self.assertRaises(IntegrityError), transaction.atomic():
             LabourAttendance.objects.filter(pk=att_res.data["results"][0]["id"]).delete()
+
+    def test_labour_opening_balance_payable_receivable_and_safe_delete(self):
+        events_before = AccountingEvent.objects.filter(tenant=self.company).count()
+
+        # 1) Default (omitted) opening balance is 0.00
+        plain = self.client.post(
+            f"{self.base}people/",
+            {"branch_id": str(self.branch.pk), "name": "Plain Worker"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="lab-ob-plain",
+        )
+        self.assertEqual(plain.status_code, 201, plain.content)
+        self.assertEqual(plain.data["opening_balance"], "0.00")
+        self.assertEqual(plain.data["balance_due"], "0.00")
+
+        # 2) Positive opening balance (Payable / owed salary)
+        pay_res = self.client.post(
+            f"{self.base}people/",
+            {
+                "branch_id": str(self.branch.pk),
+                "name": "Payable Worker",
+                "opening_balance": "4000.00",
+                "opening_balance_note": "Prior month salary due",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="lab-ob-payable",
+        )
+        self.assertEqual(pay_res.status_code, 201, pay_res.content)
+        self.assertEqual(pay_res.data["opening_balance"], "4000.00")
+        self.assertEqual(pay_res.data["opening_balance_note"], "Prior month salary due")
+        self.assertEqual(pay_res.data["balance_due"], "4000.00")
+
+        # 3) Negative opening balance (Receivable / advance owed by worker)
+        adv_res = self.client.post(
+            f"{self.base}people/",
+            {
+                "branch_id": str(self.branch.pk),
+                "name": "Advance Worker",
+                "opening_balance": "-2500.00",
+                "opening_balance_note": "Old advance taken",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="lab-ob-adv",
+        )
+        self.assertEqual(adv_res.status_code, 201, adv_res.content)
+        self.assertEqual(adv_res.data["opening_balance"], "-2500.00")
+        self.assertEqual(adv_res.data["balance_due"], "-2500.00")
+
+        # Salary summary includes opening balances in due/advance, NOT in period_earned/period_paid
+        summary = self.client.get(f"{self.base}salary-summary/")
+        self.assertEqual(summary.status_code, 200, summary.content)
+        self.assertEqual(summary.data["total_balance_due"], "4000.00")
+        self.assertEqual(summary.data["total_advance_balance"], "2500.00")
+        self.assertEqual(summary.data["period_earned_total"], "0.00")
+        self.assertEqual(summary.data["period_paid_total"], "0.00")
+
+        # Update opening balance via PATCH
+        upd = self.client.patch(
+            f"{self.base}people/{adv_res.data['id']}/",
+            {
+                "name": "Advance Worker",
+                "phone": "",
+                "opening_balance": "-1500.00",
+                "opening_balance_note": "Updated advance",
+                "expected_updated_at": adv_res.data["updated_at"],
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="lab-ob-patch",
+        )
+        self.assertEqual(upd.status_code, 200, upd.content)
+        self.assertEqual(upd.data["opening_balance"], "-1500.00")
+        self.assertEqual(upd.data["balance_due"], "-1500.00")
+
+        # Non-zero opening balance triggers safe deactivate instead of hard delete
+        del_adv = self.client.delete(
+            f"{self.base}people/{adv_res.data['id']}/",
+            {"expected_version": upd.data["status_version"]},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="lab-ob-del-adv",
+        )
+        self.assertEqual(del_adv.status_code, 200, del_adv.content)
+        self.assertEqual(del_adv.data["mode"], "deactivated")
+        self.assertIn("advance balance", del_adv.data["message"].lower())
+
+        # Zero Cash/Bank / AccountingEvent side effects
+        self.assertEqual(AccountingEvent.objects.filter(tenant=self.company).count(), events_before)

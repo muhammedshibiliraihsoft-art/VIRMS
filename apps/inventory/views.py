@@ -408,6 +408,10 @@ class SupplierListCreateView(InventoryAPIView):
                 sum((totals_map[s.pk]["balance_due"] for s in suppliers), Decimal("0.00")),
                 ".2f",
             ),
+            "total_receivable_balance": format(
+                sum((totals_map[s.pk]["receivable_balance"] for s in suppliers), Decimal("0.00")),
+                ".2f",
+            ),
         }
         return Response({"results": results, "count": len(results), "summary": summary})
 
@@ -547,7 +551,7 @@ class SupplierLedgerEntryListCreateView(InventoryAPIView):
             .select_related("reversal")
             .order_by("effective_at", "created_at", "id")
         )
-        running = Decimal("0.00")
+        running = services._q2(supplier.opening_balance or Decimal("0.00"))
         rows = []
         for entry in entries:
             is_rev = hasattr(entry, "reversal")

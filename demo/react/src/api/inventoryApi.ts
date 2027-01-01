@@ -141,11 +141,15 @@ export interface InventorySupplier {
   name: string;
   phone: string;
   notes: string;
+  opening_balance?: string;
+  opening_balance_note?: string;
   is_active: boolean;
   total_purchased: string;
   total_paid: string;
   total_returned: string;
+  net_balance?: string;
   balance_due: string;
+  receivable_balance?: string;
   created_at: string;
   updated_at: string;
 }
@@ -157,6 +161,7 @@ export interface SupplierSummary {
   total_paid: string;
   total_returned: string;
   total_balance_due: string;
+  total_receivable_balance?: string;
 }
 
 export interface SupplierListResponse {
@@ -202,12 +207,16 @@ export interface CreateSupplierInput {
   name: string;
   phone?: string;
   notes?: string;
+  opening_balance?: string;
+  opening_balance_note?: string;
 }
 
 export interface UpdateSupplierInput {
   name?: string;
   phone?: string;
   notes?: string;
+  opening_balance?: string;
+  opening_balance_note?: string;
   is_active?: boolean;
 }
 

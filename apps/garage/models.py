@@ -410,6 +410,8 @@ class LabourPerson(TimestampedUUIDModel):
     role_label = models.CharField(max_length=80, blank=True, default="")
     wage_type = models.CharField(max_length=16, choices=WageType.choices, default=WageType.NONE)
     wage_rate = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0.00"))
+    opening_balance = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0.00"))
+    opening_balance_note = models.CharField(max_length=250, blank=True, default="")
     face_enrolled = models.BooleanField(default=False)
     face_subject_ref = models.CharField(max_length=120, blank=True, default="")
     is_active = models.BooleanField(default=True)

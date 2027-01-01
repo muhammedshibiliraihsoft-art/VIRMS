@@ -149,6 +149,8 @@ export interface LabourPerson {
   role_label?: string;
   wage_type?: LabourWageType;
   wage_rate?: string;
+  opening_balance?: string;
+  opening_balance_note?: string;
   face_enrolled?: boolean;
   face_subject_ref?: string;
   earned_total?: string;
@@ -1024,6 +1026,8 @@ export const garageApi = {
       wage_type?: LabourWageType;
       wage_rate?: string;
       wage_note?: string;
+      opening_balance?: string;
+      opening_balance_note?: string;
       face_enrolled?: boolean;
       face_subject_ref?: string;
     },

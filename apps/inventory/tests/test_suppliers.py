@@ -402,3 +402,125 @@ class SupplierCreditLedgerTests(TestCase):
         )
         self.assertEqual(again.status_code, 409, again.content)
         self.assertEqual(again.data["code"], "STOCK_BATCH_ALREADY_USED")
+
+class SupplierOpeningBalanceTests(TestCase):
+    def setUp(self):
+        self.company = Tenant.objects.create(name="Supplier OB Test Co", slug="supplier-ob-test-co")
+        self.branch = Branch.objects.create(tenant=self.company, name="Pandikkad")
+        self.accountant = make_user("sup-ob-accountant", role="accountant", tenant=self.company)
+        self.client = APIClient()
+        self.client.force_authenticate(user=self.accountant)
+
+    def _create_supplier(self, name="Excellent Auto Parts", key="sup-ob-1"):
+        resp = self.client.post(
+            "/api/v1/inventory/suppliers/",
+            {"company_id": str(self.company.pk), "name": name, "phone": "9876543210"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY=key,
+        )
+        self.assertEqual(resp.status_code, 201, resp.content)
+        return resp.data
+
+    def test_supplier_opening_balance_payable_receivable_and_safe_delete(self):
+        from apps.accounting.models import AccountingEvent
+
+        events_before = AccountingEvent.objects.filter(tenant=self.company).count()
+
+        # 1) Default (omitted) opening balance is 0.00
+        plain = self._create_supplier("No Opening Shop", "sup-ob-plain")
+        self.assertEqual(plain["opening_balance"], "0.00")
+        self.assertEqual(plain["balance_due"], "0.00")
+        self.assertEqual(plain["receivable_balance"], "0.00")
+
+        # 2) Positive opening balance (Payable / to give)
+        pay_res = self.client.post(
+            "/api/v1/inventory/suppliers/",
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "name": "Payable Opening Shop",
+                "opening_balance": "5000.00",
+                "opening_balance_note": "Old pending bill",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="sup-ob-payable",
+        )
+        self.assertEqual(pay_res.status_code, 201, pay_res.content)
+        self.assertEqual(pay_res.data["opening_balance"], "5000.00")
+        self.assertEqual(pay_res.data["opening_balance_note"], "Old pending bill")
+        self.assertEqual(pay_res.data["balance_due"], "5000.00")
+        self.assertEqual(pay_res.data["receivable_balance"], "0.00")
+        self.assertEqual(pay_res.data["net_balance"], "5000.00")
+
+        # Purchase adds onto opening balance and ledger running_balance starts from opening_balance
+        buy = self.client.post(
+            f"/api/v1/inventory/suppliers/{pay_res.data['id']}/entries/",
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "entry_type": "PURCHASE",
+                "amount": "1500.00",
+                "reference": "OB-BILL-1",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="sup-ob-buy",
+        )
+        self.assertEqual(buy.status_code, 201, buy.content)
+        entries = self.client.get(
+            f"/api/v1/inventory/suppliers/{pay_res.data['id']}/entries/?company_id={self.company.pk}"
+        )
+        self.assertEqual(entries.status_code, 200, entries.content)
+        self.assertEqual(entries.data["supplier"]["balance_due"], "6500.00")
+        self.assertEqual(entries.data["results"][0]["running_balance"], "6500.00")
+
+        # 3) Negative opening balance (Receivable / to receive)
+        recv_res = self.client.post(
+            "/api/v1/inventory/suppliers/",
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "name": "Receivable Opening Shop",
+                "opening_balance": "-3000.00",
+                "opening_balance_note": "Old advance paid",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="sup-ob-recv",
+        )
+        self.assertEqual(recv_res.status_code, 201, recv_res.content)
+        self.assertEqual(recv_res.data["opening_balance"], "-3000.00")
+        self.assertEqual(recv_res.data["balance_due"], "0.00")
+        self.assertEqual(recv_res.data["receivable_balance"], "3000.00")
+        self.assertEqual(recv_res.data["net_balance"], "-3000.00")
+
+        # Summary aggregates both payable and receivable
+        listed = self.client.get(f"/api/v1/inventory/suppliers/?company_id={self.company.pk}")
+        self.assertEqual(listed.status_code, 200, listed.content)
+        self.assertEqual(listed.data["summary"]["total_balance_due"], "6500.00")
+        self.assertEqual(listed.data["summary"]["total_receivable_balance"], "3000.00")
+
+        # Update opening balance via PATCH
+        upd = self.client.patch(
+            f"/api/v1/inventory/suppliers/{recv_res.data['id']}/",
+            {
+                "company_id": str(self.company.pk),
+                "opening_balance": "-2000.00",
+                "opening_balance_note": "Corrected advance",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="sup-ob-patch",
+        )
+        self.assertEqual(upd.status_code, 200, upd.content)
+        self.assertEqual(upd.data["opening_balance"], "-2000.00")
+        self.assertEqual(upd.data["receivable_balance"], "2000.00")
+
+        # Non-zero opening balance triggers safe deactivate instead of hard delete
+        del_recv = self.client.delete(
+            f"/api/v1/inventory/suppliers/{recv_res.data['id']}/?company_id={self.company.pk}",
+            HTTP_IDEMPOTENCY_KEY="sup-ob-del-recv",
+        )
+        self.assertEqual(del_recv.status_code, 200, del_recv.content)
+        self.assertEqual(del_recv.data["mode"], "deactivated")
+        self.assertIn("receivable balance", del_recv.data["message"].lower())
+
+        # Zero Cash/Bank / AccountingEvent side effects
+        self.assertEqual(AccountingEvent.objects.filter(tenant=self.company).count(), events_before)
