@@ -346,6 +346,7 @@ def compute_balance_breakdown(*, tenant, branch_ids=None, branch_id=None, metric
             movements_qs.aggregate(s=Coalesce(Sum("delta"), ZERO))["s"]
         )
         pool_summary = None
+        pool_error_code = None
         if actor is not None:
             try:
                 from apps.investment.views import InvestorPoolSummaryView
@@ -357,8 +358,15 @@ def compute_balance_breakdown(*, tenant, branch_ids=None, branch_id=None, metric
                 resp = InvestorPoolSummaryView.as_view()(req, company_id=tenant.pk)
                 if resp.status_code == 200 and resp.data.get("available_amount") is not None:
                     pool_summary = resp.data
+                else:
+                    pool_error_code = (
+                        resp.data.get("code")
+                        if isinstance(getattr(resp, "data", None), dict) and resp.data.get("code")
+                        else "INVESTOR_POOL_UNAVAILABLE"
+                    )
             except Exception:
                 pool_summary = None
+                pool_error_code = "INVESTOR_POOL_UNAVAILABLE"
 
         if pool_summary is not None:
             pool_available = Decimal(str(pool_summary["available_amount"]))
@@ -515,11 +523,13 @@ def compute_balance_breakdown(*, tenant, branch_ids=None, branch_id=None, metric
             "as_of": timezone.now().isoformat(),
             "total_amount": _fmt(comp_total),
             "items_sum": _fmt(comp_total),
-            "reconciled": True,
+            "reconciled": False,
+            "pool_unavailable": True,
+            "pool_unavailable_code": pool_error_code or "INVESTOR_POOL_UNAVAILABLE",
             "groups": [
                 {
                     "key": "company_sources",
-                    "title": "Company Liquidity Breakdown",
+                    "title": "Unreconciled Fallback — Investor Pool Review Required",
                     "subtotal": _fmt(comp_total),
                     "items": comp_items,
                 }

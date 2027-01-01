@@ -113,6 +113,17 @@ def _job_actor_branch_id(*, actor, company_id, job):
     return job.branch_id
 
 
+def _job_matches_actor_branch(job, branch) -> bool:
+    return (
+        job.branch_id == branch.pk
+        or (
+            job.status == GarageJob.Status.OPEN
+            and job.context == GarageJob.Context.EXTERNAL_CUSTOMER
+            and job.vehicle.current_branch_id == branch.pk
+        )
+    )
+
+
 def _preview_scoped_vehicle_expense(*, actor, company_id, expense_id):
     company = Tenant.objects.filter(pk=company_id, is_active=True).first()
     if company is None:
@@ -3820,6 +3831,7 @@ def correct_customer_cost_payment(*, actor, company_id, job_id, cost_id, payment
 
 def record_charge(*, actor, company_id, job_id, amount, expected_version, reason, key, path, reference="", discount_amount=Decimal("0.00"), discount_reason=""):
     preview = _preview_scoped_job(actor=actor, company_id=company_id, job_id=job_id, action="garage.charge.record")
+    actor_branch_id = _job_actor_branch_id(actor=actor, company_id=company_id, job=preview)
     reference = reference.strip()
     clean_discount = Decimal(discount_amount or Decimal("0.00"))
     if clean_discount < 0:
@@ -3835,10 +3847,15 @@ def record_charge(*, actor, company_id, job_id, amount, expected_version, reason
     }
 
     def operation(company, branch, revisions, current):
-        job = GarageJob.objects.select_for_update().filter(tenant=company, pk=job_id, branch=branch).first()
-        if job is None:
+        job = (
+            GarageJob.objects.select_for_update()
+            .select_related("vehicle", "branch")
+            .filter(tenant=company, pk=job_id)
+            .first()
+        )
+        if job is None or not _job_matches_actor_branch(job, branch):
             raise NotFound("Job not found.")
-        _require_job_action(current, "garage.charge.record", company, branch, job)
+        _require_job_action(current, "garage.charge.record", company, job.branch, job)
         if job.status != GarageJob.Status.OPEN or job.context != GarageJob.Context.EXTERNAL_CUSTOMER:
             raise DomainConflict("An open external customer Job is required.", code="GARAGE_CUSTOMER_JOB_REQUIRED")
         previous = job.customer_charges.order_by("-version").first()
@@ -3898,7 +3915,7 @@ def record_charge(*, actor, company_id, job_id, amount, expected_version, reason
         return DomainMutationResult(201, charge_data(charge))
 
     try:
-        return execute_domain_mutation(actor=actor, company_id=company_id, method="POST", path=path, key=key, body=body, action="garage.charge.record", module_codes=(CompanyModuleCode.GARAGE,), idempotency_model=VehicleIdempotencyRecord, operation=operation, branch_id=preview.branch_id, authorize_replay=lambda current, company, branch: _require_job_action(current, "garage.charge.record", company, branch))
+        return execute_domain_mutation(actor=actor, company_id=company_id, method="POST", path=path, key=key, body=body, action="garage.charge.record", module_codes=(CompanyModuleCode.GARAGE,), idempotency_model=VehicleIdempotencyRecord, operation=operation, branch_id=actor_branch_id, authorize_replay=lambda current, company, branch: _require_job_action(current, "garage.charge.record", company, branch))
     except IntegrityError as exc:
         if _constraint_name(exc) == "garage_charge_v1_norm_ref_uq":
             raise DomainConflict("This charge voucher reference already exists in this Company.", code="GARAGE_VOUCHER_REFERENCE_DUPLICATE") from exc
@@ -3931,6 +3948,7 @@ def record_receipt(*, actor, company_id, job_id, account_id, amount, reference, 
         action="garage.receipt.record",
         extra_actions=("accounting.receipt.create",),
     )
+    actor_branch_id = _job_actor_branch_id(actor=actor, company_id=company_id, job=preview)
     reference = reference.strip()
     body = {"account_id": str(account_id), "amount": str(amount), "reference": reference,
             "effective_at": effective_at.isoformat() if effective_at else None}
@@ -3940,11 +3958,16 @@ def record_receipt(*, actor, company_id, job_id, account_id, amount, reference, 
         require_action(current, "accounting.receipt.create", company=company, branch=branch)
 
     def operation(company, branch, revisions, current):
-        job = GarageJob.objects.select_for_update().filter(tenant=company, pk=job_id, branch=branch).first()
-        if job is None:
+        job = (
+            GarageJob.objects.select_for_update()
+            .select_related("vehicle", "branch")
+            .filter(tenant=company, pk=job_id)
+            .first()
+        )
+        if job is None or not _job_matches_actor_branch(job, branch):
             raise NotFound("Job not found.")
-        _require_job_action(current, "garage.receipt.record", company, branch, job)
-        require_action(current, "accounting.receipt.create", company=company, branch=branch, resource=job)
+        _require_job_action(current, "garage.receipt.record", company, job.branch, job)
+        require_action(current, "accounting.receipt.create", company=company, branch=branch)
         if job.context != GarageJob.Context.EXTERNAL_CUSTOMER:
             raise DomainConflict("An external customer Job is required.", code="GARAGE_CUSTOMER_JOB_REQUIRED")
         charge = job.customer_charges.order_by("-version").first()
@@ -3973,7 +3996,7 @@ def record_receipt(*, actor, company_id, job_id, account_id, amount, reference, 
         account = AccountingAccount.objects.select_for_update().filter(tenant=company, pk=account_id, is_active=True).first()
         if account is None:
             raise NotFound("Cash/Bank account not found.")
-        event = _event_row(tenant=company, branch=branch, event_type=AccountingEvent.EventType.GARAGE_RECEIPT,
+        event = _event_row(tenant=company, branch=job.branch, event_type=AccountingEvent.EventType.GARAGE_RECEIPT,
             amount=amount, actor=current, revision=revisions[CompanyModuleCode.ACCOUNTING],
             description="Garage customer receipt", source_reference=reference, effective_at=when)
         AccountMovement.objects.create(tenant=company, event=event, account=account, delta=amount)
@@ -3985,7 +4008,7 @@ def record_receipt(*, actor, company_id, job_id, account_id, amount, reference, 
     try:
         return execute_domain_mutation(actor=actor, company_id=company_id, method="POST", path=path, key=key, body=body,
             action="garage.receipt.record", module_codes=(CompanyModuleCode.ACCOUNTING,),
-            idempotency_model=VehicleIdempotencyRecord, operation=operation, branch_id=preview.branch_id, authorize_replay=authorize)
+            idempotency_model=VehicleIdempotencyRecord, operation=operation, branch_id=actor_branch_id, authorize_replay=authorize)
     except IntegrityError as exc:
         if _constraint_name(exc) in {"garage_receipt_norm_ref_uq", "garage_receipt_reference_uq"}:
             raise DomainConflict("This Garage receipt reference already exists in this Company.", code="GARAGE_RECEIPT_REFERENCE_DUPLICATE") from exc
@@ -4324,12 +4347,18 @@ def create_job(*, actor, company_id, branch_id, vehicle_id, context, contact_nam
 
 def change_status(*, actor, company_id, job_id, status, expected_version, key, path):
     preview = _preview_scoped_job(actor=actor, company_id=company_id, job_id=job_id, action="garage.job.status")
+    actor_branch_id = _job_actor_branch_id(actor=actor, company_id=company_id, job=preview)
     body = {"status": status, "expected_version": expected_version}
     def operation(company, branch, revisions, current):
-        job = GarageJob.objects.select_for_update().filter(tenant=company, pk=job_id, branch=branch).first()
-        if job is None:
+        job = (
+            GarageJob.objects.select_for_update()
+            .select_related("vehicle", "branch")
+            .filter(tenant=company, pk=job_id)
+            .first()
+        )
+        if job is None or not _job_matches_actor_branch(job, branch):
             raise NotFound("Job not found.")
-        _require_job_action(current, "garage.job.status", company, branch, job)
+        _require_job_action(current, "garage.job.status", company, job.branch, job)
         if status == GarageJob.Status.COMPLETED and job.context == GarageJob.Context.EXTERNAL_CUSTOMER:
             latest_charge = job.customer_charges.order_by("-version", "-id").first()
             if latest_charge is None:
@@ -4363,9 +4392,9 @@ def change_status(*, actor, company_id, job_id, status, expected_version, key, p
             ).first()
             if vehicle is None:
                 raise NotFound("Vehicle not found.")
-            if not branch.is_active:
+            if not job.branch.is_active:
                 raise DomainConflict("Cannot reopen a Job on an inactive Branch.", code="GARAGE_BRANCH_INACTIVE")
-            if vehicle.current_branch_id != branch.pk:
+            if vehicle.current_branch_id != job.branch_id:
                 raise DomainConflict(
                     "Cannot reopen a Job after the Vehicle moved to another Branch.",
                     code="GARAGE_VEHICLE_BRANCH_CHANGED",
@@ -4403,7 +4432,7 @@ def change_status(*, actor, company_id, job_id, status, expected_version, key, p
         job.save(update_fields=("status", "status_version", "updated_at"))
         record_event(action="garage.job.status", actor=current, subject=current, company=company, branch=branch, resource=job, metadata={"job_id": str(job.pk), "previous_state": previous, "new_state": status})
         return DomainMutationResult(200, job_data(job))
-    return execute_domain_mutation(actor=actor, company_id=company_id, method="POST", path=path, key=key, body=body, action="garage.job.status", module_codes=(CompanyModuleCode.GARAGE,), idempotency_model=VehicleIdempotencyRecord, operation=operation, branch_id=preview.branch_id, require_active_branch=False, authorize_replay=lambda current, company, branch: _require_job_action(current, "garage.job.status", company, branch))
+    return execute_domain_mutation(actor=actor, company_id=company_id, method="POST", path=path, key=key, body=body, action="garage.job.status", module_codes=(CompanyModuleCode.GARAGE,), idempotency_model=VehicleIdempotencyRecord, operation=operation, branch_id=actor_branch_id, require_active_branch=False, authorize_replay=lambda current, company, branch: _require_job_action(current, "garage.job.status", company, branch))
 
 
 def update_job_contact(*, actor, company_id, job_id, key, path, contact_name=None, contact_phone=None):

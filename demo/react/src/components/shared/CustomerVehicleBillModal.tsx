@@ -69,7 +69,13 @@ export const CustomerVehicleBillModal: React.FC<Props> = ({
     return branchOptions.find((b) => b.id === billBranchId)?.name ?? '';
   }, [billBranchId, branchOptions]);
 
-  const lockedBranchName = currentCompany?.branches?.[0]?.name || '';
+  const resolveLockedBranchName = (branchId?: string | null, branchName?: string | null) => {
+    if (branchId) {
+      const matched = currentCompany?.branches?.find((b) => b.id === branchId)?.name;
+      if (matched) return matched;
+    }
+    return branchName || currentCompany?.branches?.[0]?.name || '';
+  };
 
   const printQuery = useQuery({
     queryKey: ['garage', userId, companyId, 'print', jobId],
@@ -150,7 +156,7 @@ export const CustomerVehicleBillModal: React.FC<Props> = ({
   const executePrint = (override?: GaragePrintData) => {
     const target = override ?? payload;
     if (!target) return;
-    const lockedPrintBranch = lockedBranchName || target.branch_name;
+    const lockedPrintBranch = resolveLockedBranchName(target.branch_id, target.branch_name);
     const html = buildGarageDocument(target, 'charge', {
       layout: paperSize,
       copy: copyMode,
@@ -177,7 +183,7 @@ export const CustomerVehicleBillModal: React.FC<Props> = ({
                 label: 'Bill Header',
                 value: isCompanyWide
                   ? (selectedBillBranchName || 'Overall (Company)')
-                  : (lockedBranchName || payload.branch_name),
+                  : resolveLockedBranchName(payload.branch_id, payload.branch_name),
               },
               { label: 'Job', value: payload.status },
             ]
