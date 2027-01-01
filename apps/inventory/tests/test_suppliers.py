@@ -524,3 +524,187 @@ class SupplierOpeningBalanceTests(TestCase):
 
         # Zero Cash/Bank / AccountingEvent side effects
         self.assertEqual(AccountingEvent.objects.filter(tenant=self.company).count(), events_before)
+
+    def test_fin001_supplier_purchase_reversal_uses_opening_balance_and_fin003_precision(self):
+        from apps.inventory.services import _q2
+
+        # FIN-003: 27-digit integer + 2 decimals quantizes cleanly without InvalidOperation
+        big = _q2(Decimal("100000000000000000000000000.00"))
+        self.assertEqual(format(big, ".2f"), "100000000000000000000000000.00")
+
+        # FIN-001 (Payable opening balance): 100 opening + 80 purchase - 20 payment -> reverse 80 succeeds (80 remains)
+        sup_pos = self.client.post(
+            "/api/v1/inventory/suppliers/",
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "name": "FIN001 Payable Shop",
+                "opening_balance": "100.00",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="fin001-pos-sup",
+        )
+        self.assertEqual(sup_pos.status_code, 201, sup_pos.content)
+        buy_pos = self.client.post(
+            f"/api/v1/inventory/suppliers/{sup_pos.data['id']}/entries/",
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "entry_type": "PURCHASE",
+                "amount": "80.00",
+                "reference": "FIN001-B1",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="fin001-pos-buy",
+        )
+        self.assertEqual(buy_pos.status_code, 201, buy_pos.content)
+        pay_pos = self.client.post(
+            f"/api/v1/inventory/suppliers/{sup_pos.data['id']}/entries/",
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "entry_type": "PAYMENT",
+                "amount": "20.00",
+                "payment_mode": "CASH",
+                "reference": "FIN001-P1",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="fin001-pos-pay",
+        )
+        self.assertEqual(pay_pos.status_code, 201, pay_pos.content)
+        rev_pos = self.client.post(
+            f"/api/v1/inventory/suppliers/{sup_pos.data['id']}/entries/{buy_pos.data['entry']['id']}/reverse/",
+            {"company_id": str(self.company.pk), "reason": "Entered duplicate bill"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="fin001-pos-rev",
+        )
+        self.assertEqual(rev_pos.status_code, 200, rev_pos.content)
+        self.assertEqual(rev_pos.data["supplier"]["balance_due"], "80.00")
+
+        # FIN-001 (Receivable / negative opening balance): -50 opening + 80 purchase - 20 payment -> reverse 80 blocked
+        sup_neg = self.client.post(
+            "/api/v1/inventory/suppliers/",
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "name": "FIN001 Receivable Shop",
+                "opening_balance": "-50.00",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="fin001-neg-sup",
+        )
+        self.assertEqual(sup_neg.status_code, 201, sup_neg.content)
+        buy_neg = self.client.post(
+            f"/api/v1/inventory/suppliers/{sup_neg.data['id']}/entries/",
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "entry_type": "PURCHASE",
+                "amount": "80.00",
+                "reference": "FIN001-B2",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="fin001-neg-buy",
+        )
+        self.assertEqual(buy_neg.status_code, 201, buy_neg.content)
+        pay_neg = self.client.post(
+            f"/api/v1/inventory/suppliers/{sup_neg.data['id']}/entries/",
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "entry_type": "PAYMENT",
+                "amount": "20.00",
+                "payment_mode": "CASH",
+                "reference": "FIN001-P2",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="fin001-neg-pay",
+        )
+        self.assertEqual(pay_neg.status_code, 201, pay_neg.content)
+        rev_neg_blocked = self.client.post(
+            f"/api/v1/inventory/suppliers/{sup_neg.data['id']}/entries/{buy_neg.data['entry']['id']}/reverse/",
+            {"company_id": str(self.company.pk), "reason": "Try reversing with payment"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="fin001-neg-rev-block",
+        )
+        self.assertEqual(rev_neg_blocked.status_code, 409, rev_neg_blocked.content)
+        self.assertEqual(rev_neg_blocked.json()["code"], "SUPPLIER_REVERSAL_EXCEEDS_BALANCE")
+
+        # After reversing the payment, reversing the purchase returns net balance to -50.00 (50.00 receivable)
+        self.client.post(
+            f"/api/v1/inventory/suppliers/{sup_neg.data['id']}/entries/{pay_neg.data['entry']['id']}/reverse/",
+            {"company_id": str(self.company.pk), "reason": "Reverse payment first"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="fin001-neg-rev-pay",
+        )
+        rev_neg_ok = self.client.post(
+            f"/api/v1/inventory/suppliers/{sup_neg.data['id']}/entries/{buy_neg.data['entry']['id']}/reverse/",
+            {"company_id": str(self.company.pk), "reason": "Now reverse purchase"},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="fin001-neg-rev-ok",
+        )
+        self.assertEqual(rev_neg_ok.status_code, 200, rev_neg_ok.content)
+        self.assertEqual(rev_neg_ok.data["supplier"]["receivable_balance"], "50.00")
+
+        # FIN-003 cancellation: ₹0.01 opening + huge purchase - identical huge payment must retain ₹0.01
+        huge = "100000000000000000000000000.00"
+        sup_cancel = self.client.post(
+            "/api/v1/inventory/suppliers/",
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "name": "FIN003 Cancellation Shop",
+                "opening_balance": "0.01",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="fin003-cancel-sup",
+        )
+        self.assertEqual(sup_cancel.status_code, 201, sup_cancel.content)
+        buy_huge = self.client.post(
+            f"/api/v1/inventory/suppliers/{sup_cancel.data['id']}/entries/",
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "entry_type": "PURCHASE",
+                "amount": huge,
+                "reference": "FIN003-B1",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="fin003-cancel-buy",
+        )
+        self.assertEqual(buy_huge.status_code, 201, buy_huge.content)
+        pay_huge = self.client.post(
+            f"/api/v1/inventory/suppliers/{sup_cancel.data['id']}/entries/",
+            {
+                "company_id": str(self.company.pk),
+                "branch_id": str(self.branch.pk),
+                "entry_type": "PAYMENT",
+                "amount": huge,
+                "payment_mode": "BANK",
+                "reference": "FIN003-P1",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="fin003-cancel-pay",
+        )
+        self.assertEqual(pay_huge.status_code, 201, pay_huge.content)
+
+        # Single detail
+        detail = self.client.get(
+            f"/api/v1/inventory/suppliers/{sup_cancel.data['id']}/?company_id={self.company.pk}"
+        )
+        self.assertEqual(detail.status_code, 200, detail.content)
+        self.assertEqual(detail.data["balance_due"], "0.01")
+        self.assertEqual(detail.data["net_balance"], "0.01")
+
+        # Bulk list
+        listed = self.client.get(f"/api/v1/inventory/suppliers/?company_id={self.company.pk}")
+        self.assertEqual(listed.status_code, 200, listed.content)
+        row = next(r for r in listed.data["results"] if r["id"] == sup_cancel.data["id"])
+        self.assertEqual(row["balance_due"], "0.01")
+
+        # Ledger running balance
+        ledger = self.client.get(
+            f"/api/v1/inventory/suppliers/{sup_cancel.data['id']}/entries/?company_id={self.company.pk}"
+        )
+        self.assertEqual(ledger.status_code, 200, ledger.content)
+        self.assertEqual(ledger.data["results"][0]["running_balance"], "0.01")

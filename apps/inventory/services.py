@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_HALF_UP, localcontext
 import hashlib
 import json
 import re
@@ -31,7 +31,9 @@ from apps.tenants.selectors import current_interval
 
 
 def _q2(value) -> Decimal:
-    return Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    with localcontext() as ctx:
+        ctx.prec = 80
+        return Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def _fifo_walk_batches(product: InventoryProduct, q_qty: Decimal, *, consume: bool = False):
@@ -1059,9 +1061,11 @@ def _supplier_totals(supplier_id, company) -> dict:
     purchased = totals[SupplierLedgerEntry.EntryType.PURCHASE]
     paid = totals[SupplierLedgerEntry.EntryType.PAYMENT]
     returned = totals[SupplierLedgerEntry.EntryType.RETURN]
-    net_balance = _q2(opening + purchased - paid - returned)
-    balance_due = max(Decimal("0.00"), net_balance)
-    receivable_balance = max(Decimal("0.00"), -net_balance)
+    with localcontext() as ctx:
+        ctx.prec = 80
+        net_balance = _q2(opening + purchased - paid - returned)
+        balance_due = max(Decimal("0.00"), net_balance)
+        receivable_balance = max(Decimal("0.00"), -net_balance)
     return {
         "opening_balance": opening,
         "total_purchased": purchased,
@@ -1111,16 +1115,18 @@ def supplier_totals_bulk(supplier_ids, company) -> dict:
         purchased = b["PURCHASE"]
         paid = b["PAYMENT"]
         returned = b["RETURN"]
-        net_balance = _q2(opening + purchased - paid - returned)
-        out[sid] = {
-            "opening_balance": opening,
-            "total_purchased": purchased,
-            "total_paid": paid,
-            "total_returned": returned,
-            "net_balance": net_balance,
-            "balance_due": max(Decimal("0.00"), net_balance),
-            "receivable_balance": max(Decimal("0.00"), -net_balance),
-        }
+        with localcontext() as ctx:
+            ctx.prec = 80
+            net_balance = _q2(opening + purchased - paid - returned)
+            out[sid] = {
+                "opening_balance": opening,
+                "total_purchased": purchased,
+                "total_paid": paid,
+                "total_returned": returned,
+                "net_balance": net_balance,
+                "balance_due": max(Decimal("0.00"), net_balance),
+                "receivable_balance": max(Decimal("0.00"), -net_balance),
+            }
     return out
 
 
@@ -1450,11 +1456,13 @@ def reverse_supplier_entry(
             )
         totals = _supplier_totals(supplier.pk, company)
         if entry.entry_type == SupplierLedgerEntry.EntryType.PURCHASE:
-            remaining_purchased = _q2(totals["total_purchased"] - entry.amount)
-            settled = _q2(totals["total_paid"] + totals["total_returned"])
-            if remaining_purchased < settled:
+            with localcontext() as ctx:
+                ctx.prec = 80
+                floor = min(totals["opening_balance"], Decimal("0.00"))
+                projected_net = _q2(totals["net_balance"] - entry.amount)
+            if projected_net < floor:
                 raise DomainConflict(
-                    "Cannot reverse this purchase because payments/returns exceed the remaining purchased total. Reverse those first.",
+                    "Cannot reverse this purchase because payments/returns exceed the remaining balance. Reverse those first.",
                     code="SUPPLIER_REVERSAL_EXCEEDS_BALANCE",
                 )
         reversal = SupplierLedgerReversal.objects.create(

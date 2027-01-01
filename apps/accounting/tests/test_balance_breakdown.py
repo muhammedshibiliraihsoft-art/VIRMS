@@ -4,7 +4,7 @@ from datetime import datetime, timezone as dt_tz
 from decimal import Decimal
 import pathlib
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase
 
@@ -199,3 +199,36 @@ class BalanceBreakdownEnumAndParityTests(SimpleTestCase):
         self.assertEqual(total, Decimal("-700.00"))
         self.assertEqual(group["subtotal"], "-700.00")
         self.assertEqual([item["id"] for item in group["items"]], ["ev-1", "ev-3"])
+
+    def test_company_liquidity_fallback_is_unreconciled_when_pool_review_required(self):
+        fake_resp = SimpleNamespace(
+            status_code=409,
+            data={"code": "FUND_RECOVERY_REVIEW_REQUIRED"},
+        )
+        fake_view = MagicMock(return_value=fake_resp)
+        tenant = SimpleNamespace(pk="00000000-0000-0000-0000-000000000001")
+        actor = SimpleNamespace(pk="00000000-0000-0000-0000-000000000002")
+
+        empty_qs = MagicMock()
+        empty_qs.filter.return_value = empty_qs
+        empty_qs.select_related.return_value = empty_qs
+        empty_qs.order_by.return_value = []
+        empty_qs.aggregate.return_value = {"s": Decimal("0.00")}
+
+        with patch("apps.accounting.balance_breakdown.AccountingEvent.objects") as mock_ev, \
+             patch("apps.accounting.balance_breakdown.AccountMovement.objects") as mock_am, \
+             patch("apps.investment.views.InvestorPoolSummaryView.as_view", return_value=fake_view), \
+             patch("apps.accounting.balance_breakdown._fifo_pool_items", return_value=([], Decimal("125.00"))):
+            mock_ev.filter.return_value = empty_qs
+            mock_am.select_related.return_value = empty_qs
+            mock_am.filter.return_value = empty_qs
+            result = balance_breakdown.compute_balance_breakdown(
+                tenant=tenant,
+                metric="company_liquidity",
+                actor=actor,
+            )
+
+        self.assertFalse(result["reconciled"])
+        self.assertTrue(result["pool_unavailable"])
+        self.assertEqual(result["pool_unavailable_code"], "FUND_RECOVERY_REVIEW_REQUIRED")
+        self.assertIn("Unreconciled Fallback", result["groups"][0]["title"])

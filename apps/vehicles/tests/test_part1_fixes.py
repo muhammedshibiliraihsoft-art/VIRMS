@@ -1265,3 +1265,81 @@ class Part1FixesProveItTests(TestCase):
         self.assertEqual(moved_res.status_code, 200, moved_res.content)
         self.assertEqual(moved_res.data["contact_name"], "Branch B Updated")
         self.assertEqual(moved_res.data["contact_phone"], "9777766666")
+
+    def test_p1_16_moved_open_job_charge_receipt_complete_and_reopen_guard(self):
+        veh = self.create_vehicle("KL01P1601", branch=self.branch_a, key="p116-v")
+        self.client.force_authenticate(user=self.accountant)
+        job_res = self.client.post(
+            self.g_path("jobs/"),
+            {
+                "branch_id": str(self.branch_a.pk),
+                "vehicle_id": str(veh.pk),
+                "context": "EXTERNAL_CUSTOMER",
+                "contact_name": "Mover",
+                "contact_phone": "9000000016",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="p116-job",
+        )
+        self.assertEqual(job_res.status_code, 201, job_res.content)
+        job_id = job_res.data["id"]
+
+        move_res = self.post_v(
+            f"vehicles/{veh.pk}/branch-movements/",
+            {"to_branch_id": str(self.branch_b.pk), "reason": "Moved for billing"},
+            "p116-move",
+            user=self.accountant,
+        )
+        self.assertEqual(move_res.status_code, 201, move_res.content)
+
+        # Branch B accountant can set charge, record receipt, and complete the moved open job.
+        self.client.force_authenticate(user=self.branch_b_acct)
+        charge_res = self.client.post(
+            self.g_path(f"jobs/{job_id}/charges/"),
+            {
+                "amount": "1500.00",
+                "expected_version": 0,
+                "reference": "P116-BILL-1",
+                "reason": "",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="p116-charge",
+        )
+        self.assertEqual(charge_res.status_code, 201, charge_res.content)
+
+        rcpt_res = self.client.post(
+            self.g_path(f"jobs/{job_id}/receipts/"),
+            {
+                "account_id": str(self.cash.pk),
+                "amount": "1500.00",
+                "reference": "P116-RCPT-1",
+            },
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="p116-rcpt",
+        )
+        self.assertEqual(rcpt_res.status_code, 201, rcpt_res.content)
+
+        # Receipt accounting event must retain historical job.branch per garage_receipt_guard.
+        from apps.accounting.models import AccountingEvent
+        ev = AccountingEvent.objects.get(pk=rcpt_res.data["event_id"])
+        self.assertEqual(ev.branch_id, self.branch_a.pk)
+
+        complete_res = self.client.post(
+            self.g_path(f"jobs/{job_id}/status/"),
+            {"status": "COMPLETED", "expected_version": 0},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="p116-complete",
+        )
+        self.assertEqual(complete_res.status_code, 200, complete_res.content)
+        self.assertEqual(complete_res.data["status"], "COMPLETED")
+
+        # Reopening after move remains blocked even for company accountant.
+        self.client.force_authenticate(user=self.accountant)
+        reopen_res = self.client.post(
+            self.g_path(f"jobs/{job_id}/status/"),
+            {"status": "OPEN", "expected_version": complete_res.data["status_version"]},
+            format="json",
+            HTTP_IDEMPOTENCY_KEY="p116-reopen",
+        )
+        self.assertEqual(reopen_res.status_code, 409, reopen_res.content)
+        self.assertEqual(reopen_res.json()["code"], "GARAGE_VEHICLE_BRANCH_CHANGED")

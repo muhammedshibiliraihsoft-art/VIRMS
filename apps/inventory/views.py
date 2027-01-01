@@ -1,4 +1,4 @@
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from uuid import UUID
 
 from django.db.models import DecimalField, ExpressionWrapper, F, Q, Sum
@@ -389,30 +389,32 @@ class SupplierListCreateView(InventoryAPIView):
         suppliers = list(qs.order_by("-is_active", "name", "id"))
         totals_map = services.supplier_totals_bulk([s.pk for s in suppliers], company)
         results = [services.supplier_data(s, totals_map.get(s.pk)) for s in suppliers]
-        summary = {
-            "total_suppliers": len(suppliers),
-            "active_suppliers": sum(1 for s in suppliers if s.is_active),
-            "total_purchased": format(
-                sum((totals_map[s.pk]["total_purchased"] for s in suppliers), Decimal("0.00")),
-                ".2f",
-            ),
-            "total_paid": format(
-                sum((totals_map[s.pk]["total_paid"] for s in suppliers), Decimal("0.00")),
-                ".2f",
-            ),
-            "total_returned": format(
-                sum((totals_map[s.pk]["total_returned"] for s in suppliers), Decimal("0.00")),
-                ".2f",
-            ),
-            "total_balance_due": format(
-                sum((totals_map[s.pk]["balance_due"] for s in suppliers), Decimal("0.00")),
-                ".2f",
-            ),
-            "total_receivable_balance": format(
-                sum((totals_map[s.pk]["receivable_balance"] for s in suppliers), Decimal("0.00")),
-                ".2f",
-            ),
-        }
+        with localcontext() as ctx:
+            ctx.prec = 80
+            summary = {
+                "total_suppliers": len(suppliers),
+                "active_suppliers": sum(1 for s in suppliers if s.is_active),
+                "total_purchased": format(
+                    sum((totals_map[s.pk]["total_purchased"] for s in suppliers), Decimal("0.00")),
+                    ".2f",
+                ),
+                "total_paid": format(
+                    sum((totals_map[s.pk]["total_paid"] for s in suppliers), Decimal("0.00")),
+                    ".2f",
+                ),
+                "total_returned": format(
+                    sum((totals_map[s.pk]["total_returned"] for s in suppliers), Decimal("0.00")),
+                    ".2f",
+                ),
+                "total_balance_due": format(
+                    sum((totals_map[s.pk]["balance_due"] for s in suppliers), Decimal("0.00")),
+                    ".2f",
+                ),
+                "total_receivable_balance": format(
+                    sum((totals_map[s.pk]["receivable_balance"] for s in suppliers), Decimal("0.00")),
+                    ".2f",
+                ),
+            }
         return Response({"results": results, "count": len(results), "summary": summary})
 
     def post(self, request):
@@ -553,14 +555,16 @@ class SupplierLedgerEntryListCreateView(InventoryAPIView):
         )
         running = services._q2(supplier.opening_balance or Decimal("0.00"))
         rows = []
-        for entry in entries:
-            is_rev = hasattr(entry, "reversal")
-            if not is_rev:
-                if entry.entry_type == SupplierLedgerEntry.EntryType.PURCHASE:
-                    running += entry.amount
-                else:
-                    running -= entry.amount
-            rows.append(services.supplier_entry_data(entry, running))
+        with localcontext() as ctx:
+            ctx.prec = 80
+            for entry in entries:
+                is_rev = hasattr(entry, "reversal")
+                if not is_rev:
+                    if entry.entry_type == SupplierLedgerEntry.EntryType.PURCHASE:
+                        running += entry.amount
+                    else:
+                        running -= entry.amount
+                rows.append(services.supplier_entry_data(entry, running))
         rows.reverse()
         return Response(
             {
